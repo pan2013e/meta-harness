@@ -25,8 +25,6 @@ jobs:
             target: windows-x64
           - runner: macos-15
             target: macos-arm64
-          - runner: macos-15-intel
-            target: macos-x64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
@@ -82,13 +80,13 @@ jobs:
           pattern: release-*
           path: release-assets
           merge-multiple: true
-      - name: Publish macOS disk images and standalone binaries
+      - name: Publish the Apple Silicon disk image and standalone binaries
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           assets=()
-          for asset in meta-harness-cli-windows-x64.exe meta-harness-cli-macos-arm64 meta-harness-cli-macos-x64 \
-            meta-harness-desktop-macos-arm64.dmg meta-harness-desktop-macos-x64.dmg; do
+          for asset in meta-harness-cli-windows-x64.exe meta-harness-cli-macos-arm64 \
+            meta-harness-desktop-macos-arm64.dmg; do
             test -s "release-assets/$asset"
             assets+=("release-assets/$asset")
           done

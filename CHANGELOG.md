@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish prebuilt packages for Windows x64 and Apple Silicon only. Intel Mac users can build locally from source.
+
 ## 0.11.1
 
 - Show ChatGPT, Gemini, and Claude response-header latency in Network settings using the server's current route.

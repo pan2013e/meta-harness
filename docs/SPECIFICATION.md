@@ -267,6 +267,6 @@ HTML preview documents can load local styles, scripts, and other relative assets
 
 ### 7.4 Build and versioning
 
-Run `node scripts/build.mjs` for Electron packaging and `node scripts/build.mjs --cli-only` for a native release. The build generates the frontend assets and third-party notices before embedding them in the Rust executable. CI verifies Rust and web gates across Windows, macOS, and Linux. The release workflow packages Windows and macOS artifacts.
+Run `node scripts/build.mjs` for Electron packaging and `node scripts/build.mjs --cli-only` for a native release. The build generates the frontend assets and third-party notices before embedding them in the Rust executable. CI verifies Rust and web gates across Windows, macOS, and Linux. Starting with 0.12.0, the release workflow publishes Windows x64 and macOS ARM64 binaries and an Apple Silicon disk image.
 
 `node scripts/version.mjs` updates the Rust, web, and Electron versions together. The native build records the Git commit for About and `/api/health`. [The changelog](../CHANGELOG.md) records milestone changes.

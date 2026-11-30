@@ -83,5 +83,5 @@ cargo test --locked --workspace
   - `node scripts/build.mjs` -> Electron desktop installer/archive (`dist/desktop`) + standalone binary (`dist/cli`).
   - `node scripts/build.mjs --cli-only` -> Standalone binary (`dist/cli`).
   - Pass `--unpacked` during local packaging verification.
-  - Run **Release build** from the matching version tag with publishing enabled. It publishes standalone binaries and unsigned macOS disk images.
+  - Run **Release build** from the matching version tag with publishing enabled. Starting with 0.12.0, it publishes Windows x64 and macOS ARM64 standalone binaries and an unsigned Apple Silicon disk image. Intel Macs can build locally from source.
   - On Windows, build the matching package with `node scripts/build.mjs --store` and the app's Partner Center identity values. Submit `dist/store/meta-harness-store-windows-x64.appx` to the Store. The Store package workflow verifies and attaches the published, signed AppX to its matching GitHub release.

@@ -20,6 +20,7 @@ import type {
   PermissionPolicy,
   PermissionRule,
   Project,
+  QuestionResponse,
   ProjectFact,
   PromoteMode,
   QuotaSnapshot,
@@ -109,17 +110,30 @@ export interface OutboundProxyStatus {
   generation: number;
 }
 
+export interface ServiceLatencyReport {
+  measured_at: number;
+  generation: number;
+  measurements: {
+    service: "chatgpt" | "gemini" | "claude";
+    ttfb_ms: number | null;
+    http_status: number | null;
+    timed_out: boolean;
+  }[];
+}
+
 export const api = {
   proxyStatus: (signal?: AbortSignal) =>
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { signal }),
+  serviceLatency: (signal: AbortSignal) =>
+    apiFetch<ServiceLatencyReport>("/api/settings/service-latency", { signal }),
   checkProxy: () =>
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { method: "POST" }),
   buildInfo: (signal?: AbortSignal) =>
     apiFetch<{ version: string; commit: string | null; release_build: boolean }>("/api/health", { signal }),
   checkForUpdate: (kind: "cli" | "desktop") =>
     apiFetch<AppUpdateCheck>(`/api/update?kind=${kind}`),
-  estimateDraftTokens: (text: string, signal: AbortSignal) =>
-    apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text }), signal }),
+  estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
+    apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
   authStatus: () =>
     apiFetch<{ required: boolean; authenticated: boolean }>("/api/auth/status"),
   createAuthSession: (token: string) =>
@@ -428,6 +442,11 @@ export const api = {
     apiFetch<{ cancelled: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
       { method: "POST" }
+    ),
+  answerQuestion: (sessionId: string, questionId: string, answer: QuestionResponse) =>
+    apiFetch<{ message: ChatMessage }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/questions/${encodeURIComponent(questionId)}`,
+      { method: "POST", body: JSON.stringify(answer) }
     ),
   resumeTurn: (sessionId: string, messageId: string) =>
     apiFetch<{ message: ChatMessage }>(

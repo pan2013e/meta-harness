@@ -42,6 +42,7 @@ export type MessageKind =
   | "consult_thread"
   | "activity_pill"
   | "permission_card"
+  | "user_question"
   | "merge_notice"
   | "system_notice";
 
@@ -122,6 +123,25 @@ export interface ChatMessage {
   turn_id: string | null;
   metadata: Record<string, unknown>;
   created_at: number;
+}
+
+export interface QuestionField {
+  key: string;
+  label: string;
+  description?: string | null;
+  kind: "text" | "boolean" | "number" | "integer";
+  required: boolean;
+  choices: { value: string; label: string }[];
+  default?: string | number | boolean | null;
+  min_length?: number | null;
+  max_length?: number | null;
+  minimum?: number | null;
+  maximum?: number | null;
+}
+
+export interface QuestionResponse {
+  action: "accept" | "decline" | "cancel";
+  content?: Record<string, string | boolean | number>;
 }
 
 export interface DiffStat {

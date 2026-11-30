@@ -1,6 +1,7 @@
 import { ModalDialog } from "./ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { Brain, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -13,7 +14,13 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
     memoryJobs: allJobs,
     memoryFacts: allFacts,
     refreshMemory,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    projects: state.projects,
+    activeProjectId: state.activeProjectId,
+    memoryJobs: state.memoryJobs,
+    memoryFacts: state.memoryFacts,
+    refreshMemory: state.refreshMemory,
+  })));
 
   const [memQuery, setMemQuery] = useState("");
   const [search, setSearch] = useState<{ projectId: string; query: string; jobs: typeof allJobs; facts: typeof allFacts; failed?: boolean } | null>(null);
@@ -79,9 +86,6 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
               <h2 id="project-memory-title" className="text-sm font-semibold text-ink">
                 Project Memory{activeProject ? ` · ${activeProject.name}` : ""}
               </h2>
-              {activeProjectId && <p className="text-[11px] text-ink-muted">
-                Episodic ledger of who did what, plus pinned project rules shared across sessions
-              </p>}
             </div>
           </div>
           <button
@@ -110,7 +114,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-[11px] uppercase tracking-wider text-ink-muted font-semibold">
-                Recent Jobs (&ldquo;Who Did What&rdquo;)
+                Recent Jobs
               </h3>
               <span className="text-[11px] text-ink-muted font-mono">
                 {memoryJobs.length} recorded

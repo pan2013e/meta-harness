@@ -274,6 +274,11 @@ impl AcpClient {
                     write_text_file: true,
                 },
                 terminal: true,
+                elicitation: self
+                    .broker
+                    .supports_questions()
+                    .await
+                    .then(|| json!({"form": {}})),
             },
         };
         let raw = self
@@ -647,7 +652,11 @@ impl AcpClient {
 
     pub async fn recent_stderr(&self) -> String {
         let guard = self.stderr_tail.lock().await;
-        guard.iter().cloned().collect::<Vec<_>>().join("\n")
+        guard
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
@@ -731,6 +740,20 @@ impl AcpClient {
                 result: Some(val),
                 error: None,
             },
+            Err(AcpError::Rpc {
+                code,
+                message,
+                data,
+            }) => JsonRpcResponse {
+                jsonrpc: "2.0".into(),
+                id,
+                result: None,
+                error: Some(crate::protocol::JsonRpcError {
+                    code,
+                    message,
+                    data,
+                }),
+            },
             Err(err) => JsonRpcResponse {
                 jsonrpc: "2.0".into(),
                 id,
@@ -764,6 +787,32 @@ impl AcpClient {
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
 
         let res = match method {
+            "elicitation/create" => {
+                let session = self.acp_session_id.read().await;
+                let matches = params["sessionId"].as_str().is_some()
+                    && params["sessionId"].as_str() == session.as_deref();
+                drop(session);
+                if !matches || params["mode"] != "form" {
+                    Err(AcpError::Rpc {
+                        code: -32602,
+                        message: "Only form requests in the active ACP session are supported."
+                            .into(),
+                        data: None,
+                    })
+                } else {
+                    match mh_core::Question::from_form(
+                        params["message"].as_str().unwrap_or_default(),
+                        &params["requestedSchema"],
+                    ) {
+                        Ok(question) => self.broker.ask_user(question).await,
+                        Err(message) => Err(AcpError::Rpc {
+                            code: -32602,
+                            message,
+                            data: None,
+                        }),
+                    }
+                }
+            }
             "fs/read_text_file" => match serde_json::from_value(params) {
                 Ok(p) => self.broker.handle_read_text_file(p).await,
                 Err(e) => Err(AcpError::Json(e)),

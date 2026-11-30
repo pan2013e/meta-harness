@@ -10,8 +10,8 @@ use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use mh_core::{
-    PendingPermissionView, PermissionPolicy, PermissionPromptOption, PermissionRule,
-    TrajectoryEventKind, is_path_within, normalize_for_create,
+    PendingPermissionView, PermissionPolicy, PermissionPromptOption, PermissionRule, Question,
+    QuestionResponse, TrajectoryEventKind, is_path_within, normalize_for_create,
 };
 
 use crate::AcpError;
@@ -32,6 +32,18 @@ pub enum PermissionResolution {
 
 #[async_trait]
 pub trait BrokerCallbacks: Send + Sync {
+    fn supports_questions(&self) -> bool {
+        false
+    }
+
+    async fn request_user_question(
+        &self,
+        _question: Question,
+    ) -> Result<QuestionResponse, AcpError> {
+        Err(AcpError::PermissionDenied(
+            "Interactive questions are unavailable in this turn.".into(),
+        ))
+    }
     fn may_auto_approve_switch_tool(&self, _tool: &str) -> bool {
         false
     }
@@ -116,6 +128,19 @@ impl WorkspaceBroker {
 
     async fn callbacks(&self) -> Arc<dyn BrokerCallbacks> {
         Arc::clone(&*self.callbacks.read().await)
+    }
+
+    pub(crate) async fn supports_questions(&self) -> bool {
+        self.callbacks().await.supports_questions()
+    }
+
+    pub(crate) async fn ask_user(&self, question: Question) -> Result<Value, AcpError> {
+        Ok(serde_json::to_value(
+            self.callbacks()
+                .await
+                .request_user_question(question)
+                .await?,
+        )?)
     }
 
     pub async fn handle_read_text_file(

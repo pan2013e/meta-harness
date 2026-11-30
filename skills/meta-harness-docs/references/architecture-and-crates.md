@@ -30,7 +30,8 @@ Never introduce upward or cyclic crate dependencies.
 - `mention.rs` — `mask_code_regions`, `parse_mentions`, `parse_user_mentions` (skips leading workflow/skill `/tokens` before resolving leading `@recipients` + `@all`/`@orchestrator` and `[model:effort]` qualifiers).
 - `dag.rs` — `WaitForGraph` tracking active `caller -> target` consult edges to detect and reject deadlocks.
 - `paths.rs` — `AppPaths::resolve()` (`MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR`, `skills_dir()`), `expand_user_path`, `dunce::canonicalize`-based `normalize_path` / `normalize_for_create` / `is_path_within`.
-- `config.rs` & `tokens.rs` — `harnesses.toml` loader + `gpt-6*` 1M-window & token estimator.
+- `config.rs` & `tokens.rs` — `harnesses.toml` loader, default context windows, and local GPT/Gemini/Claude token estimates.
+- `questions.rs` — Shared task-form fields and validated responses.
 - `outbound_proxy.rs` — Resolves the server and harness proxy at startup and keeps loopback connections direct.
 
 ### `crates/mh-store/src/`
@@ -41,6 +42,8 @@ Never introduce upward or cyclic crate dependencies.
   - **v4:** `global_personas`.
   - **v5:** `session_harness_conversations` + trigger tracking native harness conversation IDs across resets/archives.
   - **v6:** `skill_states` (`state_key`, `source`, `origin`, `enabled`, `builtin_hash`, `updated_at`).
+  - **v7:** `message_images` and the session-chain message index.
+  - **v8:** project fact revisions and notification preferences.
 - `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs` — CRUD & sanitized FTS5 queries.
 
 ### `crates/mh-acp/src/`
@@ -54,10 +57,12 @@ Never introduce upward or cyclic crate dependencies.
 - `router.rs` — `SwitchEngine`, `SessionRuntime`, parallel turn queueing, delta context formatting (`<group_chat_updates>`, `<available_skills>`, `<activated_skills>`, `<orchestrator_telemetry>`, `<slash_commands>`), post-turn Git integration, conflict escalation, memory curation, 429 failover, context usage reporting, `/compact`, auto-title, `<250 ms` `cancel_session`.
 - `skills.rs` — Embedded `meta-harness-docs` hash-checked synchronization (`ensure_builtin_skills`), reset helper, global + `.agents/skills/` discovery, skill read & deduplicated `ActivityPill` emission.
 - `mcp.rs` & `orchestrator.rs` — MCP tool schemas (`list_switch_tools`) & dispatch (`execute_mcp_tool`), telemetry formatting, and curation prompts.
+- `questions.rs` — Pending decisions, transcript cards, and cancellation scoped to a turn.
 
 ### `crates/mh-server/src/`
-- `lib.rs` — `WebAssets` (`RustEmbed` of `../../web/dist`) and Axum router mounting `/api/*`, `/preview/{session_id}/{grant}/{*path}`, `/internal/mcp`, and SPA fallback.
+- `lib.rs` — `WebAssets` (`RustEmbed` of `../../web/dist`) and the Axum API, preview, and SPA router. `/internal/mcp` is on a separate loopback listener.
 - `routes.rs`, `skills.rs`, `settings.rs`, `harness_jobs.rs` — REST handlers, skill Git/local/custom installers, storage breakdown & cleanup.
+- `proxy_health.rs` & `service_latency.rs` — Proxy selection, health checks, and public-site latency measurements through the backend route.
 - `mcp_bridge.rs`, `pty.rs`, `web_preview.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, PTY and chat WebSockets, signed previews, LAN HTTPS and authentication, privilege check, GitHub updates, OS tray, and CLI entrypoint.
 
 ---

@@ -5,6 +5,7 @@ pub mod proxy_health;
 pub mod pty;
 pub mod release;
 pub mod routes;
+mod service_latency;
 mod settings;
 mod skills;
 mod web_preview;
@@ -39,6 +40,10 @@ pub fn build_router(state: AppState) -> Router {
     let public_and_authed_api = Router::new()
         .route("/api/health", get(routes::health))
         .route("/api/update", get(release::check_handler))
+        .route(
+            "/api/settings/service-latency",
+            get(service_latency::measure),
+        )
         .route(
             "/api/settings/proxy",
             get(proxy_health::status)
@@ -200,6 +205,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::get_message_image),
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
+        .route(
+            "/api/sessions/{id}/questions/{question_id}",
+            post(routes::answer_question),
+        )
         .route(
             "/api/sessions/{id}/messages/{message_id}/resume",
             post(routes::resume_turn),

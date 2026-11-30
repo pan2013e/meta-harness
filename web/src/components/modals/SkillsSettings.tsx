@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useRef, useState } from "react";
 import {
@@ -39,7 +40,14 @@ function sourceLabel(source: SkillSource): { text: string; cls: string } {
 
 export function SkillsSettings() {
   const { activeProjectId, skills, skillsDir, skillsLoading, refreshSkills, toggleSkill } =
-    useAppStore();
+    useAppStore(useShallow((state) => ({
+    activeProjectId: state.activeProjectId,
+    skills: state.skills,
+    skillsDir: state.skillsDir,
+    skillsLoading: state.skillsLoading,
+    refreshSkills: state.refreshSkills,
+    toggleSkill: state.toggleSkill,
+  })));
 
   const [busy, setBusy] = useState(false);
 

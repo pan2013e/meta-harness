@@ -263,6 +263,18 @@ const emptySessionState = {
   inspectedEvents: [],
 };
 
+function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => number): T[] {
+  const next = [...items, incoming];
+  const last = items.at(-1);
+  if (last !== undefined && order(last) > order(incoming)) {
+    next.sort((left, right) => order(left) - order(right));
+  }
+  return next;
+}
+
+const messageSequence = (message: ChatMessage) => message.seq;
+const eventSequence = (event: TrajectoryEvent) => event.id;
+
 export const useAppStore = create<AppState>((set, get) => {
   let initializing = false;
   let projectRequest = 0;
@@ -1114,7 +1126,7 @@ export const useAppStore = create<AppState>((set, get) => {
           set((s) => {
             if (s.messages.some((m) => m.id === ev.message.id)) return s;
             return {
-              messages: [...s.messages, ev.message].sort((a, b) => a.seq - b.seq),
+              messages: appendInOrder(s.messages, ev.message, messageSequence),
             };
           });
           break;
@@ -1146,7 +1158,7 @@ export const useAppStore = create<AppState>((set, get) => {
           set((s) => ({
             messages: s.messages.some((m) => m.id === ev.message.id)
               ? s.messages.map((m) => (m.id === ev.message.id ? ev.message : m))
-              : [...s.messages, ev.message].sort((a, b) => a.seq - b.seq),
+              : appendInOrder(s.messages, ev.message, messageSequence),
           }));
           if (ev.message.metadata.turn_complete !== false) {
             const selected = sessionRequest;
@@ -1168,7 +1180,7 @@ export const useAppStore = create<AppState>((set, get) => {
           set((s) => {
             const messages = s.messages.some((m) => m.id === ev.message.id)
               ? s.messages.map((m) => m.id === ev.message.id ? ev.message : m)
-              : [...s.messages, ev.message].sort((a, b) => a.seq - b.seq);
+              : appendInOrder(s.messages, ev.message, messageSequence);
             return { messages };
           });
           break;
@@ -1210,11 +1222,11 @@ export const useAppStore = create<AppState>((set, get) => {
             const prevTurn = s.turnEvents[ev.turn_id] ?? [];
             const nextTurn = prevTurn.some((e) => e.id === ev.event.id)
               ? prevTurn
-              : [...prevTurn, ev.event].sort((a, b) => a.id - b.id);
+              : appendInOrder(prevTurn, ev.event, eventSequence);
             const nextInspected =
               ev.turn_id === s.inspectedTurnId &&
               !s.inspectedEvents.some((e) => e.id === ev.event.id)
-                ? [...s.inspectedEvents, ev.event].sort((a, b) => a.id - b.id)
+                ? appendInOrder(s.inspectedEvents, ev.event, eventSequence)
                 : s.inspectedEvents;
             return {
               turnEvents: { ...s.turnEvents, [ev.turn_id]: nextTurn },

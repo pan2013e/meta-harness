@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { useEffect, useRef, useState } from "react";
 import {
   Archive,
@@ -46,7 +47,26 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     deleteSessionById,
     setSettingsOpen,
     setError,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    projects: state.projects,
+    activeProjectId: state.activeProjectId,
+    sessions: state.sessions,
+    activeSession: state.activeSession,
+    sidebarCollapsed: state.sidebarCollapsed,
+    toggleSidebar: state.toggleSidebar,
+    openProjectWithNativeOrModal: state.openProjectWithNativeOrModal,
+    pickingFolder: state.pickingFolder,
+    deletingSessionIds: state.deletingSessionIds,
+    selectProject: state.selectProject,
+    gitInitActiveProject: state.gitInitActiveProject,
+    selectSession: state.selectSession,
+    createAndSelectSession: state.createAndSelectSession,
+    renameSession: state.renameSession,
+    archiveSession: state.archiveSession,
+    deleteSessionById: state.deleteSessionById,
+    setSettingsOpen: state.setSettingsOpen,
+    setError: state.setError,
+  })));
 
   const [projDropdownOpen, setProjDropdownOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);

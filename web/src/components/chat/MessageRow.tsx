@@ -20,6 +20,7 @@ import type { ChatMessage, DispatchTaskSpec, PendingPermissionView } from "../..
 import { HarnessAvatar } from "../common/Badges";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
+import { UserQuestionCard } from "./UserQuestionCard";
 
 interface Props {
   message: ChatMessage;
@@ -240,6 +241,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const prompt = message.metadata as unknown as PendingPermissionView;
     return <PermissionInlineCard sessionId={message.session_id} prompt={prompt} />;
   }
+
+  if (message.kind === "user_question") return <UserQuestionCard message={message} />;
 
   if (message.kind === "consult_thread") {
     if (message.parent_msg_id) {

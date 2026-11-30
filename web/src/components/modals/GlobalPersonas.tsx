@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
@@ -13,7 +14,17 @@ export function GlobalPersonas() {
   const {
     adapters, adapterCatalogs, probes, globalPersonas, saveGlobalPersona, deleteGlobalPersona,
     activeSession, members, selectSession,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    adapters: state.adapters,
+    adapterCatalogs: state.adapterCatalogs,
+    probes: state.probes,
+    globalPersonas: state.globalPersonas,
+    saveGlobalPersona: state.saveGlobalPersona,
+    deleteGlobalPersona: state.deleteGlobalPersona,
+    activeSession: state.activeSession,
+    members: state.members,
+    selectSession: state.selectSession,
+  })));
   const [editor, setEditor] = useState<{ persona: GlobalPersona; creating: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const adapterIds = Object.keys(adapters);

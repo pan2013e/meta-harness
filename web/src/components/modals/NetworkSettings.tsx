@@ -1,6 +1,58 @@
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
-import { api, type OutboundProxyStatus } from "../../api/client";
+import { api, type OutboundProxyStatus, type ServiceLatencyReport } from "../../api/client";
+
+const SERVICES = { chatgpt: "ChatGPT", gemini: "Gemini", claude: "Claude" } as const;
+
+function ServiceLatency({ generation }: { generation?: number }) {
+  const [attempt, setAttempt] = useState(0);
+  const [report, setReport] = useState<ServiceLatencyReport | null>(null);
+  const [measuring, setMeasuring] = useState(true);
+  const canMeasure = generation !== undefined || attempt > 0;
+
+  useEffect(() => {
+    if (!canMeasure) return;
+    const request = new AbortController();
+    setMeasuring(true);
+    void api.serviceLatency(request.signal).then((next) => {
+      if (!request.signal.aborted) setReport(next);
+    }).catch(() => {
+      if (!request.signal.aborted) setReport(null);
+    }).finally(() => {
+      if (!request.signal.aborted) setMeasuring(false);
+    });
+    return () => request.abort();
+  }, [generation, attempt, canMeasure]);
+
+  const latest = generation === undefined || report?.generation === generation ? report : null;
+  return (
+    <section className="settings-card space-y-3 text-sm">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="settings-heading">Service latency</h2>
+          <p className="mt-1 text-xs text-ink-muted">Time to response headers from the server’s current network route.</p>
+        </div>
+        <button type="button" className="settings-button" disabled={measuring && canMeasure}
+          onClick={() => setAttempt((current) => current + 1)}>
+          {measuring && canMeasure ? "Measuring…" : "Measure latency"}
+        </button>
+      </div>
+      <dl className="grid gap-2 sm:grid-cols-3">
+        {Object.entries(SERVICES).map(([id, label]) => {
+          const result = latest?.measurements.find((item) => item.service === id);
+          return <div key={id} className="rounded-lg border border-line bg-inset px-3 py-2">
+            <dt className="text-xs font-medium text-ink-soft">{label}</dt>
+            <dd className="mt-0.5 font-mono tabular-nums text-ink">
+              {result?.ttfb_ms != null ? <>{result.ttfb_ms} ms</> : measuring && canMeasure ? "…" : result?.timed_out ? "Timed out" : "Unavailable"}
+              {result?.http_status != null && <span className="block text-[11px] text-ink-muted">HTTP {result.http_status}</span>}
+            </dd>
+          </div>;
+        })}
+      </dl>
+      {latest && <p className="text-[11px] text-ink-muted">Measured at {new Date(latest.measured_at * 1000).toLocaleTimeString()}</p>}
+    </section>
+  );
+}
 
 export function NetworkSettings() {
   const desktop = window.metaHarnessDesktop;
@@ -72,6 +124,7 @@ export function NetworkSettings() {
     : status?.host ? `the proxy at ${status.host}` : "automatic proxy settings";
 
   return (
+    <div className="space-y-4">
     <form className="settings-card space-y-4 text-sm" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void save(value.trim()); }}>
       <div>
         <h2 className="settings-heading">Outbound proxy</h2>
@@ -115,5 +168,7 @@ export function NetworkSettings() {
           onClick={() => void save(value.trim(), true)}>Save anyway</button>
       </div>}
     </form>
+    <ServiceLatency generation={status?.generation} />
+    </div>
   );
 }

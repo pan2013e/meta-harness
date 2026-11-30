@@ -258,7 +258,7 @@ export const Composer = memo(function Composer({
   const [permOpen, setPermOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [quotaOpen, setQuotaOpen] = useState(false);
-  const [draftEstimate, setDraftEstimate] = useState<{ text: string; tokens: number } | null>(null);
+  const [draftEstimate, setDraftEstimate] = useState<{ text: string; model: string | null; tokens: number } | null>(null);
   const [contextMemberHandle, setContextMemberHandle] = useState<string | null>(null);
   const editorRef = useRef<MentionEditorHandle | null>(null);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -488,19 +488,6 @@ export const Composer = memo(function Composer({
   }, [slashQuery, menuDismissed, allSlashItems]);
 
   const raw = text.trim();
-  useEffect(() => {
-    if (!raw) return;
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => {
-      void api.estimateDraftTokens(raw, controller.signal).then(({ tokens }) => {
-        if (!controller.signal.aborted) setDraftEstimate({ text: raw, tokens });
-      }).catch(() => undefined);
-    }, 160);
-    return () => {
-      controller.abort();
-      window.clearTimeout(timeout);
-    };
-  }, [raw]);
   const compactMatch = raw.match(COMPACT_COMMAND);
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
   const roster = activeSession ? members : availableMembers;
@@ -636,11 +623,6 @@ export const Composer = memo(function Composer({
     activeSession?.permission_policy ?? pendingPermissionPolicy;
   const approval = APPROVAL_MODES.find((mode) => mode.value === currentPolicy) ?? APPROVAL_MODES[0];
 
-  // Compute displayed Context Breakdown + live Draft tokens
-  const draftTokens = draftEstimate?.text === raw
-    ? draftEstimate.tokens
-    : Math.ceil(Array.from(raw).length / 4);
-
   const contextMembersList: MemberContextBreakdown[] = useMemo(() => {
     if (sessionContext?.members && sessionContext.members.length > 0) {
       return sessionContext.members;
@@ -685,14 +667,26 @@ export const Composer = memo(function Composer({
     activeContextBreakdown?.model;
   const reportedContext = activeContextBreakdown?.context_window ?? 200_000;
   const sameModel = contextModel === activeContextBreakdown?.model;
+  useEffect(() => {
+    if (!raw) return;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      void api.estimateDraftTokens(raw, contextModel, controller.signal).then(({ tokens }) => {
+        if (!controller.signal.aborted) setDraftEstimate({ text: raw, model: contextModel, tokens });
+      }).catch(() => undefined);
+    }, 160);
+    return () => { controller.abort(); window.clearTimeout(timeout); };
+  }, [raw, contextModel]);
+  const draftTokens = draftEstimate?.text === raw && draftEstimate.model === contextModel
+    ? draftEstimate.tokens
+    : Math.ceil(raw.length / 4);
   const reportedUsage = activeContextBreakdown?.is_exact === true && sameModel;
   const modelFallback = contextMember ? adapterCatalogs[contextMember.adapter_id]?.default_context_window : undefined;
   const contextWindow = Math.max(reportedUsage
     ? reportedContext : modelContextWindow(contextModel, sameModel ? reportedContext : modelFallback ?? 200_000), 1);
-  const contextSegments = activeContextBreakdown
-    ? contextUsageSegments(activeContextBreakdown, reportedUsage, draftTokens)
-    : [];
-  const contextTotalWithDraft = contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
+  const contextSegments = useMemo(() => activeContextBreakdown ? contextUsageSegments(activeContextBreakdown, draftTokens) : [], [activeContextBreakdown, draftTokens]);
+  const contextTotalWithDraft = reportedUsage ? activeContextBreakdown.used_tokens + draftTokens
+    : contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
   const contextPct = Math.min(100, (contextTotalWithDraft / contextWindow) * 100);
   const quotaIds = [...new Set(recipients.map((member) => member.adapter_id))];
   const reportedQuotaUse = quotaIds.map((id) => quotaUsed(quotas[id])).filter((value): value is number => value !== null);
@@ -1286,7 +1280,7 @@ export const Composer = memo(function Composer({
                             <span>Context usage</span>
                           </div>
                           <span className="font-mono text-[10.5px] text-ink-muted">
-                            {formatCompactTokens(contextTotalWithDraft)} /{" "}
+                            {formatCompactTokens(reportedUsage ? activeContextBreakdown.used_tokens : contextTotalWithDraft)} /{" "}
                             {formatCompactTokens(contextWindow)}
                           </span>
                         </div>
@@ -1315,7 +1309,7 @@ export const Composer = memo(function Composer({
                           contextWindow={contextWindow}
                         />
                         <p className="text-[11px] text-ink-muted">
-                          {reportedUsage ? "Window reported by the harness" : "Estimated context and model window"}
+                          {reportedUsage ? "Estimated breakdown · Total and window from the harness" : "Estimated context and model window"}
                         </p>
                       </div>
                     </>
@@ -1405,10 +1399,8 @@ function ContextRing({ pct, accent = "var(--mh-brand)" }: { pct: number; accent?
   );
 }
 
-function contextUsageSegments(breakdown: MemberContextBreakdown, reported: boolean, draftTokens: number) {
-  const segments = reported ? [
-    { label: "Harness context", tokens: breakdown.used_tokens, color: "bg-indigo-500" },
-  ] : [
+function contextUsageSegments(breakdown: MemberContextBreakdown, draftTokens: number) {
+  const segments = [
     {
       label: "System & Persona",
       tokens: breakdown.system_and_persona_tokens,

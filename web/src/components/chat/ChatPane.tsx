@@ -152,7 +152,7 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     const visible: ChatMessage[] = [];
     for (const m of messages) {
       if (m.kind === "permission_card" && !pendingIds.has(String(m.metadata.request_id))) continue;
-      if (m.kind === "text" && m.turn_id) turns.add(m.turn_id);
+      if (m.turn_id && (m.kind === "text" || (m.kind === "user_question" && m.metadata.question_state === "pending"))) turns.add(m.turn_id);
       if (m.kind === "activity_pill" && typeof m.metadata.skill_id === "string") {
         if (m.turn_id) {
           const names = legacySkills.get(m.turn_id) ?? [];

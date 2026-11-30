@@ -66,6 +66,7 @@ function notices(rustHost) {
   for (const source of cargo.packages.filter((pkg) => pkg.source)) {
     thirdParty(source.name, source.version, source.license, dirname(source.manifest_path));
   }
+  thirdParty("Google Gemma tokenizer", "Gemma 3", "Apache-2.0", join(root, "crates", "mh-core", "resources", "gemini"));
   const lock = JSON.parse(readFileSync(join(root, "web", "package-lock.json"), "utf8"));
   for (const [path, pkg] of Object.entries(lock.packages)) {
     if (!path || pkg.dev) continue;

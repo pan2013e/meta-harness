@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { useMemo, useState } from "react";
 import {
@@ -22,7 +23,12 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
     sessionDiff,
     refreshSessionDiff,
     setError,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    activeSession: state.activeSession,
+    sessionDiff: state.sessionDiff,
+    refreshSessionDiff: state.refreshSessionDiff,
+    setError: state.setError,
+  })));
 
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [promoteOpen, setPromoteOpen] = useState(false);

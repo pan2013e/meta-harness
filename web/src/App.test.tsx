@@ -14,6 +14,7 @@ import { FilePreviewModal } from "./components/modals/FilePreviewModal";
 import { FolderPickerModal } from "./components/modals/FolderPickerModal";
 import { MemoryModal } from "./components/modals/MemoryModal";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
+import { HarnessMaintenance } from "./components/modals/HarnessMaintenance";
 import { AboutUpdates } from "./components/modals/AboutUpdates";
 import { NetworkSettings } from "./components/modals/NetworkSettings";
 import { PersonaModelFields } from "./components/modals/PersonaModelFields";
@@ -41,6 +42,32 @@ afterEach(() => {
   vi.useRealTimers();
   useAppStore.setState(useAppStore.getInitialState(), true);
   useInAppNotifications.setState({ items: [] });
+});
+
+it("offers browser and device-code sign-in from one Codex control", async () => {
+  vi.spyOn(api, "harnessOperation").mockResolvedValue({ operation: null });
+  const operation = vi.spyOn(api, "startHarnessOperation").mockRejectedValue(new Error("fixture"));
+  render(<HarnessMaintenance adapterId="codex" hasSavedProfile={false} offersSignIn offersDeviceCode />);
+  expect(screen.queryByRole("button", { name: "Use device code" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Create profile & sign in" }));
+  expect(screen.getByRole("button", { name: "Sign in with browser" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Use device code" }));
+  await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
+});
+
+it("sends a typed form answer from the agent question card", async () => {
+  const pending: ChatMessage = {
+    id: "question", seq: 1, session_id: "session", chain_id: "chain", parent_msg_id: null,
+    sender_kind: "member", sender_id: "codex", recipients: [], kind: "user_question",
+    content: "Proceed with the migration?", turn_id: "turn", created_at: 0,
+    metadata: { question_state: "pending", fields: [{ key: "confirm", label: "Confirm migration", kind: "boolean", choices: [], required: true }] },
+  };
+  const answer = vi.spyOn(api, "answerQuestion").mockResolvedValue({ message: { ...pending, metadata: { ...pending.metadata, question_state: "accept" } } });
+  render(<MessageRow message={pending} consultReplies={[]} />);
+  expect(screen.getByText("@codex asks")).toBeTruthy();
+  fireEvent.change(screen.getByRole("combobox", { name: "Confirm migration" }), { target: { value: "true" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
+  await waitFor(() => expect(answer).toHaveBeenCalledWith("session", "question", { action: "accept", content: { confirm: true } }));
 });
 
 it("keeps the desktop sidebar docked and opens a dismissible drawer at narrow widths", () => {
@@ -285,6 +312,7 @@ it("delivers enabled desktop notifications for activity in another session", () 
 it("shows direct fallback and recovery from a manual proxy check", async () => {
   const fallback = { host: "proxy.example:8080", checked_at: 1, proxy_not_used: true, desktop_override: true, generation: 1 };
   vi.spyOn(api, "proxyStatus").mockResolvedValue(fallback);
+  vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [] });
   const check = vi.spyOn(api, "checkProxy").mockResolvedValue({ ...fallback, checked_at: 2, proxy_not_used: false, generation: 2 });
   render(<NetworkSettings />);
   await screen.findByText("Proxy not used");
@@ -298,6 +326,7 @@ it("requires confirmation before saving an unreachable desktop proxy", async () 
   const automatic = { host: null, checked_at: null, proxy_not_used: false, desktop_override: false, generation: 1 };
   const direct = { host: "proxy.example:8080", checked_at: 2, proxy_not_used: true, desktop_override: true, generation: 2 };
   vi.spyOn(api, "proxyStatus").mockResolvedValue(automatic);
+  vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [] });
   const saveProxy = vi.fn().mockResolvedValueOnce({ saved: false, status: automatic })
     .mockResolvedValueOnce({ saved: true, status: direct });
   vi.stubGlobal("metaHarnessDesktop", { saveProxy });
@@ -311,6 +340,22 @@ it("requires confirmation before saving an unreachable desktop proxy", async () 
   fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
   await screen.findByText("Proxy not used");
   expect(saveProxy).toHaveBeenLastCalledWith("proxy.example:8080", true);
+});
+
+it("shows measured response times, HTTP status, and timeouts in Network settings", async () => {
+  vi.spyOn(api, "proxyStatus").mockResolvedValue({ host: null, checked_at: null, proxy_not_used: false, desktop_override: false, generation: 1 });
+  const measure = vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [
+    { service: "chatgpt", ttfb_ms: 123, http_status: 403, timed_out: false },
+    { service: "gemini", ttfb_ms: 357, http_status: 200, timed_out: false },
+    { service: "claude", ttfb_ms: null, http_status: null, timed_out: true },
+  ] });
+  render(<NetworkSettings />);
+  await screen.findByText("123 ms");
+  expect(screen.getByText("HTTP 403")).toBeTruthy();
+  expect(screen.getByText("357 ms")).toBeTruthy();
+  expect(screen.getByText("Timed out")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Measure latency" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(2));
 });
 
 it("switches away from a session while its background deletion is pending", async () => {
@@ -1403,9 +1448,8 @@ describe("UI primitives", () => {
     render(<Composer />);
     fireEvent.click(screen.getByRole("button", { name: "Context usage" }));
     expect(screen.getByText("17k / 475k")).toBeTruthy();
-    expect(screen.getByText("Harness context")).toBeTruthy();
-    expect(screen.getByText("Window reported by the harness")).toBeTruthy();
-    expect(screen.queryByText("System & Persona")).toBeNull();
+    expect(screen.getByText("System & Persona")).toBeTruthy();
+    expect(screen.getByText("Estimated breakdown · Total and window from the harness")).toBeTruthy();
   });
 
   it("follows mentions in the model menu and keeps effort overrides scoped to the recipient", async () => {

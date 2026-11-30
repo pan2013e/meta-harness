@@ -25,6 +25,7 @@ Every design decision must uphold these core specifications (finalized during de
      - **Async Group-Chat Messaging** (`@mention` / `chat_send_message`, queued if recipient is busy). Show direct peer recipients in chat and preserve chronological reply segments under one trajectory per turn.
      - **Synchronous Mid-Turn Consults** (`peer_consult`), allowing an active harness to pause mid-turn and await an answer from an idle peer, protected by a **Wait-For Graph cycle detector** so circular consults never deadlock.
      - **Peer Trajectory Inspection** (`trajectory_list` / `trajectory_read`).
+     - **User questions** through session-scoped `elicitation/create` forms or `user_ask_question`. Keep answers explicit and cancel open requests with their turns.
    - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads), while `trajectory_read` calls appear as subtle inline activity pills (`@claude read @codex's trajectory`).
 4. **`@mention` Routing + Autonomous Quota-Aware Orchestrator**:
    - A leading `@<handle>` recipient list routes directly to those members. Keep body mentions in the instruction. Ambiguous inline references may use a short, hidden orchestrator pass constrained to the mentioned session members.
@@ -58,7 +59,7 @@ Every design decision must uphold these core specifications (finalized during de
 5. **Single Binary MCP Bridge**:
    - Implement `meta-harness mcp-bridge` inside the main Rust binary. Forward stdio MCP JSON-RPC over a dedicated loopback HTTP listener with an `MH_BRIDGE_TOKEN` scoped to the session and member. Zero Python or auxiliary Node scripts.
 6. **Token-Conscious Delta Context**:
-   - Track `last_seen_msg_seq` per `SessionMember`. Forward unseen group chat messages when reusing ACP state and a bounded recent transcript when starting fresh. Include compact summaries, persona instructions, and relevant telemetry.
+   - Track `last_seen_msg_seq` per `SessionMember`. Forward unseen group chat messages when reusing ACP state and a bounded recent transcript when starting fresh. Include compact summaries, persona instructions, and relevant telemetry. Use local model-family token estimates for visible components and prefer reported harness totals and windows. For `/compact`, retain the summary and limit the rebuilt transcript to messages after the compaction marker.
 7. **Session Files and Previews**:
    - Resolve files against the session's active workspace and enforce canonical path containment. HTML previews use a sandboxed frame and short-lived signed URLs scoped to read-only files for the session. Keep app authentication separate from preview grants.
 

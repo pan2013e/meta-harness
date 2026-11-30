@@ -29,7 +29,7 @@ Run the desktop app and standalone binary from a standard user account. Meta-Har
 
 Download the installer or standalone binary for your platform and architecture from [GitHub Releases](https://github.com/pan2013e/meta-harness/releases).
 
-- **Desktop on Windows.** Install Meta-Harness from Microsoft Store once it is published, or open the Microsoft-signed `meta-harness-desktop-windows-x64.appx` (or `.appxbundle`) attached to its GitHub release after certification. To remove it, use **Settings → Apps → Installed apps**.
+- **Desktop on Windows.** Install [Meta-Harness from Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC), or open the Microsoft-signed `meta-harness-desktop-windows-x64.appx` (or `.appxbundle`) attached to its GitHub release after certification. To remove it, use **Settings → Apps → Installed apps**.
 - **Desktop on macOS.** Open the unsigned `meta-harness-desktop-macos-*.dmg` for your architecture and drag Meta-Harness into Applications. To remove it, quit and move Meta-Harness from Applications to the Trash.
 - **Standalone binary.** Run the downloaded `meta-harness-cli-*` file directly after making it executable on macOS (`chmod +x ./meta-harness-cli-macos-arm64` for Apple Silicon). Or run the download with `install` to copy it to a per-user bin directory. The command prints the installation path and tells you if the directory needs to be added to `PATH`.
 
@@ -109,7 +109,8 @@ npm --prefix web run dev                         # Optional Vite dev server on :
 | :--- | :--- |
 | **User ↔ Agent** | Start a message with `@handle` (or `@a @b`) to route directly to one or more harnesses in isolated executor worktrees, with per-recipient model & reasoning overrides. |
 | **User ↔ Orchestrator** | Send an unmentioned prompt to talk with the session's **Orchestrator**, which sees subscription quota headroom, model catalogs, and **Project Memory**. |
-| **Orchestrator ↔ Agents** | The orchestrator can answer directly or invoke `orchestrator_dispatch` to fan out parallel/sequential worktree tasks (optionally pausing for approval when **Plan first** is active). |
+| **Orchestrator ↔ Agents** | The orchestrator can answer directly or invoke `orchestrator_dispatch` for parallel or sequential tasks. Sessions with `confirm_before_dispatch` enabled through the API show a confirmation card. |
+| **Agents → User** | An agent can use an ACP form or `user_ask_question` to wait for a task decision in chat. |
 | **Agent ↔ Agent** | Harnesses coordinate over Meta-Harness's embedded MCP bridge (`meta-harness mcp-bridge`) using async `@mention` handoffs, cycle-checked synchronous `peer_consult` threads, and `trajectory_read` inspection. |
 
 ---

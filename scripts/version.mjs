@@ -14,6 +14,25 @@ if (!current || !stableVersion.test(current)) {
   throw new Error("Cargo.toml must declare a MAJOR.MINOR.PATCH workspace version.");
 }
 
+function checkRustVersions(expected) {
+  const cargo = spawnSync("cargo", ["metadata", "--offline", "--no-deps", "--format-version", "1"],
+    { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+  if (cargo.error) throw cargo.error;
+  if (cargo.status !== 0) throw new Error("Could not verify the Rust workspace manifests.");
+  const metadata = JSON.parse(cargo.stdout);
+  const members = new Set(metadata.workspace_members);
+  const lock = read("Cargo.lock");
+  const localVersions = new Map(lock.split(/\r?\n\[\[package\]\]\r?\n/).flatMap((entry) => {
+    const match = /^name = "([^"]+)"\r?\nversion = "([^"]+)"/m.exec(entry);
+    return match && !/^source = /m.test(entry) ? [[match[1], match[2]]] : [];
+  }));
+  for (const member of metadata.packages.filter((pkg) => members.has(pkg.id))) {
+    if (member.version !== expected || localVersions.get(member.name) !== expected) {
+      throw new Error(`${member.name} manifest and Cargo.lock must match the Rust workspace version ${expected}.`);
+    }
+  }
+}
+
 const packages = ["web", "desktop"].map((folder) => {
   const manifestPath = folder + "/package.json";
   const lockPath = folder + "/package-lock.json";
@@ -31,6 +50,7 @@ if (!command || extra || command === "--help") {
   process.exit(command === "--help" ? 0 : 1);
 }
 if (command === "--check") {
+  checkRustVersions(current);
   console.log("Workspace version " + current);
   process.exit(0);
 }
@@ -62,6 +82,7 @@ try {
   const cargo = spawnSync("cargo", ["update", "--workspace"], { cwd: root, stdio: "inherit" });
   if (cargo.error) throw cargo.error;
   if (cargo.status !== 0) throw new Error("Cargo could not update the workspace lockfile.");
+  checkRustVersions(next);
 } catch (error) {
   for (const [name, contents] of original) write(name, contents);
   throw error;

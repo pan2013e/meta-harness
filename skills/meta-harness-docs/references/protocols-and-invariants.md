@@ -17,7 +17,7 @@ Any code change to Meta-Harness **must preserve every invariant** defined in `AG
 - **Zero External Script Runtimes:** `meta-harness mcp-bridge` runs inside the Rust binary and forwards stdio JSON-RPC to a separate loopback listener (`POST /internal/mcp`). Its `MH_BRIDGE_TOKEN` is scoped to the active session member. Keep the bridge off the public listener.
 - **Hop Guard (`max_hops`):** Every user message creates a `chain_id` with `max_hops` (default `6`, tunable `2–16`). Agent-initiated `@mentions`, `chat_send_message`, and `peer_consult` increment `hops_used`; reaching `max_hops` pauses further routing and emits `switch.hop_limit_paused` so the UI offers **Continue**.
 - **Wait-For Graph Deadlock Prevention:** Before blocking on `peer_consult(caller -> target)`, check `WaitForGraph::would_create_cycle(caller, target)`. Reject cycles immediately with structured MCP guidance advising asynchronous `chat_send_message` instead.
-- **Prompt Cancellation (`< 250 ms`):** `POST /api/sessions/{id}/cancel` bumps `cancel_epoch`, cancels active chains and pending permission/consult waiters, clears `WaitForGraph`, and issues ACP `session/cancel` across session clients.
+- **Prompt Cancellation:** `POST /api/sessions/{id}/cancel` advances the cancellation epoch, stops active chains, closes pending permissions and user questions, and clears the consult graph. Active prompt cleanup signals ACP `session/cancel` within its cancellation budget.
 
 ---
 
@@ -30,7 +30,7 @@ Any code change to Meta-Harness **must preserve every invariant** defined in `AG
 
 ## 4. Git Worktrees, Permissions, & Skill Sandboxing
 
-- **Main Checkout Untouched:** Keep the user's primary repo checkout untouched until explicit promotion (`merge`, `squash`, `patch` — each holding `SessionRuntime::git_merge_lock`). Clean merges integrate without an LLM call; merge conflicts escalate to the session Orchestrator in `_integration` with peer trajectories and conflict markers.
+- **Main Checkout Untouched:** Keep the user's primary checkout untouched until explicit promotion. The integration lock protects merge, squash, and patch promotion. Clean merges integrate without a model call. A conflicting merge is aborted and escalated to the orchestrator to reproduce and resolve in `_integration`.
 - **Managed Git:** Use the worktree broker for Git operations. Its commands suppress hooks and filesystem monitor callbacks. Diffs disable external diff tools and text conversion.
 - **Canonical Path Containment:** Always resolve filesystem targets via `expand_user_path`, `dunce::canonicalize` / `normalize_for_create`, and `is_path_within` (preventing `..` traversal, symlink escape, and Windows verbatim `\\?\` prefixes that break Git and Node).
 - **Read-Only Skills Sandbox:**

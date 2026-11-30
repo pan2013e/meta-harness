@@ -1,6 +1,8 @@
 import type { TrajectoryEvent, TrajectoryEventKind } from "../../types/api";
 
 const OUTPUT_LIMIT = 24_000;
+const SUBAGENT_EVENT_KINDS: readonly TrajectoryEventKind[] = ["thought", "tool_call", "terminal", "diff", "plan"];
+const EMPTY_RECORD: Readonly<Record<string, unknown>> = Object.freeze({});
 
 export interface ToolEntry {
   type: "tool";
@@ -27,6 +29,7 @@ const switchActions: Record<string, [action: string, completed: string]> = {
   chat_list_peers: ["list group members", "listed group members"],
   chat_read_messages: ["read group chat messages", "read group chat messages"],
   session_read: ["read a shared session", "read a shared session"],
+  user_ask_question: ["ask you a question", "asked you a question"],
   chat_send_message: ["send a group message", "sent a group message"],
   peer_consult: ["consult another agent", "consulted another agent"],
   trajectory_list: ["list agent activity", "listed agent activity"],
@@ -56,7 +59,7 @@ function capitalize(text: string) {
 }
 
 export const asRecord = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : EMPTY_RECORD;
 
 const asText = (value: unknown) => typeof value === "string" ? value : undefined;
 
@@ -107,8 +110,7 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
       entries.push(tool);
     }
     const child = asRecord(payload.subagent_update);
-    const childKinds: TrajectoryEventKind[] = ["thought", "tool_call", "terminal", "diff", "plan"];
-    const childKind = childKinds.find((kind) => kind === child.event_kind);
+    const childKind = SUBAGENT_EVENT_KINDS.find((kind) => kind === child.event_kind);
     if (typeof child.session_id === "string" && childKind) {
       tool.subagentSessions ??= new Map();
       const updates = tool.subagentSessions.get(child.session_id) ?? [];
@@ -147,11 +149,10 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
       }
     }
     if (Array.isArray(payload.content)) {
-      const content: string[] = [];
       for (const item of payload.content) {
         const block = asRecord(item);
         const text = asText(asRecord(block.content).text ?? block.text);
-        if (text) content.push(text);
+        if (text && !tool.content.includes(text)) tool.content.push(text);
         if (block.type === "diff" && typeof block.path === "string") {
           const path = cleanWorktreePath(block.path);
           const before = asText(block.oldText);
@@ -160,9 +161,6 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
             tool.edits.push({ path, before, after });
           }
         }
-      }
-      for (const text of content) {
-        if (!tool.content.includes(text)) tool.content.push(text);
       }
     }
   }

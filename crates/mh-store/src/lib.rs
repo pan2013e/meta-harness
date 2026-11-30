@@ -280,6 +280,31 @@ mod tests {
             .read_trajectory_paginated(&traj.turn_id, TrajectoryDetailLevel::Diffs, 0, 16384)
             .unwrap();
         assert_eq!(read_diffs.events.len(), 1);
+        let first_diff = read_diffs.events[0].id;
+        store
+            .append_trajectory_events(
+                &traj.turn_id,
+                &[
+                    (
+                        TrajectoryEventKind::Thought,
+                        json!({"text": "z".repeat(2048)}),
+                    ),
+                    (TrajectoryEventKind::Diff, json!({"diff": "x".repeat(2048)})),
+                ],
+            )
+            .unwrap();
+        let first = store
+            .read_trajectory_paginated(&traj.turn_id, TrajectoryDetailLevel::Diffs, 0, 1024)
+            .unwrap();
+        assert_eq!(first.events.len(), 1);
+        assert_eq!(first.events[0].id, first_diff);
+        assert!(first.has_more);
+        let second = store
+            .read_trajectory_paginated(&traj.turn_id, TrajectoryDetailLevel::Diffs, 1, 1024)
+            .unwrap();
+        assert_eq!(second.events.len(), 1);
+        assert_eq!(second.events[0].payload["diff"], "x".repeat(2048));
+        assert!(!second.has_more);
 
         store
             .record_curated_job(RecordEpisodicJobParams {

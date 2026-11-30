@@ -202,6 +202,7 @@ pub enum MessageKind {
     ConsultThread,
     ActivityPill,
     PermissionCard,
+    UserQuestion,
     MergeNotice,
     SystemNotice,
 }
@@ -214,6 +215,7 @@ impl MessageKind {
             Self::ConsultThread => "consult_thread",
             Self::ActivityPill => "activity_pill",
             Self::PermissionCard => "permission_card",
+            Self::UserQuestion => "user_question",
             Self::MergeNotice => "merge_notice",
             Self::SystemNotice => "system_notice",
         }
@@ -225,6 +227,7 @@ impl MessageKind {
             "consult_thread" => Self::ConsultThread,
             "activity_pill" => Self::ActivityPill,
             "permission_card" => Self::PermissionCard,
+            "user_question" => Self::UserQuestion,
             "merge_notice" => Self::MergeNotice,
             "system_notice" => Self::SystemNotice,
             _ => Self::Text,

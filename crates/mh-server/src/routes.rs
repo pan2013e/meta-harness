@@ -1180,6 +1180,7 @@ pub async fn get_session_context_handler(
 #[derive(Deserialize)]
 pub struct DraftContextRequest {
     text: String,
+    model: Option<String>,
 }
 
 pub async fn estimate_draft_context(Json(body): Json<DraftContextRequest>) -> ApiResult<Value> {
@@ -1189,9 +1190,11 @@ pub async fn estimate_draft_context(Json(body): Json<DraftContextRequest>) -> Ap
             "Draft exceeds the token count limit.",
         ));
     }
-    let tokens = tokio::task::spawn_blocking(move || mh_core::estimate_tokens(&body.text))
-        .await
-        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let tokens = tokio::task::spawn_blocking(move || {
+        mh_core::TokenizerFamily::for_model(body.model.as_deref()).estimate(&body.text)
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     Ok(Json(json!({ "tokens": tokens })))
 }
 
@@ -1434,12 +1437,29 @@ pub async fn list_messages(
     AxumPath(session_id): AxumPath<String>,
     Query(q): Query<MessagesQuery>,
 ) -> ApiResult<Value> {
-    let msgs = state
+    let mut msgs = state
         .switch
         .store
         .list_messages(&session_id, q.before_seq, q.limit.unwrap_or(150))
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    state
+        .switch
+        .mark_inactive_questions(&session_id, &mut msgs)
+        .await;
     Ok(Json(json!({ "messages": msgs })))
+}
+
+pub async fn answer_question(
+    State(state): State<AppState>,
+    AxumPath((session_id, question_id)): AxumPath<(String, String)>,
+    Json(answer): Json<mh_core::QuestionResponse>,
+) -> ApiResult<Value> {
+    let message = state
+        .switch
+        .answer_question(&session_id, &question_id, answer)
+        .await
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({ "message": message })))
 }
 
 #[derive(Deserialize)]

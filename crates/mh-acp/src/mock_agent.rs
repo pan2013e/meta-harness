@@ -515,6 +515,14 @@ async fn handle_prompt(
 
     let mut reply = format!("Completed on {model}:{effort}.");
 
+    if directive_text.contains("[MOCK:ASK_USER]") {
+        let response = call_client(&stdout, &req_seq, &pending_calls, "elicitation/create", json!({
+            "sessionId": sid, "mode":"form", "message":"Which strategy should I use?",
+            "requestedSchema":{"type":"object","properties":{"strategy":{"type":"string", "enum":["Conservative", "Balanced"]}},"required":["strategy"]}
+        })).await;
+        reply = format!("Received user choice: {}", response["result"]);
+    }
+
     if let Some(tool) = extract_tag_attr(&directive_text, "[MOCK:MCP", "tool") {
         let args_json = extract_tag_json(&directive_text, "[MOCK:MCP", "args").unwrap_or(json!({}));
         if let Some(spec) = mcp_spec.as_ref() {
@@ -840,6 +848,7 @@ fn strip_context_blocks(raw: &str) -> String {
         ("<available_skills", "</available_skills>"),
         ("<activated_skills", "</activated_skills>"),
         ("<orchestrator_telemetry>", "</orchestrator_telemetry>"),
+        ("<interactive_questions>", "</interactive_questions>"),
         ("<slash_commands>", "</slash_commands>"),
     ] {
         while let Some(start) = s.find(open) {

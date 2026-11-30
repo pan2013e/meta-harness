@@ -13,6 +13,134 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn agents_can_wait_for_native_and_mcp_answers_and_stop_cancels_questions() {
+    let (base, engine, server, _tmp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Question fixture","orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let messages_url = format!("{base}/api/sessions/{sid}/messages");
+    let mut last_seq = 0;
+    for (prompt, answer, expected) in [
+        (
+            "@codex [MOCK:ASK_USER]",
+            json!({"action":"accept","content":{"strategy":"Balanced"}}),
+            "Balanced",
+        ),
+        (
+            r#"@codex [MOCK:MCP tool="user_ask_question" args={"question":"What budget should I use?"}]"#,
+            json!({"action":"accept","content":{"answer":"Use the small budget"}}),
+            "Use the small budget",
+        ),
+        ("@codex [MOCK:ASK_USER]", Value::Null, ""),
+    ] {
+        http.post(&messages_url)
+            .json(&json!({"content":prompt}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let question = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                if let Some(question) = engine
+                    .store
+                    .list_messages(sid, None, 12)
+                    .unwrap()
+                    .into_iter()
+                    .find(|message| {
+                        message.seq > last_seq && message.kind == MessageKind::UserQuestion
+                    })
+                {
+                    break question;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        last_seq = question.seq;
+        assert_eq!(question.metadata["question_state"], "pending");
+        let saved: Value = http
+            .get(&messages_url)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            saved["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| message["id"] == question.id
+                    && message["metadata"]["question_state"] == "pending")
+        );
+        if answer.is_null() {
+            http.post(format!("{base}/api/sessions/{sid}/cancel"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            assert_eq!(
+                engine.store.get_message(&question.id).unwrap().metadata["question_state"],
+                "cancel"
+            );
+            continue;
+        }
+        let url = format!("{base}/api/sessions/{sid}/questions/{}", question.id);
+        let invalid = http
+            .post(&url)
+            .json(&json!({"action":"accept", "content":{}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+        http.post(&url)
+            .json(&answer)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if engine
+                    .store
+                    .list_messages(sid, None, 12)
+                    .unwrap()
+                    .iter()
+                    .any(|message| {
+                        message.seq > question.seq
+                            && message.sender_id == "codex"
+                            && message.content.contains(expected)
+                            && message.metadata["turn_complete"] == true
+                    })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn codex_transport_recovery_stays_in_steps_and_exhausted_recovery_is_resumable() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
     let command = tmp

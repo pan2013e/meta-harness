@@ -31,6 +31,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
   const [version, setVersion] = useState<HarnessCliVersion | null>(null);
   const [operation, setOperation] = useState<HarnessOperation | null>(null);
   const [working, setWorking] = useState(false);
+  const [signInMenu, setSignInMenu] = useState(false);
   const [code, setCode] = useState("");
   const selectProfile = useAppStore((state) => state.selectHarnessProfile);
   const running = operation?.status === "running";
@@ -86,6 +87,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
   };
 
   const start = (kind: HarnessOperation["kind"], loginMode?: "device_code") => run(async () => {
+    setSignInMenu(false);
     const { operation } = await api.startHarnessOperation(adapterId, kind, loginMode);
     setCode("");
     setOperation(operation);
@@ -117,9 +119,29 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
           </button>
         )}
         {(version?.can_sign_in ?? offersSignIn) && (
-          <button type="button" className={actionClass} disabled={working || running} onClick={() => void start("sign_in")}>
-            {profile || hasSavedProfile ? "Sign in to separate profile" : "Create profile & sign in"}
-          </button>
+          <div className="relative" onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setSignInMenu(false);
+          }} onKeyDown={(event) => {
+            if (event.key === "Escape" && signInMenu) {
+              event.stopPropagation();
+              setSignInMenu(false);
+              event.currentTarget.querySelector("button")?.focus();
+            }
+          }}>
+            <button type="button" className={actionClass} disabled={working || running}
+              aria-expanded={offersDeviceCode ? signInMenu : undefined}
+              onClick={() => offersDeviceCode ? setSignInMenu(!signInMenu) : void start("sign_in")}>
+              {profile || hasSavedProfile ? "Sign in to separate profile" : "Create profile & sign in"}
+            </button>
+            {signInMenu && offersDeviceCode && (
+              <div className="absolute left-0 z-10 mt-1 w-max min-w-full space-y-0.5 rounded-lg border border-line bg-panel p-1 shadow-xl">
+                <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
+                  onClick={() => void start("sign_in")}>Sign in with browser</button>
+                <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
+                  onClick={() => void start("sign_in", "device_code")}>Use device code</button>
+              </div>
+            )}
+          </div>
         )}
         {hasSavedProfile && (
           <button type="button" className={actionClass} disabled={working || running}
@@ -128,12 +150,6 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
               setOperation(null);
             })}>
             {profile ? "Use default CLI profile" : "Use saved separate profile"}
-          </button>
-        )}
-        {offersDeviceCode && (version?.can_sign_in ?? offersSignIn) && (
-          <button type="button" className={actionClass} disabled={working || running}
-            onClick={() => void start("sign_in", "device_code")}>
-            Use device code
           </button>
         )}
       </div>

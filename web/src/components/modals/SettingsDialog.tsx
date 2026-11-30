@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useRef, useState } from "react";
@@ -101,7 +102,29 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     storageLoading,
     loadStorage,
     cleanupStorage,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    theme: state.theme,
+    setTheme: state.setTheme,
+    probes: state.probes,
+    adapters: state.adapters,
+    quotas: state.quotas,
+    adapterCatalogs: state.adapterCatalogs,
+    adapterDefaults: state.adapterDefaults,
+    savedProfiles: state.savedProfiles,
+    quotasRefreshing: state.quotasRefreshing,
+    refreshQuotasLive: state.refreshQuotasLive,
+    updateAdapterDefaults: state.updateAdapterDefaults,
+    updateMemberConfig: state.updateMemberConfig,
+    activeProjectId: state.activeProjectId,
+    activeSession: state.activeSession,
+    members: state.members,
+    permissionRules: state.permissionRules,
+    selectSession: state.selectSession,
+    storageSummary: state.storageSummary,
+    storageLoading: state.storageLoading,
+    loadStorage: state.loadStorage,
+    cleanupStorage: state.cleanupStorage,
+  })));
 
   const hopTimer = useRef<number | undefined>(undefined);
   const saveHops = (draft: { id: string; value: number }) => {

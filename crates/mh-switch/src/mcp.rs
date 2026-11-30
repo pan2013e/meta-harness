@@ -39,6 +39,16 @@ pub fn list_switch_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "user_ask_question",
+            "description": "Ask the user one task question or confirmation in the current chat and wait for an answer, decline, or cancellation. Use optional text choices when there are clear alternatives. Never request credentials.",
+            "inputSchema": {
+                "type": "object", "properties": {
+                    "question": { "type": "string" },
+                    "options": { "type": "array", "items": { "type": "string" }, "maxItems": 8 }
+                }, "required": ["question"], "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "session_read",
             "description": "Read chat history from another Meta-Harness session whose exact ID the user shared in this chat.",
             "inputSchema": {
@@ -227,6 +237,26 @@ pub async fn execute_mcp_tool(
             let before_seq = args.get("before_seq").and_then(|v| v.as_i64());
             let msgs = engine.store.list_messages(session_id, before_seq, limit)?;
             Ok(json!({ "messages": msgs }))
+        }
+        "user_ask_question" => {
+            let mut field = json!({"type":"string", "title":"Your answer", "minLength":1});
+            if let Some(options) = args.get("options") {
+                let options = options
+                    .as_array()
+                    .filter(|options| options.len() <= 8)
+                    .ok_or_else(|| {
+                        SwitchError::Validation("Provide up to eight text choices.".into())
+                    })?;
+                if !options.is_empty() {
+                    field["enum"] = json!(options);
+                }
+            }
+            let question = mh_core::Question::from_form(
+                args["question"].as_str().unwrap_or_default(),
+                &json!({"type":"object", "properties":{"answer":field}, "required":["answer"]}),
+            )
+            .map_err(SwitchError::Validation)?;
+            Ok(json!(engine.ask_user(session_id, caller, question).await?))
         }
         "session_read" => {
             let target = args

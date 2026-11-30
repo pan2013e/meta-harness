@@ -365,9 +365,7 @@ impl QuotaTracker {
 
         // Offline/deterministic test provider ("manual")
         if quota_provider == "manual" {
-            return self
-                .manual_snapshot(adapter_id, &pref, mh_5h_tokens, mh_7d_tokens, now)
-                .await;
+            return self.manual_snapshot(adapter_id, &pref, mh_5h_tokens, mh_7d_tokens, now);
         }
 
         let cached = if pref.exact_probe_opt_in && lookup != QuotaLookup::Refresh {
@@ -437,9 +435,7 @@ impl QuotaTracker {
             && outcome.rate_limited_until.is_none_or(|until| until <= now)
             && (pref.manual_5h_pct.is_some() || pref.manual_weekly_pct.is_some())
         {
-            return self
-                .manual_snapshot(adapter_id, &pref, mh_5h_tokens, mh_7d_tokens, now)
-                .await;
+            return self.manual_snapshot(adapter_id, &pref, mh_5h_tokens, mh_7d_tokens, now);
         }
 
         let effective_rl = outcome.rate_limited_until.filter(|&u| u > now);
@@ -462,7 +458,7 @@ impl QuotaTracker {
         }
     }
 
-    async fn manual_snapshot(
+    fn manual_snapshot(
         &self,
         adapter_id: &str,
         pref: &AdapterQuotaPrefs,
@@ -887,7 +883,7 @@ async fn probe_claude_live(
     _now: i64,
     profile: Option<&Path>,
 ) -> (LiveProbeOutcome, i64) {
-    if let Some((token, sub_type)) = read_claude_oauth_credentials(profile).await {
+    if let Some((token, sub_type)) = read_claude_oauth_credentials(profile) {
         let resp = http
             .get("https://api.anthropic.com/api/oauth/usage")
             .bearer_auth(&token)
@@ -1021,7 +1017,7 @@ fn parse_claude_usage_json(json: &Value, sub_type: Option<&str>) -> LiveProbeOut
     out
 }
 
-async fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<(String, Option<String>)> {
+fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<(String, Option<String>)> {
     let claude_dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude");
 
     if let Some(dir) = claude_dir {

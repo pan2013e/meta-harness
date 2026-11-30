@@ -83,4 +83,5 @@ cargo test --locked --workspace
   - `node scripts/build.mjs` -> Electron desktop installer/archive (`dist/desktop`) + standalone binary (`dist/cli`).
   - `node scripts/build.mjs --cli-only` -> Standalone binary (`dist/cli`).
   - Pass `--unpacked` during local packaging verification.
-  - Run the **Release build** workflow from the matching version tag with publishing enabled to attach verified Windows and macOS update assets to a GitHub release.
+  - Run **Release build** from the matching version tag with publishing enabled. It publishes standalone binaries and unsigned macOS disk images.
+  - On Windows, build the matching package with `node scripts/build.mjs --store` and the app's Partner Center identity values. Submit `dist/store/meta-harness-store-windows-x64.appx` to the Store. The Store package workflow verifies and attaches the published, signed AppX to its matching GitHub release.

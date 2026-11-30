@@ -2,10 +2,10 @@
 
 ## 1. Workspaces: Git Projects, Shared Folders, & Quick Sessions
 
-- **Git-Backed Projects (Recommended):** Open a local folder via **Open** in the sidebar (`FolderPickerModal` browses directories in-app across Windows/macOS/Linux; common dot folders like `.agents`, `.meta-harness`, `.claude`, `.codex`, and `.gemini` are browsable). Each session branches from current `HEAD` into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration` (hidden via `.git/info/exclude`), and spins up executor worktrees (`_exec_<handle>`, `mh/<session_id>/exec-<handle>`) on demand.
+- **Git-backed projects:** Open a local folder from the sidebar. Desktop uses a native folder picker and the web UI browses folders on the server. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
 - **Non-Git Folders:** Offer an **Initialize Git** button in the sidebar/Welcome screen or run in **Shared Folder** mode with turns serialized on one session lock.
 - **Quick Sessions:** Leave **Quick Sessions** selected in the project dropdown to work outside any repository. Checkouts live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), automatically Git-initialized.
-- **Archiving & Restoring:** Right-click (or `...`) a session to **Rename**, **Archive**, or **Delete**:
+- **Session menu:** Right-click a session for **Rename**, **Archive**, **Delete**, **Export**, and **Copy Session ID**. Pasting an ID links to the session by title while preserving the ID in the message.
   - **Archive** checkpoints dirty edits, removes on-disk worktree directories to reclaim disk space, and retains chat history + `mh/<session_id>/*` branches under **Archived (N)**.
   - **Unarchive** recreates the integration worktree.
   - On Codex App Server and compatible Claude Code ACP adapters, archiving/restoring/deleting also synchronizes linked native CLI conversations.
@@ -33,6 +33,8 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 - **All members:**
   - `chat_list_peers` — Member handles, roles, states, models, and worktree branches.
   - `chat_read_messages` — Paginated read of recent group-chat messages.
+  - `session_read` — Read a transcript by ID once the user has shared that ID in the requesting chat.
+  - `user_ask_question` — Ask one task question with optional choices and wait for an answer. The user can answer, decline, or cancel. Active harnesses can also use standard ACP session forms.
   - `chat_send_message` — Post a group-chat message and asynchronously wake `@to` recipients (consumes 1 hop).
   - `peer_consult` — Ask an idle peer a question synchronously mid-turn (`target`, `question`, optional `context_turn_id`). Protected by `WaitForGraph` deadlock detection; renders a collapsible **Sync Consult** thread in chat.
   - `trajectory_list` & `trajectory_read` — Inspect peer turn summaries, tool calls, diffs, or full paginated events (`16 KiB/page`). Emits an inline `ActivityPill` (`@a read @b's trajectory`).
@@ -54,9 +56,10 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Built-in workflow pills (green):** `/plan`, `/review`, `/test`, `/fix` (injected as structured `<slash_commands>` directives).
   - **Built-in action pills (amber):** `/compact`, `/diff`, `/shell`, `/memory`, `/new`, `/archive`.
   - **Skill pills:** Typing `/` lists enabled skills (e.g. `/meta-harness-docs`). Selecting one preloads `SKILL.md` and records the skill in the turn's expandable steps.
-- **Model, Effort, & Context Ring:** Bottom-left selector supports per-recipient model & reasoning effort overrides when multiple agents are addressed. Bottom-right rings track subscription headroom and per-member context window composition (live ACP `usage_update` when available, or calibrated estimate including `gpt-6*` 1M windows).
+- **Model, effort, and context:** The composer supports per-recipient overrides. Local GPT, Gemini, and Claude tokenizers estimate the component breakdown and draft. ACP supplies the live total and window when available. `/compact` saves a short summary and resets ACP sessions. Harnesses manage their own automatic compaction.
+- **Turn recovery:** Resume continues a failed or cancelled turn with the saved task and attachments. A newer user message supersedes earlier Resume actions. Codex transport recovery appears in turn steps.
 - **Approval Modes & Shortcuts:**
-  - **Require approval** (`require_approval`, default) permits workspace edits and asks for external access and unapproved shell commands. A command pattern can be approved for the session.
+  - **Require approval** (`require_approval`, default) permits workspace edits and asks for external access and unapproved shell commands. A direct command and its exact arguments can be approved for the session within the workspace when there is no custom environment.
   - **Approve for me** (`approve_for_me`) uses native automatic review where available and can prompt when needed.
   - **Full access** (`full_access`) runs without routine prompts, subject to provider restrictions. Each persona takes the selected mode on its next turn.
   - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Reject).
@@ -71,14 +74,14 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 
 Open **Settings** from the bottom-left sidebar:
 - **Appearance:** `Obsidian Studio` (default), `Tokyo Night`, `Catppuccin Mocha`, `Paper Daylight`.
-- **Harnesses & Models:** Probe CLIs, refresh live subscription quotas, set default model/effort, check/upgrade CLIs, and create/switch isolated **Separate Profiles** (including Codex device-code login).
+- **Harnesses & Models:** Probe CLIs, refresh quotas, choose defaults, and manage separate profiles. Codex offers browser and device-code methods from the sign-in button.
 - **Skills:** View enabled/disabled global & repo-local (`.agents/skills/`) skills, install from **Local Folder** or **Git / GitHub URL**, author custom skills inline, inspect/edit files, reset built-ins, or uninstall.
 - **Global Personas:** Reusable specialist templates (e.g. `@codex-reviewer`) copied into new sessions or added via **Add to session**.
 - **Session:** Reassign orchestrator, tune `max_hops` (`2–16`), edit member models/personas, adjust approval mode, prune session command allow-rules.
 - **Storage & Data:** Itemized disk usage breakdown, **Clear Caches & Orphans**, **Delete Archived Sessions**, and versioned JSON Settings export/import.
 - **About:** App version, six-character build commit, license and third-party notices, and release update checks.
 - **Notifications:** Opt in to approval and turn completion alerts. Electron uses system notifications and the standalone web app needs browser permission and an open tab.
-- **Network:** The desktop proxy applies after restart. An unreachable explicit proxy leaves connections direct and shows **Proxy not used**.
+- **Network:** Desktop proxy changes take effect immediately. A failed explicit proxy check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. Service latency measures response-header timings for ChatGPT, Gemini, and Claude from the server's current route.
 
 ### CLI & Environment Overrides
 - Run as a standard user. Both app entry points refuse Unix root and elevated Windows launches.
@@ -87,4 +90,4 @@ Open **Settings** from the bottom-left sidebar:
 - `--proxy <URL>` configures outbound connections from the standalone server and its harnesses. A browser uses its own network settings. Loopback remains direct.
 - Direct LAN binds require a trusted HTTPS certificate and key. Use `#token=<TOKEN>` pairing in browsers or `Authorization: Bearer <TOKEN>` for API clients. The browser receives a signed `HttpOnly; SameSite=Strict` session cookie that expires after 24 hours and is `Secure` over HTTPS. The chat and terminal sockets also close at expiry.
 - To use an HTTPS reverse proxy, bind Meta-Harness to loopback, configure a strong `--auth-token`, and forward the original `Host` and WebSocket upgrades. Pairing grants workspace and terminal access.
-- Standalone release binaries provide `install`, `update --check`, `update`, and `uninstall`. Desktop releases use the Windows installer or macOS disk image for updates. Uninstall keeps sessions and settings.
+- Standalone release binaries provide `install`, `update --check`, `update`, and `uninstall`. Microsoft Store manages Windows desktop updates. macOS desktop updates use the disk image from GitHub Releases. Uninstall keeps sessions and settings.

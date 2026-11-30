@@ -195,14 +195,22 @@ impl Store {
         &self,
         turn_id: &str,
     ) -> Result<Vec<TrajectoryEvent>, StoreError> {
+        self.list_trajectory_events_bounded(turn_id, None)
+    }
+
+    pub fn list_trajectory_events_bounded(
+        &self,
+        turn_id: &str,
+        limit: Option<u32>,
+    ) -> Result<Vec<TrajectoryEvent>, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, turn_id, event_kind, payload_json, created_at
              FROM trajectory_events
              WHERE turn_id = ?1
-             ORDER BY id ASC",
+             ORDER BY id ASC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![turn_id], map_event_row)?;
+        let rows = stmt.query_map(params![turn_id, limit.map_or(-1, i64::from)], map_event_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
@@ -242,10 +250,20 @@ impl Store {
             });
         }
 
-        let all = self.list_trajectory_events(turn_id)?;
-        let filtered: Vec<TrajectoryEvent> = all
-            .into_iter()
-            .filter(|ev| match detail {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, turn_id, event_kind, payload_json, created_at
+             FROM trajectory_events WHERE turn_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([turn_id], map_event_row)?;
+        let budget = max_bytes.max(1024);
+        let mut events = Vec::new();
+        let mut current_page = 0;
+        let mut current_bytes = 0;
+        let mut has_more = false;
+        for row in rows {
+            let ev = row?;
+            let include = match detail {
                 TrajectoryDetailLevel::Summary => false,
                 TrajectoryDetailLevel::ToolCalls => matches!(
                     ev.event_kind,
@@ -259,31 +277,24 @@ impl Store {
                     matches!(ev.event_kind, TrajectoryEventKind::Diff)
                 }
                 TrajectoryDetailLevel::Full => true,
-            })
-            .collect();
-
-        // Partition into <= max_bytes pages
-        let budget = max_bytes.max(1024);
-        let mut pages: Vec<Vec<TrajectoryEvent>> = Vec::new();
-        let mut cur_page: Vec<TrajectoryEvent> = Vec::new();
-        let mut cur_bytes = 0usize;
-
-        for ev in filtered {
-            let sz = serde_json::to_string(&ev)?.len();
-            if !cur_page.is_empty() && cur_bytes + sz > budget {
-                pages.push(std::mem::take(&mut cur_page));
-                cur_bytes = 0;
+            };
+            if !include {
+                continue;
             }
-            cur_bytes += sz;
-            cur_page.push(ev);
+            let sz = serde_json::to_string(&ev)?.len();
+            if current_bytes != 0 && current_bytes + sz > budget {
+                if current_page == page {
+                    has_more = true;
+                    break;
+                }
+                current_page += 1;
+                current_bytes = 0;
+            }
+            current_bytes += sz;
+            if current_page == page {
+                events.push(ev);
+            }
         }
-        if !cur_page.is_empty() {
-            pages.push(cur_page);
-        }
-
-        let idx = page as usize;
-        let has_more = idx + 1 < pages.len();
-        let events = pages.get(idx).cloned().unwrap_or_default();
 
         Ok(PaginatedTrajectoryRead {
             trajectory,

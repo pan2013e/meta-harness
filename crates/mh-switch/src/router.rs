@@ -19,9 +19,9 @@ use mh_core::{
     ActivityNotificationKind, AppConfig, AppPaths, ChatImage, ChatMessage, DiffStat,
     DiscoveredConfigOption, DispatchTaskSpec, IsolationMode, MemberContextBreakdown, MemberRole,
     MemberStatus, MessageKind, PendingPermissionView, SenderKind, Session, SessionContextReport,
-    SessionMember, SkillSummary, TrajectoryEventKind, TurnModelSelection, TurnStatus, WaitForGraph,
-    WsEvent, context_window_for_model, estimate_tokens, parse_mentions, parse_slash_tokens,
-    parse_user_mentions,
+    SessionMember, SkillSummary, TokenizerFamily, TrajectoryEventKind, TurnModelSelection,
+    TurnStatus, WaitForGraph, WsEvent, context_window_for_model, parse_mentions,
+    parse_slash_tokens, parse_user_mentions,
 };
 use mh_store::{
     NewMessageParams, PatchSessionParams, RecordEpisodicJobParams, StartTrajectoryParams, Store,
@@ -92,6 +92,7 @@ pub struct SessionRuntime {
     pub active_member_chain: RwLock<HashMap<String, String>>,
     pub member_statuses: RwLock<HashMap<String, (MemberStatus, Option<String>)>>,
     pub pending_permissions: Mutex<HashMap<String, PendingPermissionEntry>>,
+    pub(crate) user_questions: Mutex<crate::questions::UserQuestions>,
     pub pending_dispatches: Mutex<HashMap<String, PendingDispatch>>,
     pub orchestrator_dispatched_turn: Mutex<HashSet<String>>,
     pub curation_recorded_turns: Mutex<HashSet<String>>,
@@ -111,6 +112,7 @@ impl Default for SessionRuntime {
             active_member_chain: RwLock::new(HashMap::new()),
             member_statuses: RwLock::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
+            user_questions: Mutex::default(),
             pending_dispatches: Mutex::new(HashMap::new()),
             orchestrator_dispatched_turn: Mutex::new(HashSet::new()),
             curation_recorded_turns: Mutex::new(HashSet::new()),
@@ -1326,6 +1328,7 @@ impl SwitchEngine {
             }
         }
         self.cancel_permissions(session_id, &rt, None).await;
+        self.close_questions(session_id, None).await;
         rt.wait_for_graph.lock().await.clear();
     }
 
@@ -1772,7 +1775,7 @@ impl SwitchEngine {
                 .compose_prompt(
                     &session,
                     &member,
-                    &unseen,
+                    messages_after_compaction(&unseen),
                     &brief,
                     &purpose,
                     &session_skills,
@@ -1789,6 +1792,16 @@ impl SwitchEngine {
             let stream_listener = Arc::new(stream_listener);
 
             let pre_head_sha = get_head_sha(&work_cwd).await;
+            if visible_turn {
+                let epoch = rt.cancel_epoch.read().await;
+                if *epoch == epoch_at_start {
+                    rt.user_questions
+                        .lock()
+                        .await
+                        .active_turns
+                        .insert(turn_id.clone());
+                }
+            }
             let prompt = managed.prompt(&turn_id, &full_prompt, &images, stream_listener.clone());
             let mut prompt_res = tokio::select! {
                 biased;
@@ -1812,6 +1825,7 @@ impl SwitchEngine {
                 } => result,
             };
             *managed.active_turn_id.write().await = None;
+            self.close_questions(session_id, Some(&turn_id)).await;
             if matches!(
                 prompt_res,
                 Err(AcpError::Cancelled | AcpError::Timeout(_) | AcpError::Network(_))
@@ -2022,6 +2036,13 @@ impl SwitchEngine {
         let mut buf = String::new();
         let mut activated_summaries = Vec::new();
 
+        if !matches!(
+            purpose,
+            TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+        ) {
+            buf.push_str("<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n");
+        }
+
         if !member.persona_prompt.trim().is_empty() {
             buf.push_str(&format!(
                 "<persona_instructions handle=\"@{}\">{}</persona_instructions>\n",
@@ -2071,7 +2092,7 @@ impl SwitchEngine {
                     m.seq,
                     m.sender_id,
                     m.kind.as_str(),
-                    truncate_str(&m.content, 600)
+                    truncate_str(&message_context_text(m), 600)
                 ));
             }
             buf.push_str("</group_chat_updates>\n");
@@ -2652,124 +2673,139 @@ impl SwitchEngine {
         let session = self.store.get_session(session_id)?;
         let members = self.store.list_members(session_id)?;
         let available = self.available_members(&members).await;
-        let messages = self.store.list_messages(session_id, None, 200)?;
-        let trajectories = self.store.list_trajectories(session_id, None, 40)?;
-        let jobs = session
-            .project_id
-            .as_deref()
-            .and_then(|pid| self.store.recall_jobs(pid, None, 6).ok())
-            .unwrap_or_default();
-        let facts = session
-            .project_id
-            .as_deref()
-            .and_then(|pid| self.store.list_facts(pid, 10).ok())
-            .unwrap_or_default();
-
-        let memory_base_tokens: u64 = jobs
-            .iter()
-            .map(|j| estimate_tokens(&j.task_brief) + estimate_tokens(&j.curated_summary))
-            .sum::<u64>()
-            + facts
-                .iter()
-                .map(|f| estimate_tokens(&f.summary))
-                .sum::<u64>();
-
-        let active_msgs_slice = match messages
-            .iter()
-            .rposition(|m| m.metadata.get("compacted_context") == Some(&json!(true)))
+        let mut context_members = Vec::new();
+        for member in members
+            .into_iter()
+            .filter(|member| available.contains(&member.handle))
         {
-            Some(idx) => &messages[idx + 1..],
-            None => &messages[..],
-        };
-        let chat_history_tokens: u64 = active_msgs_slice
-            .iter()
-            .filter(|m| matches!(m.kind, MessageKind::Text | MessageKind::ConsultThread))
-            .map(|m| estimate_tokens(&m.content) + estimate_tokens(&m.sender_id) + 4)
-            .sum();
-
-        let summary_tokens = estimate_tokens(&session.working_summary);
-        let session_skills = self.list_session_skills(&session, None).unwrap_or_default();
-        let enabled_skills: Vec<&SkillSummary> =
-            session_skills.iter().filter(|s| s.enabled).collect();
-        let skills_tokens =
-            estimate_tokens(&crate::skills::format_available_skills_xml(&enabled_skills));
-        let mut breakdowns = Vec::new();
-        for m in members {
-            if !available.contains(&m.handle) {
-                continue;
-            }
-            let adapter_pref = self
-                .store
-                .get_adapter_model_pref(&m.adapter_id)
-                .ok()
-                .flatten();
-            let effective_model = m
-                .active_model
-                .clone()
-                .or_else(|| adapter_pref.and_then(|p| p.default_model));
-            let is_orch = session.orchestrator_member.as_deref() == Some(m.handle.as_str());
-            let system_and_persona_tokens =
-                280 + summary_tokens + skills_tokens + estimate_tokens(&m.persona_prompt);
-            let memory_and_telemetry_tokens = memory_base_tokens + if is_orch { 320 } else { 80 };
-
-            let mut agent_and_tool_tokens = 0u64;
-            for t in trajectories
-                .iter()
-                .filter(|t| t.member_handle == m.handle && t.started_at >= session.created_at)
-            {
-                agent_and_tool_tokens += estimate_tokens(&t.summary);
-                if let Ok(ev_page) = self.store.list_trajectory_events(&t.turn_id) {
-                    agent_and_tool_tokens += ev_page
-                        .iter()
-                        .take(30)
-                        .map(|e| estimate_tokens(&truncate_chars(&e.payload.to_string(), 600)))
-                        .sum::<u64>();
-                }
-            }
-
-            let catalog = builtin_adapter_catalog(&m.adapter_id);
-            let live_usage = self
+            let usage = self
                 .supervisor
-                .get_latest_usage(session_id, &m.handle)
+                .get_latest_usage(session_id, &member.handle)
                 .await;
-            let catalog_model = catalog.model_details.iter().find(|m| m.is_default);
-            let context_default = context_window_for_model(
-                effective_model
-                    .as_deref()
-                    .or_else(|| catalog_model.map(|item| item.value.as_str())),
-                catalog.default_context_window,
-            );
-            let (is_exact, used_tokens, context_window, model) = match live_usage {
-                Some((used, size, model)) => (true, used, size, model.or(effective_model)),
-                None => (
-                    false,
-                    system_and_persona_tokens
-                        + memory_and_telemetry_tokens
-                        + chat_history_tokens
-                        + agent_and_tool_tokens,
-                    context_default,
-                    effective_model,
-                ),
-            };
-
-            breakdowns.push(MemberContextBreakdown {
-                handle: m.handle,
-                adapter_id: m.adapter_id,
-                model,
-                used_tokens,
-                context_window,
-                is_exact,
-                system_and_persona_tokens,
-                memory_and_telemetry_tokens,
-                chat_history_tokens,
-                agent_and_tool_tokens,
-            });
+            context_members.push((member, usage));
         }
-
-        Ok(SessionContextReport {
-            session_id: session_id.to_string(),
-            members: breakdowns,
+        let skills = self.list_session_skills(&session, None).unwrap_or_default();
+        let enabled: Vec<_> = skills.iter().filter(|skill| skill.enabled).collect();
+        let skill_context = crate::skills::format_available_skills_xml(&enabled);
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let messages = store.list_messages(&session.id, None, 200)?;
+            let trajectory_cutoff = messages
+                .iter()
+                .rev()
+                .find(|message| message.metadata["compacted_context"] == true)
+                .map_or(session.created_at, |message| message.created_at);
+            let messages = messages_after_compaction(&messages);
+            let trajectories = store.list_trajectories(&session.id, None, 40)?;
+            let jobs = session
+                .project_id
+                .as_deref()
+                .and_then(|id| store.recall_jobs(id, None, 6).ok())
+                .unwrap_or_default();
+            let facts = session
+                .project_id
+                .as_deref()
+                .and_then(|id| store.list_facts(id, 10).ok())
+                .unwrap_or_default();
+            let mut shared = HashMap::new();
+            let mut breakdowns = Vec::with_capacity(context_members.len());
+            for (member, live_usage) in context_members {
+                let catalog = builtin_adapter_catalog(&member.adapter_id);
+                let catalog_default = catalog.model_details.iter().find(|item| item.is_default);
+                let effective_model = member
+                    .active_model
+                    .or_else(|| {
+                        store
+                            .get_adapter_model_pref(&member.adapter_id)
+                            .ok()
+                            .flatten()
+                            .and_then(|pref| pref.default_model)
+                    })
+                    .or_else(|| catalog_default.map(|item| item.value.clone()));
+                let (reported, model) = match live_usage {
+                    Some((used, window, model)) => {
+                        (Some((used, window)), model.or(effective_model))
+                    }
+                    None => (None, effective_model),
+                };
+                let family = TokenizerFamily::for_model(model.as_deref());
+                let count = |text: &str| family.estimate(text);
+                let (system, memory, chat_history_tokens) =
+                    *shared.entry(family).or_insert_with(|| {
+                        let system = count(&session.working_summary) + count(&skill_context);
+                        let memory = jobs
+                            .iter()
+                            .map(|job| count(&job.task_brief) + count(&job.curated_summary))
+                            .sum::<u64>()
+                            + facts.iter().map(|fact| count(&fact.summary)).sum::<u64>();
+                        let chat = messages
+                            .iter()
+                            .filter(|message| {
+                                matches!(
+                                    message.kind,
+                                    MessageKind::Text
+                                        | MessageKind::ConsultThread
+                                        | MessageKind::UserQuestion
+                                )
+                            })
+                            .map(|message| {
+                                count(&message.content)
+                                    + count(&message.sender_id)
+                                    + 4
+                                    + message
+                                        .metadata
+                                        .get("answer")
+                                        .map_or(0, |answer| count(&answer.to_string()))
+                            })
+                            .sum::<u64>();
+                        (system, memory, chat)
+                    });
+                let system_and_persona_tokens = 280 + system + count(&member.persona_prompt);
+                let is_orchestrator =
+                    session.orchestrator_member.as_deref() == Some(member.handle.as_str());
+                let memory_and_telemetry_tokens = memory + if is_orchestrator { 320 } else { 80 };
+                let agent_and_tool_tokens = trajectories
+                    .iter()
+                    .filter(|turn| {
+                        turn.member_handle == member.handle && turn.started_at >= trajectory_cutoff
+                    })
+                    .filter_map(|turn| {
+                        store
+                            .list_trajectory_events_bounded(&turn.turn_id, Some(30))
+                            .ok()
+                    })
+                    .flatten()
+                    .map(|event| count(&truncate_chars(&event.payload.to_string(), 600)))
+                    .sum::<u64>();
+                let (used_tokens, context_window) = reported.unwrap_or_else(|| {
+                    (
+                        system_and_persona_tokens
+                            + memory_and_telemetry_tokens
+                            + chat_history_tokens
+                            + agent_and_tool_tokens,
+                        context_window_for_model(model.as_deref(), catalog.default_context_window),
+                    )
+                });
+                breakdowns.push(MemberContextBreakdown {
+                    handle: member.handle,
+                    adapter_id: member.adapter_id,
+                    model,
+                    used_tokens,
+                    context_window,
+                    is_exact: reported.is_some(),
+                    system_and_persona_tokens,
+                    memory_and_telemetry_tokens,
+                    chat_history_tokens,
+                    agent_and_tool_tokens,
+                });
+            }
+            Ok(SessionContextReport {
+                session_id: session.id,
+                members: breakdowns,
+            })
         })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     pub async fn compact_session(&self, session_id: &str) -> Result<ChatMessage, SwitchError> {
@@ -2783,14 +2819,21 @@ impl SwitchEngine {
         }
         let messages = self.store.list_messages(session_id, None, 100)?;
         let mut lines = Vec::new();
-        for m in messages.iter().rev().take(24).rev() {
-            if matches!(m.kind, MessageKind::Text | MessageKind::ConsultThread)
-                && !m.content.trim().is_empty()
+        for m in messages_after_compaction(&messages)
+            .iter()
+            .rev()
+            .take(24)
+            .rev()
+        {
+            if matches!(
+                m.kind,
+                MessageKind::Text | MessageKind::ConsultThread | MessageKind::UserQuestion
+            ) && !m.content.trim().is_empty()
             {
                 lines.push(format!(
                     "{}: {}",
                     m.sender_id,
-                    truncate_str(m.content.trim(), 160)
+                    truncate_str(message_context_text(m).trim(), 160)
                 ));
             }
         }
@@ -2798,16 +2841,19 @@ impl SwitchEngine {
         let summary = if recent.is_empty() {
             truncate_chars(&session.working_summary, 1500)
         } else {
-            let mut tail: Vec<_> = recent.chars().rev().take(1_100).collect();
-            tail.reverse();
-            let recent: String = tail.into_iter().collect();
+            let start = recent
+                .char_indices()
+                .rev()
+                .nth(1_099)
+                .map_or(0, |(index, _)| index);
+            let recent = &recent[start..];
             let prior = session
                 .working_summary
                 .trim()
                 .trim_start_matches("Prior summary: ")
                 .trim_start_matches("Earlier context: ");
             if prior.is_empty() {
-                recent
+                recent.to_owned()
             } else {
                 format!(
                     "Earlier context: {}\n\n{}",
@@ -3108,14 +3154,27 @@ async fn wait_for_turn_lock<T>(
     }
 }
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
+fn messages_after_compaction(messages: &[ChatMessage]) -> &[ChatMessage] {
+    messages
+        .iter()
+        .rposition(|message| message.metadata["compacted_context"] == true)
+        .map_or(messages, |index| &messages[index + 1..])
+}
+
+fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
+    if message.kind == MessageKind::UserQuestion
+        && let Some(answer) = message.metadata.get("answer")
+    {
+        format!("{}\nUser answered: {answer}", message.content).into()
     } else {
-        let mut out: String = s.chars().take(max_chars).collect();
-        out.push_str("...");
-        out
+        message.content.as_str().into()
     }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.char_indices()
+        .nth(max_chars)
+        .map_or_else(|| s.to_owned(), |(end, _)| format!("{}...", &s[..end]))
 }
 
 fn validate_available_targets<'a>(
@@ -3186,6 +3245,20 @@ impl TurnCounters {
 
 #[async_trait]
 impl BrokerCallbacks for SwitchCallbacks {
+    fn supports_questions(&self) -> bool {
+        true
+    }
+
+    async fn request_user_question(
+        &self,
+        question: mh_core::Question,
+    ) -> Result<mh_core::QuestionResponse, AcpError> {
+        let engine = self.engine.upgrade().ok_or(AcpError::Cancelled)?;
+        engine
+            .ask_user(&self.session_id, &self.member_handle, question)
+            .await
+            .map_err(|error| AcpError::PermissionDenied(error.to_string()))
+    }
     fn may_auto_approve_switch_tool(&self, tool: &str) -> bool {
         let is_registered = self.has_mcp_bridge
             && crate::list_switch_tools()

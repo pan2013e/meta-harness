@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.11.0
+
+- Show ChatGPT, Gemini, and Claude response-header latency in Network settings using the server's current route.
+- Reduce allocations in trajectory pagination, preserve ordered chat and event updates, and limit store subscriptions to the state each panel reads.
+
+- Let agents ask task questions in chat through ACP forms or the switch tool. Combine browser and device-code sign-in, simplify the memory panel, and estimate context components with local model-family tokenizers.
+
 - Reconnect stale browser sockets after wake, retry temporary harness startup failures, and show Codex transport recovery in turn steps. Surface unrecovered connections as resumable turn failures.
 
 - Keep dispatch cards and reconnecting chat in sync with paused, resumed, and cancelled work. Cancel queued turns promptly and retain unsaved integration edits.

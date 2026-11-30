@@ -66,6 +66,8 @@ pub struct ClientInfo {
 pub struct ClientCapabilities {
     pub fs: FsCapabilities,
     pub terminal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

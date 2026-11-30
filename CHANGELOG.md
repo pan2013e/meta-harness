@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Show the running tool or latest agent activity in the live timeline, with expandable steps available before the first reply.
+- Export sessions from the sidebar and copy their IDs. Pasted IDs use session titles in the composer and link to those sessions in chat. Agents can read transcripts explicitly referenced by the user.
+- Stop turns during harness startup, recover from stalled setup, and fix text and image paste from the desktop context menu.
+- Display Antigravity subagent roles and tasks, with nested updates when supplied by the harness.
+- Tighten workspace path and command approvals, keep trajectory reads scoped, and protect integration worktrees during agent edits and merges.
+- Load earlier chat history, keep welcome-screen sends in their original project, and preserve IME composition and multiline drafts.
+
 ## 0.10.1
 
 - Validate and test desktop proxy URLs before saving. Apply proxy changes and restore automatic settings without a restart.

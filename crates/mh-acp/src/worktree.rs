@@ -405,11 +405,32 @@ pub async fn sync_member_worktree(
     }
     let (ff_ok, _, _) = run_git(member_wt, &["merge", "--ff-only", integration_branch]).await?;
     if !ff_ok {
-        let (m_ok, _, _) =
+        let (m_ok, _, error) =
             run_git_with_author(member_wt, &["merge", "--no-edit", integration_branch]).await?;
         if !m_ok {
             let _ = run_git(member_wt, &["merge", "--abort"]).await;
+            return Err(AcpError::Git(format!(
+                "Could not sync the member worktree: {error}"
+            )));
         }
+    }
+    Ok(())
+}
+
+pub async fn worktree_has_merge(path: &Path) -> Result<bool, AcpError> {
+    Ok(
+        run_git(path, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"])
+            .await?
+            .0,
+    )
+}
+
+pub async fn abort_worktree_merge(path: &Path) -> Result<(), AcpError> {
+    let (ok, _, error) = run_git(path, &["merge", "--abort"]).await?;
+    if !ok {
+        return Err(AcpError::Git(format!(
+            "Could not abort the unfinished merge: {error}"
+        )));
     }
     Ok(())
 }
@@ -514,6 +535,11 @@ pub async fn commit_worktree_if_dirty(
     handle: &str,
     summary: &str,
 ) -> Result<Option<(String, DiffStat, Vec<String>)>, AcpError> {
+    if worktree_has_merge(wt_path).await? {
+        return Err(AcpError::Git(
+            "Finish or abort the in-progress merge before saving workspace changes.".into(),
+        ));
+    }
     let (ok, dirty, err) = run_git(wt_path, &["status", "--porcelain"]).await?;
     if !ok {
         return Err(AcpError::Git(format!(

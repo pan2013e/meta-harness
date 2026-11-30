@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock, broadcast, oneshot};
+use tokio::sync::{Mutex, RwLock, broadcast, oneshot, watch};
 use tracing::warn;
 
 use mh_acp::{
@@ -48,7 +48,9 @@ pub enum TurnPurpose {
         diff_preview: String,
         source_turn_id: String,
     },
-    MemoryCuration,
+    MemoryCuration {
+        deadline: tokio::time::Instant,
+    },
     PeerConsult {
         caller: String,
         deadline: tokio::time::Instant,
@@ -93,6 +95,7 @@ pub struct SessionRuntime {
     pub orchestrator_dispatched_turn: Mutex<HashSet<String>>,
     pub curation_recorded_turns: Mutex<HashSet<String>>,
     pub cancel_epoch: RwLock<u64>,
+    cancel_signal: watch::Sender<u64>,
 }
 
 impl Default for SessionRuntime {
@@ -111,6 +114,7 @@ impl Default for SessionRuntime {
             orchestrator_dispatched_turn: Mutex::new(HashSet::new()),
             curation_recorded_turns: Mutex::new(HashSet::new()),
             cancel_epoch: RwLock::new(0),
+            cancel_signal: watch::channel(0).0,
         }
     }
 }
@@ -875,12 +879,21 @@ impl SwitchEngine {
             .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
         drop(dispatches);
 
+        let result = self
+            .launch_dispatch_tasks(session_id, pending.clone())
+            .await;
+        let status = match &result {
+            Ok(()) => "dispatched",
+            Err(SwitchError::HopLimitReached { .. }) => "paused",
+            Err(SwitchError::Cancelled) => "cancelled",
+            Err(_) => "failed",
+        };
         let updated = self.store.update_message(
             &pending.message_id,
             &pending.rationale,
             Some(json!({
                 "dispatch_id": pending.dispatch_id,
-                "status": "dispatched",
+                "status": status,
                 "dispatches": pending.dispatches,
             })),
         )?;
@@ -891,12 +904,12 @@ impl SwitchEngine {
             session_id: session_id.to_string(),
             dispatch_id: pending.dispatch_id.clone(),
             message_id: pending.message_id.clone(),
-            status: "dispatched".into(),
+            status: status.into(),
             rationale: pending.rationale.clone(),
             dispatches: pending.dispatches.clone(),
         });
 
-        self.launch_dispatch_tasks(session_id, pending).await
+        result
     }
 
     pub async fn cancel_dispatch(
@@ -1092,6 +1105,7 @@ impl SwitchEngine {
         {
             let mut epoch = rt.cancel_epoch.write().await;
             *epoch += 1;
+            rt.cancel_signal.send_replace(*epoch);
         }
         {
             let mut chains = rt.chains.lock().await;
@@ -1101,7 +1115,6 @@ impl SwitchEngine {
         }
         self.cancel_permissions(session_id, &rt, None).await;
         rt.wait_for_graph.lock().await.clear();
-        self.supervisor.cancel_session(session_id).await;
     }
 
     async fn cancel_permissions(
@@ -1135,10 +1148,12 @@ impl SwitchEngine {
         Box::pin(async move {
             let rt = self.runtime(session_id).await;
             let deadline = match &purpose {
-                TurnPurpose::PeerConsult { deadline, .. } => Some(*deadline),
+                TurnPurpose::PeerConsult { deadline, .. }
+                | TurnPurpose::MemoryCuration { deadline } => Some(*deadline),
                 _ => None,
             };
-            let epoch_at_start = *rt.cancel_epoch.read().await;
+            let mut cancellation = rt.cancel_signal.subscribe();
+            let epoch_at_start = *cancellation.borrow_and_update();
             let member_lock = {
                 let mut map = rt.member_locks.lock().await;
                 Arc::clone(
@@ -1158,7 +1173,15 @@ impl SwitchEngine {
                 return Err(SwitchError::Cancelled);
             }
             let _shared_cwd_guard = if session.isolation_mode == IsolationMode::SharedCwd {
-                Some(rt.shared_cwd_lock.lock().await)
+                let lock = rt.shared_cwd_lock.lock();
+                Some(match deadline {
+                    Some(deadline) => {
+                        tokio::time::timeout_at(deadline, lock).await.map_err(|_| {
+                            SwitchError::Timeout("Waiting for the shared workspace".into())
+                        })?
+                    }
+                    None => lock.await,
+                })
             } else {
                 None
             };
@@ -1209,9 +1232,27 @@ impl SwitchEngine {
                 purpose,
                 TurnPurpose::OrchestratorTriage
                     | TurnPurpose::ConflictResolution { .. }
-                    | TurnPurpose::MemoryCuration
+                    | TurnPurpose::MemoryCuration { .. }
             );
 
+            let integration_edit = if is_orchestrator_context
+                && session.isolation_mode == IsolationMode::WorktreePerMember
+            {
+                let lock = rt.git_merge_lock.lock();
+                Some(tokio::select! {
+                    biased;
+                    _ = cancellation.changed() => return Err(SwitchError::Cancelled),
+                    result = async {
+                        match deadline {
+                            Some(deadline) => tokio::time::timeout_at(deadline, lock).await
+                                .map_err(|_| SwitchError::Timeout("Waiting for the integration worktree".into())),
+                            None => Ok(lock.await),
+                        }
+                    } => result?,
+                })
+            } else {
+                None
+            };
             let (work_cwd, work_branch) = self
                 .prepare_member_cwd(
                     &session,
@@ -1220,6 +1261,10 @@ impl SwitchEngine {
                     is_orchestrator_context,
                 )
                 .await?;
+            if integration_edit.is_some() && mh_acp::worktree::worktree_has_merge(&work_cwd).await?
+            {
+                return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
+            }
 
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
@@ -1296,6 +1341,7 @@ impl SwitchEngine {
                     })
                     .and_then(|id| mh_acp::resume_profile_session(profile_dir.as_deref(), id)),
                 startup_deadline: deadline,
+                startup_cancel: Some(cancellation.clone()),
                 extra_env: Vec::new(),
                 mcp_bridge_spec: mcp_spec,
                 rules,
@@ -1308,6 +1354,24 @@ impl SwitchEngine {
             {
                 Ok(m) => m,
                 Err(e) => {
+                    if matches!(e, AcpError::Cancelled) {
+                        self.set_member_status(
+                            session_id,
+                            &member.handle,
+                            MemberStatus::Idle,
+                            None,
+                        )
+                        .await;
+                        let _ = self.store.finish_trajectory(
+                            &turn_id,
+                            TurnStatus::Cancelled,
+                            "Cancelled",
+                            &[],
+                            &DiffStat::default(),
+                            None,
+                        );
+                        return Err(SwitchError::Cancelled);
+                    }
                     self.set_member_status(session_id, &member.handle, MemberStatus::Error, None)
                         .await;
                     let _ = self.store.finish_trajectory(
@@ -1320,7 +1384,7 @@ impl SwitchEngine {
                     );
                     if !matches!(
                         purpose,
-                        TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
+                        TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
                     ) && let Ok(message) = self.store.append_message(NewMessageParams {
                         id: None,
                         session_id: session_id.into(),
@@ -1366,7 +1430,7 @@ impl SwitchEngine {
                         .and_then(|p| p.default_model.as_deref())
                 });
             let wanted_effort = match &purpose {
-                TurnPurpose::MemoryCuration => Some("low"),
+                TurnPurpose::MemoryCuration { .. } => Some("low"),
                 _ => task
                     .effort
                     .as_deref()
@@ -1392,11 +1456,36 @@ impl SwitchEngine {
                 wanted_effort,
                 model_default_effort.as_deref(),
             );
-            let (applied_model, applied_effort) = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline, configure)
-                    .await
-                    .unwrap_or_default(),
-                None => configure.await,
+            let configure_limit = tokio::time::Instant::now() + Duration::from_secs(10);
+            let configured = tokio::select! {
+                biased;
+                _ = cancellation.changed() => Err(AcpError::Cancelled),
+                result = tokio::time::timeout_at(deadline.map_or(configure_limit, |end| end.min(configure_limit)), configure)
+                    => result.map_err(|_| AcpError::Timeout("Configuring the harness".into())),
+            };
+            let (applied_model, applied_effort) = match configured {
+                Ok(configured) => configured,
+                Err(error) => {
+                    *managed.active_turn_id.write().await = None;
+                    managed.client.shutdown().await;
+                    let cancelled = matches!(error, AcpError::Cancelled);
+                    let (status, member_status) = if cancelled {
+                        (TurnStatus::Cancelled, MemberStatus::Idle)
+                    } else {
+                        (TurnStatus::Failed, MemberStatus::Error)
+                    };
+                    let _ = self.store.finish_trajectory(
+                        &turn_id,
+                        status,
+                        &error.to_string(),
+                        &[],
+                        &DiffStat::default(),
+                        None,
+                    );
+                    self.set_member_status(session_id, &member.handle, member_status, None)
+                        .await;
+                    return Err(error.into());
+                }
             };
 
             let new_acp_sid = managed
@@ -1406,13 +1495,18 @@ impl SwitchEngine {
                 .await
                 .as_deref()
                 .map(|id| mh_acp::store_profile_session(profile_dir.as_deref(), id));
-            let _ = self.store.update_member_runtime(
-                session_id,
-                &member.handle,
-                new_acp_sid.as_deref(),
-                work_branch.as_deref(),
-                Some(dunce::simplified(&work_cwd).to_string_lossy().as_ref()),
-            );
+            {
+                let epoch = rt.cancel_epoch.read().await;
+                if *epoch == epoch_at_start {
+                    let _ = self.store.update_member_runtime(
+                        session_id,
+                        &member.handle,
+                        new_acp_sid.as_deref(),
+                        work_branch.as_deref(),
+                        Some(dunce::simplified(&work_cwd).to_string_lossy().as_ref()),
+                    );
+                }
+            }
 
             self.set_member_status(
                 session_id,
@@ -1451,7 +1545,7 @@ impl SwitchEngine {
 
             let chat = if !matches!(
                 purpose,
-                TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
+                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
             ) {
                 let sender_kind = if is_orchestrator_context {
                     SenderKind::Orchestrator
@@ -1489,32 +1583,53 @@ impl SwitchEngine {
             });
 
             let pre_head_sha = get_head_sha(&work_cwd).await;
-            let prompt_res = if *rt.cancel_epoch.read().await == epoch_at_start {
-                let prompt =
-                    managed.prompt(&turn_id, &full_prompt, &images, stream_listener.clone());
-                if let Some(deadline) = deadline {
-                    let result = if tokio::time::Instant::now() >= deadline {
-                        None
+            let prompt = managed.prompt(&turn_id, &full_prompt, &images, stream_listener.clone());
+            let (mut prompt_res, retire) = tokio::select! {
+                biased;
+                _ = cancellation.changed() => (Err(AcpError::Cancelled), true),
+                result = async {
+                    if let Some(deadline) = deadline {
+                        match tokio::time::timeout_at(deadline, prompt).await {
+                            Ok(result) => (result, false),
+                            Err(_) => {
+                                let detail = if matches!(purpose, TurnPurpose::PeerConsult { .. }) {
+                                    "Peer consultation expired"
+                                } else {
+                                    "Memory curation expired"
+                                };
+                                (Err(AcpError::Timeout(detail.into())), true)
+                            }
+                        }
                     } else {
-                        tokio::time::timeout_at(deadline, prompt).await.ok()
-                    };
-                    if let Some(result) = result {
-                        result
-                    } else {
-                        *managed.active_turn_id.write().await = None;
-                        self.cancel_permissions(session_id, &rt, Some(&turn_id))
-                            .await;
-                        // The prompt may still be running in the harness. Retire it before releasing the member lock.
-                        managed.client.shutdown().await;
-                        Err(AcpError::Timeout("Peer consultation expired".into()))
+                        (prompt.await, false)
                     }
-                } else {
-                    prompt.await
-                }
-            } else {
-                Err(AcpError::Cancelled)
+                } => result,
             };
             *managed.active_turn_id.write().await = None;
+            if retire {
+                self.cancel_permissions(session_id, &rt, Some(&turn_id))
+                    .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(125), managed.client.cancel()).await;
+                managed.client.shutdown().await;
+            }
+            if integration_edit.is_some() {
+                match mh_acp::worktree::worktree_has_merge(&work_cwd).await {
+                    Ok(true) => {
+                        let result = mh_acp::worktree::abort_worktree_merge(&work_cwd).await;
+                        if prompt_res.is_ok() {
+                            prompt_res = Err(result.err().unwrap_or_else(|| {
+                                AcpError::Git(
+                                    "The harness left a merge unfinished. Meta-Harness aborted it."
+                                        .into(),
+                                )
+                            }));
+                        }
+                    }
+                    Err(error) if prompt_res.is_ok() => prompt_res = Err(error),
+                    _ => {}
+                }
+            }
 
             match prompt_res {
                 Ok((_, prompt_output)) => {
@@ -1579,6 +1694,7 @@ impl SwitchEngine {
                         &touched,
                         &purpose,
                         commit_changed,
+                        integration_edit,
                     )
                     .await;
                     self.publish_session_context(session_id).await;
@@ -1747,7 +1863,7 @@ impl SwitchEngine {
             ));
         }
 
-        if !matches!(purpose, TurnPurpose::MemoryCuration) {
+        if !matches!(purpose, TurnPurpose::MemoryCuration { .. }) {
             let enabled_skills: Vec<&SkillSummary> =
                 session_skills.iter().filter(|s| s.enabled).collect();
             let available_xml = crate::skills::format_available_skills_xml(&enabled_skills);
@@ -1851,10 +1967,11 @@ impl SwitchEngine {
         touched_files: &[String],
         purpose: &TurnPurpose,
         integration_committed_in_turn: bool,
+        integration_edit: Option<tokio::sync::MutexGuard<'_, ()>>,
     ) {
         if matches!(
             purpose,
-            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
+            TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
         ) {
             return;
         }
@@ -1873,8 +1990,6 @@ impl SwitchEngine {
             )
         {
             let int_wt = PathBuf::from(int_wt_str);
-            let rt = self.runtime(&session.id).await;
-            let _merge_guard = rt.git_merge_lock.lock().await;
             let mut committed_dirty = false;
             if let Ok(Some((_, _, files))) =
                 commit_worktree_if_dirty(&int_wt, &member.handle, task_brief).await
@@ -1902,6 +2017,7 @@ impl SwitchEngine {
                 });
             }
         }
+        drop(integration_edit);
 
         // Executor turn in isolated worktree -> zero-token clean merge first
         if !matches!(
@@ -1917,7 +2033,6 @@ impl SwitchEngine {
             let int_wt = PathBuf::from(int_wt_str);
             let rt = self.runtime(&session.id).await;
             let _merge_guard = rt.git_merge_lock.lock().await;
-            let has_orch = session.orchestrator_member.is_some();
 
             match integrate_member_turn(
                 &int_wt,
@@ -1926,7 +2041,7 @@ impl SwitchEngine {
                 mem_br,
                 &member.handle,
                 task_brief,
-                has_orch,
+                false,
             )
             .await
             {
@@ -1996,10 +2111,13 @@ impl SwitchEngine {
                             {
                                 let peer_lock = {
                                     let mut locks = rt.member_locks.lock().await;
-                                    Arc::clone(locks.entry(peer.handle).or_default())
+                                    Arc::clone(locks.entry(peer.handle.clone()).or_default())
                                 };
-                                if let Ok(_idle) = peer_lock.try_lock() {
-                                    let _ = sync_member_worktree(Path::new(&p_wt), int_br).await;
+                                if let Ok(_idle) = peer_lock.try_lock()
+                                    && let Err(error) =
+                                        sync_member_worktree(Path::new(&p_wt), int_br).await
+                                {
+                                    warn!(member = %peer.handle, %error, "Member worktree sync stopped");
                                 }
                             }
                         }
@@ -2169,9 +2287,8 @@ impl SwitchEngine {
             let orch_handle = orch.clone();
 
             tokio::spawn(async move {
-                let res = tokio::time::timeout(
-                    Duration::from_secs(25),
-                    engine.execute_member_turn(
+                let res = engine
+                    .execute_member_turn(
                         &sid,
                         &cid,
                         DispatchTaskSpec {
@@ -2181,17 +2298,18 @@ impl SwitchEngine {
                             task_brief: prompt,
                             mode: "parallel".into(),
                         },
-                        TurnPurpose::MemoryCuration,
-                    ),
-                )
-                .await;
+                        TurnPurpose::MemoryCuration {
+                            deadline: tokio::time::Instant::now() + Duration::from_secs(25),
+                        },
+                    )
+                    .await;
 
                 if engine.store.has_job_for_turn(&tid).unwrap_or(false) {
                     return;
                 }
 
                 match res {
-                    Ok(Ok((_, llm_summary)))
+                    Ok((_, llm_summary))
                         if !llm_summary.trim().is_empty()
                             && !llm_summary.trim_start().starts_with('[') =>
                     {
@@ -2477,9 +2595,6 @@ impl SwitchEngine {
         }
         let messages = self.store.list_messages(session_id, None, 100)?;
         let mut lines = Vec::new();
-        if !session.working_summary.trim().is_empty() {
-            lines.push(format!("Prior summary: {}", session.working_summary.trim()));
-        }
         for m in messages.iter().rev().take(24).rev() {
             if matches!(m.kind, MessageKind::Text | MessageKind::ConsultThread)
                 && !m.content.trim().is_empty()
@@ -2491,7 +2606,28 @@ impl SwitchEngine {
                 ));
             }
         }
-        let summary = truncate_chars(&lines.join("\n"), 1500);
+        let recent = lines.join("\n");
+        let summary = if recent.is_empty() {
+            truncate_chars(&session.working_summary, 1500)
+        } else {
+            let mut tail: Vec<_> = recent.chars().rev().take(1_100).collect();
+            tail.reverse();
+            let recent: String = tail.into_iter().collect();
+            let prior = session
+                .working_summary
+                .trim()
+                .trim_start_matches("Prior summary: ")
+                .trim_start_matches("Earlier context: ");
+            if prior.is_empty() {
+                recent
+            } else {
+                format!(
+                    "Earlier context: {}\n\n{}",
+                    truncate_chars(prior, 360),
+                    recent
+                )
+            }
+        };
         let updated = self.store.patch_session(
             session_id,
             PatchSessionParams {
@@ -2935,6 +3071,10 @@ impl BrokerCallbacks for SwitchCallbacks {
             .await;
 
         let res = rx.await.unwrap_or(PermissionResolution::Cancelled);
+        let epoch = rt.cancel_epoch.read().await;
+        if matches!(res, PermissionResolution::Cancelled) || *epoch != self.cancel_epoch {
+            return Ok(PermissionResolution::Cancelled);
+        }
 
         engine
             .set_member_status(

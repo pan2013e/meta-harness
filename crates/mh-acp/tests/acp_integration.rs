@@ -123,6 +123,58 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
 }
 
 #[tokio::test]
+async fn cancellation_interrupts_a_stalled_acp_initialize() {
+    let tmp = tempfile::tempdir().unwrap();
+    let marker = tmp.path().join("started");
+    let (stop, signal) = tokio::sync::watch::channel(0);
+    let sup = AcpSupervisor::new(300);
+    let spec = MemberSpawnSpec {
+        session_id: "s_acp".into(),
+        member_handle: "mock".into(),
+        adapter_id: "mock".into(),
+        adapter: mock_adapter_config(),
+        project_root: tmp.path().to_path_buf(),
+        member_worktree: tmp.path().to_path_buf(),
+        skill_read_roots: Vec::new(),
+        permission_policy: PermissionPolicy::RequireApproval,
+        existing_acp_session_id: None,
+        startup_deadline: None,
+        startup_cancel: Some(signal),
+        extra_env: vec![(
+            "MH_TEST_STALL_ACP_INITIALIZE".into(),
+            marker.display().to_string(),
+        )],
+        mcp_bridge_spec: None,
+        rules: Arc::new(RwLock::new(Vec::new())),
+    };
+    let callbacks = Arc::new(NoopCallbacks {
+        events: Mutex::new(Vec::new()),
+        touched: Mutex::new(Vec::new()),
+    });
+    let spawned = sup.get_or_spawn(spec, callbacks);
+    let stop_when_started = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !marker.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        stop.send_replace(1);
+    };
+    tokio::pin!(spawned);
+    tokio::select! {
+        _ = &mut spawned => panic!("ACP unexpectedly finished startup"),
+        _ = stop_when_started => {}
+    }
+    let result = tokio::time::timeout(Duration::from_secs(2), spawned)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(AcpError::Cancelled)));
+    assert!(sup.get_discovered_options("s_acp", "mock").await.is_empty());
+}
+
+#[tokio::test]
 async fn acp_config_options_diff_capture_and_cancel() {
     let tmp = tempfile::tempdir().unwrap();
     let wt = tmp.path().join("wt");
@@ -147,6 +199,7 @@ async fn acp_config_options_diff_capture_and_cancel() {
                 permission_policy: PermissionPolicy::RequireApproval,
                 existing_acp_session_id: None,
                 startup_deadline: None,
+                startup_cancel: None,
                 extra_env: Vec::new(),
                 mcp_bridge_spec: None,
                 rules: Arc::new(RwLock::new(Vec::new())),

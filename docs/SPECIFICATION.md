@@ -157,6 +157,7 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | :--- | :--- | :--- |
 | `chat_list_peers` | All | Lists session members, adapter brands, roles, live states (`idle`/`working`/`consulting`), active models, and worktree branches. |
 | `chat_read_messages` | All | Paginated read of group chat messages (`limit`, `before_seq`). |
+| `session_read` | All | Paginated transcript read by session ID. Cross-session reads require the user to share the ID in the requesting chat. |
 | `chat_send_message` | All | Posts a visible message labeled with its peer recipients and triggers their turns asynchronously (consumes 1 hop). |
 | `peer_consult` | All | Synchronous mid-turn question to a peer with DAG deadlock prevention; renders as a compact collapsible thread in Group Chat (consumes 1 hop). |
 | `trajectory_list` | All | Lists recent turns (`turn_id`, `member`, `summary`, `touched_files`, `git_diff_stat`, `status`). |
@@ -208,7 +209,7 @@ To keep memory high-signal without low-level clutter:
 | :--- | :--- |
 | `projects`, `sessions`, `session_members` | Workspaces, optional project ownership, integration branches, session preferences, archive timestamps, and member state. A null `project_id` identifies a Quick Session. |
 | `messages`, `turn_trajectories`, `trajectory_events` | Sequenced chat history, turn metadata, and normalized trajectory events. |
-| `session_permission_rules` | Session-scoped file and command allow patterns. |
+| `session_permission_rules` | Session-scoped approvals. Brokered command approvals match the exact command and arguments inside the workspace, with no custom environment. |
 | `episodic_jobs`, `episodic_jobs_fts`, `project_facts` | Project job summaries, searchable FTS5 entries, and durable facts. |
 | `adapter_quota_prefs`, `adapter_model_prefs`, `global_personas` | Adapter-level preferences and reusable persona templates. |
 | `skill_states` | Enable/disable flags, install source/origin metadata, and embedded hash tracking for global and repo-local skills. |
@@ -232,7 +233,7 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 | Area | Routes and behavior |
 | :--- | :--- |
 | Projects | `GET/POST /api/projects`, `DELETE /api/projects/{id}`, `POST /api/projects/{id}/git-init`. The web folder picker browses through `GET /api/fs/list`. |
-| Sessions | `GET/POST /api/projects/{id}/sessions` for project sessions, and `GET/POST /api/sessions` for Quick Sessions. `GET/PATCH/DELETE /api/sessions/{id}` manages an individual session. |
+| Sessions | `GET/POST /api/projects/{id}/sessions` for project sessions, and `GET/POST /api/sessions` for Quick Sessions. `GET/PATCH/DELETE /api/sessions/{id}` manages an individual session. `GET /api/sessions/{id}/reference` resolves display details. `GET /api/sessions/{id}/export` downloads a JSON export. |
 | Session members | `POST /api/sessions/{id}/members` adds a member. `PATCH /api/sessions/{id}/members/{handle}/config` changes model or effort. `DELETE /api/sessions/{id}/members/{handle}` removes a member. |
 | Global personas | `GET /api/adapters` includes global templates. `POST /api/personas` saves a template, `DELETE /api/personas/{handle}` removes it, and `POST /api/sessions/{id}/personas/{handle}` adds a copy to a session. |
 | Harnesses and quotas | Adapter listing and probing use `GET /api/adapters` and `GET /api/adapters/probe`. Version, profile, operation, defaults, and quota endpoints are grouped under `/api/adapters/{id}`. `GET /api/quotas` reads snapshots and `POST /api/quotas/refresh` refreshes them. |
@@ -251,8 +252,9 @@ HTML preview documents can load local styles, scripts, and other relative assets
 ### 7.3 Workspace UI
 
 - The left sidebar lists projects, Quick Sessions, active sessions, and archived sessions. `Ctrl+B` collapses it. Session deletion uses an in-app confirmation dialog. Archive, restore, and deletion (including archived-session cleanup) act on linked conversations in their original profiles through Codex App Server and compatible Claude Code ACP versions. Claude adapters that advertise the AIR archive extension use its archived-title convention. Harnesses without supported lifecycle operations keep their own histories and the UI reports this.
+- A session's context menu offers **Export** and **Copy Session ID**. The JSON export includes the transcript, trajectories, and chat images. Pasting a session ID into the composer displays the referenced session's title while the message retains the raw ID. Clicking the reference in the timeline opens that session. The switch's `session_read` tool allows transcript reads when the user shares an ID in the requesting chat. `trajectory_read` stays scoped to the requesting session.
 - The session header shows the orchestrator and opens diff review, shell, promotion, and project memory when applicable. Hiding the shell preserves its PTY. File links open in-page previews for HTML, images, PDFs, and source code. Source previews use read-only Monaco.
-- Chat renders CommonMark and GitHub Flavored Markdown with workspace preview links, right-aligned user messages, dispatch cards, pending approvals, and consult threads. Agent text segments take their place in chat when their first text arrives. Each segment links to the same turn trajectory. The timeline groups tool calls, terminal output, and skill use, and summarizes switch calls in plain language. Native harness subagents can appear in the parent turn's tool activity. Separate ACP child-session updates do not contribute to the parent transcript or context totals.
+- Chat renders CommonMark and GitHub Flavored Markdown with workspace preview links, right-aligned user messages, dispatch cards, pending approvals, and consult threads. Earlier messages can be loaded from the top of the chat. Each active turn has expandable steps above the composer before its first chat segment. When the segment appears, its timeline takes over with the same expanded state. Collapsed live timelines show the running tool or most recent activity. Each later segment links to the same turn trajectory. The timeline groups tool calls, terminal output, and skill use, and summarizes switch calls in plain language. Antigravity subagent rows show the invoked role and task. ACP child-session updates linked to an invocation appear under that row and do not contribute to the parent transcript or context totals.
 - The composer offers mention and slash-command autocomplete, a per-recipient model and reasoning-effort menu, context and subscription meters, and the session's approval modes. Context shows the harness-reported total and window when available or an estimated Meta-Harness breakdown. `/memory` opens Project Memory, with an empty state for Quick Sessions.
 - Startup shows connection and harness checks first. Model, quota, and workspace lookups can finish with progress indicators while the main UI is available.
 - Settings contains Appearance, Harnesses & Models, Skills, Global Personas, Session, Storage & Data, and About. The browser persists theme selection in local storage. **Skills** manages the preinstalled `meta-harness-docs` skill as well as local folder, Git URL, custom inline, and repo-local (`.agents/skills/`) skills.

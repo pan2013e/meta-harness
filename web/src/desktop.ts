@@ -7,6 +7,7 @@ declare global {
     metaHarnessDesktop?: {
       installUpdate: (version: string) => Promise<void>;
       textMenu: (kind: "message" | "composer" | "terminal", selection: string, canPaste: boolean) => Promise<TextMenuAction>;
+      copyText: (text: string) => Promise<void>;
       windowsTitleBar: boolean;
       windowsStore: boolean;
       setTitleBarColors: (color: string, symbolColor: string) => Promise<void>;
@@ -23,4 +24,8 @@ export function selectionRangeWithin(root: HTMLElement): Range | null {
   if (!selection?.rangeCount) return null;
   const range = selection.getRangeAt(0);
   return root.contains(range.startContainer) && root.contains(range.endContainer) ? range : null;
+}
+
+export async function copyPlainText(text: string): Promise<void> {
+  await (window.metaHarnessDesktop?.copyText?.(text) ?? navigator.clipboard.writeText(text));
 }

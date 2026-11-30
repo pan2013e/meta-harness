@@ -2,7 +2,7 @@ import { memo } from "react";
 import { ChevronRight, FileCode, ListChecks, Network, Terminal, Wrench } from "lucide-react";
 import { DiffViewer } from "../common/DiffViewer";
 import { MarkdownBlock } from "../common/MarkdownBlock";
-import { asRecord, switchToolLabel, type TrajectoryEntry } from "./trajectory";
+import { asRecord, groupTrajectoryEvents, switchToolLabel, type TrajectoryEntry } from "./trajectory";
 
 export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, actor }: { entry: TrajectoryEntry; sessionId?: string; actor?: string }) {
   if (entry.type === "tool") {
@@ -24,20 +24,28 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     const failed = entry.status === "failed" || (entry.exitCode != null && entry.exitCode !== 0);
     const command = asRecord(entry.input).command;
     const title = entry.title ?? entry.name ?? (terminal ? "Terminal command" : "Tool call");
+    const subagent = Boolean(entry.subagentSessions?.size) ||
+      [entry.name, entry.title].some((name) => name?.toLowerCase().includes("invoke_subagent"));
+    const input = asRecord(entry.input);
     const showCommand = typeof command === "string" && command !== title;
     const output = entry.output || entry.content.join("\n") || (typeof entry.result === "string" ? entry.result : "");
     return (
       <details className="group rounded-xl border border-line bg-elevated/50 text-xs">
         <summary className="flex list-none items-center gap-2 rounded-xl px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
           <Icon size={15} className="shrink-0 text-brand-ink" />
-          <span className={`min-w-0 flex-1 truncate ${terminal ? "font-mono" : "font-medium"}`} title={title}>{title}</span>
+          <span className={`min-w-0 flex-1 truncate ${terminal ? "font-mono" : "font-medium"}`} title={title}>
+            {subagent ? `Subagent${typeof input.Role === "string" && input.Role ? ` · ${input.Role}` : ""}` : title}
+          </span>
           {status && <span className={`shrink-0 capitalize ${failed ? "text-neg" : "text-ink-muted"}`}>{status}</span>}
           <ChevronRight size={13} className="shrink-0 text-ink-muted group-open:rotate-90" />
         </summary>
         <div className="space-y-2 border-t border-line p-3">
           {entry.cwd && <p className="break-all font-mono text-[11px] text-ink-muted">{entry.cwd}</p>}
           {showCommand && <pre className="whitespace-pre-wrap break-words rounded-lg bg-inset p-2 font-mono text-ink-soft">{command}</pre>}
-          {!showCommand && entry.input !== undefined && !terminal && (
+          {subagent && typeof input.Prompt === "string" && (
+            <div><h4 className="mb-1 text-ink-muted">Task</h4><MarkdownBlock content={input.Prompt} sessionId={sessionId} /></div>
+          )}
+          {!subagent && !showCommand && entry.input !== undefined && !terminal && (
             <details><summary className="text-ink-muted">Input</summary><pre className="overflow-x-auto p-1">{JSON.stringify(entry.input, null, 2)}</pre></details>
           )}
           {output && (
@@ -51,6 +59,18 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
           {!output && entry.result != null && !(entry.exitCode != null && Object.keys(asRecord(entry.result)).length === 1) && (
             <details><summary className="text-ink-muted">Result</summary><pre className="overflow-x-auto p-1">{JSON.stringify(entry.result, null, 2)}</pre></details>
           )}
+          {subagent && (entry.subagentSessions?.size ? (
+            <div className="space-y-2">
+              <h4 className="text-ink-muted">Subagent activity</h4>
+              {[...entry.subagentSessions].map(([id, events]) => (
+                <div key={id} className="space-y-1.5">
+                  {groupTrajectoryEvents(events).map((child) => (
+                    <TrajectoryRow key={child.key} entry={child} sessionId={sessionId} />
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : <p className="text-ink-muted">The harness has supplied the invocation details so far.</p>)}
           {entry.edits.map((edit, index) => edit.diff ? (
             <DiffViewer key={`${edit.path}-${index}`} diffText={edit.diff} />
           ) : (

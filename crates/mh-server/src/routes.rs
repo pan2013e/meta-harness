@@ -1,6 +1,8 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
 };
 
 use axum::{
@@ -1345,6 +1347,77 @@ pub struct MessagesQuery {
     pub limit: Option<u32>,
 }
 
+pub async fn session_reference(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> ApiResult<Value> {
+    let session = state
+        .switch
+        .store
+        .get_session(&session_id)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    Ok(Json(
+        json!({ "id": session.id, "title": session.title, "project_id": session.project_id }),
+    ))
+}
+
+pub async fn export_session(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let store = state.switch.store.clone();
+    let session = store
+        .get_session(&session_id)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    let export = tokio::task::spawn_blocking(move || -> Result<Value, mh_store::StoreError> {
+        let members = store.list_members(&session_id)?;
+        let rules = store.list_permission_rules(&session_id)?;
+        let mut pages = Vec::new();
+        let mut before = None;
+        loop {
+            let page = store.list_messages(&session_id, before, 500)?;
+            let complete = page.len() < 500;
+            before = page.first().map(|message| message.seq);
+            pages.push(page);
+            if complete { break; }
+        }
+        let messages: Vec<_> = pages.into_iter().rev().flatten().collect();
+        let mut images = Vec::new();
+        for message in &messages {
+            let count = message.metadata.get("images").and_then(Value::as_array).map_or(0, Vec::len);
+            for index in 0..count {
+                if let Some(image) = store.get_message_image(&session_id, &message.id, index as u32)? {
+                    images.push(json!({
+                        "message_id": message.id, "index": index, "mime_type": image.mime_type, "data": image.encode()
+                    }));
+                }
+            }
+        }
+        let mut trajectories = Vec::new();
+        for trajectory in store.all_session_trajectories(&session_id)? {
+            let events = store.list_trajectory_events(&trajectory.turn_id)?;
+            trajectories.push(json!({ "turn": trajectory, "events": events }));
+        }
+        Ok(json!({
+            "format": "meta-harness.session", "version": 1, "session": session,
+            "members": members, "permission_rules": rules, "messages": messages,
+            "trajectories": trajectories, "images": images
+        }))
+    }).await.map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Session export was interrupted."))?
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok((
+        [
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"meta-harness-session.json\"",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        Json(export),
+    )
+        .into_response())
+}
+
 pub async fn list_messages(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -1769,12 +1842,23 @@ pub async fn run_session_preview_command(
     }
 
     let (prog, args) = mh_acp::platform::shell_command_invocation(&body.command);
-    let out = tokio::process::Command::new(prog)
+    let mut command = tokio::process::Command::new(prog);
+    command
         .args(args)
         .current_dir(&cwd)
-        .output()
-        .await
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    mh_acp::platform::prepare_isolated_command(&mut command);
+    let child = command
+        .spawn()
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let _tree = mh_acp::platform::ProcessTreeGuard::attach(&child);
+    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
+        .await
+        .map_err(|_| err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out."))?
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
 
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
@@ -1804,7 +1888,15 @@ pub async fn promote_session_handler(
     Json(body): Json<PromoteRequest>,
 ) -> ApiResult<Value> {
     let runtime = state.switch.runtime(&session_id).await;
-    let _merge = runtime.git_merge_lock.lock().await;
+    let _lifecycle = runtime.lifecycle_lock.lock().await;
+    let _merge = tokio::time::timeout(Duration::from_secs(5), runtime.git_merge_lock.lock())
+        .await
+        .map_err(|_| {
+            err_resp(
+                StatusCode::CONFLICT,
+                "The integration worktree is busy. Try promotion after the active turn finishes.",
+            )
+        })?;
     let sess = state
         .switch
         .store

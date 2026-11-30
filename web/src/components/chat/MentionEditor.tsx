@@ -7,6 +7,7 @@ import {
 } from "react";
 import { selectionRangeWithin } from "../../desktop";
 import { useAppStore } from "../../store/useAppStore";
+import { SESSION_ID, sessionReference } from "../../sessionReferences";
 
 export type SlashCommandKind = "workflow" | "action" | "skill";
 
@@ -54,6 +55,7 @@ export function serializeMentionDom(root: ParentNode): string {
     }
     if (node.nodeType !== 1) return "";
     const el = node as HTMLElement;
+    if (el.dataset.sessionId) return el.dataset.sessionId;
     const mention = el.dataset?.mention;
     if (mention) {
       return `@${mention}`;
@@ -82,7 +84,10 @@ export function serializeMentionDom(root: ParentNode): string {
   for (let i = 0; i < root.childNodes.length; i++) {
     raw += walk(root.childNodes[i]);
   }
-  return raw.replace(/\r/g, "").replace(/\n$/, "");
+  const last = root.lastChild;
+  const literalBreak = last instanceof HTMLElement && last.dataset.composerBreak === "true";
+  const normalized = raw.replace(/\r/g, "");
+  return literalBreak ? normalized : normalized.replace(/\n$/, "");
 }
 
 /**
@@ -177,19 +182,22 @@ function buildFragmentFromValue(
 
   lines.forEach((line, lineIdx) => {
     if (lineIdx > 0) {
-      frag.appendChild(doc.createElement("br"));
+      const br = doc.createElement("br");
+      br.dataset.composerBreak = "true";
+      frag.appendChild(br);
     }
     if (/^[ \t]*>/.test(line)) {
       frag.appendChild(doc.createTextNode(line));
       return;
     }
-    const regex = /(^|\s)([@/])([a-zA-Z0-9_-]+)(?=$|[\s.,!?;:])/g;
+    const regex = /(^|[^a-zA-Z0-9_@/-])([@/][a-zA-Z0-9_-]+|s_[0-9a-f]{10})(?=$|[\s.,!?;:)\]])/g;
     let last = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(line)) !== null) {
       const prefix = match[1];
-      const sigil = match[2];
-      const rawToken = match[3];
+      const token = match[2];
+      const sigil = token[0];
+      const rawToken = token.slice(1);
       let pill: HTMLSpanElement | null = null;
       if (sigil === "@") {
         const canonical = lowerToCanonical.get(rawToken.toLowerCase());
@@ -198,6 +206,16 @@ function buildFragmentFromValue(
         const lowerCmd = rawToken.toLowerCase();
         const kind = slashCommands.get(lowerCmd);
         if (kind) pill = makeSlashPillElement(lowerCmd, kind, doc);
+      } else if (SESSION_ID.test(token)) {
+        pill = doc.createElement("span");
+        pill.contentEditable = "false";
+        pill.dataset.sessionId = token;
+        pill.className = "inline rounded-md bg-brand-soft px-1.5 text-brand-ink";
+        pill.textContent = token;
+        pill.title = token;
+        const reference = pill;
+        void sessionReference(token).then((session) => { reference.textContent = session.title; })
+          .catch(() => undefined);
       }
       if (!pill) continue;
       const tokenStart = match.index + prefix.length;
@@ -233,7 +251,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     ref
   ) {
     const editorRef = useRef<HTMLDivElement | null>(null);
-    const lastEmittedRef = useRef<string>(value);
+    const lastEmittedRef = useRef<string | null>(null);
+    const composing = useRef(false);
 
     const placeCaretAtEnd = useCallback((el: HTMLElement) => {
       const sel = window.getSelection();
@@ -248,8 +267,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     // Sync external value changes (send clear, starter prompt insert, error restore) without disrupting typing.
     useEffect(() => {
       const el = editorRef.current;
-      if (!el) return;
-      if (value === lastEmittedRef.current && serializeMentionDom(el) === value) {
+      if (!el || composing.current) return;
+      if (value === lastEmittedRef.current) {
         return;
       }
       lastEmittedRef.current = value;
@@ -402,9 +421,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     };
 
     const handleLocalKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
       const el = editorRef.current;
       const isPill = (n: HTMLElement | undefined | null) =>
-        Boolean(n?.dataset?.mention || n?.dataset?.slash);
+        Boolean(n?.dataset?.mention || n?.dataset?.slash || n?.dataset?.sessionId);
 
       if (el && (e.key === "Backspace" || e.key === "Delete")) {
         const sel = window.getSelection();
@@ -560,7 +580,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           aria-label="Message group chat"
           contentEditable={!disabled}
           suppressContentEditableWarning
-          onInput={emitCurrent}
+          onInput={() => { if (!composing.current) emitCurrent(); }}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => { composing.current = false; emitCurrent(); }}
           onClick={handleClick}
           onContextMenu={handleTextMenu}
           onKeyDown={handleLocalKeyDown}

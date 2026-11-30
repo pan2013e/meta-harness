@@ -34,7 +34,7 @@ Every design decision must uphold these core specifications (finalized during de
    - Project-wide memory lives in **SQLite (`WAL`) + FTS5** (shared across sessions of the same project).
    - Curate high-level summaries for completed project work using the orchestrator when configured and available, with deterministic records as a fallback. Store job ownership, touched modules, outcomes, and harness/model notes.
 6. **Approval Modes, Low Footprint & Optional Remote Access**:
-   - Require approval is the default. Brokered reads from the project and writes inside the member workspace are allowed. Prompt for external file access and commands requiring approval, and support session-scoped allow patterns. Apply the selected mode to each persona through its harness's supported permission settings.
+   - Require approval is the default. Brokered reads from the project and writes inside the member workspace are allowed. Prompt for external file access and commands requiring approval. Session-scoped command approval applies to an exact direct invocation inside the workspace with no custom environment. Apply the selected mode to each persona through its harness's supported permission settings.
    - Approve registered embedded-switch MCP calls for all session personas. Enforce the switch's own role, routing, and dispatch confirmation checks.
    - The standalone CLI serves `127.0.0.1:4410` by default, opens the browser on loopback, and provides tray controls for Windows and macOS releases. Electron runs the same backend on token-protected loopback. Non-loopback standalone binds require HTTPS and authentication. The app refuses to run as root or with an elevated Windows token.
 

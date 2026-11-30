@@ -206,6 +206,22 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    pub fn all_session_trajectories(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<TurnTrajectory>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT turn_id, session_id, member_handle, adapter_id, model, effort,
+                    worktree_branch, head_commit_sha, status, summary, touched_files,
+                    diff_stat_json, started_at, finished_at
+             FROM turn_trajectories WHERE session_id = ?1 ORDER BY started_at, turn_id",
+        )?;
+        stmt.query_map([session_id], map_trajectory_row)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     /// Reads trajectory events filtered by detail level and bounded to `max_bytes` (default 16 KB)
     /// per page so peer agents can inspect trajectories safely without context overflow.
     pub fn read_trajectory_paginated(

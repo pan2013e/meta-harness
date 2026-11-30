@@ -33,6 +33,7 @@ const icon = nativeImage.createFromPath(app.isPackaged ? join(resources, "icon.p
 
 function openWindow() {
   if (!window) return;
+  if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
 }
@@ -55,8 +56,8 @@ function showStartupError(error) {
 }
 
 function openExternalHttp(url, localOrigin) {
-  const target = new URL(url);
-  if (["https:", "http:"].includes(target.protocol) && target.origin !== localOrigin) {
+  const target = URL.parse(url);
+  if (target && ["https:", "http:"].includes(target.protocol) && target.origin !== localOrigin) {
     void shell.openExternal(target.href).catch(() => undefined);
   }
 }
@@ -90,7 +91,7 @@ function createWindow(url) {
     return { action: "deny" };
   });
   window.webContents.on("will-navigate", (event, target) => {
-    if (new URL(target).origin !== origin) {
+    if (URL.parse(target)?.origin !== origin) {
       event.preventDefault();
       openExternalHttp(target, origin);
     }
@@ -109,7 +110,7 @@ function createWindow(url) {
 function fromMainWindow(event) {
   const frame = event.senderFrame;
   return window && !window.isDestroyed() && event.sender === window.webContents &&
-    frame && !frame.parent && backendUrl && new URL(frame.url).origin === new URL(backendUrl).origin;
+    frame && !frame.parent && backendUrl && URL.parse(frame.url)?.origin === new URL(backendUrl).origin;
 }
 
 function parseProxy(value) {
@@ -157,9 +158,13 @@ async function applyBrowserProxy() {
   ];
   const rules = sources.flatMap(([scheme, value]) => {
     if (!value?.trim()) return [];
-    const proxy = parseProxy(value);
-    const protocol = proxy.protocol === "socks5h:" ? "socks5:" : proxy.protocol;
-    return `${scheme}=${protocol}//${proxy.host}`;
+    try {
+      const proxy = parseProxy(value);
+      const protocol = proxy.protocol === "socks5h:" ? "socks5:" : proxy.protocol;
+      return `${scheme}=${protocol}//${proxy.host}`;
+    } catch {
+      return [];
+    }
   });
   if (rules.length) {
     const bypass = process.env.NO_PROXY || process.env.no_proxy;
@@ -206,44 +211,55 @@ function backendProxyRequest(method, settings) {
   });
 }
 
+async function pasteFromClipboard(kind) {
+  if (kind === "composer") {
+    const formats = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+    for (const item of await clipboard.read()) {
+      const type = formats.find((format) => item.types.includes(format));
+      if (!type) continue;
+      const blob = await item.getType(type);
+      const limit = 5 * 1024 * 1024;
+      if (blob.size > limit) return { type: "paste_error", message: "Each image must be at most 5 MiB." };
+      const bytes = Buffer.from(await blob.arrayBuffer());
+      const image = nativeImage.createFromBuffer(bytes);
+      if (image.isEmpty()) continue;
+      const png = type === "image/png" ? bytes : image.toPNG();
+      return png.length > limit
+        ? { type: "paste_error", message: "Each image must be at most 5 MiB." }
+        : { type: "paste_image", data: png.toString("base64") };
+    }
+  }
+  return { type: "paste", text: await clipboard.readText() };
+}
+
 function showTextMenu(event, kind, selection, canPaste) {
   if (!fromMainWindow(event) || typeof selection !== "string" || !["message", "composer", "terminal"].includes(kind)) return null;
   const isMessage = kind === "message";
   if (isMessage && !selection.trim()) return null;
 
   return new Promise((resolve) => {
+    let selected = false;
+    const choose = (action, clipboardError = null) => () => {
+      selected = true;
+      Promise.resolve().then(action).then(resolve, () => resolve(clipboardError));
+    };
     const copy = {
       label: "Copy",
       enabled: selection.length > 0,
-      click: () => {
-        clipboard.writeText(selection);
-        resolve(null);
-      },
+      click: choose(async () => { await clipboard.writeText(selection); return null; }),
     };
     const action = isMessage ? {
       label: "Quote in composer",
-      click: () => resolve({ type: "quote" }),
+      click: choose(() => ({ type: "quote" })),
     } : {
       label: "Paste",
       enabled: canPaste === true,
-      click: () => {
-        if (kind === "composer") {
-          const image = clipboard.readImage();
-          if (!image.isEmpty()) {
-            const png = image.toPNG();
-            resolve(png.length > 5 * 1024 * 1024
-              ? { type: "paste_error", message: "Each image must be at most 5 MiB." }
-              : { type: "paste_image", data: png.toString("base64") });
-            return;
-          }
-        }
-        resolve({ type: "paste", text: clipboard.readText() });
-      },
+      click: choose(() => pasteFromClipboard(kind), { type: "paste_error", message: "Could not read the clipboard." }),
     };
     Menu.buildFromTemplate([copy, action]).popup({
       window,
       // A dismissed menu has no action. Let a menu item's click settle first.
-      callback: () => setImmediate(() => resolve(null)),
+      callback: () => setImmediate(() => { if (!selected) resolve(null); }),
     });
   });
 }
@@ -353,6 +369,10 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
 } else {
   ipcMain.handle("meta-harness:install-update", prepareDesktopUpdate);
   ipcMain.handle("meta-harness:text-menu", showTextMenu);
+  ipcMain.handle("meta-harness:copy-text", async (event, text) => {
+    if (!fromMainWindow(event) || typeof text !== "string") throw new Error("Clipboard access is unavailable.");
+    await clipboard.writeText(text);
+  });
   ipcMain.handle("meta-harness:title-bar-colors", setTitleBarColors);
   ipcMain.handle("meta-harness:project-folder", async (event) => {
     if (!fromMainWindow(event)) return null;

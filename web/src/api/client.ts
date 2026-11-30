@@ -330,6 +330,8 @@ export const api = {
       discovered_options?: Record<string, DiscoveredConfigOption[]>;
       context?: SessionContextReport | null;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}`),
+  sessionReference: (sessionId: string) =>
+    apiFetch<Pick<Session, "id" | "title" | "project_id">>(`/api/sessions/${encodeURIComponent(sessionId)}/reference`),
   patchSession: (
     sessionId: string,
     payload: {

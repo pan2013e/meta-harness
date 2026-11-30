@@ -108,49 +108,35 @@ pub fn normalize_path(path: &Path) -> std::io::Result<PathBuf> {
 /// Normalizes a target path that may not yet exist on disk by canonicalizing its
 /// deepest existing ancestor and lexically normalizing the remaining suffix.
 pub fn normalize_for_create(path: &Path) -> std::io::Result<PathBuf> {
-    if path.exists() {
-        return dunce::canonicalize(path);
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return dunce::canonicalize(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
-
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()?.join(path)
     };
-
-    let mut tail_parts: Vec<std::ffi::OsString> = Vec::new();
-    let mut cursor = abs.as_path();
-
-    while !cursor.exists() {
-        if let Some(name) = cursor.file_name() {
-            tail_parts.push(name.to_os_string());
-        } else {
-            break;
-        }
-        match cursor.parent() {
-            Some(parent) => cursor = parent,
-            None => break,
-        }
-    }
-
-    let mut base = if cursor.exists() {
-        dunce::canonicalize(cursor)?
-    } else {
-        lexical_clean(&abs)
-    };
-
-    for part in tail_parts.into_iter().rev() {
-        let s = part.to_string_lossy();
-        if s == "." || s.is_empty() {
-            continue;
-        } else if s == ".." {
-            base.pop();
-        } else {
-            base.push(part);
+    let mut resolved = PathBuf::new();
+    for component in abs.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => resolved = dunce::canonicalize(&resolved)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            other => resolved.push(other.as_os_str()),
         }
     }
-
-    Ok(dunce::simplified(&base).to_path_buf())
+    Ok(dunce::simplified(&resolved).to_path_buf())
 }
 
 /// Checks whether `candidate` resolves strictly inside `root` (or equals `root`),
@@ -181,20 +167,6 @@ pub fn is_path_within(candidate: &Path, root: &Path) -> bool {
     {
         norm_candidate.starts_with(&norm_root)
     }
-}
-
-fn lexical_clean(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

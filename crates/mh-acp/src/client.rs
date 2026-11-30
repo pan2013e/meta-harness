@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -48,6 +48,8 @@ struct TurnStreamAccumulator {
     thought_buf: String,
     trajectory_buf: Vec<TrajectoryUpdate>,
     current_segment: String,
+    subagent_calls: HashSet<String>,
+    subagent_sessions: HashMap<String, String>,
 }
 
 #[derive(Default)]
@@ -513,6 +515,8 @@ impl AcpClient {
                 thought_buf: String::new(),
                 trajectory_buf: Vec::new(),
                 current_segment: String::new(),
+                subagent_calls: HashSet::new(),
+                subagent_sessions: HashMap::new(),
             });
         }
 
@@ -763,12 +767,6 @@ impl AcpClient {
         let Some(params) = msg.get("params") else {
             return;
         };
-        if let Some(reported_id) = params.get("sessionId").and_then(Value::as_str)
-            && let Some(active_id) = self.acp_session_id.read().await.as_deref()
-            && reported_id != active_id
-        {
-            return;
-        }
         let Some(update) = params.get("update") else {
             return;
         };
@@ -777,6 +775,56 @@ impl AcpClient {
             .or_else(|| update.get("kind"))
             .and_then(|v| v.as_str())
             .unwrap_or_default();
+
+        if let Some(reported_id) = params.get("sessionId").and_then(Value::as_str)
+            && let Some(active_id) = self.acp_session_id.read().await.as_deref()
+            && reported_id != active_id
+        {
+            let linked = [
+                params,
+                update,
+                params.get("_meta").unwrap_or(&Value::Null),
+                update.get("_meta").unwrap_or(&Value::Null),
+            ]
+            .into_iter()
+            .find_map(|value| {
+                value
+                    .get("parentToolCallId")
+                    .or_else(|| value.get("parent_tool_call_id"))
+                    .and_then(Value::as_str)
+            });
+            let mut guard = self.active_stream.lock().await;
+            let Some(acc) = guard.as_mut() else { return };
+            if let Some(call_id) = linked.filter(|id| acc.subagent_calls.contains(*id)) {
+                acc.subagent_sessions
+                    .insert(reported_id.to_owned(), call_id.to_owned());
+            }
+            let Some(parent) = acc.subagent_sessions.get(reported_id).cloned() else {
+                return;
+            };
+            let updates = match kind {
+                "tool_call" | "tool_call_update" => parse_tool_update(update, kind == "tool_call"),
+                "agent_message_chunk" | "message" | "agent_thought_chunk" | "thought" => {
+                    let text = extract_update_text(update.get("content"));
+                    if text.is_empty() {
+                        return;
+                    }
+                    vec![(
+                        TrajectoryEventKind::Thought,
+                        json!({ "text": text, "kind": if matches!(kind, "agent_message_chunk" | "message") { "narration" } else { "thought" } }),
+                    )]
+                }
+                "plan" => vec![(TrajectoryEventKind::Plan, update.clone())],
+                _ => return,
+            };
+            for (event_kind, payload) in updates {
+                acc.trajectory_buf.push((TrajectoryEventKind::ToolCall, json!({
+                    "toolCallId": parent,
+                    "subagent_update": { "session_id": reported_id, "event_kind": event_kind, "payload": payload }
+                })));
+            }
+            return;
+        }
 
         match kind {
             "agent_message_chunk" | "message" => {
@@ -847,6 +895,15 @@ impl AcpClient {
             }
             "tool_call" | "tool_call_update" => {
                 if let Some(acc) = self.active_stream.lock().await.as_mut() {
+                    if let Some(id) = update.get("toolCallId").and_then(Value::as_str)
+                        && ["name", "title"].into_iter().any(|key| {
+                            update.get(key).and_then(Value::as_str).is_some_and(|name| {
+                                name.to_ascii_lowercase().contains("invoke_subagent")
+                            })
+                        })
+                    {
+                        acc.subagent_calls.insert(id.to_owned());
+                    }
                     if !acc.current_segment.trim().is_empty() {
                         acc.after_step_boundary = true;
                     }

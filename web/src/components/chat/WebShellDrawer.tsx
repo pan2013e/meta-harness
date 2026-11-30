@@ -248,6 +248,8 @@ function TerminalTabPane({
           if (action?.type === "paste" && termRef.current === terminal && !terminal.options.disableStdin) {
             terminal.focus();
             terminal.paste(action.text);
+          } else if (action?.type === "paste_error") {
+            useAppStore.getState().setError(action.message);
           }
         }).catch(() => useAppStore.getState().setError("Could not open the terminal menu."));
       }}

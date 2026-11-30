@@ -1,9 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Terminal } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
+import type { TrajectoryEvent } from "../../types/api";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TrajectoryRow } from "../drawer/TrajectoryRow";
-import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel } from "../drawer/trajectory";
+import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel, type ToolEntry, type TrajectoryEntry } from "../drawer/trajectory";
+
+function thoughtPreview(events: readonly TrajectoryEvent[], event: TrajectoryEvent): string {
+  let text = "";
+  let truncated = false;
+  const start = events.findIndex((item) => item.id === event.id);
+  // Consecutive ACP thought events can be fragments of the same update.
+  for (let i = start; i >= 0 && text.length < 240; i--) {
+    const item = events[i];
+    if (item.event_kind !== "thought" || item.payload.kind !== event.payload.kind || typeof item.payload.text !== "string") break;
+    truncated ||= item.payload.text.length > 240;
+    text = item.payload.text.slice(-240) + text;
+    if (event.payload.kind === "narration") break;
+  }
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact && (truncated || compact.length > 240) ? `…${compact.slice(-240).trimStart()}` : compact;
+}
 
 export function WaitingForTurn({ waitingForApproval = false }: { waitingForApproval?: boolean }) {
   return (
@@ -25,6 +42,7 @@ export function TurnActivityTimeline({
   actor,
   legacySkills,
   compact = false,
+  liveLabel,
 }: {
   turnId: string;
   sessionId: string;
@@ -34,8 +52,12 @@ export function TurnActivityTimeline({
   actor: string;
   legacySkills?: string[];
   compact?: boolean;
+  liveLabel?: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [compactExpanded, setCompactExpanded] = useState(false);
+  const primaryExpanded = useAppStore((s) => !compact && s.expandedTurnSteps[turnId] === true);
+  const expanded = compact ? compactExpanded : primaryExpanded;
+  const setTurnStepsExpanded = useAppStore((s) => s.setTurnStepsExpanded);
   const showDetails = !compact || expanded;
   const events = useAppStore((s) => showDetails ? s.turnEvents[turnId] : undefined);
   const counters = useAppStore((s) => showDetails ? s.turnCounters[turnId] : undefined);
@@ -69,31 +91,48 @@ export function TurnActivityTimeline({
     counters?.file_edits ??
     entries.reduce((sum, e) => sum + (e.type === "tool" ? e.edits.length : e.event.event_kind === "diff" ? 1 : 0), 0);
 
-  const latestTitle = useMemo(() => {
-    const last = entries.at(-1);
-    if (!last) {
-      return fallbackNotes.at(-1)?.slice(0, 72) ?? null;
+  const preview = useMemo(() => {
+    if (!streaming || compact || expanded) return null;
+    let running: ToolEntry | undefined;
+    let latest: TrajectoryEntry | undefined;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.type === "tool" && entry.exitCode == null && (entry.status === "in_progress" || entry.status === "running")) {
+        running = entry;
+        break;
+      }
+      if (!latest && (entry.type === "tool" || ["thought", "diff", "skill"].includes(entry.event.event_kind))) {
+        latest = entry;
+      }
     }
-    if (last.type === "tool") {
-      return switchToolLabel(last, actor) ?? cleanWorktreePath(last.title ?? last.name ?? "Running tool");
+    const recent = running ?? latest;
+    if (!recent) {
+      const note = fallbackNotes.at(-1)?.trim();
+      return note ? { label: "Progress note", text: note, tool: false } : null;
     }
-    if (last.event.event_kind === "diff") {
-      const p = typeof last.event.payload.path === "string" ? last.event.payload.path : "file";
-      return `Edited ${cleanWorktreePath(p)}`;
+    if (recent.type === "tool") {
+      return {
+        label: running ? "Running" : "Tool",
+        text: switchToolLabel(recent, actor) ?? cleanWorktreePath(recent.title ?? recent.name ?? "Tool call"),
+        tool: true,
+      };
     }
-    if (last.event.event_kind === "thought") {
-      return "Thinking";
+    const { event } = recent;
+    if (event.event_kind === "thought") {
+      const text = thoughtPreview(events ?? [], event);
+      return text ? { label: event.payload.kind === "narration" ? "Progress note" : "Thinking", text, tool: false } : null;
     }
-    if (last.event.event_kind === "skill") {
-      return `Loaded ${String(last.event.payload.skill_name ?? "skill")}`;
+    if (event.event_kind === "diff" && typeof event.payload.path === "string") {
+      return { label: "Edited", text: cleanWorktreePath(event.payload.path), tool: false };
     }
-    return last.event.event_kind;
-  }, [entries, fallbackNotes, actor]);
+    if (event.event_kind === "skill" && typeof event.payload.skill_name === "string") {
+      return { label: "Loaded skill", text: event.payload.skill_name, tool: false };
+    }
+    return null;
+  }, [streaming, compact, expanded, entries, events, fallbackNotes, actor]);
 
   const summaryLabel = compact ? "Turn steps" : streaming
-    ? waitingForApproval
-      ? "Waiting for approval"
-      : `Working${latestTitle ? ` · ${latestTitle}` : ""}`
+    ? liveLabel ?? (waitingForApproval ? "Waiting for approval" : "Working")
     : [
         `Worked`,
         totalSteps > 0 ? `${totalSteps} step${totalSteps === 1 ? "" : "s"}` : null,
@@ -102,7 +141,7 @@ export function TurnActivityTimeline({
         .filter(Boolean)
         .join(" · ");
 
-  if (!compact && streaming && !expanded && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
+  if (!liveLabel && !compact && streaming && !expanded && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
     return <WaitingForTurn waitingForApproval={waitingForApproval} />;
   }
 
@@ -110,7 +149,10 @@ export function TurnActivityTimeline({
     <div className={`my-1 rounded-xl border border-line bg-elevated/45 overflow-hidden text-xs ${compact && !expanded ? "w-fit" : ""}`}>
       <button
         type="button"
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() => {
+          if (compact) setCompactExpanded(!expanded);
+          else setTurnStepsExpanded(turnId, !expanded);
+        }}
         aria-expanded={expanded}
         className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-ink-muted hover:text-ink hover:bg-hover/60 transition-colors"
       >
@@ -143,8 +185,18 @@ export function TurnActivityTimeline({
         </span>
       </button>
 
+      {preview && (
+        <div className="flex items-start gap-2 border-t border-line bg-app/35 px-3 py-2 text-xs text-ink-soft">
+          {preview.tool
+            ? <Terminal aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-ink" />
+            : <Sparkles aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-ink" />}
+          <span className="shrink-0 font-medium text-ink-muted">{preview.label}</span>
+          <span className="min-w-0 line-clamp-2 break-words" title={preview.text}>{preview.text}</span>
+        </div>
+      )}
+
       {expanded && (
-        <div className="border-t border-line bg-app/50 p-2.5 space-y-2 max-h-96 overflow-y-auto">
+        <div className={`space-y-2 overflow-y-auto border-t border-line bg-app/50 p-2.5 ${liveLabel ? "max-h-[28dvh]" : "max-h-96"}`}>
           {legacySkills?.map((skill) => (
             <div key={skill} className="flex items-center gap-2 px-3 py-1 text-ink-soft">
               <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />
@@ -170,7 +222,7 @@ export function TurnActivityTimeline({
 
           {entries.length === 0 && fallbackNotes.length === 0 && !legacySkills?.length && (
             <div className="py-3 text-center text-[11px] text-ink-muted">
-              {snapshotReady ? "No steps recorded yet." : "Loading steps…"}
+              {snapshotReady ? (streaming ? "Waiting for the first step…" : "No steps recorded.") : "Loading steps…"}
             </div>
           )}
         </div>

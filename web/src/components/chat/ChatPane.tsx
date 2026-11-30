@@ -16,13 +16,23 @@ import {
   Terminal,
 } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
-import type { ChatMessage } from "../../types/api";
+import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
 import { MessageRow } from "./MessageRow";
+import { TurnActivityTimeline } from "./TurnActivityTimeline";
 
 const WebShellDrawer = lazy(async () => ({ default: (await import("./WebShellDrawer")).WebShellDrawer }));
 
 const NO_CONSULT_REPLIES: ChatMessage[] = [];
+const NO_NOTES: string[] = [];
+
+const LIVE_ACTIVITY_LABELS: Partial<Record<MemberStatus, string>> = {
+  spawning: "Starting",
+  thinking: "Working",
+  running_tool: "Working",
+  consulting: "Consulting ·",
+  waiting_permission: "Waiting for approval ·",
+};
 
 const PROJECT_PROMPTS = [
   "Inspect this repository and summarize its architecture",
@@ -43,6 +53,9 @@ export function ChatPane() {
     activeProjectId,
     activeSession,
     messages,
+    hasOlderMessages,
+    loadingOlderMessages,
+    loadOlderMessages,
     hopPaused,
     pendingPermissions,
     resolvePermission,
@@ -89,7 +102,7 @@ export function ChatPane() {
     (probe) => probe.installed && probe.adapter_id === activeOrchestrator?.adapter_id
   );
   const startingMembers = Object.entries(memberStatuses).filter(
-    ([, member]) => member.status === "spawning"
+    ([, member]) => member.status === "spawning" && !member.turnId
   );
 
   const stat = sessionDiff?.diff_stat;
@@ -127,16 +140,17 @@ export function ChatPane() {
     return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, turnsWithText: turns };
   }, [messages, pendingPermissions]);
 
-  const workingMembers = Object.entries(memberStatuses).filter(([, member]) =>
-    (member.status === "thinking" || member.status === "running_tool") &&
-    member.turnId && !turnsWithText.has(member.turnId)
-  );
+  const liveTurns = Object.entries(memberStatuses).flatMap(([handle, { status, turnId }]) => {
+    const label = LIVE_ACTIVITY_LABELS[status];
+    return label && turnId && !turnsWithText.has(turnId) ? [{ handle, status, turnId, label }] : [];
+  });
 
   const virtualizer = useVirtualizer({
     count: visibleMessages.length,
     getItemKey: (index) => visibleMessages[index].id,
     getScrollElement: () => parentRef.current,
     estimateSize: () => 118,
+    paddingStart: hasOlderMessages ? 42 : 0,
     overscan: 8,
   });
 
@@ -462,6 +476,21 @@ export function ChatPane() {
                   position: "relative",
                 }}
               >
+                {hasOlderMessages && (
+                  <div className="absolute inset-x-0 top-0 flex justify-center px-4">
+                    <button
+                      type="button"
+                      disabled={loadingOlderMessages}
+                      onClick={() => {
+                        followTail.current = false;
+                        void loadOlderMessages();
+                      }}
+                      className="rounded-lg border border-line px-3 py-1.5 text-xs text-ink-muted hover:bg-hover"
+                    >
+                      {loadingOlderMessages ? "Loading…" : "Load earlier messages"}
+                    </button>
+                  </div>
+                )}
                 {virtualizer.getVirtualItems().map((vItem) => {
                   const msg = visibleMessages[vItem.index];
                   return (
@@ -519,17 +548,32 @@ export function ChatPane() {
             </div>
           )}
 
-          {(startingMembers.length > 0 || workingMembers.length > 0) && (
+          {startingMembers.length > 0 && (
             <div
               role="status"
               className="mx-auto flex w-full max-w-[52rem] items-center gap-2 px-5 py-1.5 text-xs text-ink-muted"
             >
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-ink" />
-              {[
-                startingMembers.length > 0 && `Starting ${startingMembers.map(([handle]) => `@${handle}`).join(", ")}`,
-                workingMembers.length > 0 && `Working ${workingMembers.map(([handle]) => `@${handle}`).join(", ")}`,
-              ].filter(Boolean).join(" · ")}…
+              <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin text-brand-ink motion-reduce:animate-none" />
+              Starting {startingMembers.map(([handle]) => `@${handle}`).join(", ")}…
             </div>
+          )}
+
+          {liveTurns.length > 0 && (
+            <section aria-label="Live agent activity" className="mx-auto max-h-[40dvh] w-full max-w-[52rem] shrink-0 overflow-y-auto px-4 sm:px-6">
+              {liveTurns.map(({ handle, status, turnId, label }) => (
+                <TurnActivityTimeline
+                  key={turnId}
+                  turnId={turnId}
+                  sessionId={activeSession.id}
+                  streaming
+                  waitingForApproval={status === "waiting_permission"}
+                  intermediateNotes={NO_NOTES}
+                  actor={handle === activeSession.orchestrator_member ? "Orchestrator" : `@${handle}`}
+                  legacySkills={legacySkillsByTurn.get(turnId)}
+                  liveLabel={`${label} @${handle}`}
+                />
+              ))}
+            </section>
           )}
 
           <Composer key={activeSession.id}

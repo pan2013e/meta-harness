@@ -39,6 +39,19 @@ pub fn list_switch_tools() -> Vec<Value> {
             }
         }),
         json!({
+            "name": "session_read",
+            "description": "Read chat history from another Meta-Harness session whose exact ID the user shared in this chat.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 25 },
+                    "before_seq": { "type": "integer" }
+                },
+                "required": ["session_id"]
+            }
+        }),
+        json!({
             "name": "peer_consult",
             "description": "Synchronously consult another session member mid-turn and await their answer (protected against deadlock cycles).",
             "inputSchema": {
@@ -215,6 +228,49 @@ pub async fn execute_mcp_tool(
             let msgs = engine.store.list_messages(session_id, before_seq, limit)?;
             Ok(json!({ "messages": msgs }))
         }
+        "session_read" => {
+            let target = args
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && id
+                            .bytes()
+                            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'-'))
+                })
+                .ok_or_else(|| SwitchError::Validation("Provide an exact session ID.".into()))?;
+            if target != session_id && !engine.store.user_shared_session_id(session_id, target)? {
+                return Err(SwitchError::Validation(
+                    "The user must share that session ID in this chat before agents can read it."
+                        .into(),
+                ));
+            }
+            let target_session = engine.store.get_session(target)?;
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(15)
+                .clamp(1, 25) as u32;
+            let before = args.get("before_seq").and_then(Value::as_i64);
+            let mut messages = engine.store.list_messages(target, before, limit + 1)?;
+            let has_more = messages.len() > limit as usize;
+            if has_more {
+                messages.remove(0);
+            }
+            let next_before_seq = messages
+                .first()
+                .filter(|_| has_more)
+                .map(|message| message.seq);
+            let messages = messages.into_iter().map(|message| json!({
+                "seq": message.seq, "sender": message.sender_id, "sender_kind": message.sender_kind,
+                "kind": message.kind, "content": truncate_str(&message.content, 2_000),
+                "created_at": message.created_at
+            })).collect::<Vec<_>>();
+            Ok(
+                json!({ "session_id": target, "title": target_session.title, "messages": messages, "next_before_seq": next_before_seq }),
+            )
+        }
         "chat_send_message" => {
             let content = args
                 .get("content")
@@ -272,6 +328,9 @@ pub async fn execute_mcp_tool(
                 .get("turn_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| SwitchError::Validation("missing `turn_id`".into()))?;
+            if engine.store.get_trajectory(turn_id)?.session_id != session_id {
+                return Err(SwitchError::NotFound(format!("trajectory {turn_id}")));
+            }
             let detail_str = args
                 .get("detail")
                 .and_then(|v| v.as_str())
@@ -434,6 +493,11 @@ pub async fn execute_mcp_tool(
             }))
         }
         "orchestrator_dispatch" => {
+            if session.orchestrator_member.as_deref() != Some(caller) {
+                return Err(SwitchError::Validation(
+                    "Only the session orchestrator can dispatch agents.".into(),
+                ));
+            }
             let rationale = args
                 .get("rationale")
                 .and_then(|v| v.as_str())
@@ -455,6 +519,11 @@ pub async fn execute_mcp_tool(
             Ok(json!({ "dispatch_id": dispatch_id, "status": "scheduled" }))
         }
         "memory_curate_job" => {
+            if session.orchestrator_member.as_deref() != Some(caller) {
+                return Err(SwitchError::Validation(
+                    "Only the session orchestrator can curate completed jobs.".into(),
+                ));
+            }
             let member_handle = args
                 .get("member_handle")
                 .and_then(|v| v.as_str())
@@ -496,7 +565,16 @@ pub async fn execute_mcp_tool(
             let member = engine.store.get_member(session_id, &member_handle).ok();
             let traj = turn_id
                 .as_deref()
-                .and_then(|tid| engine.store.get_trajectory(tid).ok());
+                .map(|id| engine.store.get_trajectory(id))
+                .transpose()?;
+            if let Some(trajectory) = &traj
+                && trajectory.session_id != session_id
+            {
+                return Err(SwitchError::NotFound(format!(
+                    "trajectory {}",
+                    trajectory.turn_id
+                )));
+            }
 
             let job = engine.store.record_curated_job(RecordEpisodicJobParams {
                 project_id: project_id.clone(),

@@ -13,6 +13,92 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn export_and_cross_session_read_use_explicit_session_references() {
+    let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let base = base.as_str();
+    let create = |title: &'static str| {
+        let http = &http;
+        async move {
+            let created: Value = http
+                .post(format!("{base}/api/sessions"))
+                .json(&json!({ "title": title, "orchestrator_member": "codex" }))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            created["session"]["id"].as_str().unwrap().to_owned()
+        }
+    };
+    let source = create("Current review").await;
+    let target = create("Earlier review").await;
+    let append = |session_id: &str, sender_kind, content: &str| {
+        switch
+            .store
+            .append_message(mh_store::NewMessageParams {
+                id: None,
+                session_id: session_id.into(),
+                chain_id: "ch_fixture".into(),
+                parent_msg_id: None,
+                sender_kind,
+                sender_id: "fixture".into(),
+                recipients: Vec::new(),
+                kind: MessageKind::Text,
+                content: content.into(),
+                turn_id: None,
+                metadata: json!({}),
+            })
+            .unwrap();
+    };
+    append(&target, mh_core::SenderKind::User, "Earlier review note");
+    let args = json!({ "session_id": target });
+    assert!(
+        execute_mcp_tool(&switch, &source, "codex", "session_read", args.clone())
+            .await
+            .is_err()
+    );
+    append(&source, mh_core::SenderKind::Member, &target);
+    assert!(
+        execute_mcp_tool(&switch, &source, "codex", "session_read", args.clone())
+            .await
+            .is_err()
+    );
+    append(
+        &source,
+        mh_core::SenderKind::User,
+        &format!("Read ({target})."),
+    );
+    let read = execute_mcp_tool(&switch, &source, "codex", "session_read", args)
+        .await
+        .unwrap();
+    assert_eq!(read["title"], "Earlier review");
+    assert_eq!(read["messages"][0]["content"], "Earlier review note");
+
+    let exported = http
+        .get(format!("{base}/api/sessions/{target}/export"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(
+        exported.headers()[reqwest::header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+    let exported: Value = exported.json().await.unwrap();
+    assert_eq!(exported["format"], "meta-harness.session");
+    assert_eq!(exported["messages"][0]["content"], "Earlier review note");
+    switch.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
     let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();

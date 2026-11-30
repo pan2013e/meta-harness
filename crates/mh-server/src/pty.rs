@@ -291,8 +291,15 @@ async fn handle_pty_socket(
     });
 
     let pump = async {
+        let mut pending_input = None;
         loop {
             tokio::select! {
+                permit = in_tx.reserve(), if pending_input.is_some() => {
+                    let Ok(permit) = permit else { break; };
+                    if let Some(bytes) = pending_input.take() {
+                        permit.send(bytes);
+                    }
+                }
                 maybe_out = out_rx.recv() => {
                     match maybe_out {
                         Some(text) => {
@@ -311,15 +318,13 @@ async fn handle_pty_socket(
                         }
                     }
                 }
-                ws_msg = socket.recv() => {
+                ws_msg = socket.recv(), if pending_input.is_none() => {
                     match ws_msg {
                         Some(Ok(Message::Text(txt))) => {
                             if let Ok(parsed) = serde_json::from_str::<ClientPtyMsg>(&txt) {
                                 match parsed {
                                     ClientPtyMsg::Input { data } => {
-                                        if in_tx.try_send(data.into_bytes()).is_err() {
-                                            break;
-                                        }
+                                        pending_input = Some(data.into_bytes());
                                     }
                                     ClientPtyMsg::Resize { cols, rows } => {
                                         if let Ok(m) = master.lock() {
@@ -335,9 +340,7 @@ async fn handle_pty_socket(
                             }
                         }
                         Some(Ok(Message::Binary(bin))) => {
-                            if in_tx.try_send(bin.to_vec()).is_err() {
-                                break;
-                            }
+                            pending_input = Some(bin.to_vec());
                         }
                         Some(Ok(Message::Ping(p))) => {
                             let _ = socket.send(Message::Pong(p)).await;

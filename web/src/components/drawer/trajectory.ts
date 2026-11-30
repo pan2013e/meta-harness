@@ -1,4 +1,4 @@
-import type { TrajectoryEvent } from "../../types/api";
+import type { TrajectoryEvent, TrajectoryEventKind } from "../../types/api";
 
 const OUTPUT_LIMIT = 24_000;
 
@@ -17,6 +17,7 @@ export interface ToolEntry {
   output: string;
   outputTruncated: boolean;
   content: string[];
+  subagentSessions?: Map<string, TrajectoryEvent[]>;
   edits: Array<{ path: string; diff?: string; before?: string; after?: string }>;
 }
 
@@ -25,6 +26,7 @@ export type TrajectoryEntry = ToolEntry | { type: "event"; key: string; event: T
 const switchActions: Record<string, [action: string, completed: string]> = {
   chat_list_peers: ["list group members", "listed group members"],
   chat_read_messages: ["read group chat messages", "read group chat messages"],
+  session_read: ["read a shared session", "read a shared session"],
   chat_send_message: ["send a group message", "sent a group message"],
   peer_consult: ["consult another agent", "consulted another agent"],
   trajectory_list: ["list agent activity", "listed agent activity"],
@@ -103,6 +105,16 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
       tool = { type: "tool", key, time: event.created_at, output: "", outputTruncated: false, content: [], edits: [] };
       tools.set(key, tool);
       entries.push(tool);
+    }
+    const child = asRecord(payload.subagent_update);
+    const childKinds: TrajectoryEventKind[] = ["thought", "tool_call", "terminal", "diff", "plan"];
+    const childKind = childKinds.find((kind) => kind === child.event_kind);
+    if (typeof child.session_id === "string" && childKind) {
+      tool.subagentSessions ??= new Map();
+      const updates = tool.subagentSessions.get(child.session_id) ?? [];
+      updates.push({ ...event, event_kind: childKind, payload: asRecord(child.payload) });
+      tool.subagentSessions.set(child.session_id, updates);
+      continue;
     }
 
     const meta = asRecord(payload._meta);

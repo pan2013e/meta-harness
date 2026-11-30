@@ -35,6 +35,26 @@ afterEach(() => {
   useInAppNotifications.setState({ items: [] });
 });
 
+it("pastes a titled session pill, keeps the ID in the prompt, and opens it from chat", async () => {
+  const id = "s_0123456789";
+  const onChange = vi.fn();
+  const selectSession = vi.fn().mockResolvedValue(undefined);
+  const selectProject = vi.fn(async () => { useAppStore.setState({ activeProjectId: "p_other" }); });
+  useAppStore.setState({ selectProject, selectSession });
+  vi.spyOn(api, "sessionReference").mockResolvedValue({ id, title: "Earlier review", project_id: "p_other" });
+  render(<MentionEditor value="" validHandles={new Set()} onChange={onChange} onMentionQuery={() => {}} />);
+  const editor = screen.getByRole("textbox", { name: "Message group chat" });
+  fireEvent.paste(editor, { clipboardData: { getData: () => `Read ${id}` } });
+  expect(onChange).toHaveBeenCalledWith(`Read ${id}`);
+  await waitFor(() => expect(editor.querySelector(`[data-session-id='${id}']`)?.textContent).toBe("Earlier review"));
+  expect(serializeMentionDom(editor)).toBe(`Read ${id}`);
+
+  render(<MarkdownBlock content={`See \`${id}\``} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Earlier review" }));
+  await waitFor(() => expect(selectSession).toHaveBeenCalledWith(id));
+  expect(selectProject).toHaveBeenCalledWith("p_other");
+});
+
 it("deduplicates in-app notices and supports dismissal and timed fade", () => {
   vi.useFakeTimers();
   render(<NotificationViewport />);
@@ -161,6 +181,32 @@ it("switches away from a session while its background deletion is pending", asyn
   await deleting;
   expect(useAppStore.getState().deletingSessionIds).toEqual([]);
   expect(useAppStore.getState().sessions).toEqual([next]);
+});
+
+it("retries a failed welcome-screen send in the same session", async () => {
+  const session = {
+    id: "s_0123456789", project_id: null, title: "New session", base_branch: null, base_commit_sha: null,
+    integration_branch: null, integration_wt_path: null, isolation_mode: "shared_cwd" as const,
+    orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6,
+    permission_policy: "require_approval" as const, working_summary: "", created_at: 0, updated_at: 0,
+  };
+  const selectSession = vi.fn().mockResolvedValue(undefined);
+  useAppStore.setState({ selectSession });
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session, members: [] });
+  const post = vi.spyOn(api, "postMessage")
+    .mockRejectedValueOnce(new Error("Connection lost"))
+    .mockResolvedValueOnce({ message: {
+      id: "message", seq: 1, session_id: session.id, chain_id: "chain", parent_msg_id: null,
+      sender_kind: "user", sender_id: "user", recipients: [], kind: "text", content: "Hello",
+      turn_id: null, metadata: {}, created_at: 0,
+    } });
+  const { sendMessage } = useAppStore.getState();
+  await expect(sendMessage("Hello")).rejects.toThrow("Connection lost");
+  expect(selectSession).not.toHaveBeenCalled();
+  await sendMessage("Hello");
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
+  expect(selectSession).toHaveBeenCalledExactlyOnceWith(session.id);
 });
 
 describe("Chat approvals and image inputs", () => {
@@ -799,6 +845,101 @@ describe("UI primitives", () => {
     rerender(<MessageRow consultReplies={[]} message={complete} />);
     expect(screen.getByText("Final polished answer")).toBeTruthy();
     expect(screen.getByText(/Worked · 1 step/)).toBeTruthy();
+  });
+
+  it("shows live steps before the first reply and keeps them open when the reply arrives", async () => {
+    const turn: TurnTrajectory = {
+      turn_id: "agy-turn", session_id: "session", member_handle: "antigravity", adapter_id: "antigravity",
+      model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
+      summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+      started_at: 1, finished_at: null,
+    };
+    const reply: ChatMessage = {
+      id: "reply", seq: 2, session_id: "session", chain_id: "chain", parent_msg_id: null,
+      sender_kind: "orchestrator", sender_id: "antigravity", recipients: [],
+      kind: "text", content: "I reviewed the workspace.", turn_id: turn.turn_id,
+      metadata: { streaming: true }, created_at: 2,
+    };
+    const load = vi.spyOn(api, "getTrajectory").mockResolvedValue({ trajectory: turn, events: [] });
+    useAppStore.setState({
+      activeSession: {
+        id: "session", project_id: null, title: "Review", isolation_mode: "shared_cwd",
+        base_branch: null, base_commit_sha: null, integration_branch: null, integration_wt_path: null,
+        orchestrator_member: "antigravity", confirm_before_dispatch: false, max_hops: 6,
+        permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
+      },
+      messages: [{
+        ...reply, id: "prompt", seq: 1, sender_kind: "user", sender_id: "user",
+        content: "Review the workspace", turn_id: null, metadata: {},
+      }],
+      memberStatuses: {
+        antigravity: { status: "thinking", turnId: turn.turn_id },
+        codex: { status: "running_tool", turnId: "codex-turn" },
+      },
+    });
+
+    const { rerender } = render(<ChatPane />);
+    const activity = within(screen.getByRole("region", { name: "Live agent activity" }));
+    const agy = activity.getByRole("button", { name: /Working @antigravity.*Steps/ });
+    const codex = activity.getByRole("button", { name: /Working @codex.*Steps/ });
+    fireEvent.click(agy);
+    expect(agy.getAttribute("aria-expanded")).toBe("true");
+    expect(codex.getAttribute("aria-expanded")).toBe("false");
+    await activity.findByText("Waiting for the first step…");
+    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id);
+
+    fireEvent.click(agy);
+    act(() => {
+      ["Checking the ", "workspace layout"].forEach((text, index) => useAppStore.getState().handleWsEvent({
+        type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
+        event: {
+          id: index + 1, turn_id: turn.turn_id, event_kind: "thought", created_at: index + 1,
+          payload: { text },
+        },
+      }));
+    });
+    expect(activity.getByText("Checking the workspace layout")).toBeTruthy();
+
+    act(() => useAppStore.getState().handleWsEvent({
+      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
+      event: {
+        id: 3, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 3,
+        payload: { toolCallId: "read", kind: "read", title: "Read workspace files", status: "in_progress" },
+      },
+    }));
+    expect(activity.getByText("Running")).toBeTruthy();
+    expect(activity.getByText("Read workspace files")).toBeTruthy();
+    expect(activity.queryByText("Checking the workspace layout")).toBeNull();
+    act(() => useAppStore.getState().handleWsEvent({
+      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
+      event: {
+        id: 4, turn_id: turn.turn_id, event_kind: "thought", created_at: 4,
+        payload: { text: "Reviewing the results" },
+      },
+    }));
+    expect(activity.queryByText("Reviewing the results")).toBeNull();
+
+    fireEvent.click(agy);
+    expect(activity.getByTitle("Read workspace files")).toBeTruthy();
+
+    act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: reply }));
+    expect(activity.queryByRole("button", { name: /@antigravity/ })).toBeNull();
+    expect(activity.getByRole("button", { name: /Working @codex.*Steps/ })).toBeTruthy();
+
+    rerender(<MessageRow message={reply} consultReplies={[]} />);
+    const replyTimeline = screen.getByRole("button", { name: /^Working.*Hide/ });
+    expect(replyTimeline.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTitle("Read workspace files")).toBeTruthy();
+    fireEvent.click(replyTimeline);
+    expect(screen.getByText("Read workspace files")).toBeTruthy();
+    act(() => useAppStore.getState().handleWsEvent({
+      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
+      event: {
+        id: 5, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 5,
+        payload: { toolCallId: "read", status: "completed" },
+      },
+    }));
+    expect(screen.getByText("Reviewing the results")).toBeTruthy();
   });
 
   it("groups stored Codex terminal chunks and strips internal worktree path prefixes", () => {

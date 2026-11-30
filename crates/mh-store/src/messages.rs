@@ -124,6 +124,24 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn user_shared_session_id(&self, source: &str, target: &str) -> Result<bool, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT content FROM messages WHERE session_id = ?1 AND sender_kind = 'user'
+             AND instr(content, ?2) > 0",
+        )?;
+        let rows = stmt.query_map(params![source, target], |row| row.get::<_, String>(0))?;
+        for content in rows {
+            if content?
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+                .any(|word| word == target)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn update_message(
         &self,
         id: &str,

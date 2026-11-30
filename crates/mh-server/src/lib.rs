@@ -161,6 +161,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/compact",
             post(routes::compact_session_handler),
         )
+        .route("/api/sessions/{id}/export", get(routes::export_session))
+        .route(
+            "/api/sessions/{id}/reference",
+            get(routes::session_reference),
+        )
         .route("/api/sessions/{id}/pty", get(pty::session_pty_ws_handler))
         .route("/api/storage", get(routes::get_storage_handler))
         .route(

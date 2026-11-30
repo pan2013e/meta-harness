@@ -5,6 +5,8 @@ import {
   Check,
   ChevronRight,
   ChevronsUpDown,
+  Copy,
+  Download,
   FolderGit2,
   FolderOpen,
   GitBranch,
@@ -18,6 +20,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
+import { copyPlainText } from "../../desktop";
+import { notifyInApp } from "../../inAppNotifications";
+import type { Session } from "../../types/api";
 
 export function Sidebar() {
   const {
@@ -112,6 +117,27 @@ export function Sidebar() {
   const runSessionAction = (operation: Promise<void>) => {
     void operation.catch((error: unknown) => setError(error instanceof Error ? error.message : String(error)));
   };
+  const sessionTitle = (session: Session) => editingSessionId === session.id ? (
+    <input
+      type="text"
+      aria-label="Session title"
+      autoFocus
+      value={editingTitle}
+      onClick={(event) => event.stopPropagation()}
+      onChange={(event) => setEditingTitle(event.target.value)}
+      onBlur={() => void commitRename()}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          void commitRename();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          setEditingSessionId(null);
+        }
+      }}
+      className="w-full rounded bg-inset border border-brand px-1.5 py-0.5 text-xs text-ink focus:outline-none"
+    />
+  ) : <span className="truncate">{session.title}</span>;
 
   return (
     <aside className="fixed inset-y-0 left-0 z-40 w-[248px] max-w-[calc(100vw-2.5rem)] shrink-0 border-r border-line bg-panel flex flex-col h-full select-none shadow-xl lg:static lg:shadow-none">
@@ -251,7 +277,7 @@ export function Sidebar() {
           </span>
           <button
             type="button"
-            onClick={() => void createAndSelectSession("New session")}
+            onClick={() => runSessionAction(createAndSelectSession("New session").then(() => undefined))}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
@@ -289,29 +315,7 @@ export function Sidebar() {
                       active ? "text-brand-ink" : "text-ink-muted"
                     }`}
                   />
-                  {isEditing ? (
-                    <input
-                      type="text"
-                      aria-label="Session title"
-                      autoFocus
-                      value={editingTitle}
-                      onClick={(e) => e.stopPropagation()}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onBlur={() => void commitRename()}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          void commitRename();
-                        } else if (e.key === "Escape") {
-                          e.preventDefault();
-                          setEditingSessionId(null);
-                        }
-                      }}
-                      className="w-full rounded bg-inset border border-brand px-1.5 py-0.5 text-xs text-ink focus:outline-none"
-                    />
-                  ) : (
-                    <span className="truncate">{s.title}</span>
-                  )}
+                  {sessionTitle(s)}
                 </span>
 
                 {!isEditing && (
@@ -374,7 +378,7 @@ export function Sidebar() {
                   >
                     <span className="flex items-center gap-2 min-w-0 flex-1 truncate">
                       <Archive className="w-3 h-3 shrink-0 opacity-70" />
-                      <span className="truncate">{s.title}</span>
+                      {sessionTitle(s)}
                     </span>
                     <button type="button" aria-label={`Restore ${s.title}`} title="Restore session"
                       onClick={() => runSessionAction(archiveSession(s.id, false))}
@@ -432,10 +436,33 @@ export function Sidebar() {
             role="menu"
             style={{
               left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 170)),
-              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 135)),
+              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 182)),
             }}
             className="fixed z-50 w-40 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 space-y-0.5 text-xs"
           >
+            <a
+              role="menuitem"
+              href={`/api/sessions/${encodeURIComponent(contextMenu.sessionId)}/export`}
+              download
+              onClick={() => setContextMenu(null)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-ink hover:bg-hover transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-brand-ink" />
+              <span>Export</span>
+            </a>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const id = contextMenu.sessionId;
+                setContextMenu(null);
+                runSessionAction(copyPlainText(id).then(() => notifyInApp("Session ID copied.", "success")));
+              }}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-ink hover:bg-hover transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5 text-brand-ink" />
+              <span>Copy Session ID</span>
+            </button>
             <button
               type="button"
               role="menuitem"

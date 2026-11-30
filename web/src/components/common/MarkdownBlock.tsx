@@ -4,6 +4,9 @@ import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { SessionFileLink } from "./SessionFileLink";
 import { useAppStore } from "../../store/useAppStore";
+import { copyPlainText } from "../../desktop";
+import { SESSION_ID } from "../../sessionReferences";
+import { SessionReference } from "./SessionReference";
 
 function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | null): string | null {
   let clean = rawHref.trim().split(/[?#]/, 1)[0];
@@ -100,10 +103,14 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
   const isDiff = lang.toLowerCase() === "diff" || lang.toLowerCase() === "patch";
   const lines = code.split("\n");
 
-  const handleCopy = () => {
-    void navigator.clipboard.writeText(code);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+  const handleCopy = async () => {
+    try {
+      await copyPlainText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      useAppStore.getState().setError("Could not copy to the clipboard.");
+    }
   };
 
   return (
@@ -246,7 +253,7 @@ function markdownComponents(
     hr: () => <hr className="my-2 border-line" />,
     a: ({ href, children }) => renderLink(href, children),
     img: ({ src, alt }) => renderLink(src, alt || "Image"),
-    code: ({ children }) => (
+    code: ({ children }) => typeof children === "string" && SESSION_ID.test(children) ? <SessionReference id={children} /> : (
       <code className="rounded-md border border-line bg-elevated px-1.5 py-0.5 font-mono text-[12px] text-brand-ink">{children}</code>
     ),
     pre: ({ node, children }) => {
@@ -270,9 +277,10 @@ function markdownComponents(
 }
 
 function decorateText(text: string, skillSlugs: ReadonlySet<string>): ReactNode[] {
-  return text.split(/(\B@[a-zA-Z0-9_-]+(?:\[[a-zA-Z0-9._:-]+\])?|\B\/[a-zA-Z0-9_-]+(?=$|[\s.,!?;:]))/g)
+  return text.split(/(\B@[a-zA-Z0-9_-]+(?:\[[a-zA-Z0-9._:-]+\])?|\B\/[a-zA-Z0-9_-]+(?=$|[\s.,!?;:])|(?<![a-zA-Z0-9_-])s_[0-9a-f]{10}(?![a-zA-Z0-9_-]))/g)
     .map((part, index) => {
       if (index % 2 === 0) return part;
+      if (SESSION_ID.test(part)) return <SessionReference key={index} id={part} />;
       if (part.startsWith("@")) {
         return <span key={index} className="inline-block rounded-md bg-brand-soft px-1.5 py-0.2 font-mono text-[12.5px] font-medium text-brand-ink">{part}</span>;
       }

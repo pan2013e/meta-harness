@@ -127,9 +127,13 @@ interface AppState {
   shellCwd: Record<string, string>;
 
   messages: ChatMessage[];
+  hasOlderMessages: boolean;
+  loadingOlderMessages: boolean;
+  loadOlderMessages: () => Promise<void>;
   trajectories: TurnTrajectory[];
   turnEvents: Record<string, TrajectoryEvent[]>;
   turnEventSnapshots: Record<string, true>;
+  expandedTurnSteps: Record<string, boolean>;
   turnCounters: Record<
     string,
     { tool_calls: number; file_edits: number; thoughts: number }
@@ -216,6 +220,7 @@ interface AppState {
   continueHopChain: (chainId: string) => Promise<void>;
   inspectTurn: (turnId: string) => Promise<void>;
   loadTurnEvents: (turnId: string) => Promise<void>;
+  setTurnStepsExpanded: (turnId: string, expanded: boolean) => void;
   openDrawerTab: (tab: DrawerTab) => void;
   closeDrawer: () => void;
 
@@ -243,9 +248,12 @@ const emptySessionState = {
   sessionContext: null,
   hopPaused: null,
   messages: [],
+  hasOlderMessages: false,
+  loadingOlderMessages: false,
   trajectories: [],
   turnEvents: {},
   turnEventSnapshots: {},
+  expandedTurnSteps: {},
   turnCounters: {},
   inspectedTurnId: null,
   inspectedTrajectory: null,
@@ -255,6 +263,7 @@ const emptySessionState = {
 export const useAppStore = create<AppState>((set, get) => {
   let initializing = false;
   let projectRequest = 0;
+  let pendingWelcomeSession: { id: string; projectRequest: number } | undefined;
   let sessionRequest = 0;
   let diffRequest = 0;
   let memoryRequest = 0;
@@ -325,9 +334,12 @@ export const useAppStore = create<AppState>((set, get) => {
     shellCwd: {},
 
     messages: [],
+    hasOlderMessages: false,
+    loadingOlderMessages: false,
     trajectories: [],
     turnEvents: {},
     turnEventSnapshots: {},
+    expandedTurnSteps: {},
     turnCounters: {},
 
     drawerOpen: false,
@@ -566,6 +578,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const current = get().activeSession?.id === sessionId;
       if (!current && sessionLoad?.id !== sessionId) clearSession();
       const request = ++sessionRequest;
+      if (get().loadingOlderMessages) set({ loadingOlderMessages: false });
       const load =
         sessionLoad?.id === sessionId
           ? sessionLoad
@@ -580,6 +593,10 @@ export const useAppStore = create<AppState>((set, get) => {
         ]);
         if (request !== sessionRequest) return;
         const existing = new Map(get().messages.map((message) => [message.id, message]));
+        const firstSeq = msgsRes.messages[0]?.seq;
+        const earlier = current && firstSeq !== undefined
+          ? get().messages.filter((message) => message.seq < firstSeq)
+          : [];
         const statusMap = Object.fromEntries(
           Object.entries(detail.statuses).map(([handle, [status, turnId]]) => [
             handle,
@@ -594,12 +611,13 @@ export const useAppStore = create<AppState>((set, get) => {
           pendingPermissions: detail.pending_permissions,
           memberStatuses: statusMap,
           sessionContext: detail.context ?? null,
-          messages: msgsRes.messages.map((message) => {
+          hasOlderMessages: earlier.length ? get().hasOlderMessages : msgsRes.messages.length >= 150,
+          messages: [...earlier, ...msgsRes.messages.map((message) => {
             const local = existing.get(message.id);
             return local && message.metadata.streaming === true &&
               (streamRevision(local) > streamRevision(message) ||
                 (streamRevision(message) === 0 && !message.content)) ? local : message;
-          }),
+          })],
           trajectories: trajRes.trajectories,
           turnEventSnapshots: {},
         });
@@ -825,15 +843,57 @@ export const useAppStore = create<AppState>((set, get) => {
 
     sendMessage: async (content, opts) => {
       if (!content.trim() && !opts?.images?.length) return;
-      let sid = get().activeSession?.id ?? null;
+      const current = get();
+      const request = projectRequest;
+      let sid = current.activeSession?.id;
       if (!sid) {
-        const created = await get().createAndSelectSession("New session");
-        sid = created?.id ?? get().activeSession?.id ?? null;
-        if (!sid) return;
+        const pending = pendingWelcomeSession;
+        if (pending?.projectRequest === request && current.sessions.some((session) => session.id === pending.id)) {
+          sid = pending.id;
+        } else {
+          const project = current.activeProjectId;
+          const payload = { title: "New session", permission_policy: current.pendingPermissionPolicy };
+          const { session } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
+          if (request !== projectRequest || get().activeSession) {
+            throw new Error("The selected workspace changed before the message could be sent.");
+          }
+          pendingWelcomeSession = { id: session.id, projectRequest: request };
+          set((state) => ({ sessions: state.sessions.some((item) => item.id === session.id)
+            ? state.sessions : [session, ...state.sessions] }));
+          sid = session.id;
+        }
       }
       set({ hopPaused: null });
       const { message } = await api.postMessage(sid, content, opts);
-      get().handleWsEvent({ type: "chat.message_created", message });
+      if (pendingWelcomeSession?.id === sid) pendingWelcomeSession = undefined;
+      if (!current.activeSession && request === projectRequest && !get().activeSession) {
+        await get().selectSession(sid);
+      } else {
+        get().handleWsEvent({ type: "chat.message_created", message });
+      }
+    },
+
+    loadOlderMessages: async () => {
+      const { activeSession, messages, hasOlderMessages, loadingOlderMessages } = get();
+      const before = messages[0]?.seq;
+      if (!activeSession || before === undefined || !hasOlderMessages || loadingOlderMessages) return;
+      const selection = sessionRequest;
+      set({ loadingOlderMessages: true });
+      try {
+        const page = await api.listMessages(activeSession.id, before);
+        if (selection !== sessionRequest) return;
+        set((state) => {
+          const ids = new Set(state.messages.map((message) => message.id));
+          return {
+            messages: [...page.messages.filter((message) => !ids.has(message.id)), ...state.messages],
+            hasOlderMessages: page.messages.length >= 150,
+          };
+        });
+      } catch (error) {
+        if (selection === sessionRequest) reportInAppError(error);
+      } finally {
+        if (selection === sessionRequest) set({ loadingOlderMessages: false });
+      }
     },
 
     runShellCommand: async (sessionId, command) => {
@@ -867,20 +927,33 @@ export const useAppStore = create<AppState>((set, get) => {
     stopAll: async () => {
       const sid = get().activeSession?.id;
       if (!sid) return;
-      await api.cancelSession(sid);
+      try {
+        await api.cancelSession(sid);
+        if (get().activeSession?.id === sid) set({ hopPaused: null });
+      } catch (error) {
+        reportInAppError(error);
+      }
     },
 
     continueHopChain: async (chainId: string) => {
       const sid = get().activeSession?.id;
       if (!sid) return;
-      set({ hopPaused: null });
-      await api.continueChain(sid, chainId, 6);
+      try {
+        await api.continueChain(sid, chainId, 6);
+        if (get().activeSession?.id === sid && get().hopPaused?.chain_id === chainId) set({ hopPaused: null });
+      } catch (error) {
+        reportInAppError(error);
+      }
     },
 
     inspectTurn: async (turnId: string) => {
       set({ inspectedTurnId: turnId, inspectedEvents: get().turnEvents[turnId] ?? [], inspectedTrajectory: null });
       await get().loadTurnEvents(turnId);
     },
+
+    setTurnStepsExpanded: (turnId, expanded) => set((state) => ({
+      expandedTurnSteps: { ...state.expandedTurnSteps, [turnId]: expanded },
+    })),
 
     loadTurnEvents: async (turnId: string) => {
       const activeSid = get().activeSession?.id;

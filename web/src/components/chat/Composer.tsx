@@ -858,7 +858,8 @@ export function Composer({
             onPasteImages={addImages}
             onPasteError={setError}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && raw.toLowerCase() === "/memory") {
+              if (e.key === "Enter" && !e.shiftKey &&
+                  slashCommandsMap.get(raw.toLowerCase().slice(1)) === "action" && raw.startsWith("/")) {
                 e.preventDefault();
                 void handleSend();
                 return;

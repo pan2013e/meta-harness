@@ -13,7 +13,7 @@ use mh_core::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdout, Command};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, watch};
 use tracing::{debug, info};
 
 use crate::AcpError;
@@ -37,6 +37,7 @@ pub struct MemberSpawnSpec {
     pub permission_policy: PermissionPolicy,
     pub existing_acp_session_id: Option<String>,
     pub startup_deadline: Option<tokio::time::Instant>,
+    pub startup_cancel: Option<watch::Receiver<u64>>,
     pub extra_env: Vec<(String, String)>,
     pub mcp_bridge_spec: Option<McpServerSpec>,
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
@@ -238,14 +239,22 @@ impl AcpSupervisor {
         let deadline = spec
             .startup_deadline
             .map_or(startup_limit, |deadline| deadline.min(startup_limit));
-        let setup_result = tokio::time::timeout_at(deadline, setup)
-            .await
-            .unwrap_or_else(|_| {
+        let setup_result = tokio::select! {
+            biased;
+            _ = async {
+                if let Some(mut signal) = spec.startup_cancel.clone() {
+                    let _ = signal.changed().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => Err(AcpError::Cancelled),
+            result = tokio::time::timeout_at(deadline, setup) => result.unwrap_or_else(|_| {
                 Err(AcpError::Timeout(format!(
                     "{} did not initialize an ACP session before the deadline",
                     spec.adapter.display_name
                 )))
-            });
+            }),
+        };
         if let Err(error) = setup_result {
             client.shutdown().await;
             return Err(error);
@@ -263,18 +272,26 @@ impl AcpSupervisor {
             proxy_generation,
         });
 
-        let inserted = {
+        let retired = {
             let mut guard = self.clients.lock().await;
-            if self.closed_sessions.read().await.contains(&spec.session_id) {
-                false
+            if self.closed_sessions.read().await.contains(&spec.session_id)
+                || spec
+                    .startup_cancel
+                    .as_ref()
+                    .is_some_and(|signal| signal.has_changed().unwrap_or(true))
+            {
+                Err(AcpError::Cancelled)
             } else {
-                guard.insert(key, Arc::clone(&managed));
-                true
+                Ok(guard.insert(key, Arc::clone(&managed)))
             }
         };
-        if !inserted {
-            managed.client.shutdown().await;
-            return Err(AcpError::Cancelled);
+        match retired {
+            Ok(Some(retired)) => retired.client.shutdown().await,
+            Ok(None) => {}
+            Err(error) => {
+                managed.client.shutdown().await;
+                return Err(error);
+            }
         }
         Ok(managed)
     }

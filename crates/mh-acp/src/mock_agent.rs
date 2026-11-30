@@ -62,6 +62,10 @@ pub async fn run_mock_acp_agent_stdio() {
 
         match method {
             "initialize" => {
+                if let Some(marker) = std::env::var_os("MH_TEST_STALL_ACP_INITIALIZE") {
+                    let _ = tokio::fs::write(marker, b"initializing").await;
+                    continue;
+                }
                 if let Some(id) = id {
                     write_json(
                         &stdout,

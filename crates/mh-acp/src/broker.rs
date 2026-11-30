@@ -173,7 +173,10 @@ impl WorkspaceBroker {
         &self,
         params: FsWriteTextFileParams,
     ) -> Result<Value, AcpError> {
-        let target = resolve_member_path(&self.ctx.member_worktree, &params.path);
+        let target = mh_core::paths::normalize_for_create(&resolve_member_path(
+            &self.ctx.member_worktree,
+            &params.path,
+        ))?;
         let inside_member_wt = is_path_within(&target, &self.ctx.member_worktree);
 
         if self.ctx.permission_policy != PermissionPolicy::FullAccess && !inside_member_wt {
@@ -250,34 +253,44 @@ impl WorkspaceBroker {
         let auto_approved = self.ctx.permission_policy == PermissionPolicy::ApproveForMe
             && params.env.is_empty()
             && matches!(full_cmd.as_str(), "pwd" | "Get-Location" | "git --version");
-        let needs_prompt = self.ctx.permission_policy != PermissionPolicy::FullAccess
-            && (!cwd_inside
-                || !(auto_approved || self.matches_allow_rule("terminal", &full_cmd).await));
-
-        if needs_prompt {
-            let suggested = suggest_command_pattern(&full_cmd);
+        let approval_key = if !params.args.is_empty() && params.env.is_empty() && cwd_inside {
+            Some(serde_json::to_string(&(&params.command, &params.args))?)
+        } else {
+            None
+        };
+        let saved_approval = if let Some(key) = &approval_key {
+            self.ctx.rules.read().await.iter().any(|rule| {
+                rule.tool_kind == "terminal" && rule.decision == "allow" && rule.pattern == *key
+            })
+        } else {
+            false
+        };
+        if self.ctx.permission_policy != PermissionPolicy::FullAccess
+            && (!cwd_inside || !(auto_approved || saved_approval))
+        {
+            let mut options = vec![PermissionPromptOption {
+                option_id: "allow_once".into(),
+                label: "Allow Once".into(),
+                kind: "allow_once".into(),
+            }];
+            if approval_key.is_some() {
+                options.push(PermissionPromptOption {
+                    option_id: "allow_always".into(),
+                    label: "Allow This Command for Session".into(),
+                    kind: "allow_always".into(),
+                });
+            }
+            options.push(PermissionPromptOption {
+                option_id: "reject_once".into(),
+                label: "Reject".into(),
+                kind: "reject_once".into(),
+            });
             self.prompt_or_allow(
                 "terminal",
                 &format!("Run command in {}: `{full_cmd}`", cwd.display()),
                 &full_cmd,
-                Some(suggested),
-                vec![
-                    PermissionPromptOption {
-                        option_id: "allow_once".into(),
-                        label: "Allow Once".into(),
-                        kind: "allow_once".into(),
-                    },
-                    PermissionPromptOption {
-                        option_id: "allow_always".into(),
-                        label: "Allow Pattern for Session".into(),
-                        kind: "allow_always".into(),
-                    },
-                    PermissionPromptOption {
-                        option_id: "reject_once".into(),
-                        label: "Reject".into(),
-                        kind: "reject_once".into(),
-                    },
-                ],
+                approval_key,
+                options,
             )
             .await?;
         }
@@ -291,6 +304,7 @@ impl WorkspaceBroker {
         let mut cmd = Command::new(&prog);
         cmd.args(&prog_args)
             .current_dir(dunce::simplified(&cwd))
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         for ev in &params.env {
@@ -529,18 +543,6 @@ impl WorkspaceBroker {
             }));
         }
 
-        if (kind == "execute" || kind == "terminal")
-            && self.matches_allow_rule("terminal", &title).await
-            && let Some(allow) = options
-                .iter()
-                .find(|o| o.kind.starts_with("allow"))
-                .map(|o| o.option_id.clone())
-        {
-            return Ok(json!({
-                "outcome": { "outcome": "selected", "optionId": allow }
-            }));
-        }
-
         let prompt = PendingPermissionView {
             request_id: format!(
                 "permreq_{}",
@@ -552,11 +554,7 @@ impl WorkspaceBroker {
             tool_kind: kind.to_string(),
             title: title.clone(),
             detail: serde_json::to_string_pretty(&params.tool_call).unwrap_or(title.clone()),
-            suggested_pattern: if matches!(kind, "execute" | "terminal") {
-                Some(suggest_command_pattern(&title))
-            } else {
-                None
-            },
+            suggested_pattern: None,
             options,
             created_at: chrono::Utc::now().timestamp_millis(),
         };
@@ -647,15 +645,6 @@ impl WorkspaceBroker {
                 Err(AcpError::PermissionDenied("cancelled by user".into()))
             }
         }
-    }
-
-    async fn matches_allow_rule(&self, tool_kind: &str, candidate: &str) -> bool {
-        let rules = self.ctx.rules.read().await;
-        rules.iter().any(|r| {
-            r.tool_kind == tool_kind
-                && r.decision == "allow"
-                && wildcard_match(&r.pattern, candidate)
-        })
     }
 
     async fn get_terminal(&self, id: &str) -> Result<Arc<ManagedTerminal>, AcpError> {
@@ -956,6 +945,15 @@ mod tests {
         } else {
             ("sleep", vec!["10"])
         };
+        let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        let launch = || TerminalCreateParams {
+            session_id: "s1".into(),
+            command: command.into(),
+            args: args.clone(),
+            cwd: None,
+            env: Vec::new(),
+            output_byte_limit: None,
+        };
         broker.ctx.rules.write().await.push(PermissionRule {
             id: "test_sleep".into(),
             session_id: "s1".into(),
@@ -964,17 +962,13 @@ mod tests {
             decision: "allow".into(),
             created_at: 0,
         });
-        let terminal = broker
-            .handle_terminal_create(TerminalCreateParams {
-                session_id: "s1".into(),
-                command: command.into(),
-                args: args.into_iter().map(str::to_string).collect(),
-                cwd: None,
-                env: Vec::new(),
-                output_byte_limit: None,
-            })
-            .await
-            .unwrap();
+        assert!(matches!(
+            broker.handle_terminal_create(launch()).await,
+            Err(AcpError::PermissionDenied(_))
+        ));
+        broker.ctx.rules.write().await[0].pattern =
+            serde_json::to_string(&(command, &args)).unwrap();
+        let terminal = broker.handle_terminal_create(launch()).await.unwrap();
         let request = TerminalIdParams {
             session_id: "s1".into(),
             terminal_id: terminal["terminalId"].as_str().unwrap().into(),

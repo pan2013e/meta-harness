@@ -1,10 +1,49 @@
 import { memo } from "react";
-import { ChevronRight, FileCode, ListChecks, Network, Terminal, Wrench } from "lucide-react";
+import { ChevronRight, FileCode, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
 import { DiffViewer } from "../common/DiffViewer";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { asRecord, groupTrajectoryEvents, switchToolLabel, type TrajectoryEntry } from "./trajectory";
+import type { ChatMessage, QuestionField } from "../../types/api";
+
+function QuestionStep({ message }: { message: ChatMessage }) {
+  const state = message.metadata.question_state;
+  const status = state === "accept" ? "Answered" : state === "decline" ? "Declined" : "Cancelled";
+  const fields = Array.isArray(message.metadata.fields) ? message.metadata.fields as QuestionField[] : [];
+  const answers = asRecord(message.metadata.answer);
+  return (
+    <details className="group rounded-xl border border-line bg-elevated/50 text-xs">
+      <summary className="flex list-none items-center gap-2 rounded-xl px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
+        <MessageCircleQuestion size={15} aria-hidden="true" className="shrink-0 text-brand-ink" />
+        <span className="flex-1 font-medium">Question for you</span>
+        <span className="text-ink-muted">{status}</span>
+        <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-ink-muted group-open:rotate-90" />
+      </summary>
+      <div className="space-y-2 border-t border-line p-3">
+        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        {state === "accept" && (
+          <dl className="space-y-2">
+            {fields.map((field) => {
+              const value = answers[field.key];
+              if (typeof value !== "string" && typeof value !== "boolean" && typeof value !== "number") return null;
+              const label = typeof value === "boolean"
+                ? (value ? "Yes" : "No")
+                : field.choices.find((choice) => choice.value === value)?.label ?? value;
+              return (
+                <div key={field.key} className="whitespace-pre-wrap break-words">
+                  <dt className="font-medium text-ink">{field.label}</dt>
+                  <dd className="mt-0.5 text-ink-soft">{label}</dd>
+                </div>
+              );
+            })}
+          </dl>
+        )}
+      </div>
+    </details>
+  );
+}
 
 export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, actor }: { entry: TrajectoryEntry; sessionId?: string; actor?: string }) {
+  if (entry.type === "question") return <QuestionStep message={entry.message} />;
   if (entry.type === "tool") {
     const activity = switchToolLabel(entry, actor);
     if (activity) {

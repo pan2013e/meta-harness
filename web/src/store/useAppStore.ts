@@ -115,6 +115,7 @@ interface AppState {
   sessions: Session[];
   deletingSessionIds: string[];
   activeSession: Session | null;
+  sessionLoading: { sessionId: string | null } | null;
   members: SessionMember[];
   memberOptions: Record<string, DiscoveredConfigOption[]>;
   memberStatuses: Record<string, { status: MemberStatus; turnId: string | null }>;
@@ -133,6 +134,7 @@ interface AppState {
   loadOlderMessages: () => Promise<void>;
   trajectories: TurnTrajectory[];
   turnEvents: Record<string, TrajectoryEvent[]>;
+  turnQuestions: Record<string, ChatMessage[]>;
   turnEventSnapshots: Record<string, true>;
   turnEventErrors: Record<string, boolean>;
   expandedTurnSteps: Record<string, boolean>;
@@ -254,6 +256,7 @@ const emptySessionState = {
   loadingOlderMessages: false,
   trajectories: [],
   turnEvents: {},
+  turnQuestions: {},
   turnEventSnapshots: {},
   turnEventErrors: {},
   expandedTurnSteps: {},
@@ -289,12 +292,12 @@ export const useAppStore = create<AppState>((set, get) => {
   let sessionLoad: { id: string; events: WsEvent[] } | null = null;
   const turnRequests = new Map<string, Promise<void>>();
 
-  const clearSession = () => {
+  const clearSession = (sessionLoading: AppState["sessionLoading"] = null) => {
     sessionRequest++;
     sessionLoad = null;
     get().wsClient?.subscribeTrajectory(null);
     get().wsClient?.setSession(null);
-    set(emptySessionState);
+    set({ ...emptySessionState, sessionLoading });
   };
 
   const reportError = (error: unknown) =>
@@ -335,6 +338,7 @@ export const useAppStore = create<AppState>((set, get) => {
     sessions: [],
     deletingSessionIds: [],
     activeSession: null,
+    sessionLoading: null,
     members: [],
     memberOptions: {},
     memberStatuses: {},
@@ -352,6 +356,7 @@ export const useAppStore = create<AppState>((set, get) => {
     loadingOlderMessages: false,
     trajectories: [],
     turnEvents: {},
+    turnQuestions: {},
     turnEventSnapshots: {},
     turnEventErrors: {},
     expandedTurnSteps: {},
@@ -534,7 +539,7 @@ export const useAppStore = create<AppState>((set, get) => {
     selectProject: async (projectId: string | null, sessionId?: string) => {
       const request = ++projectRequest;
       const memoryAtStart = ++memoryRequest;
-      clearSession();
+      clearSession({ sessionId: null });
       set({ activeProjectId: projectId, sessions: [], memoryJobs: [], memoryFacts: [], skills: [], skillsLoading: true });
       void get().refreshSkills().catch(() => undefined);
       try {
@@ -559,6 +564,8 @@ export const useAppStore = create<AppState>((set, get) => {
         if (target) await get().selectSession(target);
       } catch (error) {
         if (request === projectRequest) reportError(error);
+      } finally {
+        if (request === projectRequest && !sessionLoad && get().sessionLoading) set({ sessionLoading: null });
       }
     },
 
@@ -593,7 +600,7 @@ export const useAppStore = create<AppState>((set, get) => {
     selectSession: async (sessionId: string) => {
       if (get().deletingSessionIds.includes(sessionId)) return;
       const current = get().activeSession?.id === sessionId;
-      if (!current && sessionLoad?.id !== sessionId) clearSession();
+      if (!current && sessionLoad?.id !== sessionId) clearSession({ sessionId });
       const request = ++sessionRequest;
       if (get().loadingOlderMessages) set({ loadingOlderMessages: false });
       const load =
@@ -622,6 +629,7 @@ export const useAppStore = create<AppState>((set, get) => {
         );
         set({
           activeSession: detail.session,
+          sessionLoading: null,
           members: detail.members,
           memberOptions: detail.discovered_options ?? {},
           permissionRules: detail.permission_rules,
@@ -651,6 +659,7 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch (error) {
         if (request === sessionRequest) {
           sessionLoad = null;
+          set({ sessionLoading: null });
           for (const event of load.events) get().handleWsEvent(event);
           reportError(error);
         }
@@ -720,10 +729,10 @@ export const useAppStore = create<AppState>((set, get) => {
       if (get().deletingSessionIds.includes(sessionId)) return;
       set((state) => ({ deletingSessionIds: [...state.deletingSessionIds, sessionId] }));
       if (get().activeSession?.id === sessionId || sessionLoad?.id === sessionId) {
-        clearSession();
         const { sessions, deletingSessionIds } = get();
         const next = sessions.find((session) => session.archived_at == null && !deletingSessionIds.includes(session.id));
         if (next) void get().selectSession(next.id);
+        else clearSession();
       }
       try {
         const { harness_warnings } = await api.deleteSession(sessionId);
@@ -988,9 +997,12 @@ export const useAppStore = create<AppState>((set, get) => {
           const events = new Map(res.events.map((event) => [event.id, event]));
           for (const event of state.turnEvents[turnId] ?? []) events.set(event.id, event);
           const sorted = [...events.values()].sort((a, b) => a.id - b.id);
+          const questions = new Map(res.resolved_questions?.map((message) => [message.id, message]));
+          for (const message of state.turnQuestions[turnId] ?? []) questions.set(message.id, message);
           return {
             ...(state.inspectedTurnId === turnId && { inspectedTrajectory: res.trajectory, inspectedEvents: sorted }),
             turnEvents: { ...state.turnEvents, [turnId]: sorted },
+            ...(questions.size && { turnQuestions: { ...state.turnQuestions, [turnId]: [...questions.values()] } }),
             turnEventErrors: { ...state.turnEventErrors, [turnId]: false },
             turnEventSnapshots: { ...state.turnEventSnapshots, [turnId]: true },
           };
@@ -1155,10 +1167,18 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         case "chat.message_completed": {
           if (ev.message.session_id !== activeSid) return;
+          const questionTurn = ev.message.kind === "user_question" && ev.message.metadata.question_state !== "pending"
+            ? ev.message.turn_id : null;
           set((s) => ({
             messages: s.messages.some((m) => m.id === ev.message.id)
               ? s.messages.map((m) => (m.id === ev.message.id ? ev.message : m))
               : appendInOrder(s.messages, ev.message, messageSequence),
+            ...(questionTurn && !s.turnQuestions[questionTurn]?.some((message) => message.id === ev.message.id) && {
+              turnQuestions: {
+                ...s.turnQuestions,
+                [questionTurn]: [...(s.turnQuestions[questionTurn] ?? []), ev.message],
+              },
+            }),
           }));
           if (ev.message.metadata.turn_complete !== false) {
             const selected = sessionRequest;

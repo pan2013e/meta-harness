@@ -509,7 +509,7 @@ export const api = {
       `/api/trajectories?session_id=${encodeURIComponent(sessionId)}`
     ),
   getTrajectory: (turnId: string) =>
-    apiFetch<{ trajectory: TurnTrajectory; events: TrajectoryEvent[] }>(
+    apiFetch<{ trajectory: TurnTrajectory; events: TrajectoryEvent[]; resolved_questions?: ChatMessage[] }>(
       `/api/trajectories/${encodeURIComponent(turnId)}`
     ),
 

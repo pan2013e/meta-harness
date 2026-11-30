@@ -97,15 +97,6 @@ function createWindow(url) {
       openExternalHttp(target, origin);
     }
   });
-  window.webContents.on("context-menu", (_event, params) => {
-    if (!params.isEditable || params.formControlType === "none" ||
-        !params.frame || params.frame.parent || URL.parse(params.pageURL)?.origin !== origin) return;
-    Menu.buildFromTemplate([
-      { role: "cut", enabled: params.editFlags.canCut },
-      { role: "copy", enabled: params.editFlags.canCopy },
-      { role: "paste", enabled: params.editFlags.canPaste },
-    ]).popup({ window });
-  });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
   window.once("ready-to-show", openWindow);
   window.on("close", (event) => {
@@ -221,8 +212,8 @@ function backendProxyRequest(method, settings) {
   });
 }
 
-async function pasteFromClipboard(kind) {
-  if (kind === "composer") {
+async function readClipboard(withImages) {
+  if (withImages) {
     const formats = ["image/png", "image/jpeg", "image/gif", "image/webp"];
     for (const item of await clipboard.read()) {
       const type = formats.find((format) => item.types.includes(format));
@@ -240,38 +231,6 @@ async function pasteFromClipboard(kind) {
     }
   }
   return { type: "paste", text: await clipboard.readText() };
-}
-
-function showTextMenu(event, kind, selection, canPaste) {
-  if (!fromMainWindow(event) || typeof selection !== "string" || !["message", "composer", "terminal"].includes(kind)) return null;
-  const isMessage = kind === "message";
-  if (isMessage && !selection.trim()) return null;
-
-  return new Promise((resolve) => {
-    let selected = false;
-    const choose = (action, clipboardError = null) => () => {
-      selected = true;
-      Promise.resolve().then(action).then(resolve, () => resolve(clipboardError));
-    };
-    const copy = {
-      label: "Copy",
-      enabled: selection.length > 0,
-      click: choose(async () => { await clipboard.writeText(selection); return null; }),
-    };
-    const action = isMessage ? {
-      label: "Quote in composer",
-      click: choose(() => ({ type: "quote" })),
-    } : {
-      label: "Paste",
-      enabled: canPaste === true,
-      click: choose(() => pasteFromClipboard(kind), { type: "paste_error", message: "Could not read the clipboard." }),
-    };
-    Menu.buildFromTemplate([copy, action]).popup({
-      window,
-      // A dismissed menu has no action. Let a menu item's click settle first.
-      callback: () => setImmediate(() => { if (!selected) resolve(null); }),
-    });
-  });
 }
 
 function setTitleBarColors(event, color, symbolColor) {
@@ -379,7 +338,10 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
   app.quit();
 } else {
   ipcMain.handle("meta-harness:install-update", prepareDesktopUpdate);
-  ipcMain.handle("meta-harness:text-menu", showTextMenu);
+  ipcMain.handle("meta-harness:read-clipboard", (event, withImages) => {
+    if (!fromMainWindow(event) || typeof withImages !== "boolean") throw new Error("Clipboard access is unavailable.");
+    return readClipboard(withImages);
+  });
   ipcMain.handle("meta-harness:copy-text", async (event, text) => {
     if (!fromMainWindow(event) || typeof text !== "string") throw new Error("Clipboard access is unavailable.");
     await clipboard.writeText(text);

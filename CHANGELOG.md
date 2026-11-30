@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share the session menu style across chat, the composer, text fields, and the terminal. Show quoted selections in removable composer cards with speaker attribution.
+- Show a loading state during session switches and move resolved question cards into the turn steps.
 - Publish prebuilt packages for Windows x64 and Apple Silicon only. Intel Mac users can build locally from source.
 
 ## 0.11.1

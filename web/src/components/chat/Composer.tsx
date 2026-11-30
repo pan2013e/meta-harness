@@ -8,6 +8,7 @@ import {
   Cpu,
   Gauge,
   Paperclip,
+  Quote,
   Send,
   Square,
   X,
@@ -171,7 +172,13 @@ function quotaUsed(quota?: QuotaSnapshot): number | null {
   return remaining.length ? Math.max(0, Math.min(100, 100 - Math.min(...remaining))) : null;
 }
 
-export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; sessionId: string };
+export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; author: string; sessionId: string };
+
+interface DraftQuote {
+  id: number;
+  author: string;
+  text: string;
+}
 
 export const Composer = memo(function Composer({
   draftPreset,
@@ -241,6 +248,8 @@ export const Composer = memo(function Composer({
   })));
 
   const [text, setText] = useState("");
+  const [quotes, setQuotes] = useState<DraftQuote[]>([]);
+  const quoteId = useRef(0);
   const [sending, setSending] = useState(false);
   const [images, setImages] = useState<Array<{ file: File; url: string }>>([]);
   const imagePreviews = useRef(new Set<string>());
@@ -297,11 +306,11 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (draftPreset?.text) {
       if (draftPreset.kind === "quote") {
-        const quote = draftPreset.text.trim().replace(/\r\n?/g, "\n").split("\n").map((line) => `> ${line}`).join("\n");
-        setText((draft) => {
-          const separator = !draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n";
-          return `${draft}${separator}${quote}\n\n`;
-        });
+        const excerpt = draftPreset.text.trim().replace(/\r\n?/g, "\n");
+        if (excerpt) {
+          const quote = { id: ++quoteId.current, author: draftPreset.author, text: excerpt };
+          setQuotes((draft) => [...draft, quote]);
+        }
       } else {
         setText(draftPreset.text);
       }
@@ -487,7 +496,11 @@ export const Composer = memo(function Composer({
     return [...prefix, ...substring];
   }, [slashQuery, menuDismissed, allSlashItems]);
 
-  const raw = text.trim();
+  const draft = text.trim();
+  const quotedText = useMemo(() => quotes.map(({ text }) =>
+    text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")
+  ).join("\n\n"), [quotes]);
+  const raw = [draft, quotedText].filter(Boolean).join("\n\n");
   const compactMatch = raw.match(COMPACT_COMMAND);
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
   const roster = activeSession ? members : availableMembers;
@@ -700,6 +713,12 @@ export const Composer = memo(function Composer({
       return selection?.model || selection?.effort ? [[member.handle, selection]] : [];
     }));
     const opts = Object.keys(overrides).length ? { recipient_overrides: overrides } : undefined;
+    const clearSentQuotes = () => {
+      if (quotes.length) setQuotes((current) => current.filter((quote) => !quotes.includes(quote)));
+    };
+    const restoreDraft = () => {
+      if (draft) setText((current) => current ? `${draft}\n${current}` : draft);
+    };
 
     const lowerRaw = raw.toLowerCase();
     if (lowerRaw === "/diff") {
@@ -758,8 +777,9 @@ export const Composer = memo(function Composer({
         if (routingText) {
           await sendMessage(routingText, opts);
         }
+        clearSentQuotes();
       } catch (error) {
-        setText((current) => (current ? `${raw}\n${current}` : raw));
+        restoreDraft();
         setError(error instanceof Error ? error.message : String(error));
       } finally {
         setSending(false);
@@ -773,13 +793,14 @@ export const Composer = memo(function Composer({
     try {
       const attachments = images.length ? await Promise.all(images.map(({ file }) => encodeImage(file))) : [];
       await sendMessage(raw, attachments.length ? { ...opts, images: attachments } : opts);
+      clearSentQuotes();
       for (const { url } of images) {
         URL.revokeObjectURL(url);
         imagePreviews.current.delete(url);
       }
       setImages([]);
     } catch (error) {
-      setText((current) => (current ? `${raw}\n${current}` : raw));
+      restoreDraft();
       setError(error instanceof Error ? error.message : String(error));
     } finally {
       setSending(false);
@@ -886,6 +907,28 @@ export const Composer = memo(function Composer({
         )}
 
         <div className="space-y-2 rounded-2xl border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand">
+          {quotes.length > 0 && (
+            <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
+              {quotes.map((quote, index) => (
+                <figure key={quote.id} className="min-w-0 rounded-lg border border-l-2 border-line border-l-brand/65 bg-elevated/60 px-3 py-2">
+                  <figcaption className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-soft">
+                    <Quote aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
+                    <span className="min-w-0 flex-1 truncate">Quoted from {quote.author === "You" ? "you" : quote.author}</span>
+                    <button type="button" aria-label={`Remove quote ${index + 1} from ${quote.author}`} title="Remove quote"
+                      disabled={sending}
+                      className="shrink-0 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
+                      onClick={() => {
+                        setQuotes((current) => current.filter((item) => item.id !== quote.id));
+                        editorRef.current?.focus();
+                      }}>
+                      <X aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                  </figcaption>
+                  <blockquote className="whitespace-pre-wrap text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">{quote.text}</blockquote>
+                </figure>
+              ))}
+            </section>
+          )}
           <MentionEditor
             ref={editorRef}
             value={text}

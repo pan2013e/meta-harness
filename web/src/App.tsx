@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { KeyRound, Loader2 } from "lucide-react";
 import { ChatPane } from "./components/chat/ChatPane";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
+import { InputContextMenu } from "./components/common/InputContextMenu";
 import { NotificationViewport } from "./components/common/NotificationViewport";
 import { DiffReviewModal } from "./components/modals/DiffReviewModal";
 import { FilePreviewModal } from "./components/modals/FilePreviewModal";
@@ -24,6 +25,7 @@ export function App() {
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-app text-ink">
       <DesktopTitleBar />
       <AppContent />
+      <InputContextMenu />
       <NotificationViewport />
     </div>
   );

@@ -5,9 +5,11 @@ import {
   useImperativeHandle,
   useRef,
 } from "react";
-import { selectionRangeWithin } from "../../desktop";
-import { useAppStore } from "../../store/useAppStore";
+import { Clipboard, Copy } from "lucide-react";
+import { copyPlainText, readClipboard, selectionRangeWithin } from "../../desktop";
+import { reportInAppError } from "../../inAppNotifications";
 import { SESSION_ID, sessionReference } from "../../sessionReferences";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 
 export type SlashCommandKind = "workflow" | "action" | "skill";
 
@@ -543,27 +545,30 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       if (text) insertPlainText(text, selectionRangeWithin(event.currentTarget));
     };
 
+    const { openMenu, contextMenu } = useContextMenu("Composer actions");
     const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
-      const desktop = window.metaHarnessDesktop;
-      if (!desktop?.textMenu) return;
       event.preventDefault();
       const editor = event.currentTarget;
       const range = selectionRangeWithin(editor)?.cloneRange() ?? null;
       const selected = range && !range.collapsed ? serializeMentionDom(range.cloneContents()) : "";
-      void desktop.textMenu("composer", selected, !disabled).then((action) => {
-        if (editorRef.current !== editor || editor.getAttribute("contenteditable") !== "true") return;
-        if (action?.type === "paste") {
-          if (action.text) {
+      openMenu(contextMenuLocation(event, editor), [
+        { label: "Copy", icon: Copy, disabled: !selected, action: () => void copyPlainText(selected).catch(reportInAppError) },
+        {
+          label: "Paste", icon: Clipboard, disabled,
+          action: () => void (onPasteImages ? readClipboard(true) : readClipboard()).then((data) => {
+            if (editorRef.current !== editor || editor.getAttribute("contenteditable") !== "true") return;
             editor.focus();
-            insertPlainText(action.text, range);
-          }
-        } else if (action?.type === "paste_image") {
-          const bytes = Uint8Array.from(atob(action.data), (character) => character.charCodeAt(0));
-          onPasteImages?.([new File([bytes], "Clipboard image.png", { type: "image/png" })]);
-        } else if (action?.type === "paste_error") {
-          onPasteError?.(action.message);
-        }
-      }).catch(() => useAppStore.getState().setError("Could not open the composer menu."));
+            if (typeof data === "string") {
+              if (data) insertPlainText(data, range);
+            } else {
+              onPasteImages?.([data]);
+            }
+          }).catch((error: unknown) => {
+            if (onPasteError) onPasteError(error instanceof Error ? error.message : "Could not read the clipboard.");
+            else reportInAppError(error);
+          }),
+        },
+      ]);
     };
 
     const isEmpty = value.length === 0;
@@ -595,6 +600,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           onPaste={handlePaste}
           className="min-h-[46px] w-full bg-transparent text-[13.5px] leading-relaxed text-ink focus:outline-none whitespace-pre-wrap break-words"
         />
+        {contextMenu}
       </div>
     );
   }

@@ -114,6 +114,23 @@ async fn agents_can_wait_for_native_and_mcp_answers_and_stop_cancels_questions()
             .unwrap()
             .error_for_status()
             .unwrap();
+        let turn: Value = http
+            .get(format!(
+                "{base}/api/trajectories/{}",
+                question.turn_id.as_deref().unwrap()
+            ))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let resolved = turn["resolved_questions"].as_array().unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0]["id"], question.id);
+        assert_eq!(resolved[0]["metadata"]["answer"], answer["content"]);
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if engine

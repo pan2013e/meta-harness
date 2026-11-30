@@ -247,6 +247,24 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound(format!("message {id}")))
     }
 
+    pub fn list_resolved_turn_questions(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Vec<ChatMessage>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                    sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at
+             FROM messages WHERE session_id = ?1 AND turn_id = ?2 AND kind = 'user_question'
+               AND json_extract(metadata_json, '$.question_state') IN ('accept', 'decline', 'cancel')
+             ORDER BY seq",
+        )?;
+        stmt.query_map(params![session_id, turn_id], map_message_row)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn list_messages(
         &self,
         session_id: &str,

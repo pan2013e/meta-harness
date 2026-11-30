@@ -48,11 +48,37 @@ const STANDALONE_PROMPTS = [
   "Prototype a command-line tool",
 ];
 
+function SessionLoadingSkeleton() {
+  return (
+    <div role="status" className="flex min-h-0 flex-1 flex-col">
+      <span className="sr-only">Loading session…</span>
+      <div aria-hidden="true" className="mx-auto w-full max-w-[50rem] flex-1 space-y-2 px-4 pt-12 motion-safe:animate-pulse sm:px-6">
+        <div className="h-3 w-3/5 rounded-full bg-line" />
+        <div className="h-3 w-[48%] rounded-full bg-line" />
+      </div>
+      <div aria-hidden="true" className="px-4 pb-4 pt-2 sm:px-6">
+        <div className="mx-auto max-w-[52rem] rounded-2xl border border-line bg-panel p-3">
+          <div className="h-12 px-1 pt-1">
+            <div className="h-2.5 w-2/5 max-w-44 rounded-full bg-line" />
+          </div>
+          <div className="flex items-center gap-2 border-t border-line pt-2">
+            <div className="h-6 w-24 rounded-lg bg-elevated" />
+            <div className="h-6 w-16 rounded-lg bg-elevated" />
+            <div className="ml-auto h-6 w-14 rounded-lg bg-brand-soft" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; toggle: () => void } } = {}) {
   const {
     projects,
     activeProjectId,
     activeSession,
+    sessionLoading,
+    sessionTitle,
     messages,
     hasOlderMessages,
     loadingOlderMessages,
@@ -82,6 +108,9 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     projects: state.projects,
     activeProjectId: state.activeProjectId,
     activeSession: state.activeSession,
+    sessionLoading: state.sessionLoading,
+    sessionTitle: state.activeSession?.title ??
+      (state.sessionLoading?.sessionId ? state.sessions.find((session) => session.id === state.sessionLoading?.sessionId)?.title : undefined),
     messages: state.messages,
     hasOlderMessages: state.hasOlderMessages,
     loadingOlderMessages: state.loadingOlderMessages,
@@ -116,9 +145,9 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
   const [projPickerOpen, setProjPickerOpen] = useState(false);
   const [draftPreset, setDraftPreset] = useState<ComposerPreset | null>(null);
   const clearDraftPreset = useCallback(() => setDraftPreset(null), []);
-  const quoteInComposer = useCallback((sessionId: string, text: string) => {
+  const quoteInComposer = useCallback((sessionId: string, text: string, author: string) => {
     if (useAppStore.getState().activeSession?.id === sessionId) {
-      setDraftPreset({ sessionId, text, kind: "quote" });
+      setDraftPreset({ sessionId, text, author, kind: "quote" });
     }
   }, []);
 
@@ -152,7 +181,8 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     const visible: ChatMessage[] = [];
     for (const m of messages) {
       if (m.kind === "permission_card" && !pendingIds.has(String(m.metadata.request_id))) continue;
-      if (m.turn_id && (m.kind === "text" || (m.kind === "user_question" && m.metadata.question_state === "pending"))) turns.add(m.turn_id);
+      if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
+      if (m.turn_id && (m.kind === "text" || m.kind === "user_question")) turns.add(m.turn_id);
       if (m.kind === "activity_pill" && typeof m.metadata.skill_id === "string") {
         if (m.turn_id) {
           const names = legacySkills.get(m.turn_id) ?? [];
@@ -240,10 +270,10 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
             </button>
           )}
 
-          {activeSession ? (
+          {sessionTitle ? (
             <div className="flex items-center gap-2.5 min-w-0">
               <h2 className="truncate text-[14.5px] font-semibold tracking-tight text-ink">
-                {activeSession.title}
+                {sessionTitle}
               </h2>
               {activeOrchestrator && orchestratorAvailable && (
                 <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warn-soft border border-warn/30 text-[11px] text-warn font-medium shrink-0">
@@ -329,8 +359,7 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
         </div>
       </header>
 
-      {/* Chat-First Welcome Page when no active session */}
-      {!activeSession ? (
+      {sessionLoading ? <SessionLoadingSkeleton /> : !activeSession ? (
         <div className="flex-1 flex flex-col justify-between overflow-y-auto">
           <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-8">
             <div className="w-full max-w-[44rem] space-y-6 text-center">

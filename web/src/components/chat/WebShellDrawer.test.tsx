@@ -44,14 +44,16 @@ it("uses the terminal selection and xterm's paste handling for the desktop menu"
 
     constructor() { socket = this; }
   });
-  const textMenu = vi.fn().mockResolvedValue({ type: "paste", text: "pasted terminal text" });
-  vi.stubGlobal("metaHarnessDesktop", { textMenu });
+  const readClipboard = vi.fn().mockResolvedValue({ type: "paste", text: "pasted terminal text" });
+  vi.stubGlobal("metaHarnessDesktop", { readClipboard });
 
   render(<WebShellDrawer sessionId="s_terminal" shared={false} visible defaultCwd="/test" />);
   const pane = screen.getByTestId("xterm-pane-tab_1");
   act(() => socket?.onopen?.());
   fireEvent.contextMenu(pane);
 
+  fireEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
   await waitFor(() => expect(terminalClipboard.paste).toHaveBeenCalledWith("pasted terminal text"));
-  expect(textMenu).toHaveBeenCalledWith("terminal", "selected terminal output", true);
+  expect(terminalClipboard.getSelection).toHaveBeenCalledOnce();
+  expect(readClipboard).toHaveBeenCalledWith(false);
 });

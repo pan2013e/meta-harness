@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -24,6 +24,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp } from "../../inAppNotifications";
 import type { Session } from "../../types/api";
+import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
 
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
@@ -32,7 +33,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     projects,
     activeProjectId,
     sessions,
-    activeSession,
+    selectedSessionId,
     sidebarCollapsed,
     toggleSidebar,
     openProjectWithNativeOrModal,
@@ -51,7 +52,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     projects: state.projects,
     activeProjectId: state.activeProjectId,
     sessions: state.sessions,
-    activeSession: state.activeSession,
+    selectedSessionId: state.sessionLoading?.sessionId ?? state.activeSession?.id,
     sidebarCollapsed: state.sidebarCollapsed,
     toggleSidebar: state.toggleSidebar,
     openProjectWithNativeOrModal: state.openProjectWithNativeOrModal,
@@ -77,18 +78,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const collapseButton = useRef<HTMLButtonElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
-    x: number;
-    y: number;
+    location: MenuLocation;
   } | null>(null);
-
-  useEffect(() => {
-    if (!contextMenu) return;
-    const onEscape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setContextMenu(null);
-    };
-    window.addEventListener("keydown", onEscape);
-    return () => window.removeEventListener("keydown", onEscape);
-  }, [contextMenu]);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
   useEffect(() => {
     if (deleteTarget && !deleteDialog.current?.open) deleteDialog.current?.showModal();
@@ -330,7 +322,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 
         <div className="space-y-1">
           {activeSessions.map((s) => {
-            const active = s.id === activeSession?.id;
+            const active = s.id === selectedSessionId;
             const isEditing = editingSessionId === s.id;
             return (
               <div
@@ -347,7 +339,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setContextMenu({ sessionId: s.id, x: e.clientX, y: e.clientY });
+                  setContextMenu({ sessionId: s.id, location: contextMenuLocation(e, e.currentTarget) });
                 }}
                 className={`group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs cursor-pointer transition-colors ${
                   active
@@ -376,8 +368,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                       const rect = e.currentTarget.getBoundingClientRect();
                       setContextMenu({
                         sessionId: s.id,
-                        x: rect.right,
-                        y: rect.bottom + 4,
+                        location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                       });
                     }}
                     className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-ink-muted hover:text-ink p-0.5 transition-opacity"
@@ -420,7 +411,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     key={s.id}
                     onContextMenu={(e) => {
                       e.preventDefault();
-                      setContextMenu({ sessionId: s.id, x: e.clientX, y: e.clientY });
+                      setContextMenu({ sessionId: s.id, location: contextMenuLocation(e, e.currentTarget) });
                     }}
                     className="group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover hover:text-ink transition-colors"
                   >
@@ -441,8 +432,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                         const rect = e.currentTarget.getBoundingClientRect();
                         setContextMenu({
                           sessionId: s.id,
-                          x: rect.right,
-                          y: rect.bottom + 4,
+                          location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                         });
                       }}
                       className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-ink-muted hover:text-ink p-0.5 transition-opacity"
@@ -469,96 +459,27 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         </button>
       </div>
 
-      {/* Right-Click / More Context Menu */}
-      {contextMenu && (
-        <>
-          <div
-            className="fixed inset-0 z-50"
-            onClick={() => setContextMenu(null)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setContextMenu(null);
-            }}
-          />
-          <div
-            role="menu"
-            style={{
-              left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 170)),
-              top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 182)),
-            }}
-            className="fixed z-50 w-40 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 space-y-0.5 text-xs"
-          >
-            <a
-              role="menuitem"
-              href={`/api/sessions/${encodeURIComponent(contextMenu.sessionId)}/export`}
-              download
-              onClick={() => setContextMenu(null)}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-ink hover:bg-hover transition-colors"
-            >
-              <Download className="w-3.5 h-3.5 text-brand-ink" />
-              <span>Export</span>
-            </a>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const id = contextMenu.sessionId;
-                setContextMenu(null);
-                runSessionAction(copyPlainText(id).then(() => notifyInApp("Session ID copied.", "success")));
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-ink hover:bg-hover transition-colors"
-            >
-              <Copy className="w-3.5 h-3.5 text-brand-ink" />
-              <span>Copy Session ID</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                if (contextTarget) startRename(contextTarget.id, contextTarget.title);
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-ink hover:bg-hover transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5 text-brand-ink" />
-              <span>Rename</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const id = contextMenu.sessionId;
-                const isArchived = contextTarget?.archived_at != null;
-                setContextMenu(null);
-                runSessionAction(archiveSession(id, !isArchived));
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-ink hover:bg-hover transition-colors"
-            >
-              {contextTarget?.archived_at != null ? (
-                <>
-                  <ArchiveRestore className="w-3.5 h-3.5 text-brand-ink" />
-                  <span>Restore</span>
-                </>
-              ) : (
-                <>
-                  <Archive className="w-3.5 h-3.5 text-ink-muted" />
-                  <span>Archive</span>
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setContextMenu(null);
-                if (contextTarget) setDeleteTarget({ id: contextTarget.id, title: contextTarget.title });
-              }}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-neg hover:bg-neg-soft transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete</span>
-            </button>
-          </div>
-        </>
+      {contextMenu && contextTarget && (
+        <ContextMenu
+          location={contextMenu.location}
+          label="Session actions"
+          onClose={closeContextMenu}
+          items={[
+            { label: "Export", icon: Download, href: `/api/sessions/${encodeURIComponent(contextTarget.id)}/export`, download: true },
+            {
+              label: "Copy Session ID", icon: Copy,
+              action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
+            },
+            { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
+            contextTarget.archived_at != null
+              ? { label: "Restore", icon: ArchiveRestore, action: () => runSessionAction(archiveSession(contextTarget.id, false)) }
+              : { label: "Archive", icon: Archive, tone: "muted", action: () => runSessionAction(archiveSession(contextTarget.id, true)) },
+            {
+              label: "Delete", icon: Trash2, tone: "danger",
+              action: () => setDeleteTarget({ id: contextTarget.id, title: contextTarget.title }),
+            },
+          ]}
+        />
       )}
       {deleteTarget && (
         <dialog

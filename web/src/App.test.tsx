@@ -6,9 +6,11 @@ import { NotificationViewport } from "./components/common/NotificationViewport";
 import { formatCreditsDisplay, QuotaMeter, QuotaSnapshotSummary } from "./components/common/Badges";
 import { DiffViewer, parseUnifiedDiff } from "./components/common/DiffViewer";
 import { ChatPane } from "./components/chat/ChatPane";
+import { InputContextMenu } from "./components/common/InputContextMenu";
 import { Composer } from "./components/chat/Composer";
 import { MentionEditor, serializeMentionDom } from "./components/chat/MentionEditor";
 import { MessageRow } from "./components/chat/MessageRow";
+import { TurnActivityTimeline } from "./components/chat/TurnActivityTimeline";
 import { DiffReviewModal } from "./components/modals/DiffReviewModal";
 import { FilePreviewModal } from "./components/modals/FilePreviewModal";
 import { FolderPickerModal } from "./components/modals/FolderPickerModal";
@@ -55,19 +57,54 @@ it("offers browser and device-code sign-in from one Codex control", async () => 
   await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
 });
 
-it("sends a typed form answer from the agent question card", async () => {
+it("removes a question card after accepting it and keeps the answer in the turn steps", async () => {
   const pending: ChatMessage = {
     id: "question", seq: 1, session_id: "session", chain_id: "chain", parent_msg_id: null,
     sender_kind: "member", sender_id: "codex", recipients: [], kind: "user_question",
     content: "Proceed with the migration?", turn_id: "turn", created_at: 0,
-    metadata: { question_state: "pending", fields: [{ key: "confirm", label: "Confirm migration", kind: "boolean", choices: [], required: true }] },
+    metadata: { question_state: "pending", turn_complete: false, fields: [{ key: "confirm", label: "Confirm migration", kind: "boolean", choices: [], required: true }] },
   };
-  const answer = vi.spyOn(api, "answerQuestion").mockResolvedValue({ message: { ...pending, metadata: { ...pending.metadata, question_state: "accept" } } });
-  render(<MessageRow message={pending} consultReplies={[]} />);
+  const resolved = { ...pending, metadata: { ...pending.metadata, question_state: "accept", answer: { confirm: true } } };
+  const answer = vi.spyOn(api, "answerQuestion").mockResolvedValue({ message: resolved });
+  const trajectory: TurnTrajectory = {
+    turn_id: "turn", session_id: "session", member_handle: "codex", adapter_id: "codex",
+    model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "completed",
+    summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+    started_at: 0, finished_at: 1,
+  };
+  vi.spyOn(api, "getTrajectory").mockResolvedValue({ trajectory, events: [], resolved_questions: [resolved] });
+  useAppStore.setState({
+    activeSession: {
+      id: "session", title: "Migration", project_id: null, isolation_mode: "shared_cwd",
+      base_branch: null, base_commit_sha: null, integration_branch: null, integration_wt_path: null,
+      orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6, permission_policy: "require_approval",
+      working_summary: "", created_at: 0, updated_at: 0,
+    },
+    messages: [pending],
+  });
+  function QuestionFixture() {
+    const message = useAppStore((state) => state.messages[0]);
+    return <MessageRow message={message} consultReplies={[]} />;
+  }
+  const { rerender } = render(<QuestionFixture />);
   expect(screen.getByText("@codex asks")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox", { name: "Confirm migration" }), { target: { value: "true" } });
   fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
   await waitFor(() => expect(answer).toHaveBeenCalledWith("session", "question", { action: "accept", content: { confirm: true } }));
+  await waitFor(() => expect(screen.queryByText("@codex asks")).toBeNull());
+  expect(useAppStore.getState().turnQuestions.turn).toEqual([resolved]);
+
+  act(() => useAppStore.setState({ turnQuestions: {} }));
+  rerender(<TurnActivityTimeline turnId="turn" sessionId="session" actor="@codex"
+    streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
+  const details = (await screen.findByText("Question for you")).closest("details")!;
+  expect(details.open).toBe(false);
+  expect(within(details).getByText("Answered")).toBeTruthy();
+  fireEvent.click(details.querySelector("summary")!);
+  expect(details.open).toBe(true);
+  expect(within(details).getByText("Confirm migration")).toBeTruthy();
+  expect(within(details).getByText("Yes")).toBeTruthy();
 });
 
 it("keeps the desktop sidebar docked and opens a dismissible drawer at narrow widths", () => {
@@ -565,7 +602,7 @@ describe("Session navigation", () => {
     expect(useAppStore.getState().skills.map((skill) => skill.id)).toEqual(["second"]);
     expect(useAppStore.getState().skillsLoading).toBe(false);
   });
-  it("keeps the most recently selected session when older requests finish last", async () => {
+  it("shows loading instead of welcome when switching sessions and ignores stale selections", async () => {
     let releaseFirst!: () => void;
     const first = new Promise<void>((resolve) => {
       releaseFirst = resolve;
@@ -601,13 +638,23 @@ describe("Session navigation", () => {
     vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null });
 
     const selectSession = useAppStore.getState().selectSession;
-    const oldSelection = selectSession("first");
-    await selectSession("second");
+    await selectSession("previous");
+    useAppStore.setState({ sessions: [{ ...useAppStore.getState().activeSession!, id: "first", title: "First session" }] });
+    render(<ChatPane />);
+    expect(screen.getByRole("heading", { name: "previous" })).toBeTruthy();
+    let oldSelection!: Promise<void>;
+    act(() => { oldSelection = selectSession("first"); });
+    expect(screen.getByRole("status").textContent?.trim()).toBe("Loading session…");
+    expect(screen.getByRole("heading", { name: "First session" })).toBeTruthy();
+    expect(screen.queryByText("What would you like to build?")).toBeNull();
+    await act(async () => { await selectSession("second"); });
     releaseFirst();
     await oldSelection;
 
     expect(useAppStore.getState().activeSession?.id).toBe("second");
-    expect(api.getSessionDiff).toHaveBeenCalledExactlyOnceWith("second");
+    expect(screen.getByRole("heading", { name: "second" })).toBeTruthy();
+    expect(screen.queryByText("Loading session…")).toBeNull();
+    expect(vi.mocked(api.getSessionDiff).mock.calls).toEqual([["previous"], ["second"]]);
   });
 
   it("applies session and trajectory subscriptions queued during the socket handshake", () => {
@@ -771,8 +818,11 @@ describe("Session navigation", () => {
 
 describe("UI primitives", () => {
   it("quotes only the selected message text and keeps the existing draft", async () => {
-    const textMenu = vi.fn().mockResolvedValue({ type: "quote" });
-    vi.stubGlobal("metaHarnessDesktop", { textMenu });
+    const sendMessage = vi.fn().mockRejectedValueOnce(new Error("Try again")).mockResolvedValue(undefined);
+    useAppStore.setState({ sendMessage, probes: [{
+      adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+      resolved_command: "/usr/bin/codex", auth_detected: true, auth_hint: "Ready", strengths: [],
+    }] });
     const message: ChatMessage = {
       id: "reply", seq: 1, session_id: "s_quoted", chain_id: "chain", parent_msg_id: null,
       sender_kind: "member", sender_id: "codex", recipients: [], kind: "text",
@@ -788,19 +838,33 @@ describe("UI primitives", () => {
     selection?.removeAllRanges();
     selection?.addRange(range);
     fireEvent.contextMenu(excerpt);
-    await waitFor(() => expect(onQuote).toHaveBeenCalledWith("s_quoted", "@claude"));
-    expect(textMenu).toHaveBeenCalledWith("message", "@claude", false);
+    fireEvent.click(within(screen.getByRole("menu", { name: "Message actions" })).getByRole("menuitem", { name: "Quote in composer" }));
+    expect(onQuote).toHaveBeenCalledWith("s_quoted", "@claude", "@codex");
 
-    rerender(<><MessageRow message={message} consultReplies={[]} /><Composer draftPreset={{ kind: "quote", sessionId: "s_quoted", text: "@claude\n/review" }} /></>);
+    rerender(<><MessageRow message={message} consultReplies={[]} /><Composer draftPreset={{ kind: "quote", sessionId: "s_quoted", author: "@codex", text: "@claude\n/review" }} /></>);
     const editor = screen.getByRole("textbox", { name: "Message group chat" });
-    expect(serializeMentionDom(editor).trimEnd()).toBe("My existing draft\n\n> @claude\n> /review");
-    expect(editor.querySelector("[data-mention], [data-slash]")).toBeNull();
+    const quotes = screen.getByRole("region", { name: "Quoted excerpts" });
+    expect(within(quotes).getByText("Quoted from @codex")).toBeTruthy();
+    expect(quotes.querySelector("blockquote")?.textContent).toBe("@claude\n/review");
+    expect(quotes.querySelector("[data-mention], [data-slash]")).toBeNull();
+    expect(serializeMentionDom(editor)).toBe("My existing draft");
+
+    rerender(<><MessageRow message={message} consultReplies={[]} /><Composer draftPreset={{ kind: "quote", sessionId: "s_quoted", author: "You", text: "Extra excerpt" }} /></>);
+    fireEvent.click(within(quotes).getByRole("button", { name: "Remove quote 2 from You" }));
+    expect(within(quotes).queryByText("Extra excerpt")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledWith("My existing draft\n\n> @claude\n> /review", undefined));
+    await waitFor(() => expect(serializeMentionDom(editor)).toBe("My existing draft"));
+    expect(within(quotes).getByText("Quoted from @codex")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Quoted excerpts" })).toBeNull());
   });
 
   it("copies composer pills as plain text and pastes at the captured selection", async () => {
     const onChange = vi.fn();
-    const textMenu = vi.fn().mockResolvedValue({ type: "paste", text: "more\r\ntext" });
-    vi.stubGlobal("metaHarnessDesktop", { textMenu });
+    const readClipboard = vi.fn().mockResolvedValue({ type: "paste", text: "more\r\ntext" });
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("metaHarnessDesktop", { readClipboard, copyText });
     render(<MentionEditor value="@codex check this" validHandles={new Set(["codex"])} onChange={onChange} onMentionQuery={() => {}} />);
     const editor = screen.getByRole("textbox", { name: "Message group chat" });
     const pill = editor.querySelector("[data-mention]")!;
@@ -810,8 +874,39 @@ describe("UI primitives", () => {
     selection?.removeAllRanges();
     selection?.addRange(range);
     fireEvent.contextMenu(editor);
+    fireEvent.click(within(screen.getByRole("menu", { name: "Composer actions" })).getByRole("menuitem", { name: "Copy" }));
+    expect(copyText).toHaveBeenCalledWith("@codex");
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    fireEvent.contextMenu(editor);
+    fireEvent.click(within(screen.getByRole("menu", { name: "Composer actions" })).getByRole("menuitem", { name: "Paste" }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith("more\ntext check this"));
-    expect(textMenu).toHaveBeenCalledWith("composer", "@codex", true);
+    expect(readClipboard).toHaveBeenCalledWith(false);
+  });
+
+  it("uses the shared menu for plain text fields and restores focus on Escape", async () => {
+    const readClipboard = vi.fn().mockResolvedValue({ type: "paste", text: "new" });
+    vi.stubGlobal("metaHarnessDesktop", { readClipboard });
+    const onChange = vi.fn();
+    render(<><input aria-label="Path" defaultValue="old path" onChange={onChange} /><InputContextMenu /></>);
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Path" });
+    field.focus();
+    field.setSelectionRange(0, 3);
+
+    fireEvent.contextMenu(field);
+    const cut = screen.getByRole("menuitem", { name: "Cut" });
+    expect(document.activeElement).toBe(cut);
+    fireEvent.keyDown(cut, { key: "ArrowDown" });
+    const copy = screen.getByRole("menuitem", { name: "Copy" });
+    expect(document.activeElement).toBe(copy);
+    fireEvent.keyDown(copy, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(field);
+
+    fireEvent.contextMenu(field);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
+    await waitFor(() => expect(field.value).toBe("new path"));
+    expect(onChange).toHaveBeenCalledOnce();
   });
 
   it("installs only the desktop version returned by an explicit update check", async () => {

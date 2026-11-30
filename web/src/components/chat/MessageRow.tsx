@@ -5,27 +5,30 @@ import {
   ChevronRight,
   CircleAlert,
   CircleStop,
+  Copy,
   Crown,
   GitCommitHorizontal,
   Play,
+  Quote,
   Send,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
 import { reportInAppError } from "../../inAppNotifications";
 import { api, messageImageUrl } from "../../api/client";
-import { selectionRangeWithin } from "../../desktop";
+import { copyPlainText, selectionRangeWithin } from "../../desktop";
 import { useAppStore } from "../../store/useAppStore";
 import type { ChatMessage, DispatchTaskSpec, PendingPermissionView } from "../../types/api";
 import { HarnessAvatar } from "../common/Badges";
 import { MarkdownBlock } from "../common/MarkdownBlock";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
 
 interface Props {
   message: ChatMessage;
   consultReplies: ChatMessage[];
-  onQuote?: (sessionId: string, text: string) => void;
+  onQuote?: (sessionId: string, text: string, author: string) => void;
   legacySkills?: string[];
 }
 
@@ -104,17 +107,18 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const consultKey = `consult:${message.id}`;
   const consultExpanded = useAppStore((state) => state.expandedTurnSteps[consultKey] === true);
   const setExpanded = useAppStore((state) => state.setTurnStepsExpanded);
-  const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
-    const desktop = window.metaHarnessDesktop;
-    if (!desktop?.textMenu) return;
+  const { openMenu, contextMenu } = useContextMenu("Message actions");
+  const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>, source: ChatMessage = message) => {
     const selection = selectionRangeWithin(event.currentTarget);
     if (!selection || selection.collapsed) return;
     const text = event.currentTarget.ownerDocument.getSelection()?.toString() ?? "";
     if (!text.trim()) return;
     event.preventDefault();
-    void desktop.textMenu("message", text, false).then((action) => {
-      if (action?.type === "quote") onQuote?.(message.session_id, text);
-    }).catch(() => useAppStore.getState().setError("Could not open the message menu."));
+    const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
+    openMenu(contextMenuLocation(event, event.currentTarget), [
+      { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
+      ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
+    ]);
   };
   const streaming = message.metadata.streaming === true;
   const outcome = readTurnOutcome(message);
@@ -163,7 +167,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
 
   if (message.kind === "merge_notice" || message.kind === "system_notice") {
     if (outcome) {
-      return <div onContextMenu={handleTextMenu} className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">{outcomeCard}</div>;
+      return <div onContextMenu={handleTextMenu} className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">{outcomeCard}{contextMenu}</div>;
     }
     return (
       <div className="px-6 py-1 flex items-center justify-center">
@@ -242,7 +246,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     return <PermissionInlineCard sessionId={message.session_id} prompt={prompt} />;
   }
 
-  if (message.kind === "user_question") return <UserQuestionCard message={message} />;
+  if (message.kind === "user_question") {
+    return message.metadata.question_state === "pending" ? <UserQuestionCard message={message} /> : null;
+  }
 
   if (message.kind === "consult_thread") {
     if (message.parent_msg_id) {
@@ -281,12 +287,13 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 <div className="text-[11px] font-semibold text-brand-ink">
                   @{r.sender_id} replied:
                 </div>
-                <div onContextMenu={handleTextMenu}>
+                <div onContextMenu={(event) => handleTextMenu(event, r)}>
                   <MarkdownBlock content={r.content} sessionId={message.session_id} />
                 </div>
               </div>
             ))}
         </div>
+        {contextMenu}
       </div>
     );
   }
@@ -326,6 +333,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             )}
           </div>
         </div>
+        {contextMenu}
       </article>
     );
   }
@@ -389,6 +397,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           )}
         </div>
       </div>
+      {contextMenu}
     </article>
   );
 });

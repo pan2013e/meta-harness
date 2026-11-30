@@ -3,7 +3,10 @@ const { contextBridge, ipcRenderer } = require("electron");
 if (process.isMainFrame) {
   contextBridge.exposeInMainWorld("metaHarnessDesktop", {
     installUpdate: (version) => ipcRenderer.invoke("meta-harness:install-update", version),
-    textMenu: (kind, selection, canPaste) => ipcRenderer.invoke("meta-harness:text-menu", kind, selection, canPaste),
+    readClipboard: (withImages) => {
+      if (!navigator.userActivation.isActive) return Promise.reject(new Error("Choose Paste to read the clipboard."));
+      return ipcRenderer.invoke("meta-harness:read-clipboard", withImages);
+    },
     copyText: (text) => ipcRenderer.invoke("meta-harness:copy-text", text),
     windowsTitleBar: process.platform === "win32",
     windowsStore: Boolean(process.windowsStore),

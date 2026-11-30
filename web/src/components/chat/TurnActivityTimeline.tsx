@@ -59,6 +59,7 @@ export function TurnActivityTimeline({
   const setTurnStepsExpanded = useAppStore((s) => s.setTurnStepsExpanded);
   const showDetails = !compact || expanded;
   const events = useAppStore((s) => showDetails ? s.turnEvents[turnId] : undefined);
+  const questions = useAppStore((s) => showDetails ? s.turnQuestions[turnId] : undefined);
   const counters = useAppStore((s) => showDetails ? s.turnCounters[turnId] : undefined);
   const snapshotReady = useAppStore((s) => s.turnEventSnapshots[turnId]);
   const snapshotFailed = useAppStore((s) => s.turnEventErrors[turnId]);
@@ -70,7 +71,7 @@ export function TurnActivityTimeline({
     }
   }, [expanded, snapshotReady, turnId, loadTurnEvents]);
 
-  const entries = useMemo(() => groupTrajectoryEvents(events ?? []), [events]);
+  const entries = useMemo(() => groupTrajectoryEvents(events ?? [], questions), [events, questions]);
 
   const hasNarrationInEvents = useMemo(
     () =>
@@ -89,7 +90,7 @@ export function TurnActivityTimeline({
 
   const editsCount =
     counters?.file_edits ??
-    entries.reduce((sum, e) => sum + (e.type === "tool" ? e.edits.length : e.event.event_kind === "diff" ? 1 : 0), 0);
+    entries.reduce((sum, e) => sum + (e.type === "tool" ? e.edits.length : e.type === "event" && e.event.event_kind === "diff" ? 1 : 0), 0);
 
   const preview = useMemo(() => {
     if (!streaming || compact || expanded) return null;
@@ -101,7 +102,7 @@ export function TurnActivityTimeline({
         running = entry;
         break;
       }
-      if (!latest && (entry.type === "tool" || ["thought", "diff", "skill"].includes(entry.event.event_kind))) {
+      if (!latest && (entry.type !== "event" || ["thought", "diff", "skill"].includes(entry.event.event_kind))) {
         latest = entry;
       }
     }
@@ -116,6 +117,9 @@ export function TurnActivityTimeline({
         text: switchToolLabel(recent, actor) ?? cleanWorktreePath(recent.title ?? recent.name ?? "Tool call"),
         tool: true,
       };
+    }
+    if (recent.type === "question") {
+      return { label: "Question", text: "Asked you a question", tool: false };
     }
     const { event } = recent;
     if (event.event_kind === "thought") {

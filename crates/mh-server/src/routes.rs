@@ -2059,9 +2059,15 @@ pub async fn get_trajectory(
         .store
         .list_trajectory_events(&turn_id)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let resolved_questions = state
+        .switch
+        .store
+        .list_resolved_turn_questions(&traj.session_id, &turn_id)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({
         "trajectory": traj,
         "events": events,
+        "resolved_questions": resolved_questions,
     })))
 }
 

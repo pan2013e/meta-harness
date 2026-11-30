@@ -1,4 +1,4 @@
-import type { TrajectoryEvent, TrajectoryEventKind } from "../../types/api";
+import type { ChatMessage, TrajectoryEvent, TrajectoryEventKind } from "../../types/api";
 
 const OUTPUT_LIMIT = 24_000;
 const SUBAGENT_EVENT_KINDS: readonly TrajectoryEventKind[] = ["thought", "tool_call", "terminal", "diff", "plan"];
@@ -23,7 +23,13 @@ export interface ToolEntry {
   edits: Array<{ path: string; diff?: string; before?: string; after?: string }>;
 }
 
-export type TrajectoryEntry = ToolEntry | { type: "event"; key: string; event: TrajectoryEvent };
+export type TrajectoryEntry =
+  | ToolEntry
+  | { type: "event"; key: string; event: TrajectoryEvent }
+  | { type: "question"; key: string; message: ChatMessage };
+
+const entryTime = (entry: TrajectoryEntry) =>
+  entry.type === "tool" ? entry.time : entry.type === "question" ? entry.message.created_at : entry.event.created_at;
 
 const switchActions: Record<string, [action: string, completed: string]> = {
   chat_list_peers: ["list group members", "listed group members"],
@@ -77,7 +83,7 @@ export function cleanWorktreePath(raw: string): string {
 }
 
 /** Groups ACP tool patches, including Codex's terminal metadata in previously saved turns. */
-export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntry[] {
+export function groupTrajectoryEvents(events: TrajectoryEvent[], questions: readonly ChatMessage[] = []): TrajectoryEntry[] {
   const entries: TrajectoryEntry[] = [];
   const tools = new Map<string, ToolEntry>();
   const terminalLinks = new Map<string, string>();
@@ -163,6 +169,10 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
         }
       }
     }
+  }
+  if (questions.length) {
+    for (const message of questions) entries.push({ type: "question", key: `question:${message.id}`, message });
+    entries.sort((a, b) => entryTime(a) - entryTime(b));
   }
   return entries;
 }

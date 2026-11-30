@@ -3,10 +3,13 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Plus, Terminal, X } from "lucide-react";
+import { Clipboard, Copy, Plus, Terminal, X } from "lucide-react";
 import { ptyWsUrl } from "../../api/client";
+import { copyPlainText, readClipboard } from "../../desktop";
+import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
 import type { ThemeId } from "../../types/api";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { terminalDirectory, workspacePathLabel } from "./terminalPaths";
 
 interface TerminalTab {
@@ -71,6 +74,7 @@ function TerminalTabPane({
   const termRef = useRef<XTerm | null>(null);
   const resizeRef = useRef<(() => void) | null>(null);
   const [fallbackMsg, setFallbackMsg] = useState<string | null>(null);
+  const { openMenu, contextMenu } = useContextMenu("Terminal actions");
 
   const xtermTheme = useMemo(() => getXtermTheme(theme), [theme]);
 
@@ -236,26 +240,32 @@ function TerminalTabPane({
   }
 
   return (
-    <div
-      ref={hostRef}
-      data-testid={`xterm-pane-${tab.id}`}
-      onContextMenuCapture={(event) => {
-        const desktop = window.metaHarnessDesktop;
-        const terminal = termRef.current;
-        if (!desktop?.textMenu || !terminal) return;
-        event.preventDefault();
-        event.stopPropagation();
-        void desktop.textMenu("terminal", terminal.getSelection(), !terminal.options.disableStdin).then((action) => {
-          if (action?.type === "paste" && termRef.current === terminal && !terminal.options.disableStdin) {
-            terminal.focus();
-            terminal.paste(action.text);
-          } else if (action?.type === "paste_error") {
-            useAppStore.getState().setError(action.message);
-          }
-        }).catch(() => useAppStore.getState().setError("Could not open the terminal menu."));
-      }}
-      className={`${active ? "block" : "hidden"} h-full w-full px-2 py-1.5`}
-    />
+    <>
+      <div
+        ref={hostRef}
+        data-testid={`xterm-pane-${tab.id}`}
+        onContextMenuCapture={(event) => {
+          const terminal = termRef.current;
+          if (!terminal) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const selection = terminal.getSelection();
+          openMenu(contextMenuLocation(event, event.currentTarget), [
+            { label: "Copy", icon: Copy, disabled: !selection, action: () => void copyPlainText(selection).catch(reportInAppError) },
+            {
+              label: "Paste", icon: Clipboard, disabled: terminal.options.disableStdin,
+              action: () => void readClipboard().then((text) => {
+                if (!text || termRef.current !== terminal || terminal.options.disableStdin) return;
+                terminal.focus();
+                terminal.paste(text);
+              }).catch(reportInAppError),
+            },
+          ]);
+        }}
+        className={`${active ? "block" : "hidden"} h-full w-full px-2 py-1.5`}
+      />
+      {active && contextMenu}
+    </>
   );
 }
 

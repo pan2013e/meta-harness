@@ -34,7 +34,7 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - `chat_list_peers` — Member handles, roles, states, models, and worktree branches.
   - `chat_read_messages` — Paginated read of recent group-chat messages.
   - `session_read` — Read a transcript by ID once the user has shared that ID in the requesting chat.
-  - `user_ask_question` — Ask one task question with optional choices and wait for an answer. The user can answer, decline, or cancel. Active harnesses can also use standard ACP session forms.
+  - `user_ask_question` — Ask one task question with optional choices and wait for an answer. The user can answer, decline, or cancel. Active harnesses can also use standard ACP session forms. Resolved questions appear under **Question for you** in the turn's steps.
   - `chat_send_message` — Post a group-chat message and asynchronously wake `@to` recipients (consumes 1 hop).
   - `peer_consult` — Ask an idle peer a question synchronously mid-turn (`target`, `question`, optional `context_turn_id`). Protected by `WaitForGraph` deadlock detection; renders a collapsible **Sync Consult** thread in chat.
   - `trajectory_list` & `trajectory_read` — Inspect peer turn summaries, tool calls, diffs, or full paginated events (`16 KiB/page`). Emits an inline `ActivityPill` (`@a read @b's trajectory`).
@@ -50,7 +50,7 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 
 ## 3. Composer Controls, Approvals, Diffs, Terminal, & Memory
 
-- **Desktop menus:** Right-click selected message text to copy it or append a quote in the composer. Quoted text stays out of recipient and skill routing. The composer and terminal offer **Copy** and **Paste**, and the Windows title bar follows the selected theme.
+- **Context menus:** Sessions, selected messages, the composer, text fields, and the terminal share the app's themed menu. **Quote in composer** creates a removable excerpt with the original speaker's name. It sends as a blockquote so quoted mentions and skill commands stay out of routing. The Windows title bar follows the selected theme.
 - **Atomic Pills in Composer:**
   - `@handle` pills delete atomically on Backspace.
   - **Built-in workflow pills (green):** `/plan`, `/review`, `/test`, `/fix` (injected as structured `<slash_commands>` directives).

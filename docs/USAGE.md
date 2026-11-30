@@ -47,13 +47,13 @@ While working concurrently, harnesses connect through Meta-Harness's embedded MC
 
 - **Async Handoffs:** Harnesses can `@mention` peers in group chat to trigger follow-up turns (bounded by the session hop guard, default 6 hops per user turn). Direct messages sent through the switch show a **To @handle** label.
 - **Synchronous Consults (`Sync Consult`):** An active harness can ask an idle peer a question mid-turn and receive the answer before continuing, protected against deadlocks by a live wait-for cycle detector.
-- **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session.
+- **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
 - **Trajectory Inspection:** When one harness reads a peer's reasoning steps, tool calls, or diffs (`trajectory_read`), an inline activity pill appears in chat (e.g., `@claude read @codex's trajectory`).
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, and skills are shown in those steps.
 
 ### Composer Controls & Slash Commands
 
-In the desktop app, right-click selected chat text to copy it or quote it in the composer. The composer and terminal have **Copy** and **Paste** menus. Quoted mentions and slash directives stay in the draft as reference text. The Windows title bar follows the selected theme.
+Right-click selected chat text to copy it or choose **Quote in composer**. Each quote appears as a removable excerpt with its speaker's name. On send, quotes become blockquotes and their mentions and slash commands stay as reference text. Sessions, selected messages, the composer, text fields, and the terminal use the same themed menu. The Windows title bar follows the selected theme.
 
 - **Atomic Pills:** `@mentions`, `/commands`, and `/skills` convert into indivisible pills (delete cleanly with a single `Backspace` or click `×`).
   - **Workflow pills** *(passed cleanly as directives)*: `/plan`, `/review`, `/test`, `/fix`

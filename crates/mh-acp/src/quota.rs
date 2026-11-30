@@ -883,7 +883,7 @@ async fn probe_claude_live(
     _now: i64,
     profile: Option<&Path>,
 ) -> (LiveProbeOutcome, i64) {
-    if let Some((token, sub_type)) = read_claude_oauth_credentials(profile) {
+    if let Some((token, sub_type)) = read_claude_oauth_credentials(profile).await {
         let resp = http
             .get("https://api.anthropic.com/api/oauth/usage")
             .bearer_auth(&token)
@@ -1017,7 +1017,7 @@ fn parse_claude_usage_json(json: &Value, sub_type: Option<&str>) -> LiveProbeOut
     out
 }
 
-fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<(String, Option<String>)> {
+async fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<(String, Option<String>)> {
     let claude_dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude");
 
     if let Some(dir) = claude_dir {

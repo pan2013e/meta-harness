@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-## 0.11.0
+## 0.11.1
 
 - Show ChatGPT, Gemini, and Claude response-header latency in Network settings using the server's current route.
 - Reduce allocations in trajectory pagination, preserve ordered chat and event updates, and limit store subscriptions to the state each panel reads.
+- Preserve asynchronous Claude credential lookup on macOS.
 
 - Let agents ask task questions in chat through ACP forms or the switch tool. Combine browser and device-code sign-in, simplify the memory panel, and estimate context components with local model-family tokenizers.
 

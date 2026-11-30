@@ -283,13 +283,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       }
     }, [value, validHandles, slashCommands, placeCaretAtEnd]);
 
-    const emitCurrent = useCallback(() => {
+    const updateTrigger = useCallback(() => {
       const el = editorRef.current;
       if (!el) return;
-      const serialized = serializeMentionDom(el);
-      lastEmittedRef.current = serialized;
-      onChange(serialized);
-
       const sel = window.getSelection();
       if (!sel || sel.rangeCount === 0 || !sel.isCollapsed) {
         onMentionQuery(null);
@@ -313,7 +309,22 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         onMentionQuery(null);
         onSlashQuery?.(null);
       }
-    }, [onChange, onMentionQuery, onSlashQuery]);
+    }, [onMentionQuery, onSlashQuery]);
+
+    useEffect(() => {
+      const selectionChanged = () => { if (!composing.current) updateTrigger(); };
+      document.addEventListener("selectionchange", selectionChanged);
+      return () => document.removeEventListener("selectionchange", selectionChanged);
+    }, [updateTrigger]);
+
+    const emitCurrent = useCallback(() => {
+      const el = editorRef.current;
+      if (!el) return;
+      const serialized = serializeMentionDom(el);
+      lastEmittedRef.current = serialized;
+      onChange(serialized);
+      updateTrigger();
+    }, [onChange, updateTrigger]);
 
     const replaceTriggerWithPill = useCallback(
       (kind: "mention" | "slash", token: string, trailingText = " ") => {
@@ -329,7 +340,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
                 slashCommands.get(token.toLowerCase()) ?? "workflow",
                 doc
               );
-        const spaceNode = doc.createTextNode(trailingText);
 
         let inserted = false;
         if (sel && sel.rangeCount > 0) {
@@ -377,13 +387,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
 
         if (!inserted) {
-          el.appendChild(pill);
-          el.appendChild(spaceNode);
-          const newRange = doc.createRange();
-          newRange.setStart(spaceNode, spaceNode.data.length);
-          newRange.collapse(true);
-          sel?.removeAllRanges();
-          sel?.addRange(newRange);
+          updateTrigger();
+          return;
         }
 
         el.focus();
@@ -391,7 +396,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         onMentionQuery(null);
         onSlashQuery?.(null);
       },
-      [emitCurrent, onMentionQuery, onSlashQuery, slashCommands]
+      [emitCurrent, onMentionQuery, onSlashQuery, slashCommands, updateTrigger]
     );
 
     useImperativeHandle(
@@ -583,7 +588,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           onInput={() => { if (!composing.current) emitCurrent(); }}
           onCompositionStart={() => { composing.current = true; }}
           onCompositionEnd={() => { composing.current = false; emitCurrent(); }}
-          onClick={handleClick}
+          onClick={(event) => { handleClick(event); updateTrigger(); }}
+          onBlur={() => { onMentionQuery(null); onSlashQuery?.(null); }}
           onContextMenu={handleTextMenu}
           onKeyDown={handleLocalKeyDown}
           onPaste={handlePaste}

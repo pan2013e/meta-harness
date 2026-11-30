@@ -51,8 +51,11 @@ async fn handle_socket(
         loop {
             tokio::select! {
                 recv_res = rx.recv() => {
-                    let Ok(ev) = recv_res else {
-                        break;
+                    let ev = match recv_res {
+                        Ok(event) => event,
+                        // Reconnect to reload chat, permission, and hop state from a fresh snapshot.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)
+                            | tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
                     if !should_forward(&ev, active_session.as_deref(), subscribed_turn.as_deref()) {
                         continue;

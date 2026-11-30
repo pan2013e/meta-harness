@@ -30,7 +30,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const member = state.members.find((m) => m.handle === message.sender_id);
     return (member && state.adapters[member.adapter_id]?.accent_color) || "#6366f1";
   });
-  const [consultExpanded, setConsultExpanded] = useState(false);
+  const consultKey = `consult:${message.id}`;
+  const consultExpanded = useAppStore((state) => state.expandedTurnSteps[consultKey] === true);
+  const setExpanded = useAppStore((state) => state.setTurnStepsExpanded);
   const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     const desktop = window.metaHarnessDesktop;
     if (!desktop?.textMenu) return;
@@ -154,7 +156,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         <div className="mx-auto max-w-[50rem] rounded-xl border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
           <button
             type="button"
-            onClick={() => setConsultExpanded((v) => !v)}
+            onClick={() => setExpanded(consultKey, !consultExpanded)}
             className="w-full flex items-center justify-between text-left text-brand-ink font-medium"
           >
             <span className="flex items-center gap-1.5">
@@ -168,7 +170,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               </span>
             </span>
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-panel border border-line text-ink-muted">
-              {consultReplies.length > 0 ? "Answered" : "Waiting..."}
+              {consultReplies.length > 0 ? "Answered" : typeof message.metadata.consult_status === "string" ? message.metadata.consult_status : "Waiting..."}
             </span>
           </button>
           <div className="text-ink-soft pl-5" onContextMenu={handleTextMenu}>{message.content}</div>

@@ -51,9 +51,21 @@ pub(crate) async fn session_pty_ws_handler(
     };
     let cols = q.cols.unwrap_or(80).clamp(20, 400);
     let rows = q.rows.unwrap_or(24).clamp(6, 200);
+    #[cfg(target_os = "linux")]
+    let executable = state.switch.self_exe.clone();
     ws.max_message_size(1024 * 1024)
         .max_frame_size(1024 * 1024)
-        .on_upgrade(move |socket| handle_pty_socket(socket, cwd, cols, rows, access))
+        .on_upgrade(move |socket| {
+            handle_pty_socket(
+                socket,
+                cwd,
+                cols,
+                rows,
+                access,
+                #[cfg(target_os = "linux")]
+                executable,
+            )
+        })
 }
 
 async fn resolve_pty_cwd(
@@ -197,12 +209,34 @@ Clear-Host"#
     cmd
 }
 
+#[cfg(target_os = "linux")]
+pub fn exec_pty_shell(parent_pid: u32, arguments: &[std::ffi::OsString]) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let (program, args) = arguments.split_first().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Missing PTY shell")
+    })?;
+    // SAFETY: Set the parent-death signal on this process before it execs the shell.
+    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: getppid takes no arguments. Checking after prctl closes the startup race.
+    if unsafe { libc::getppid() } as u32 != parent_pid {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "PTY parent exited",
+        ));
+    }
+    Err(std::process::Command::new(program).args(args).exec())
+}
+
 async fn handle_pty_socket(
     mut socket: WebSocket,
     cwd: PathBuf,
     cols: u16,
     rows: u16,
     access: SessionAccess,
+    #[cfg(target_os = "linux")] executable: PathBuf,
 ) {
     let pty_system = native_pty_system();
     let Ok(pair) = pty_system.openpty(PtySize {
@@ -222,6 +256,20 @@ async fn handle_pty_socket(
     };
 
     let cmd = build_utf8_shell_command(&cwd);
+    #[cfg(target_os = "linux")]
+    let cmd = {
+        let mut cmd = cmd;
+        cmd.get_argv_mut().splice(
+            0..0,
+            [
+                executable.into_os_string(),
+                "pty-child".into(),
+                std::process::id().to_string().into(),
+                "--".into(),
+            ],
+        );
+        cmd
+    };
     let Ok(mut child) = pair.slave.spawn_command(cmd) else {
         let _ = socket
             .send(Message::Text(
@@ -232,6 +280,11 @@ async fn handle_pty_socket(
             .await;
         return;
     };
+    #[cfg(windows)]
+    let mut process_tree = mh_acp::ProcessTreeGuard::attach_windows(child.as_raw_handle());
+    #[cfg(unix)]
+    // portable-pty creates a new session, so the shell starts in its own process group.
+    let mut process_tree = mh_acp::ProcessTreeGuard::attach_process_group(child.process_id());
     drop(pair.slave);
 
     let initial_cwd = json!({ "type": "cwd", "path": dunce::simplified(&cwd).to_string_lossy() });
@@ -359,6 +412,7 @@ async fn handle_pty_socket(
 
     drop(in_tx);
     drop(out_rx);
+    process_tree.kill_tree();
     let _ = tokio::task::spawn_blocking(move || {
         let _ = child.kill();
         let _ = child.wait();

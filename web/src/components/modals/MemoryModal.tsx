@@ -1,3 +1,4 @@
+import { ModalDialog } from "./ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
 import { Brain, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
@@ -9,12 +10,32 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const {
     projects,
     activeProjectId,
-    memoryJobs,
-    memoryFacts,
+    memoryJobs: allJobs,
+    memoryFacts: allFacts,
     refreshMemory,
   } = useAppStore();
 
   const [memQuery, setMemQuery] = useState("");
+  const [search, setSearch] = useState<{ projectId: string; query: string; jobs: typeof allJobs; facts: typeof allFacts; failed?: boolean } | null>(null);
+  const query = memQuery.trim();
+  const matches = search && search.projectId === activeProjectId && search.query === query ? search : null;
+  const memoryJobs = query ? matches?.jobs ?? [] : allJobs;
+  const memoryFacts = query ? matches?.facts ?? [] : allFacts;
+
+  useEffect(() => {
+    if (!activeProjectId || !query) return;
+    let current = true;
+    const timer = window.setTimeout(() => {
+      void api.getMemory(activeProjectId, query).then((result) => {
+        if (current) setSearch({ projectId: activeProjectId, query, ...result });
+      }).catch((error: unknown) => {
+        if (!current) return;
+        setSearch({ projectId: activeProjectId, query, jobs: [], facts: [], failed: true });
+        reportInAppError(error);
+      });
+    }, 180);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [activeProjectId, query, allJobs, allFacts]);
   const [newFact, setNewFact] = useState("");
   const [factCategory, setFactCategory] = useState("architecture");
   const [editingFact, setEditingFact] = useState<ProjectFact | null>(null);
@@ -35,7 +56,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
       if (activeProjectId === useAppStore.getState().activeProjectId) {
         setNewFact("");
         setEditingFact(null);
-        await refreshMemory(memQuery);
+        await refreshMemory();
       }
     } catch (error) {
       reportInAppError(error);
@@ -47,17 +68,8 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="project-memory-title"
-        className="w-full max-w-3xl max-h-[85dvh] rounded-2xl border border-line-strong bg-panel shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog label={"Project Memory"} className="max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+      <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden">
         <header className="px-5 py-4 border-b border-line bg-elevated/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">
@@ -88,10 +100,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
             <input
               type="text"
               value={memQuery}
-              onChange={(e) => {
-                setMemQuery(e.target.value);
-                void refreshMemory(e.target.value);
-              }}
+              onChange={(e) => setMemQuery(e.target.value)}
               placeholder="Search jobs and project facts"
               className="w-full rounded-xl bg-inset border border-line focus:border-brand pl-9 pr-3 py-2 text-xs text-ink placeholder-ink-muted focus:outline-none"
             />
@@ -108,9 +117,11 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
               </span>
             </div>
 
-            {memoryJobs.length === 0 ? (
+            {query && !matches ? (
+              <p role="status" className="py-2 text-ink-muted">Searching project memory...</p>
+            ) : memoryJobs.length === 0 ? (
               <div className="rounded-xl border border-line bg-inset/60 p-4 text-center text-ink-muted">
-                No curated jobs yet. Complete a coding task with any harness to record its outcome.
+                {matches?.failed ? "Could not search project memory." : query ? "No matching jobs." : "No curated jobs yet."}
               </div>
             ) : (
               <div className="space-y-2">
@@ -144,7 +155,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                           type="button"
                           title={j.pinned ? "Unpin job" : "Pin job"}
                           onClick={() => void api.pinJob(j.id, !j.pinned)
-                            .then(() => refreshMemory(memQuery)).catch(reportInAppError)}
+                            .then(() => refreshMemory()).catch(reportInAppError)}
                           className={`p-1 rounded hover:bg-hover ${
                             j.pinned ? "text-warn" : "text-ink-muted hover:text-ink"
                           }`}
@@ -155,7 +166,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                           type="button"
                           title="Delete job entry"
                           onClick={() => void api.deleteJob(j.id)
-                            .then(() => refreshMemory(memQuery)).catch(reportInAppError)}
+                            .then(() => refreshMemory()).catch(reportInAppError)}
                           className="p-1 rounded text-ink-muted hover:text-neg hover:bg-hover"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -262,7 +273,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                         try {
                           await api.deleteFact(activeProjectId, f.id);
                           if (editingFact?.id === f.id) { setEditingFact(null); setNewFact(""); }
-                          await refreshMemory(memQuery);
+                          await refreshMemory();
                         } catch (error) {
                           reportInAppError(error);
                         }
@@ -283,6 +294,6 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
           </p>
         )}
       </div>
-    </div>
+    </ModalDialog>
   );
 }

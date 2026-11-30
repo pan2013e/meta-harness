@@ -9,6 +9,20 @@ export interface DiffSection {
   lines: string[];
 }
 
+function decodeDiffPath(path: string): string {
+  if (!path.startsWith('"') || !path.endsWith('"')) return path;
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+  const tokens = path.slice(1, -1).match(/\\[0-7]{3}|\\.|[^\\]+/gs) ?? [];
+  for (const token of tokens) {
+    if (!token.startsWith("\\")) bytes.push(...encoder.encode(token));
+    else if (token.length === 4) bytes.push(parseInt(token.slice(1), 8));
+    else bytes.push(escapes[token[1]] ?? token.charCodeAt(1));
+  }
+  return new TextDecoder().decode(Uint8Array.from(bytes));
+}
+
 export function parseUnifiedDiff(diffText: string): DiffSection[] {
   const rawLines = diffText.split(/\r?\n/);
   const sections: DiffSection[] = [];
@@ -19,9 +33,11 @@ export function parseUnifiedDiff(diffText: string): DiffSection[] {
     if (line.startsWith("diff --git ")) {
       if (current) sections.push(current);
       inHunk = false;
-      const m = line.match(/^diff --git a\/.+ b\/(.+)$/);
+      const quoted = line.match(/ ("b\/(?:[^"\\]|\\.)*")$/);
+      const target = quoted?.[1] ?? line.slice(line.lastIndexOf(" b/") + 1);
+      const filename = decodeDiffPath(target);
       current = {
-        filename: m ? m[1] : line.slice(11),
+        filename: filename.startsWith("b/") ? filename.slice(2) : line.slice(11),
         additions: 0,
         deletions: 0,
         binary: false,
@@ -49,9 +65,13 @@ export function parseUnifiedDiff(diffText: string): DiffSection[] {
 
     if (line.startsWith("@@")) inHunk = true;
 
-    if (!inHunk && line.startsWith("+++ b/")) {
-      current.filename = line.slice(6);
+    if (!inHunk && line.startsWith("+++ ")) {
+      const filename = decodeDiffPath(line.slice(4).split("\t")[0]);
+      if (filename !== "/dev/null") current.filename = filename.replace(/^b\//, "");
       continue;
+    }
+    if (!inHunk && line.startsWith("rename to ")) {
+      current.filename = decodeDiffPath(line.slice(10));
     }
     if (
       !inHunk &&
@@ -85,7 +105,8 @@ export function DiffViewer({
 }) {
   const sections = useMemo(() => {
     const parsed = parseUnifiedDiff(diffText);
-    return selectedFile ? parsed.filter((s) => s.filename === selectedFile) : parsed;
+    const selected = selectedFile ? parsed.filter((section) => section.filename === selectedFile) : [];
+    return selected.length ? selected : parsed;
   }, [diffText, selectedFile]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 

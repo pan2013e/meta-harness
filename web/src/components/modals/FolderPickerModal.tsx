@@ -1,3 +1,4 @@
+import { ModalDialog } from "./ModalDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -57,11 +58,15 @@ function splitBreadcrumbs(pathStr: string): Array<{ label: string; path: string 
 export function FolderPickerModal({
   onClose,
   onSelect,
+  purpose = "project",
 }: {
   onClose: () => void;
+  purpose?: "project" | "skill";
   onSelect: (path: string, signal: AbortSignal) => Promise<void>;
 }) {
-  const { projects } = useAppStore();
+  const projects = useAppStore((state) => state.projects);
+  const pickingSkill = purpose === "skill";
+  const pickerTitle = pickingSkill ? "Select Skill Folder" : "Open Project Folder";
   const [current, setCurrent] = useState("");
   const [parent, setParent] = useState<string | null>(null);
   const [entries, setEntries] = useState<FsEntry[]>([]);
@@ -88,12 +93,8 @@ export function FolderPickerModal({
       setCurrent(res.current);
       setParent(res.parent);
       setEntries(res.entries);
-      if (res.current) {
-        setManualPath(res.current);
-        setSelectedPath(res.current);
-      } else {
-        setSelectedPath("");
-      }
+      setManualPath(res.current);
+      setSelectedPath(res.current);
     } catch (e) {
       if (!request.signal.aborted) {
         const message = e instanceof Error ? e.message : String(e);
@@ -141,14 +142,8 @@ export function FolderPickerModal({
   const effectiveTarget = stripOuterQuotes(manualPath || selectedPath || current);
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog label={pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+      <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-elevated/60">
           <div className="flex items-center gap-2.5">
@@ -156,9 +151,9 @@ export function FolderPickerModal({
               <FolderOpen className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-ink">Open Project Folder</h2>
+              <h2 className="text-sm font-semibold text-ink">{pickerTitle}</h2>
               <p className="text-[11px] text-ink-muted">
-                Browse directories or paste a local repository path
+                {pickingSkill ? "Browse directories or paste a skill folder path" : "Browse directories or paste a local repository path"}
               </p>
             </div>
           </div>
@@ -249,7 +244,10 @@ export function FolderPickerModal({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => void submitPath(p.root_path)}
+                  onClick={() => {
+                    if (pickingSkill) void load(p.root_path);
+                    else void submitPath(p.root_path);
+                  }}
                   title={p.root_path}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-[11px] text-ink-soft hover:text-ink transition-colors"
                 >
@@ -363,11 +361,11 @@ export function FolderPickerModal({
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{submitting ? "Opening..." : "Open Project"}</span>
+              <span>{pickingSkill ? (submitting ? "Installing..." : "Install Skill") : (submitting ? "Opening..." : "Open Project")}</span>
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

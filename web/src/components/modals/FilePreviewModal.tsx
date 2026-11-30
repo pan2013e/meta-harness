@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { ModalDialog } from "./ModalDialog";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { Download, X } from "lucide-react";
 import { sessionFileUrl, sessionPreviewUrl } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
@@ -29,14 +30,10 @@ export function FilePreviewModal({ sessionId, path, onClose }: {
   path: string;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [preview, setPreview] = useState<Preview>({ type: "loading" });
   const url = sessionFileUrl(sessionId, path);
   const filename = path.split(/[\\/]/).pop() || path;
 
-  useEffect(() => {
-    if (!dialog.current?.open) dialog.current?.showModal();
-  }, []);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -74,14 +71,20 @@ export function FilePreviewModal({ sessionId, path, onClose }: {
           return;
         }
         if (file.size > 1024 * 1024) throw new Error("This file is too large to preview as text.");
-        const value = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+        const bytes = await file.arrayBuffer();
+        let value: string;
+        try {
+          value = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          throw new Error("Preview is unavailable for this file type.");
+        }
         if (value.includes("\0")) throw new Error("Preview is unavailable for this file type.");
         const extension = filename.split(".").pop()?.toLowerCase() ?? "";
         if (!abort.signal.aborted) setPreview({ type: "code", value, language: CODE_LANGUAGES[extension] || "plaintext" });
       } catch (error) {
         if (!abort.signal.aborted) {
           notifyInApp(error instanceof TypeError
-              ? "Preview is unavailable for this file type."
+              ? "Could not reach the server while opening this file."
               : error instanceof Error ? error.message : "The file could not be opened.", "error");
           setPreview({ type: "unavailable" });
         }
@@ -96,15 +99,14 @@ export function FilePreviewModal({ sessionId, path, onClose }: {
 
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
   return (
-    <dialog ref={dialog} onClose={onClose} aria-labelledby="file-preview-title"
-      className="m-auto h-[min(84dvh,760px)] w-[calc(100%-2rem)] max-w-5xl overflow-hidden rounded-xl border border-line-strong bg-panel p-0 text-ink shadow-2xl">
+    <ModalDialog label="File Preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden rounded-xl border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
       <div className="flex h-full flex-col">
         <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
           <h2 id="file-preview-title" className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{filename}</h2>
           <a href={url} download={filename} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover">
             <Download className="h-3.5 w-3.5" /> Download
           </a>
-          <button type="button" aria-label="Close file preview" onClick={() => dialog.current?.close()}
+          <button type="button" aria-label="Close file preview" onClick={onClose}
             className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink">
             <X className="h-4 w-4" />
           </button>
@@ -132,6 +134,6 @@ export function FilePreviewModal({ sessionId, path, onClose }: {
           </Suspense>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 }

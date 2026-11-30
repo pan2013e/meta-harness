@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { useEffect, useState } from "react";
 import { KeyRound, Loader2 } from "lucide-react";
 import { ChatPane } from "./components/chat/ChatPane";
@@ -32,6 +33,7 @@ function AppContent() {
     authRequired,
     authenticated,
     bootstrapping,
+    startupFailed,
     startupPhase,
     startupTasks,
     folderModalOpen,
@@ -48,7 +50,28 @@ function AppContent() {
     toggleSidebar,
     init,
     authenticateWithToken,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    authRequired: state.authRequired,
+    authenticated: state.authenticated,
+    bootstrapping: state.bootstrapping,
+    startupFailed: state.startupFailed,
+    startupPhase: state.startupPhase,
+    startupTasks: state.startupTasks,
+    folderModalOpen: state.folderModalOpen,
+    settingsOpen: state.settingsOpen,
+    memoryModalOpen: state.memoryModalOpen,
+    diffModalOpen: state.diffModalOpen,
+    filePreview: state.filePreview,
+    setSettingsOpen: state.setSettingsOpen,
+    setFolderModalOpen: state.setFolderModalOpen,
+    setMemoryModalOpen: state.setMemoryModalOpen,
+    setDiffModalOpen: state.setDiffModalOpen,
+    setFilePreview: state.setFilePreview,
+    createAndSelectProject: state.createAndSelectProject,
+    toggleSidebar: state.toggleSidebar,
+    init: state.init,
+    authenticateWithToken: state.authenticateWithToken,
+  })));
 
   const [tokenInput, setTokenInput] = useState("");
 
@@ -58,6 +81,8 @@ function AppContent() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open], [aria-modal=true]") ||
+          (e.target instanceof Element && e.target.closest(".xterm"))) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
         toggleSidebar();
@@ -82,10 +107,22 @@ function AppContent() {
     );
   }
 
+  if (startupFailed) {
+    return (
+      <main className="grid min-h-0 flex-1 place-items-center">
+        <div role="alert" className="space-y-3 rounded-lg border border-line bg-panel p-5">
+          <p>Could not load Meta-Harness.</p>
+          <button type="button" className="settings-button" onClick={() => void init()}>Retry</button>
+        </div>
+      </main>
+    );
+  }
+
   if (authRequired && !authenticated) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center bg-app p-4">
-        <div className="w-full max-w-sm rounded-2xl border border-line-strong bg-panel p-6 space-y-4 shadow-2xl">
+        <form onSubmit={(event) => { event.preventDefault(); void authenticateWithToken(tokenInput.trim()); }}
+          className="w-full max-w-sm rounded-2xl border border-line-strong bg-panel p-6 space-y-4 shadow-2xl">
           <div className="flex items-center gap-2 text-brand-ink">
             <KeyRound className="w-5 h-5" />
             <h1 className="text-base font-semibold text-ink">Remote Access Token</h1>
@@ -101,13 +138,13 @@ function AppContent() {
             className="w-full rounded-xl bg-inset border border-line focus:border-brand px-3 py-2 text-sm text-ink font-mono focus:outline-none"
           />
           <button
-            type="button"
-            onClick={() => void authenticateWithToken(tokenInput.trim())}
+            type="submit"
+            disabled={!tokenInput.trim()}
             className="w-full py-2.5 rounded-xl bg-brand hover:bg-brand-hover text-sm font-medium text-white transition-colors"
           >
             Connect
           </button>
-        </div>
+        </form>
       </div>
     );
   }

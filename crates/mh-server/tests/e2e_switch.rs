@@ -13,6 +13,127 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn stop_all_releases_turn_waiting_for_a_busy_member() {
+    let (_base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
+    let session_id = "queued-cancellation";
+    let runtime = switch.runtime(session_id).await;
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    runtime
+        .member_locks
+        .lock()
+        .await
+        .insert("codex".into(), Arc::clone(&lock));
+    let _busy = lock.lock().await;
+    let mut queued = switch.execute_member_turn(
+        session_id,
+        "queued",
+        DispatchTaskSpec {
+            target: "codex".into(),
+            model: None,
+            effort: None,
+            task_brief: "Queued work".into(),
+            mode: "parallel".into(),
+        },
+        TurnPurpose::Normal,
+    );
+    tokio::select! {
+        biased;
+        _ = &mut queued => panic!("turn should wait for the member lock"),
+        () = tokio::task::yield_now() => {}
+    }
+    switch.cancel_all_in_session(session_id).await;
+    let outcome = tokio::time::timeout(Duration::from_millis(250), queued)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, Err(SwitchError::Cancelled)));
+    server.abort();
+}
+
+#[tokio::test]
+async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
+    let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    switch
+        .config
+        .write()
+        .await
+        .switch
+        .max_agent_hops_per_user_turn = 0;
+    for (title, should_continue) in [("Resume work", true), ("Stop work", false)] {
+        let detail: Value = http
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({
+                "title": title,
+                "orchestrator_member": "codex",
+                "confirm_before_dispatch": false
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let session_id = detail["session"]["id"].as_str().unwrap();
+        let result = switch
+            .submit_orchestrator_dispatch(
+                session_id,
+                "codex",
+                "Check the work".into(),
+                vec![DispatchTaskSpec {
+                    target: "claude".into(),
+                    model: None,
+                    effort: None,
+                    task_brief: "Check the work".into(),
+                    mode: "parallel".into(),
+                }],
+            )
+            .await;
+        assert!(matches!(result, Err(SwitchError::HopLimitReached { .. })));
+        let status = || {
+            switch
+                .store
+                .list_messages(session_id, None, 50)
+                .unwrap()
+                .into_iter()
+                .find(|message| message.kind == MessageKind::DispatchCard)
+                .unwrap()
+                .metadata["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(status(), "paused");
+        let snapshot: Value = http
+            .get(format!("{base}/api/sessions/{session_id}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snapshot["hop_paused"]["pending_targets"], json!(["claude"]));
+
+        if should_continue {
+            switch
+                .continue_chain(session_id, "chain_mcp", 6)
+                .await
+                .unwrap();
+            assert_eq!(status(), "dispatched");
+        } else {
+            switch.cancel_all_in_session(session_id).await;
+            assert_eq!(status(), "cancelled");
+        }
+        switch.cancel_all_in_session(session_id).await;
+        switch.supervisor.shutdown_session(session_id).await;
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn export_and_cross_session_read_use_explicit_session_references() {
     let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
@@ -1051,6 +1172,14 @@ async fn timed_out_consult_retires_its_prompt_before_the_next_turn() {
         timed_out,
         Err(SwitchError::Acp(mh_acp::AcpError::Timeout(_)))
     ));
+    assert!(
+        switch
+            .supervisor
+            .get_discovered_options(session_id, "codex")
+            .await
+            .is_empty(),
+        "a timed-out client must not remain in the supervisor cache"
+    );
     let turns = switch
         .store
         .list_trajectories(session_id, Some("codex"), 10)

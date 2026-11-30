@@ -4,7 +4,7 @@ import { App } from "./App";
 import { MarkdownBlock } from "./components/common/MarkdownBlock";
 import { NotificationViewport } from "./components/common/NotificationViewport";
 import { formatCreditsDisplay, QuotaMeter, QuotaSnapshotSummary } from "./components/common/Badges";
-import { DiffViewer } from "./components/common/DiffViewer";
+import { DiffViewer, parseUnifiedDiff } from "./components/common/DiffViewer";
 import { ChatPane } from "./components/chat/ChatPane";
 import { Composer } from "./components/chat/Composer";
 import { MentionEditor, serializeMentionDom } from "./components/chat/MentionEditor";
@@ -25,6 +25,14 @@ import { api, WsHubClient } from "./api/client";
 import { useAppStore } from "./store/useAppStore";
 import { notifyInApp, useInAppNotifications } from "./inAppNotifications";
 import type { ChatMessage, PendingPermissionView, TrajectoryEvent, TurnTrajectory } from "./types/api";
+
+if (!HTMLDialogElement.prototype.showModal) {
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new Event("close"));
+  };
+}
 
 afterEach(() => {
   cleanup();
@@ -51,8 +59,67 @@ it("pastes a titled session pill, keeps the ID in the prompt, and opens it from 
 
   render(<MarkdownBlock content={`See \`${id}\``} />);
   fireEvent.click(await screen.findByRole("button", { name: "Earlier review" }));
-  await waitFor(() => expect(selectSession).toHaveBeenCalledWith(id));
-  expect(selectProject).toHaveBeenCalledWith("p_other");
+  await waitFor(() => expect(selectProject).toHaveBeenCalledWith("p_other", id));
+  expect(selectSession).not.toHaveBeenCalled();
+});
+
+it("decodes Git's quoted UTF-8 filenames and falls back when a selected file disappears", () => {
+  const patch = String.raw`diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"
+--- "a/caf\303\251.txt"
++++ "b/caf\303\251.txt"
+@@ -1 +1 @@
+-old
++new`;
+  expect(parseUnifiedDiff(patch)[0].filename).toBe("caf\u00e9.txt");
+  render(<DiffViewer diffText={patch} selectedFile="missing.txt" />);
+  expect(screen.getByRole("button", { name: /caf/ }).textContent).toContain("caf\u00e9.txt");
+});
+
+it("leaves the modal open after a drag from its content to the backdrop", () => {
+  const onClose = vi.fn();
+  render(<MemoryModal onClose={onClose} />);
+  const dialog = screen.getByRole("dialog", { name: "Project Memory" });
+  const heading = within(dialog).getByRole("heading");
+  fireEvent.pointerDown(heading);
+  fireEvent.click(dialog);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.pointerDown(dialog);
+  fireEvent.click(dialog);
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("keeps project memory search results out of the shared memory store", async () => {
+  const savedFact = {
+    id: "fact_1", project_id: "project_1", category: "architecture",
+    summary: "Keep an integration branch", author_id: "test", created_at: 0, updated_at: 0,
+  };
+  useAppStore.setState({ activeProjectId: savedFact.project_id });
+  const globalFacts = [savedFact];
+  useAppStore.setState({ memoryFacts: globalFacts });
+  const search = vi.spyOn(api, "getMemory").mockResolvedValue({ jobs: [], facts: [] });
+
+  const { unmount } = render(<MemoryModal onClose={() => {}} />);
+  fireEvent.change(screen.getByPlaceholderText("Search jobs and project facts"), {
+    target: { value: "no matches" },
+  });
+  await waitFor(() => expect(search).toHaveBeenCalledWith(savedFact.project_id, "no matches"));
+  expect(useAppStore.getState().memoryFacts).toBe(globalFacts);
+  unmount();
+
+  render(<MemoryModal onClose={() => {}} />);
+  expect(screen.getByText(savedFact.summary)).toBeTruthy();
+});
+
+it("preserves tool output across subsequent updates and deduplicates repeated file edits", () => {
+  const makeEvent = (id: number, payload: Record<string, unknown>): TrajectoryEvent => ({
+    id, turn_id: "turn", event_kind: "tool_call", payload, created_at: 0,
+  });
+  const diff = { type: "diff", path: "file.txt", oldText: "before", newText: "after" };
+  const entries = groupTrajectoryEvents([
+    makeEvent(1, { toolCallId: "tool", content: [{ text: "output" }, diff] }),
+    makeEvent(2, { toolCallId: "tool", content: [diff] }),
+  ]);
+  expect(entries[0]).toMatchObject({ content: ["output"], edits: [{ path: "file.txt" }] });
 });
 
 it("deduplicates in-app notices and supports dismissal and timed fade", () => {

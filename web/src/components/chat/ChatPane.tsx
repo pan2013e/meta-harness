@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -77,10 +78,39 @@ export function ChatPane() {
     memoryJobs,
     memoryFacts,
     memberStatuses,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    projects: state.projects,
+    activeProjectId: state.activeProjectId,
+    activeSession: state.activeSession,
+    messages: state.messages,
+    hasOlderMessages: state.hasOlderMessages,
+    loadingOlderMessages: state.loadingOlderMessages,
+    loadOlderMessages: state.loadOlderMessages,
+    hopPaused: state.hopPaused,
+    pendingPermissions: state.pendingPermissions,
+    resolvePermission: state.resolvePermission,
+    sidebarCollapsed: state.sidebarCollapsed,
+    toggleSidebar: state.toggleSidebar,
+    continueHopChain: state.continueHopChain,
+    stopAll: state.stopAll,
+    openProjectWithNativeOrModal: state.openProjectWithNativeOrModal,
+    selectProject: state.selectProject,
+    gitInitActiveProject: state.gitInitActiveProject,
+    probes: state.probes,
+    setSettingsOpen: state.setSettingsOpen,
+    setMemoryModalOpen: state.setMemoryModalOpen,
+    setDiffModalOpen: state.setDiffModalOpen,
+    shellOpen: state.shellOpen,
+    setShellOpen: state.setShellOpen,
+    sessionDiff: state.sessionDiff,
+    refreshSessionDiff: state.refreshSessionDiff,
+    memoryJobs: state.memoryJobs,
+    memoryFacts: state.memoryFacts,
+    memberStatuses: state.memberStatuses,
+  })));
 
   const parentRef = useRef<HTMLDivElement | null>(null);
-  const followTail = useRef(true);
+  const [awayFromTail, setAwayFromTail] = useState(false);
   const [projPickerOpen, setProjPickerOpen] = useState(false);
   const [draftPreset, setDraftPreset] = useState<ComposerPreset | null>(null);
   const clearDraftPreset = useCallback(() => setDraftPreset(null), []);
@@ -152,30 +182,30 @@ export function ChatPane() {
     estimateSize: () => 118,
     paddingStart: hasOlderMessages ? 42 : 0,
     overscan: 8,
+    anchorTo: "end",
+    followOnAppend: true,
+    scrollEndThreshold: 80,
   });
 
   useEffect(() => {
-    followTail.current = true;
-  }, [activeSession?.id]);
-
-  useEffect(() => {
-    if (followTail.current && visibleMessages.length > 0) {
-      virtualizer.scrollToIndex(visibleMessages.length - 1, { align: "end" });
-    }
-  }, [visibleMessages.length, visibleMessages.at(-1)?.content, virtualizer]);
+    virtualizer.scrollToEnd();
+    setAwayFromTail(false);
+  }, [activeSession?.id, virtualizer]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open], [aria-modal=true]") ||
+          (e.target instanceof Element && e.target.closest(".xterm"))) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "`" && activeSession) {
         e.preventDefault();
         setShellOpen(!shellOpen);
         return;
       }
-      if (!activeSession || pendingPermissions.length === 0) return;
+      if (!activeSession || pendingPermissions.length !== 1) return;
       const top = pendingPermissions[0];
-      const key = e.key.toLowerCase();
-      if (!e.altKey || (key !== "a" && key !== "r")) return;
-      const kind = key === "a" ? "allow_once" : "reject_once";
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat ||
+          (e.code !== "KeyA" && e.code !== "KeyR")) return;
+      const kind = e.code === "KeyA" ? "allow_once" : "reject_once";
       const option = top.options.find((item) => item.kind === kind);
       if (!option) return;
       e.preventDefault();
@@ -417,7 +447,7 @@ export function ChatPane() {
                 {activeProject && !activeProject.is_git_repo && (
                   <button
                     type="button"
-                    onClick={() => void gitInitActiveProject()}
+                    onClick={() => void gitInitActiveProject().catch((error: unknown) => useAppStore.getState().setError(String(error)))}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-warn-soft hover:bg-warn/20 border border-warn/30 text-xs font-medium text-warn transition-colors"
                   >
                     <GitBranch className="w-3.5 h-3.5" />
@@ -460,7 +490,7 @@ export function ChatPane() {
             className="min-h-0 flex-1 overflow-y-auto py-3"
             onScroll={(event) => {
               const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
-              followTail.current = scrollHeight - scrollTop - clientHeight < 80;
+              setAwayFromTail(scrollHeight - scrollTop - clientHeight >= 80);
             }}
           >
             {visibleMessages.length === 0 ? (
@@ -481,10 +511,7 @@ export function ChatPane() {
                     <button
                       type="button"
                       disabled={loadingOlderMessages}
-                      onClick={() => {
-                        followTail.current = false;
-                        void loadOlderMessages();
-                      }}
+                      onClick={() => void loadOlderMessages()}
                       className="rounded-lg border border-line px-3 py-1.5 text-xs text-ink-muted hover:bg-hover"
                     >
                       {loadingOlderMessages ? "Loading…" : "Load earlier messages"}
@@ -520,6 +547,13 @@ export function ChatPane() {
               </div>
             )}
           </div>
+
+          {awayFromTail && (
+            <button type="button" onClick={() => virtualizer.scrollToEnd()}
+              className="mx-auto my-1 rounded-lg border border-line px-3 py-1 text-xs hover:bg-hover">
+              Jump to bottom
+            </button>
+          )}
 
           {hopPaused && (
             <div className="mx-auto mb-2 w-full max-w-[52rem] px-4 sm:px-6">

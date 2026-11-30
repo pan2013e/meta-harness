@@ -17,9 +17,11 @@ export function SessionReference({ id }: { id: string }) {
     try {
       const reference = await sessionReference(id);
       const store = useAppStore.getState();
-      if (store.activeProjectId !== reference.project_id) await store.selectProject(reference.project_id);
-      if (useAppStore.getState().activeProjectId === reference.project_id &&
-          useAppStore.getState().activeSession?.id !== id) await store.selectSession(id);
+      if (store.activeProjectId !== reference.project_id) {
+        await store.selectProject(reference.project_id, id);
+      } else if (store.activeSession?.id !== id) {
+        await store.selectSession(id);
+      }
     } catch {
       useAppStore.getState().setError("Could not open this session.");
     }

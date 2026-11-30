@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -258,7 +259,7 @@ function TerminalTabPane({
   );
 }
 
-export function WebShellDrawer({
+export const WebShellDrawer = memo(function WebShellDrawer({
   sessionId,
   defaultCwd,
   shared,
@@ -269,7 +270,12 @@ export function WebShellDrawer({
   shared: boolean;
   visible: boolean;
 }) {
-  const { members, probes, theme, setShellOpen } = useAppStore();
+  const { members, probes, theme, setShellOpen } = useAppStore(useShallow((state) => ({
+    members: state.members,
+    probes: state.probes,
+    theme: state.theme,
+    setShellOpen: state.setShellOpen,
+  })));
   const [heightPx, setHeightPx] = useState(260);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const seqRef = useRef(1);
@@ -481,4 +487,4 @@ export function WebShellDrawer({
       </div>
     </section>
   );
-}
+});

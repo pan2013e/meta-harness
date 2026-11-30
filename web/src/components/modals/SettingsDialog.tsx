@@ -1,3 +1,4 @@
+import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -59,12 +60,13 @@ function formatBytes(bytes: number): string {
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
+  const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
+  const hopWrites = useRef(Promise.resolve());
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
   const [showUninstalled, setShowUninstalled] = useState(false);
   const [buildInfo, setBuildInfo] = useState<Awaited<ReturnType<typeof api.buildInfo>> | null>(null);
@@ -101,6 +103,31 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     cleanupStorage,
   } = useAppStore();
 
+  const hopTimer = useRef<number | undefined>(undefined);
+  const saveHops = (draft: { id: string; value: number }) => {
+    window.clearTimeout(hopTimer.current);
+    hopTimer.current = undefined;
+    hopWrites.current = hopWrites.current.then(async () => {
+      try {
+        const { session } = await api.patchSession(draft.id, { max_hops: draft.value });
+        useAppStore.setState((state) => ({
+          activeSession: state.activeSession?.id === draft.id
+            ? { ...state.activeSession, max_hops: session.max_hops }
+            : state.activeSession,
+        }));
+      } catch (error) {
+        reportInAppError(error);
+      } finally {
+        setHopDraft((current) => current === draft ? null : current);
+      }
+    });
+  };
+  const closeSettings = () => {
+    if (hopDraft && hopTimer.current !== undefined) saveHops(hopDraft);
+    onClose();
+  };
+  const maxHops = hopDraft && hopDraft.id === activeSession?.id ? hopDraft.value : activeSession?.max_hops;
+
   const installedProbes = probes.filter((p) => p.installed);
   const uninstalledProbes = probes.filter((p) => !p.installed);
   const installedAdapters = installedProbes.map((p) => p.adapter_id);
@@ -108,10 +135,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     installedAdapters.includes(m.adapter_id)
   );
 
-  useEffect(() => {
-    const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
 
   useEffect(() => {
     page.current?.scrollTo?.(0, 0);
@@ -226,15 +249,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <dialog
-      ref={dialog}
-      onClose={onClose}
-      aria-labelledby="settings-title"
-      className="m-auto h-[min(82dvh,680px)] w-[calc(100%_-_2rem)] max-w-4xl rounded-2xl border border-line-strong bg-panel p-0 text-ink shadow-2xl overflow-hidden"
-      onClick={(event) => {
-        if (event.target === dialog.current) dialog.current?.close();
-      }}
-    >
+    <ModalDialog label="Settings" className="h-[min(82dvh,680px)] max-w-4xl rounded-2xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3.5 sm:px-6 shrink-0 bg-elevated/40">
@@ -246,7 +261,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <button
             type="button"
             aria-label="Close settings"
-            onClick={() => dialog.current?.close()}
+            onClick={closeSettings}
             className="rounded-lg p-2 text-ink-muted hover:bg-hover hover:text-ink"
           >
             <X size={17} />
@@ -888,16 +903,18 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
                       <div className="rounded-xl border border-line bg-inset p-3">
                         <label className="block text-ink-soft font-medium mb-1.5">
-                          Max Agent Hops Per User Turn ({activeSession.max_hops})
+                          Max Agent Hops Per User Turn ({maxHops})
                         </label>
                         <input
                           type="range"
                           min={2}
                           max={16}
-                          value={activeSession.max_hops}
+                          value={maxHops ?? activeSession.max_hops}
                           onChange={(event) => {
-                            const maxHops = Number(event.target.value);
-                            void updateSession((id) => api.patchSession(id, { max_hops: maxHops }));
+                            const draft = { id: activeSession.id, value: event.currentTarget.valueAsNumber };
+                            setHopDraft(draft);
+                            window.clearTimeout(hopTimer.current);
+                            hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
                           }}
                           className="w-full accent-indigo-500"
                         />
@@ -935,6 +952,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
-    </dialog>
+    </ModalDialog>
   );
 }

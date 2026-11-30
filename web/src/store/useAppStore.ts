@@ -84,6 +84,7 @@ interface AppState {
   authRequired: boolean;
   authenticated: boolean;
   bootstrapping: boolean;
+  startupFailed: boolean;
   startupPhase: "connecting" | "detecting";
   startupTasks: StartupTask[];
 
@@ -133,6 +134,7 @@ interface AppState {
   trajectories: TurnTrajectory[];
   turnEvents: Record<string, TrajectoryEvent[]>;
   turnEventSnapshots: Record<string, true>;
+  turnEventErrors: Record<string, boolean>;
   expandedTurnSteps: Record<string, boolean>;
   turnCounters: Record<
     string,
@@ -174,7 +176,7 @@ interface AppState {
   authenticateWithToken: (token: string) => Promise<void>;
   setError: (msg: string) => void;
 
-  selectProject: (projectId: string | null) => Promise<void>;
+  selectProject: (projectId: string | null, sessionId?: string) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
@@ -224,7 +226,7 @@ interface AppState {
   openDrawerTab: (tab: DrawerTab) => void;
   closeDrawer: () => void;
 
-  refreshMemory: (query?: string) => Promise<void>;
+  refreshMemory: () => Promise<void>;
   refreshSkills: () => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<void>;
   refreshQuotas: () => Promise<void>;
@@ -253,6 +255,7 @@ const emptySessionState = {
   trajectories: [],
   turnEvents: {},
   turnEventSnapshots: {},
+    turnEventErrors: {},
   expandedTurnSteps: {},
   turnCounters: {},
   inspectedTurnId: null,
@@ -289,6 +292,7 @@ export const useAppStore = create<AppState>((set, get) => {
     authRequired: false,
     authenticated: true,
     bootstrapping: true,
+    startupFailed: false,
     startupPhase: "connecting",
     startupTasks: [],
 
@@ -339,6 +343,7 @@ export const useAppStore = create<AppState>((set, get) => {
     trajectories: [],
     turnEvents: {},
     turnEventSnapshots: {},
+    turnEventErrors: {},
     expandedTurnSteps: {},
     turnCounters: {},
 
@@ -402,7 +407,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (initializing) return;
       initializing = true;
       const startup = ++startupRequest;
-      set({ bootstrapping: true, startupPhase: "connecting", startupTasks: [] });
+      set({ bootstrapping: true, startupFailed: false, startupPhase: "connecting", startupTasks: [] });
       const finish = (task: StartupTask) => {
         if (startup === startupRequest) {
           set((state) => ({ startupTasks: state.startupTasks.filter((pending) => pending !== task) }));
@@ -494,6 +499,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const auth = await api.authStatus().catch(() => null);
         set({
           bootstrapping: false,
+          startupFailed: true,
           startupTasks: [],
           ...(auth && { authRequired: auth.required, authenticated: auth.authenticated }),
         });
@@ -515,7 +521,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    selectProject: async (projectId: string | null) => {
+    selectProject: async (projectId: string | null, sessionId?: string) => {
       const request = ++projectRequest;
       const memoryAtStart = ++memoryRequest;
       clearSession();
@@ -539,7 +545,8 @@ export const useAppStore = create<AppState>((set, get) => {
           }),
         });
         const firstActive = sessions.find((s) => s.archived_at == null && !get().deletingSessionIds.includes(s.id));
-        if (firstActive) await get().selectSession(firstActive.id);
+        const target = sessionId ?? firstActive?.id;
+        if (target) await get().selectSession(target);
       } catch (error) {
         if (request === projectRequest) reportError(error);
       }
@@ -609,6 +616,7 @@ export const useAppStore = create<AppState>((set, get) => {
           memberOptions: detail.discovered_options ?? {},
           permissionRules: detail.permission_rules,
           pendingPermissions: detail.pending_permissions,
+          hopPaused: detail.hop_paused ?? null,
           memberStatuses: statusMap,
           sessionContext: detail.context ?? null,
           hasOlderMessages: earlier.length ? get().hasOlderMessages : msgsRes.messages.length >= 150,
@@ -620,6 +628,7 @@ export const useAppStore = create<AppState>((set, get) => {
           })],
           trajectories: trajRes.trajectories,
           turnEventSnapshots: {},
+          turnEventErrors: {},
         });
         sessionLoad = null;
         for (const event of load.events) get().handleWsEvent(event);
@@ -972,11 +981,15 @@ export const useAppStore = create<AppState>((set, get) => {
           return {
             ...(state.inspectedTurnId === turnId && { inspectedTrajectory: res.trajectory, inspectedEvents: sorted }),
             turnEvents: { ...state.turnEvents, [turnId]: sorted },
+            turnEventErrors: { ...state.turnEventErrors, [turnId]: false },
             turnEventSnapshots: { ...state.turnEventSnapshots, [turnId]: true },
           };
         });
       }).catch((error: unknown) => {
-        if (selection === sessionRequest) reportError(error);
+        if (selection === sessionRequest) {
+          set((state) => ({ turnEventErrors: { ...state.turnEventErrors, [turnId]: true } }));
+          reportError(error);
+        }
       }).finally(() => turnRequests.delete(key));
       turnRequests.set(key, request);
       return request;
@@ -999,11 +1012,11 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ drawerOpen: false });
     },
 
-    refreshMemory: async (query?: string) => {
+    refreshMemory: async () => {
       const pid = get().activeProjectId;
       if (!pid) return;
       const request = ++memoryRequest;
-      const mem = await api.getMemory(pid, query);
+      const mem = await api.getMemory(pid);
       if (request === memoryRequest) {
         set({ memoryJobs: mem.jobs, memoryFacts: mem.facts });
       }
@@ -1155,8 +1168,10 @@ export const useAppStore = create<AppState>((set, get) => {
         case "switch.activity_pill": {
           if (ev.session_id !== activeSid) return;
           set((s) => {
-            if (s.messages.some((m) => m.id === ev.message.id)) return s;
-            return { messages: [...s.messages, ev.message] };
+            const messages = s.messages.some((m) => m.id === ev.message.id)
+              ? s.messages.map((m) => m.id === ev.message.id ? ev.message : m)
+              : [...s.messages, ev.message].sort((a, b) => a.seq - b.seq);
+            return { messages };
           });
           break;
         }

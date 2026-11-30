@@ -327,6 +327,7 @@ export const api = {
       permission_rules: PermissionRule[];
       statuses: Record<string, [MemberStatus, string | null]>;
       pending_permissions: PendingPermissionView[];
+      hop_paused?: { chain_id: string; hops_used: number; max_hops: number; pending_targets: string[] } | null;
       discovered_options?: Record<string, DiscoveredConfigOption[]>;
       context?: SessionContextReport | null;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}`),

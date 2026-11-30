@@ -8,6 +8,9 @@
 - Display Antigravity subagent roles and tasks, with nested updates when supplied by the harness.
 - Tighten workspace path and command approvals, keep trajectory reads scoped, and protect integration worktrees during agent edits and merges.
 - Load earlier chat history, keep welcome-screen sends in their original project, and preserve IME composition and multiline drafts.
+- Record Antigravity model-loading diagnostics as failures, reconnect its ACP process on the next turn, and show cancellations and errors as turn outcomes with expandable details.
+- Resume a cancelled or failed turn in chat with its original task and attachments, without composing a new message.
+- Detect missing Antigravity model choices during ACP startup, and keep the workspace sidebar below the title bar in a dismissible drawer on narrow windows.
 
 ## 0.10.1
 

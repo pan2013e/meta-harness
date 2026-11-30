@@ -221,7 +221,10 @@ impl AcpSupervisor {
                     .await
                 {
                     Ok(_) => true,
-                    Err(error @ AcpError::AuthenticationRequired) => return Err(error),
+                    Err(
+                        error @ (AcpError::AuthenticationRequired
+                        | AcpError::ModelCatalogUnavailable),
+                    ) => return Err(error),
                     Err(_) => false,
                 }
             } else {

@@ -305,13 +305,18 @@ pub fn parse_config_options(raw_options: &[Value]) -> Vec<DiscoveredConfigOption
 pub fn parse_new_session_options(res: &NewSessionResult) -> Vec<DiscoveredConfigOption> {
     let mut opts = parse_config_options(&res.config_options);
     add_legacy_modes(&mut opts, res.modes.as_ref());
+    add_legacy_models(&mut opts, res.models.as_ref());
+    opts
+}
+
+pub(crate) fn add_legacy_models(opts: &mut Vec<DiscoveredConfigOption>, models: Option<&Value>) {
     let has_model = opts.iter().any(|o| {
         o.category
             .as_deref()
             .is_some_and(|c| c.eq_ignore_ascii_case("model"))
             || o.id.eq_ignore_ascii_case("model")
     });
-    if !has_model && let Some(models_val) = res.models.as_ref() {
+    if !has_model && let Some(models_val) = models {
         let current_value = models_val
             .get("currentModelId")
             .or_else(|| models_val.get("current"))
@@ -351,7 +356,6 @@ pub fn parse_new_session_options(res: &NewSessionResult) -> Vec<DiscoveredConfig
             });
         }
     }
-    opts
 }
 
 pub(crate) fn add_legacy_modes(options: &mut Vec<DiscoveredConfigOption>, modes: Option<&Value>) {

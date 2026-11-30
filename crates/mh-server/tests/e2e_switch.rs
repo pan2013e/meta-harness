@@ -13,6 +13,140 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn antigravity_model_diagnostic_fails_the_turn_and_retires_its_client() {
+    let (base, switch, server, tmp, _paths) = start_test_server_with_paths().await;
+    let agy = tmp
+        .path()
+        .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_mh-test-fixture"), &agy).unwrap();
+    switch
+        .config
+        .write()
+        .await
+        .adapters
+        .get_mut("antigravity")
+        .unwrap()
+        .command = agy.display().to_string();
+    let created: Value = reqwest::Client::new().post(format!("{base}/api/sessions"))
+        .json(&json!({ "title": "Antigravity model diagnostic", "orchestrator_member": "antigravity" }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let task = |brief: &str| DispatchTaskSpec {
+        target: "antigravity".into(),
+        model: None,
+        effort: None,
+        task_brief: brief.into(),
+        mode: "parallel".into(),
+    };
+    let result = switch
+        .execute_member_turn(
+            sid,
+            "model-failure",
+            task("[MOCK:AGY_MODEL_ERROR]"),
+            TurnPurpose::OrchestratorTriage,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(SwitchError::Acp(mh_acp::AcpError::ModelUnavailable(_)))
+    ));
+    let turns = switch
+        .store
+        .list_trajectories(sid, Some("antigravity"), 5)
+        .unwrap();
+    assert_eq!(turns[0].status, mh_core::TurnStatus::Failed);
+    let messages = switch.store.list_messages(sid, None, 10).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].metadata["error_reason"], "model_unavailable");
+    assert!(
+        messages[0].metadata["error_detail"]
+            .as_str()
+            .unwrap()
+            .contains("MODEL_PLACEHOLDER_M534")
+    );
+    assert!(!messages[0].content.contains("MODEL_PLACEHOLDER"));
+    assert_eq!(switch.supervisor.active_process_count().await, 0);
+    let http = reqwest::Client::new();
+    let url = format!(
+        "{base}/api/sessions/{sid}/messages/{}/resume",
+        messages[0].id
+    );
+    let (one, two) = tokio::join!(http.post(&url).send(), http.post(&url).send());
+    let one: Value = one
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let two: Value = two
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(one["message"]["id"], two["message"]["id"]);
+    assert_eq!(
+        one["message"]["metadata"]["resumed_turn_id"],
+        turns[0].turn_id
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let history = switch.store.list_messages(sid, None, 10).unwrap();
+            assert!(
+                history
+                    .iter()
+                    .all(|message| message.sender_kind != mh_core::SenderKind::User)
+            );
+            if history.iter().any(|message| {
+                message.chain_id == one["message"]["chain_id"]
+                    && message.sender_id == "antigravity"
+                    && message.metadata["turn_complete"] == true
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let turns = switch
+        .store
+        .list_trajectories(sid, Some("antigravity"), 5)
+        .unwrap();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[0].status, mh_core::TurnStatus::Completed);
+    switch
+        .store
+        .append_message(mh_store::NewMessageParams {
+            id: None,
+            session_id: sid.into(),
+            chain_id: "follow-up".into(),
+            parent_msg_id: None,
+            sender_kind: mh_core::SenderKind::User,
+            sender_id: "user".into(),
+            recipients: vec![],
+            kind: MessageKind::Text,
+            content: "Here is my follow-up".into(),
+            turn_id: None,
+            metadata: json!({}),
+        })
+        .unwrap();
+    let stale = http.post(&url).send().await.unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        stale
+            .text()
+            .await
+            .unwrap()
+            .contains("A newer message superseded this turn.")
+    );
+    switch.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn export_and_cross_session_read_use_explicit_session_references() {
     let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();

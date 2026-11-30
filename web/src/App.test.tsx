@@ -35,6 +35,92 @@ afterEach(() => {
   useInAppNotifications.setState({ items: [] });
 });
 
+it("keeps the desktop sidebar docked and opens a dismissible drawer at narrow widths", () => {
+  const layout = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal("matchMedia", vi.fn(() => layout));
+  vi.stubGlobal("metaHarnessDesktop", { windowsTitleBar: true, setTitleBarColors: vi.fn().mockResolvedValue(undefined) });
+  useAppStore.setState({ bootstrapping: false, init: vi.fn().mockResolvedValue(undefined) });
+  render(<App />);
+  expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+
+  act(() => { layout.matches = false; layout.dispatchEvent(new Event("change")); });
+  expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Toggle sidebar" }));
+  expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+  expect(screen.getByRole("banner", { name: "Window title bar" }).closest("[inert]")).toBeNull();
+  expect(document.querySelector("main")?.closest("[inert]")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss sidebar" }));
+  expect(screen.queryByRole("complementary", { name: "Workspace navigation" })).toBeNull();
+  expect(document.querySelector("main")?.closest("[inert]")).toBeNull();
+
+  act(() => { layout.matches = true; layout.dispatchEvent(new Event("change")); });
+  expect(screen.getByRole("complementary", { name: "Workspace navigation" })).toBeTruthy();
+});
+
+it("shows stopped turns and legacy Antigravity errors as explicit outcomes", () => {
+  const cancelled: ChatMessage = {
+    id: "cancelled", seq: 1, session_id: "session", chain_id: "chain", parent_msg_id: null,
+    sender_kind: "orchestrator", sender_id: "antigravity", recipients: [], kind: "text",
+    content: "[Cancelled]", turn_id: "turn_cancelled", metadata: { cancelled: true }, created_at: 0,
+  };
+  const diagnostic = "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M534: model not found";
+  const legacy: ChatMessage = {
+    ...cancelled, id: "failed", seq: 2, content: diagnostic, turn_id: "turn_failed",
+    metadata: { turn_complete: true },
+  };
+  const { rerender } = render(<><MessageRow message={cancelled} consultReplies={[]} /><MessageRow message={legacy} consultReplies={[]} /></>);
+  expect(screen.getByText("Turn cancelled")).toBeTruthy();
+  expect(screen.queryByText("[Cancelled]")).toBeNull();
+  expect(screen.queryByText("Worked")).toBeNull();
+  expect(screen.getByText("Model unavailable")).toBeTruthy();
+  expect(screen.getByText(diagnostic).closest("details")?.open).toBe(false);
+
+  const failed: ChatMessage = {
+    ...legacy, content: "The harness did not respond in time. Try again.",
+    metadata: { error: true, error_reason: "timeout", error_detail: "timeout: Configuring the harness" },
+  };
+  rerender(<MessageRow message={failed} consultReplies={[]} />);
+  expect(screen.getByText("Harness timed out")).toBeTruthy();
+  expect(screen.getByText(failed.content)).toBeTruthy();
+  expect(screen.getByText("timeout: Configuring the harness").closest("details")?.open).toBe(false);
+});
+
+it("hides Resume on earlier outcomes after a user message and resumes the later turn without composer text", async () => {
+  const stopped: ChatMessage = {
+    id: "stopped", seq: 3, session_id: "session", chain_id: "original", parent_msg_id: null,
+    sender_kind: "member", sender_id: "codex", recipients: [], kind: "text", content: "",
+    turn_id: "turn_stopped", metadata: { cancelled: true }, created_at: 0,
+  };
+  const previous = { ...stopped, id: "previous", seq: 1, turn_id: "turn_previous" };
+  useAppStore.setState({
+    activeSession: {
+      id: stopped.session_id, project_id: null, title: "Test", base_branch: null, base_commit_sha: null,
+      integration_branch: null, integration_wt_path: null, isolation_mode: "shared_cwd", orchestrator_member: null,
+      confirm_before_dispatch: false, max_hops: 6, permission_policy: "require_approval", working_summary: "",
+      created_at: 0, updated_at: 0,
+    },
+    messages: [previous, stopped],
+  });
+  const resume = vi.spyOn(api, "resumeTurn").mockResolvedValue({ message: {
+    ...stopped, id: "resume", seq: 4, chain_id: "resumed", parent_msg_id: stopped.id,
+    sender_kind: "system", sender_id: "switch", kind: "system_notice", content: "Resuming @codex",
+    turn_id: null, metadata: { resumed_turn_id: stopped.turn_id },
+  } });
+  const post = vi.spyOn(api, "postMessage");
+  render(<><MessageRow message={previous} consultReplies={[]} /><MessageRow message={stopped} consultReplies={[]} /></>);
+  expect(screen.getAllByRole("button", { name: "Resume" })).toHaveLength(2);
+  act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: {
+    ...stopped, id: "follow-up", seq: 2, sender_kind: "user", sender_id: "user",
+    content: "Here is my follow-up", turn_id: null, metadata: {},
+  } }));
+  expect(screen.getAllByText("Turn cancelled")).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Resume" })).toBeNull());
+  expect(resume).toHaveBeenCalledExactlyOnceWith(stopped.session_id, stopped.id);
+  expect(post).not.toHaveBeenCalled();
+  expect(useAppStore.getState().messages.at(-1)?.content).toBe("Resuming @codex");
+});
+
 it("pastes a titled session pill, keeps the ID in the prompt, and opens it from chat", async () => {
   const id = "s_0123456789";
   const onChange = vi.fn();

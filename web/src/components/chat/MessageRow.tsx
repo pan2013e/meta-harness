@@ -3,8 +3,11 @@ import {
   Activity,
   ChevronDown,
   ChevronRight,
+  CircleAlert,
+  CircleStop,
   Crown,
   GitCommitHorizontal,
+  Play,
   Send,
   ShieldAlert,
   Sparkles,
@@ -25,12 +28,78 @@ interface Props {
   legacySkills?: string[];
 }
 
+function TurnOutcome({ title, cancelled = false, message, detail, onResume, resuming }: {
+  title: string; cancelled?: boolean; message?: string; detail?: string; onResume?: () => void; resuming?: boolean;
+}) {
+  const action = onResume && (
+    <button type="button" onClick={onResume} disabled={resuming}
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 text-xs font-medium text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50">
+      <Play aria-hidden="true" className="h-3 w-3" />
+      {resuming ? "Resuming…" : "Resume"}
+    </button>
+  );
+  if (cancelled) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <span role="status" className="inline-flex items-center gap-1.5 rounded-md bg-elevated px-2 py-1 text-xs font-medium text-ink-muted">
+          <CircleStop aria-hidden="true" className="h-3.5 w-3.5" />
+          {title}
+        </span>
+        {action}
+      </div>
+    );
+  }
+  return (
+    <div className="rounded-xl border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
+      <div className="flex items-start gap-2">
+        <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="font-semibold text-neg">{title}</p>
+          {message && <p className="text-ink-soft">{message}</p>}
+          {detail && <details className="text-ink-muted">
+            <summary className="w-fit hover:text-ink">Details</summary>
+            <p className="mt-1 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{detail}</p>
+          </details>}
+        </div>
+        {action}
+      </div>
+    </div>
+  );
+}
+
+function readTurnOutcome(message: ChatMessage) {
+  if (message.sender_kind === "user") return null;
+  const { metadata, content } = message;
+  if (metadata.cancelled === true) return { title: "Turn cancelled", cancelled: true };
+
+  // Profile data created before ACP model diagnostics were classified as failures.
+  const legacyModelError = metadata.turn_complete === true && message.turn_id &&
+    /^(?:⚠\uFE0F?\s*)?failed to construct executor: unknown model key [a-z0-9_.-]+: model not found$/i.test(content.trim());
+  if (legacyModelError) {
+    return { title: "Model unavailable", message: "Antigravity could not load the selected model.", detail: content.trim() };
+  }
+  if (metadata.error !== true) return null;
+  const titles: Record<string, string> = {
+    model_unavailable: "Model unavailable",
+    model_catalog_unavailable: "Antigravity model list unavailable",
+    authentication_required: "Sign-in required",
+    rate_limited: "Rate limit reached",
+    timeout: "Harness timed out",
+  };
+  const reason = String(metadata.error_reason ?? (metadata.authentication_required === true ? "authentication_required" : ""));
+  const fallbackTitle = metadata.error_stage === "startup" ? "Could not start harness"
+    : metadata.error_stage === "configuration" ? "Could not configure harness" : "Turn failed";
+  const detail = typeof metadata.error_detail === "string" ? metadata.error_detail : null;
+  return { title: titles[reason] ?? fallbackTitle, message: detail ? content : undefined, detail: detail ?? content };
+}
+
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills }: Props) {
   const accent = useAppStore((state) => {
     const member = state.members.find((m) => m.handle === message.sender_id);
     return (member && state.adapters[member.adapter_id]?.accent_color) || "#6366f1";
   });
   const [consultExpanded, setConsultExpanded] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     const desktop = window.metaHarnessDesktop;
     if (!desktop?.textMenu) return;
@@ -44,9 +113,29 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     }).catch(() => useAppStore.getState().setError("Could not open the message menu."));
   };
   const streaming = message.metadata.streaming === true;
+  const outcome = readTurnOutcome(message);
+  const canResume = useAppStore((state) => !!outcome && !!message.turn_id &&
+    state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
+    !state.messages.some((item) => item.session_id === message.session_id && (
+      (item.sender_kind === "user" && item.seq > message.seq) || item.metadata.resumed_turn_id === message.turn_id
+    )));
+  const resume = async () => {
+    setResuming(true);
+    try {
+      const accepted = await api.resumeTurn(message.session_id, message.id);
+      useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: accepted.message });
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      setResuming(false);
+    }
+  };
+  const outcomeCard = outcome && (
+    <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined} resuming={resuming} />
+  );
   const turnRunning = useAppStore((state) => {
     const member = state.memberStatuses[message.sender_id];
-    return streaming || (message.turn_id !== null && member?.turnId === message.turn_id);
+    return !outcome && (streaming || (message.turn_id !== null && member?.turnId === message.turn_id));
   });
   const waitingForApproval = useAppStore((state) =>
     turnRunning && state.pendingPermissions.some((prompt) =>
@@ -69,6 +158,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   if (message.kind === "merge_notice" || message.kind === "system_notice") {
+    if (outcome) {
+      return <div onContextMenu={handleTextMenu} className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">{outcomeCard}</div>;
+    }
     return (
       <div className="px-6 py-1 flex items-center justify-center">
         <div
@@ -78,7 +170,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               : "border-line bg-elevated text-ink-soft"
           }`}
         >
-          <GitCommitHorizontal className="w-3.5 h-3.5" />
+          {message.metadata.resumed_turn_id
+            ? <Play aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />
+            : <GitCommitHorizontal aria-hidden="true" className="h-3.5 w-3.5" />}
           <span>{message.content}</span>
         </div>
       </div>
@@ -263,6 +357,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             <span className="shrink-0 text-[11px] text-ink-muted ml-auto">{time}</span>
           </div>
 
+          {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}
+
           {message.turn_id && (
             <TurnActivityTimeline
               turnId={message.turn_id}
@@ -271,7 +367,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               waitingForApproval={waitingForApproval}
               intermediateNotes={intermediateNotes}
               legacySkills={legacySkills}
-              compact={message.metadata.continuation === true}
+              compact={!!outcome || message.metadata.continuation === true}
               actor={message.sender_kind === "orchestrator" ? "Orchestrator" : `@${message.sender_id}`}
             />
           )}
@@ -280,7 +376,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             <WaitingForTurn waitingForApproval={waitingForApproval} />
           )}
 
-          {message.content.trim() && (
+          {!outcome && message.content.trim() && (
             <div onContextMenu={handleTextMenu}>
               <MarkdownBlock content={message.content} sessionId={message.session_id} />
             </div>

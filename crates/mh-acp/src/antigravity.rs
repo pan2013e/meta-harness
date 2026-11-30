@@ -7,6 +7,23 @@ use tokio::process::Command;
 
 use crate::platform::{ProcessTreeGuard, prepare_isolated_command, resolve_command};
 
+pub fn is_antigravity_model_error(text: &str) -> bool {
+    let text = text
+        .trim()
+        .trim_start_matches(['⚠', '\u{fe0f}'])
+        .trim_start();
+    let Some(key) = text
+        .strip_prefix("failed to construct executor: unknown model key ")
+        .and_then(|text| text.strip_suffix(": model not found"))
+    else {
+        return false;
+    };
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
 pub(crate) async fn run_agy(
     command: &str,
     profile: Option<&Path>,

@@ -22,8 +22,8 @@ use crate::protocol::{
     ClientCapabilities, ClientInfo, ContentBlock, FsCapabilities, InitializeParams,
     InitializeResult, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, LoadSessionParams,
     McpServerSpec, NewSessionParams, NewSessionResult, PromptParams, PromptResult,
-    SetConfigOptionParams, add_legacy_modes, extract_update_text, parse_config_options,
-    parse_new_session_options,
+    SetConfigOptionParams, add_legacy_models, add_legacy_modes, extract_update_text,
+    parse_config_options, parse_new_session_options,
 };
 use crate::trajectory::{TrajectoryUpdate, parse_tool_update, push_update};
 
@@ -73,6 +73,7 @@ impl PendingRequests {
 }
 
 pub struct AcpClient {
+    is_agy: bool,
     guard: std::sync::Mutex<ProcessTreeGuard>,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
@@ -234,6 +235,7 @@ impl AcpClient {
             });
 
             Self {
+                is_agy: crate::profile::is_agy(command),
                 guard: std::sync::Mutex::new(guard),
                 child: Mutex::new(child),
                 stdin: Mutex::new(stdin),
@@ -292,8 +294,9 @@ impl AcpClient {
             .request("session/new", serde_json::to_value(params)?)
             .await?;
         let res: NewSessionResult = serde_json::from_value(raw)?;
-        *self.acp_session_id.write().await = Some(res.session_id.clone());
         let opts = parse_new_session_options(&res);
+        self.ensure_model_catalog(&opts)?;
+        *self.acp_session_id.write().await = Some(res.session_id.clone());
         *self.session_defaults.write().await = opts.clone();
         *self.config_options.write().await = opts;
         Ok(res)
@@ -319,9 +322,21 @@ impl AcpClient {
             .map(|options| parse_config_options(options))
             .unwrap_or_default();
         add_legacy_modes(&mut options, response.get("modes"));
+        add_legacy_models(&mut options, response.get("models"));
+        self.ensure_model_catalog(&options)?;
         *self.session_defaults.write().await = options.clone();
         *self.config_options.write().await = options;
         *self.acp_session_id.write().await = Some(acp_session_id.to_string());
+        Ok(())
+    }
+
+    fn ensure_model_catalog(&self, options: &[DiscoveredConfigOption]) -> Result<(), AcpError> {
+        if self.is_agy
+            && find_option_by_category_or_id(options, &["model"], &["model"])
+                .is_none_or(|model| model.choices.is_empty())
+        {
+            return Err(AcpError::ModelCatalogUnavailable);
+        }
         Ok(())
     }
 
@@ -576,6 +591,9 @@ impl AcpClient {
                 if res.stop_reason == "cancelled" {
                     return Err(AcpError::Cancelled);
                 }
+                if self.is_agy && crate::is_antigravity_model_error(&output.final_text) {
+                    return Err(AcpError::ModelUnavailable(output.final_text));
+                }
                 Ok((res, output))
             }
             Err(err) => Err(err),
@@ -642,6 +660,9 @@ impl AcpClient {
             .await
             .map_err(|_| AcpError::ProcessExited("ACP request channel dropped".into()))??;
         if let Some(err) = resp.error {
+            if self.is_agy && crate::is_antigravity_model_error(&err.message) {
+                return Err(AcpError::ModelUnavailable(err.message));
+            }
             if err.code == -32000 && err.message.eq_ignore_ascii_case("authentication required") {
                 return Err(AcpError::AuthenticationRequired);
             }

@@ -123,6 +123,58 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
 }
 
 #[tokio::test]
+async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
+    let tmp = tempfile::tempdir().unwrap();
+    let command = tmp
+        .path()
+        .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_mock-acp-agent"), &command).unwrap();
+    let adapter = AdapterConfig {
+        command: command.display().to_string(),
+        ..mock_adapter_config()
+    };
+    let supervisor = AcpSupervisor::new(300);
+    let callbacks = Arc::new(NoopCallbacks {
+        events: Mutex::new(Vec::new()),
+        touched: Mutex::new(Vec::new()),
+    });
+    for (method, existing_acp_session_id) in [
+        ("session/new", None),
+        ("session/load", Some("saved-session".into())),
+    ] {
+        let mut spec = MemberSpawnSpec {
+            session_id: "s_agy".into(),
+            member_handle: "antigravity".into(),
+            adapter_id: "antigravity".into(),
+            adapter: adapter.clone(),
+            project_root: tmp.path().into(),
+            member_worktree: tmp.path().into(),
+            skill_read_roots: Vec::new(),
+            permission_policy: PermissionPolicy::RequireApproval,
+            existing_acp_session_id,
+            startup_deadline: None,
+            startup_cancel: None,
+            extra_env: vec![("MH_TEST_OMIT_MODELS_FOR".into(), method.into())],
+            mcp_bridge_spec: None,
+            rules: Arc::new(RwLock::new(Vec::new())),
+        };
+        let failed = supervisor
+            .get_or_spawn(spec.clone(), callbacks.clone())
+            .await;
+        assert!(matches!(failed, Err(AcpError::ModelCatalogUnavailable)));
+        assert_eq!(supervisor.active_process_count().await, 0);
+        spec.extra_env.clear();
+        assert!(
+            supervisor
+                .get_or_spawn(spec, callbacks.clone())
+                .await
+                .is_ok()
+        );
+        supervisor.retire_member("s_agy", "antigravity").await;
+    }
+}
+
+#[tokio::test]
 async fn cancellation_interrupts_a_stalled_acp_initialize() {
     let tmp = tempfile::tempdir().unwrap();
     let marker = tmp.path().join("started");

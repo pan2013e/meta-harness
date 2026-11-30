@@ -201,6 +201,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
         .route(
+            "/api/sessions/{id}/messages/{message_id}/resume",
+            post(routes::resume_turn),
+        )
+        .route(
             "/api/sessions/{id}/chains/{chain_id}/continue",
             post(routes::continue_chain),
         )

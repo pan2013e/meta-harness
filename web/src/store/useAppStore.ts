@@ -293,9 +293,7 @@ export const useAppStore = create<AppState>((set, get) => {
     startupTasks: [],
 
     theme: getInitialTheme(),
-    sidebarCollapsed:
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(max-width: 1023px)").matches === true,
+    sidebarCollapsed: false,
     folderModalOpen: false,
     settingsOpen: false,
     settingsSection: "harnesses",

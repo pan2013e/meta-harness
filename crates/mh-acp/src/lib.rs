@@ -14,6 +14,7 @@ pub mod supervisor;
 mod trajectory;
 pub mod worktree;
 
+pub use antigravity::is_antigravity_model_error;
 pub use broker::{
     BrokerCallbacks, MemberBrokerContext, PermissionResolution, WorkspaceBroker,
     suggest_command_pattern, wildcard_match,

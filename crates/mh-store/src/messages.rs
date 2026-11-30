@@ -124,6 +124,52 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn chain_user_content(
+        &self,
+        session_id: &str,
+        chain_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT content FROM messages WHERE session_id = ?1 AND chain_id = ?2 AND sender_kind = 'user'
+             ORDER BY seq LIMIT 1",
+            params![session_id, chain_id],
+            |row| row.get(0),
+        ).optional()?)
+    }
+
+    pub fn has_newer_user_message(&self, session_id: &str, seq: i64) -> Result<bool, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1 AND seq > ?2 AND sender_kind = 'user')",
+            params![session_id, seq],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn resume_notice(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<ChatMessage>, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                    sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at
+             FROM messages WHERE session_id = ?1 AND json_extract(metadata_json, '$.resumed_turn_id') = ?2
+             LIMIT 1",
+            params![session_id, turn_id], map_message_row,
+        ).optional()?)
+    }
+
+    pub fn chain_has_turn_message(
+        &self,
+        session_id: &str,
+        chain_id: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE session_id = ?1 AND chain_id = ?2 AND turn_id IS NOT NULL)",
+            params![session_id, chain_id], |row| row.get(0),
+        )?)
+    }
+
     pub fn user_shared_session_id(&self, source: &str, target: &str) -> Result<bool, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(

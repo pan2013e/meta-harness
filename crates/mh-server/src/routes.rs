@@ -1499,6 +1499,18 @@ pub async fn cancel_session(
     Json(json!({ "cancelled": true }))
 }
 
+pub async fn resume_turn(
+    State(state): State<AppState>,
+    AxumPath((session_id, message_id)): AxumPath<(String, String)>,
+) -> ApiResult<Value> {
+    let message = state
+        .switch
+        .resume_turn(&session_id, &message_id)
+        .await
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({ "message": message })))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ContinueChainRequest {
     pub extra_hops: Option<u32>,

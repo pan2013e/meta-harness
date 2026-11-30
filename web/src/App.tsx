@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Loader2 } from "lucide-react";
 import { ChatPane } from "./components/chat/ChatPane";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
@@ -16,6 +16,7 @@ const STARTUP_LABELS: Record<StartupTask, string> = {
   models: "Loading model choices",
   quota: "Checking subscription usage",
 };
+const DOCKED_SIDEBAR = "(min-width: 1024px)";
 
 export function App() {
   return (
@@ -51,6 +52,29 @@ function AppContent() {
   } = useAppStore();
 
   const [tokenInput, setTokenInput] = useState("");
+  const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerTrigger = useRef<HTMLElement | null>(null);
+  const closeDrawer = useCallback(() => {
+    setDrawerOpen(false);
+    requestAnimationFrame(() => drawerTrigger.current?.focus());
+  }, []);
+  const toggleNavigation = useCallback(() => {
+    if (docked) toggleSidebar();
+    else if (drawerOpen) closeDrawer();
+    else {
+      drawerTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setDrawerOpen(true);
+    }
+  }, [docked, drawerOpen, toggleSidebar, closeDrawer]);
+
+  useEffect(() => {
+    const media = window.matchMedia?.(DOCKED_SIDEBAR);
+    if (!media) return;
+    const onChange = () => { setDocked(media.matches); setDrawerOpen(false); };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   useEffect(() => {
     void init();
@@ -60,12 +84,12 @@ function AppContent() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
-        toggleSidebar();
+        toggleNavigation();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleSidebar]);
+  }, [toggleNavigation]);
 
   if (bootstrapping) {
     return (
@@ -121,9 +145,18 @@ function AppContent() {
         </div>
       )}
 
-      <div className="flex-1 flex min-h-0">
-        <Sidebar />
-        <ChatPane />
+      <div className="relative isolate flex min-h-0 flex-1">
+        {docked && <Sidebar />}
+        {!docked && drawerOpen && (
+          <>
+            <button type="button" aria-label="Dismiss sidebar" tabIndex={-1}
+              className="absolute inset-0 z-30 bg-black/45" onClick={closeDrawer} />
+            <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} />
+          </>
+        )}
+        <div className="flex min-h-0 min-w-0 flex-1" inert={!docked && drawerOpen}>
+          <ChatPane navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }} />
+        </div>
       </div>
 
       {folderModalOpen && (

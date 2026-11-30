@@ -428,6 +428,11 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
       { method: "POST" }
     ),
+  resumeTurn: (sessionId: string, messageId: string) =>
+    apiFetch<{ message: ChatMessage }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/resume`,
+      { method: "POST" }
+    ),
   continueChain: (sessionId: string, chainId: string, extraHops = 6) =>
     apiFetch<{ continued: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/chains/${encodeURIComponent(chainId)}/continue`,

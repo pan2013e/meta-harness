@@ -24,7 +24,9 @@ import { copyPlainText } from "../../desktop";
 import { notifyInApp } from "../../inAppNotifications";
 import type { Session } from "../../types/api";
 
-export function Sidebar() {
+export function Sidebar({ drawer = false, onClose, onNavigate }: {
+  drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
+} = {}) {
   const {
     projects,
     activeProjectId,
@@ -52,6 +54,7 @@ export function Sidebar() {
   const [editingTitle, setEditingTitle] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
+  const collapseButton = useRef<HTMLButtonElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     x: number;
@@ -71,6 +74,21 @@ export function Sidebar() {
     if (deleteTarget && !deleteDialog.current?.open) deleteDialog.current?.showModal();
   }, [deleteTarget]);
 
+  useEffect(() => {
+    if (drawer) collapseButton.current?.focus();
+  }, [drawer]);
+
+  useEffect(() => {
+    if (!drawer || contextMenu || deleteTarget) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (projDropdownOpen) setProjDropdownOpen(false);
+      else onClose?.();
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [drawer, onClose, contextMenu, projDropdownOpen, deleteTarget]);
+
   const confirmDelete = () => {
     if (!deleteTarget) return;
     const { id, title } = deleteTarget;
@@ -81,7 +99,7 @@ export function Sidebar() {
     });
   };
 
-  if (sidebarCollapsed) {
+  if (!drawer && sidebarCollapsed) {
     return null;
   }
 
@@ -140,7 +158,7 @@ export function Sidebar() {
   ) : <span className="truncate">{session.title}</span>;
 
   return (
-    <aside className="fixed inset-y-0 left-0 z-40 w-[248px] max-w-[calc(100vw-2.5rem)] shrink-0 border-r border-line bg-panel flex flex-col h-full select-none shadow-xl lg:static lg:shadow-none">
+    <aside aria-label="Workspace navigation" className={`flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
       <div className="px-4 h-14 border-b border-line flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -151,9 +169,10 @@ export function Sidebar() {
         </div>
         <button
           type="button"
-          title="Collapse sidebar (Ctrl+B)"
-          aria-label="Collapse sidebar"
-          onClick={toggleSidebar}
+          ref={collapseButton}
+          title={drawer ? "Close sidebar" : "Collapse sidebar (Ctrl+B)"}
+          aria-label={drawer ? "Close sidebar" : "Collapse sidebar"}
+          onClick={onClose ?? toggleSidebar}
           className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors"
         >
           <PanelLeftClose className="w-3.5 h-3.5" />
@@ -208,6 +227,7 @@ export function Sidebar() {
                   onClick={() => {
                     setProjDropdownOpen(false);
                     void selectProject(null);
+                    onNavigate?.();
                   }}
                   className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
                     activeProjectId === null
@@ -234,6 +254,7 @@ export function Sidebar() {
                       onClick={() => {
                         setProjDropdownOpen(false);
                         void selectProject(p.id);
+                        onNavigate?.();
                       }}
                       className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
                         selected ? "bg-brand-soft text-ink" : "hover:bg-hover text-ink-soft"
@@ -277,7 +298,9 @@ export function Sidebar() {
           </span>
           <button
             type="button"
-            onClick={() => runSessionAction(createAndSelectSession("New session").then(() => undefined))}
+            onClick={() => runSessionAction(createAndSelectSession("New session").then((session) => {
+              if (session) onNavigate?.();
+            }))}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
@@ -293,7 +316,10 @@ export function Sidebar() {
               <div
                 key={s.id}
                 onClick={() => {
-                  if (!isEditing) void selectSession(s.id);
+                  if (!isEditing) {
+                    void selectSession(s.id);
+                    onNavigate?.();
+                  }
                 }}
                 onDoubleClick={(e) => {
                   e.stopPropagation();

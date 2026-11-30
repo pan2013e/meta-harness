@@ -36,6 +36,10 @@ pub enum AcpError {
     },
     #[error("rate limited: {0}")]
     RateLimited(String),
+    #[error("{0}")]
+    ModelUnavailable(String),
+    #[error("Antigravity returned an ACP session without any model choices.")]
+    ModelCatalogUnavailable,
     #[error("turn cancelled")]
     Cancelled,
     #[error("timeout: {0}")]

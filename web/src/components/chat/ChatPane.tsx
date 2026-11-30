@@ -47,7 +47,7 @@ const STANDALONE_PROMPTS = [
   "Prototype a command-line tool",
 ];
 
-export function ChatPane() {
+export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; toggle: () => void } } = {}) {
   const {
     projects,
     activeProjectId,
@@ -59,8 +59,8 @@ export function ChatPane() {
     hopPaused,
     pendingPermissions,
     resolvePermission,
-    sidebarCollapsed,
-    toggleSidebar,
+    sidebarCollapsed: dockedSidebarCollapsed,
+    toggleSidebar: toggleDockedSidebar,
     continueHopChain,
     stopAll,
     openProjectWithNativeOrModal,
@@ -78,6 +78,8 @@ export function ChatPane() {
     memoryFacts,
     memberStatuses,
   } = useAppStore();
+  const sidebarCollapsed = navigation?.collapsed ?? dockedSidebarCollapsed;
+  const toggleSidebar = navigation?.toggle ?? toggleDockedSidebar;
 
   const parentRef = useRef<HTMLDivElement | null>(null);
   const followTail = useRef(true);
@@ -195,29 +197,17 @@ export function ChatPane() {
       {/* Single Clean Top Header */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-panel/70 px-3 sm:px-5">
         <div className="flex items-center gap-2.5 min-w-0">
-          {sidebarCollapsed && (
+          {(sidebarCollapsed || navigation) && (
             <button
               type="button"
               title="Expand sidebar (Ctrl+B)"
               aria-label="Toggle sidebar"
+              aria-expanded={!sidebarCollapsed}
               onClick={toggleSidebar}
-              className="p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft hover:text-ink transition-colors"
+              className="shrink-0 p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft hover:text-ink transition-colors"
             >
               <PanelLeftOpen className="w-3.5 h-3.5" />
             </button>
-          )}
-          {!sidebarCollapsed && (
-            <div className="lg:hidden">
-              <button
-                type="button"
-                title="Toggle sidebar (Ctrl+B)"
-                aria-label="Toggle sidebar"
-                onClick={toggleSidebar}
-                className="p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft hover:text-ink transition-colors"
-              >
-                <PanelLeftOpen className="w-3.5 h-3.5" />
-              </button>
-            </div>
           )}
 
           {activeSession ? (
@@ -243,6 +233,7 @@ export function ChatPane() {
           {hasUnpromotedChanges && (
             <button
               type="button"
+              aria-label={activeSession?.project_id !== null ? "Review & Promote" : "Review Diff"}
               onClick={() => {
                 void refreshSessionDiff();
                 setDiffModalOpen(true);
@@ -250,10 +241,10 @@ export function ChatPane() {
               className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-medium text-pos transition-colors"
             >
               <GitMerge className="w-3.5 h-3.5" />
-              <span className="font-mono text-[11px]">
+              <span className="hidden font-mono text-[11px] sm:inline">
                 +{stat?.insertions ?? 0} -{stat?.deletions ?? 0}
               </span>
-              <span>
+              <span className="hidden md:inline">
                 {activeSession?.project_id !== null ? "Review & Promote" : "Review Diff"}
               </span>
             </button>

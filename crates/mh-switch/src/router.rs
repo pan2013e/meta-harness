@@ -414,22 +414,30 @@ impl SwitchEngine {
             .unwrap_or(false);
         let should_auto_title = is_first_user_msg && session.title == "New session";
 
-        let user_msg = self.store.append_message_with_images(
-            NewMessageParams {
-                id: None,
-                session_id: session_id.to_string(),
-                chain_id: chain_id.clone(),
-                parent_msg_id: None,
-                sender_kind: SenderKind::User,
-                sender_id: "user".into(),
-                recipients: recipients.clone(),
-                kind: MessageKind::Text,
-                content: content.clone(),
-                turn_id: None,
-                metadata: json!({}),
-            },
-            &images,
-        )?;
+        let user_msg = {
+            let _lifecycle = rt.lifecycle_lock.lock().await;
+            if self.store.get_session(session_id)?.archived_at.is_some() {
+                return Err(SwitchError::Validation(
+                    "Restore the session before sending a message.".into(),
+                ));
+            }
+            self.store.append_message_with_images(
+                NewMessageParams {
+                    id: None,
+                    session_id: session_id.to_string(),
+                    chain_id: chain_id.clone(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::User,
+                    sender_id: "user".into(),
+                    recipients: recipients.clone(),
+                    kind: MessageKind::Text,
+                    content: content.clone(),
+                    turn_id: None,
+                    metadata: json!({}),
+                },
+                &images,
+            )?
+        };
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: user_msg.clone(),
         });
@@ -544,6 +552,156 @@ impl SwitchEngine {
         }
 
         Ok(user_msg)
+    }
+
+    pub async fn resume_turn(
+        self: &Arc<Self>,
+        session_id: &str,
+        message_id: &str,
+    ) -> Result<ChatMessage, SwitchError> {
+        let rt = self.runtime(session_id).await;
+        let _lifecycle = rt.lifecycle_lock.lock().await;
+        let session = self.store.get_session(session_id)?;
+        if session.archived_at.is_some() {
+            return Err(SwitchError::Validation(
+                "Restore the session before resuming a turn.".into(),
+            ));
+        }
+        let source = self.store.get_message(message_id)?;
+        let Some(turn_id) = source
+            .turn_id
+            .as_deref()
+            .filter(|_| source.session_id == session_id)
+        else {
+            return Err(SwitchError::NotFound(
+                "Turn not found in this session.".into(),
+            ));
+        };
+        let turn = self.store.get_trajectory(turn_id)?;
+        if turn.session_id != session_id || turn.member_handle != source.sender_id {
+            return Err(SwitchError::NotFound(
+                "Turn not found in this session.".into(),
+            ));
+        }
+        let is_terminal_notice =
+            source.metadata["cancelled"] == true || source.metadata["error"] == true;
+        let legacy_model_error = turn.adapter_id == "antigravity"
+            && source.metadata["turn_complete"] == true
+            && mh_acp::is_antigravity_model_error(&source.content);
+        if !((is_terminal_notice
+            && matches!(turn.status, TurnStatus::Cancelled | TurnStatus::Failed))
+            || legacy_model_error)
+        {
+            return Err(SwitchError::Validation(
+                "Choose a cancelled or failed turn to resume.".into(),
+            ));
+        }
+        if self.store.has_newer_user_message(session_id, source.seq)? {
+            return Err(SwitchError::Validation(
+                "A newer message superseded this turn.".into(),
+            ));
+        }
+        if let Some(existing) = self.store.resume_notice(session_id, turn_id)? {
+            return Ok(existing);
+        }
+        let member = self.store.get_member(session_id, &turn.member_handle)?;
+        validate_available_targets(
+            [member.handle.as_str()],
+            &self.available_members(std::slice::from_ref(&member)).await,
+        )?;
+        let is_orchestrator = source.sender_kind == SenderKind::Orchestrator
+            || (source.kind == MessageKind::SystemNotice
+                && session.orchestrator_member.as_deref() == Some(&member.handle));
+        if is_orchestrator && session.orchestrator_member.as_deref() != Some(&member.handle) {
+            return Err(SwitchError::Validation(
+                "The orchestrator changed. Restore that role before resuming this turn.".into(),
+            ));
+        }
+        let original_chain = source.metadata["resume_chain_id"]
+            .as_str()
+            .unwrap_or(&source.chain_id)
+            .to_owned();
+        let brief = match source.metadata["resume_brief"].as_str() {
+            Some(brief) => brief.to_owned(),
+            None => self
+                .store
+                .chain_user_content(session_id, &original_chain)?
+                .unwrap_or_default(),
+        };
+        let chain_id = format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let message = self.store.append_message(NewMessageParams {
+            id: None,
+            session_id: session_id.into(),
+            chain_id: chain_id.clone(),
+            parent_msg_id: Some(source.id),
+            sender_kind: SenderKind::System,
+            sender_id: "switch".into(),
+            recipients: vec![member.handle.clone()],
+            kind: MessageKind::SystemNotice,
+            content: format!("Resuming @{}", member.handle),
+            turn_id: None,
+            metadata: json!({ "resumed_turn_id": turn_id }),
+        })?;
+        rt.chains.lock().await.insert(
+            chain_id.clone(),
+            ChainState {
+                chain_id: chain_id.clone(),
+                max_hops: session.max_hops.max(1),
+                hops_used: 0,
+                cancelled: false,
+                paused_targets: Vec::new(),
+            },
+        );
+        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+            message: message.clone(),
+        });
+        let engine = Arc::clone(self);
+        let sid = session_id.to_owned();
+        let resume_notice_id = message.id.clone();
+        tokio::spawn(async move {
+            let task = DispatchTaskSpec {
+                target: member.handle,
+                model: turn.model,
+                effort: turn.effort,
+                task_brief: brief,
+                mode: "parallel".into(),
+            };
+            let purpose = if is_orchestrator {
+                TurnPurpose::OrchestratorTriage
+            } else {
+                TurnPurpose::Normal
+            };
+            if let Err(error) = engine
+                .execute_member_turn_with_context(
+                    &sid,
+                    &chain_id,
+                    task,
+                    purpose,
+                    Some(original_chain),
+                )
+                .await
+                && matches!(
+                    engine.store.chain_has_turn_message(&sid, &chain_id),
+                    Ok(false)
+                )
+            {
+                let metadata = if matches!(error, SwitchError::Cancelled) {
+                    json!({ "cancelled": true })
+                } else {
+                    json!({ "error": true, "error_stage": "startup", "error_detail": error.to_string() })
+                };
+                if let Ok(message) = engine.store.update_message(
+                    &resume_notice_id,
+                    "Could not resume the turn.",
+                    Some(metadata),
+                ) {
+                    let _ = engine
+                        .events_tx
+                        .send(WsEvent::ChatMessageCompleted { message });
+                }
+            }
+        });
+        Ok(message)
     }
 
     pub async fn send_peer_message(
@@ -1145,6 +1303,17 @@ impl SwitchEngine {
         task: DispatchTaskSpec,
         purpose: TurnPurpose,
     ) -> BoxTurnFuture<'a> {
+        self.execute_member_turn_with_context(session_id, chain_id, task, purpose, None)
+    }
+
+    fn execute_member_turn_with_context<'a>(
+        self: &'a Arc<Self>,
+        session_id: &'a str,
+        chain_id: &'a str,
+        task: DispatchTaskSpec,
+        purpose: TurnPurpose,
+        original_chain: Option<String>,
+    ) -> BoxTurnFuture<'a> {
         Box::pin(async move {
             let rt = self.runtime(session_id).await;
             let deadline = match &purpose {
@@ -1284,11 +1453,12 @@ impl SwitchEngine {
                 .list_session_skills(&session, Some(&work_cwd))
                 .unwrap_or_default();
             let skill_read_roots = crate::skills::session_skill_read_roots(&session_skills);
+            let context_chain = original_chain.as_deref().unwrap_or(chain_id);
             let images = if matches!(
                 purpose,
                 TurnPurpose::Normal | TurnPurpose::OrchestratorTriage
             ) {
-                self.store.list_chain_images(session_id, chain_id)?
+                self.store.list_chain_images(session_id, context_chain)?
             } else {
                 Vec::new()
             };
@@ -1322,6 +1492,40 @@ impl SwitchEngine {
                 touched_files: Mutex::new(HashSet::new()),
                 counters: Mutex::new(TurnCounters::default()),
             });
+            let visible_turn = !matches!(
+                purpose,
+                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+            );
+            let mut stream_listener = SwitchStreamListener {
+                engine: Arc::downgrade(self),
+                session_id: session_id.into(),
+                member_handle: member.handle.clone(),
+                chat: visible_turn.then(|| NewMessageParams {
+                    id: None,
+                    session_id: session_id.into(),
+                    chain_id: chain_id.into(),
+                    parent_msg_id: None,
+                    sender_kind: if is_orchestrator_context {
+                        SenderKind::Orchestrator
+                    } else {
+                        SenderKind::Member
+                    },
+                    sender_id: member.handle.clone(),
+                    recipients: Vec::new(),
+                    kind: MessageKind::Text,
+                    content: String::new(),
+                    turn_id: Some(turn_id.clone()),
+                    metadata: json!({ "model": traj.model, "effort": traj.effort, "streaming": true }),
+                }),
+                segment: Mutex::new(None),
+                callbacks: Arc::clone(&callbacks),
+                resume_chain: context_chain.to_owned(),
+                resume_brief: match &purpose {
+                    TurnPurpose::ConflictResolution { member_handle, member_branch, conflicting_files, diff_preview, source_turn_id } =>
+                        build_conflict_escalation_prompt(member_handle, member_branch, conflicting_files, diff_preview, source_turn_id),
+                    _ => task.task_brief.clone(),
+                },
+            };
 
             let profile_dir = adapter_cfg.profile_dir.clone();
             let spawn_spec = MemberSpawnSpec {
@@ -1354,60 +1558,11 @@ impl SwitchEngine {
             {
                 Ok(m) => m,
                 Err(e) => {
+                    stream_listener
+                        .finish_failed_turn(&turn_id, &e, "startup")
+                        .await?;
                     if matches!(e, AcpError::Cancelled) {
-                        self.set_member_status(
-                            session_id,
-                            &member.handle,
-                            MemberStatus::Idle,
-                            None,
-                        )
-                        .await;
-                        let _ = self.store.finish_trajectory(
-                            &turn_id,
-                            TurnStatus::Cancelled,
-                            "Cancelled",
-                            &[],
-                            &DiffStat::default(),
-                            None,
-                        );
                         return Err(SwitchError::Cancelled);
-                    }
-                    self.set_member_status(session_id, &member.handle, MemberStatus::Error, None)
-                        .await;
-                    let _ = self.store.finish_trajectory(
-                        &turn_id,
-                        TurnStatus::Failed,
-                        &e.to_string(),
-                        &[],
-                        &DiffStat::default(),
-                        None,
-                    );
-                    if !matches!(
-                        purpose,
-                        TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
-                    ) && let Ok(message) = self.store.append_message(NewMessageParams {
-                        id: None,
-                        session_id: session_id.into(),
-                        chain_id: chain_id.into(),
-                        parent_msg_id: None,
-                        sender_kind: SenderKind::System,
-                        sender_id: member.handle.clone(),
-                        recipients: Vec::new(),
-                        kind: MessageKind::SystemNotice,
-                        content: format!("Could not start @{}: {e}", member.handle),
-                        turn_id: Some(turn_id.clone()),
-                        metadata: json!({
-                            "error": true,
-                            "authentication_required": matches!(e, AcpError::AuthenticationRequired),
-                        }),
-                    }) {
-                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
-                        let _ = self.events_tx.send(WsEvent::ActivityNotification {
-                            session_id: session_id.into(),
-                            id: turn_id.clone(),
-                            member_handle: member.handle.clone(),
-                            kind: ActivityNotificationKind::TurnFailed,
-                        });
                     }
                     return Err(e.into());
                 }
@@ -1468,22 +1623,12 @@ impl SwitchEngine {
                 Err(error) => {
                     *managed.active_turn_id.write().await = None;
                     managed.client.shutdown().await;
-                    let cancelled = matches!(error, AcpError::Cancelled);
-                    let (status, member_status) = if cancelled {
-                        (TurnStatus::Cancelled, MemberStatus::Idle)
-                    } else {
-                        (TurnStatus::Failed, MemberStatus::Error)
-                    };
-                    let _ = self.store.finish_trajectory(
-                        &turn_id,
-                        status,
-                        &error.to_string(),
-                        &[],
-                        &DiffStat::default(),
-                        None,
-                    );
-                    self.set_member_status(session_id, &member.handle, member_status, None)
-                        .await;
+                    stream_listener
+                        .finish_failed_turn(&turn_id, &error, "configuration")
+                        .await?;
+                    if matches!(error, AcpError::Cancelled) {
+                        return Err(SwitchError::Cancelled);
+                    }
                     return Err(error.into());
                 }
             };
@@ -1529,12 +1674,20 @@ impl SwitchEngine {
                 .map(|m| m.seq)
                 .unwrap_or(member.last_seen_msg_seq);
 
+            let brief = if original_chain.is_some() {
+                format!(
+                    "Resume the interrupted task from its current state. Check the workspace and prior progress before taking action. Continue only the unfinished work.\n\n{}",
+                    task.task_brief
+                )
+            } else {
+                task.task_brief.clone()
+            };
             let (full_prompt, activated_skills) = self
                 .compose_prompt(
                     &session,
                     &member,
                     &unseen,
-                    &task.task_brief,
+                    &brief,
                     &purpose,
                     &session_skills,
                 )
@@ -1543,44 +1696,11 @@ impl SwitchEngine {
                 self.record_skill_use(session_id, &turn_id, activated);
             }
 
-            let chat = if !matches!(
-                purpose,
-                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
-            ) {
-                let sender_kind = if is_orchestrator_context {
-                    SenderKind::Orchestrator
-                } else {
-                    SenderKind::Member
-                };
-                Some(NewMessageParams {
-                    id: None,
-                    session_id: session_id.to_string(),
-                    chain_id: chain_id.to_string(),
-                    parent_msg_id: None,
-                    sender_kind,
-                    sender_id: member.handle.clone(),
-                    recipients: Vec::new(),
-                    kind: MessageKind::Text,
-                    content: String::new(),
-                    turn_id: Some(turn_id.clone()),
-                    metadata: json!({
-                        "model": applied_model.as_deref().or(wanted_model),
-                        "effort": applied_effort.as_deref().or(wanted_effort),
-                        "streaming": true,
-                    }),
-                })
-            } else {
-                None
-            };
-
-            let stream_listener = Arc::new(SwitchStreamListener {
-                engine: Arc::downgrade(self),
-                session_id: session_id.to_string(),
-                member_handle: member.handle.clone(),
-                chat,
-                segment: Mutex::new(None),
-                callbacks: Arc::clone(&callbacks),
-            });
+            if let Some(chat) = &mut stream_listener.chat {
+                chat.metadata["model"] = json!(applied_model.as_deref().or(wanted_model));
+                chat.metadata["effort"] = json!(applied_effort.as_deref().or(wanted_effort));
+            }
+            let stream_listener = Arc::new(stream_listener);
 
             let pre_head_sha = get_head_sha(&work_cwd).await;
             let prompt = managed.prompt(&turn_id, &full_prompt, &images, stream_listener.clone());
@@ -1713,70 +1833,32 @@ impl SwitchEngine {
                             .events_tx
                             .send(WsEvent::QuotaUpdated { snapshot: snap });
                     }
-                    let _ = self.store.finish_trajectory(
-                        &turn_id,
-                        TurnStatus::Failed,
-                        &msg,
-                        &[],
-                        &DiffStat::default(),
-                        None,
-                    );
-                    self.set_member_status(session_id, &member.handle, MemberStatus::Error, None)
-                        .await;
-
+                    let error = AcpError::RateLimited(msg);
+                    stream_listener
+                        .finish_failed_turn(&turn_id, &error, "prompt")
+                        .await?;
                     // Automatic Orchestrator / peer failover when an executor hits 429
-                    if !is_orchestrator_context {
-                        self.attempt_429_failover(&session, chain_id, &member, &task, &msg)
+                    if !is_orchestrator_context && let AcpError::RateLimited(msg) = &error {
+                        self.attempt_429_failover(&session, chain_id, &member, &task, msg)
                             .await;
                     }
-                    stream_listener
-                        .finish_chat(Some((
-                            &format!("Rate limit hit on @{}: {msg}", member.handle),
-                            "error",
-                        )))
-                        .await?;
-                    stream_listener.notify(ActivityNotificationKind::TurnFailed);
-                    Err(SwitchError::Acp(AcpError::RateLimited(msg)))
-                }
-                Err(AcpError::Cancelled) => {
-                    let _ = self.store.finish_trajectory(
-                        &turn_id,
-                        TurnStatus::Cancelled,
-                        "Cancelled",
-                        &[],
-                        &DiffStat::default(),
-                        None,
-                    );
-                    stream_listener
-                        .finish_chat(Some(("[Cancelled]", "cancelled")))
-                        .await?;
-                    self.set_member_status(session_id, &member.handle, MemberStatus::Idle, None)
-                        .await;
-                    Err(SwitchError::Cancelled)
+                    Err(error.into())
                 }
                 Err(err) => {
-                    let _ = self.store.finish_trajectory(
-                        &turn_id,
-                        TurnStatus::Failed,
-                        &err.to_string(),
-                        &[],
-                        &DiffStat::default(),
-                        None,
-                    );
+                    if matches!(err, AcpError::ModelUnavailable(_)) {
+                        self.supervisor
+                            .retire_member(session_id, &member.handle)
+                            .await;
+                        self.supervisor.invalidate_catalog(&member.adapter_id).await;
+                    }
                     stream_listener
-                        .finish_chat(Some((
-                            &format!("Error in @{}: {err}", member.handle),
-                            if matches!(err, AcpError::AuthenticationRequired) {
-                                "authentication_required"
-                            } else {
-                                "error"
-                            },
-                        )))
+                        .finish_failed_turn(&turn_id, &err, "prompt")
                         .await?;
-                    self.set_member_status(session_id, &member.handle, MemberStatus::Error, None)
-                        .await;
-                    stream_listener.notify(ActivityNotificationKind::TurnFailed);
-                    Err(err.into())
+                    if matches!(err, AcpError::Cancelled) {
+                        Err(SwitchError::Cancelled)
+                    } else {
+                        Err(err.into())
+                    }
                 }
             }
         })
@@ -3158,6 +3240,8 @@ struct SwitchStreamListener {
     chat: Option<NewMessageParams>,
     segment: Mutex<Option<String>>,
     callbacks: Arc<SwitchCallbacks>,
+    resume_chain: String,
+    resume_brief: String,
 }
 
 impl SwitchStreamListener {
@@ -3191,28 +3275,108 @@ impl SwitchStreamListener {
         Ok(())
     }
 
-    async fn finish_chat(&self, notice: Option<(&str, &str)>) -> Result<(), SwitchError> {
+    async fn finish_failed_turn(
+        &self,
+        turn_id: &str,
+        error: &AcpError,
+        stage: &str,
+    ) -> Result<(), SwitchError> {
+        let Some(engine) = self.engine.upgrade() else {
+            return Ok(());
+        };
+        let cancelled = matches!(error, AcpError::Cancelled);
+        let (turn_status, member_status) = if cancelled {
+            (TurnStatus::Cancelled, MemberStatus::Idle)
+        } else {
+            (TurnStatus::Failed, MemberStatus::Error)
+        };
+        let _ = engine.store.finish_trajectory(
+            turn_id,
+            turn_status,
+            &error.to_string(),
+            &[],
+            &DiffStat::default(),
+            None,
+        );
+        engine
+            .set_member_status(&self.session_id, &self.member_handle, member_status, None)
+            .await;
+        self.finish_chat(Some((error, stage))).await?;
+        if !cancelled {
+            self.notify(ActivityNotificationKind::TurnFailed);
+        }
+        Ok(())
+    }
+
+    async fn finish_chat(&self, notice: Option<(&AcpError, &str)>) -> Result<(), SwitchError> {
         let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
             return Ok(());
         };
         let mut segment = self.segment.lock().await;
         let previous = segment.take();
+        let mut params = chat.clone();
+        params.metadata["streaming"] = json!(false);
+        params.metadata["turn_complete"] = json!(true);
+        if let Some((error, stage)) = notice {
+            params.metadata["resume_chain_id"] = json!(self.resume_chain);
+            params.metadata["resume_brief"] = json!(self.resume_brief);
+            match error {
+                AcpError::Cancelled => params.metadata["cancelled"] = json!(true),
+                _ => {
+                    let (reason, message) = match error {
+                        AcpError::ModelUnavailable(_) => (
+                            "model_unavailable",
+                            "Antigravity could not load the selected model. Check the connection, then retry or choose another available model.",
+                        ),
+                        AcpError::ModelCatalogUnavailable => (
+                            "model_catalog_unavailable",
+                            "Antigravity could not load its model list. Check the network or proxy connection, then resume.",
+                        ),
+                        AcpError::AuthenticationRequired => (
+                            "authentication_required",
+                            "The harness could not verify your sign-in. Check the connection or sign in again in Settings.",
+                        ),
+                        AcpError::RateLimited(_) => (
+                            "rate_limited",
+                            "The harness reported a usage limit. Wait for it to reset or use another harness.",
+                        ),
+                        AcpError::Timeout(_) => {
+                            ("timeout", "The harness did not respond in time. Try again.")
+                        }
+                        _ => ("error", "The harness could not complete the turn."),
+                    };
+                    params.content = message.into();
+                    params.metadata["error"] = json!(true);
+                    params.metadata["error_reason"] = json!(reason);
+                    params.metadata["error_stage"] = json!(stage);
+                    params.metadata["error_detail"] =
+                        json!(truncate_str(&error.to_string(), 2_000));
+                    if matches!(error, AcpError::AuthenticationRequired) {
+                        params.metadata["authentication_required"] = json!(true);
+                    }
+                }
+            }
+            params.metadata["continuation"] = json!(previous.is_some());
+        }
         if let Some(id) = previous.as_deref() {
+            if let Some((AcpError::ModelUnavailable(detail), _)) = notice {
+                let existing = engine.store.get_message(id)?;
+                if existing.content.trim() == detail.trim() {
+                    params.metadata["continuation"] = existing.metadata["continuation"].clone();
+                    let message =
+                        engine
+                            .store
+                            .update_message(id, &params.content, Some(params.metadata))?;
+                    let _ = engine
+                        .events_tx
+                        .send(WsEvent::ChatMessageCompleted { message });
+                    return Ok(());
+                }
+            }
             Self::complete_segment(&engine, id, notice.is_none())?;
             if notice.is_none() {
                 return Ok(());
             }
-        }
-        let mut params = chat.clone();
-        params.metadata["streaming"] = json!(false);
-        params.metadata["turn_complete"] = json!(true);
-        if let Some((content, status)) = notice {
-            params.content = content.into();
-            params.metadata[status] = json!(true);
-            if status == "authentication_required" {
-                params.metadata["error"] = json!(true);
-            }
-            params.metadata["continuation"] = json!(previous.is_some());
         }
         let message = engine.store.append_message(params)?;
         let _ = engine

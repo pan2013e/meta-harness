@@ -105,6 +105,13 @@ pub async fn run_mock_acp_agent_stdio() {
                 }
                 if let Some(id) = id {
                     let st = state.lock().await;
+                    let config_options = if std::env::var("MH_TEST_OMIT_MODELS_FOR").as_deref()
+                        == Ok(method)
+                    {
+                        json!([{ "id": "mode", "category": "mode", "currentValue": "default", "options": ["default"] }])
+                    } else {
+                        mock_config_options(&st.model, &st.effort)
+                    };
                     write_json(
                         &stdout,
                         json!({
@@ -112,7 +119,7 @@ pub async fn run_mock_acp_agent_stdio() {
                             "id": id,
                             "result": {
                                 "sessionId": sid,
-                                "configOptions": mock_config_options(&st.model, &st.effort)
+                                "configOptions": config_options
                             }
                         }),
                     )
@@ -230,6 +237,31 @@ async fn handle_prompt(
     };
 
     let directive_text = strip_context_blocks(&prompt_text);
+
+    if directive_text.contains("[MOCK:AGY_MODEL_ERROR]")
+        && !prompt_text.contains("Resume the interrupted task")
+    {
+        for text in [
+            "\n⚠ failed to construct executor: unknown model key ",
+            "MODEL_PLACEHOLDER_M534: model not found\n",
+        ] {
+            emit_update(
+                &stdout,
+                &sid,
+                "agent_message_chunk",
+                json!({ "type": "text", "text": text }),
+            )
+            .await;
+        }
+        if let Some(id) = id {
+            write_json(
+                &stdout,
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+            )
+            .await;
+        }
+        return;
+    }
 
     let routing = prompt_text.contains("<recipient_routing_request>");
     if routing || prompt_text.contains("<session_title_request>") {

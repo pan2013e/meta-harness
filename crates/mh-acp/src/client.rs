@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Mutex, RwLock, oneshot};
+use tokio::sync::{Mutex, RwLock, oneshot, watch};
 use tracing::{debug, warn};
 
 use mh_core::{
@@ -50,6 +50,7 @@ struct TurnStreamAccumulator {
     current_segment: String,
     subagent_calls: HashSet<String>,
     subagent_sessions: HashMap<String, String>,
+    network_deadline: watch::Sender<Option<tokio::time::Instant>>,
 }
 
 #[derive(Default)]
@@ -74,6 +75,7 @@ impl PendingRequests {
 
 pub struct AcpClient {
     is_agy: bool,
+    is_codex: bool,
     guard: std::sync::Mutex<ProcessTreeGuard>,
     child: Mutex<Child>,
     stdin: Mutex<ChildStdin>,
@@ -236,6 +238,7 @@ impl AcpClient {
 
             Self {
                 is_agy: crate::profile::is_agy(command),
+                is_codex: crate::approval::acp_provider("", command, args) == Some("codex_local"),
                 guard: std::sync::Mutex::new(guard),
                 child: Mutex::new(child),
                 stdin: Mutex::new(stdin),
@@ -520,6 +523,7 @@ impl AcpClient {
                 data: None,
             })?;
 
+        let (network_deadline, network_recovery) = watch::channel(None);
         {
             let mut guard = self.active_stream.lock().await;
             *guard = Some(TurnStreamAccumulator {
@@ -532,6 +536,7 @@ impl AcpClient {
                 current_segment: String::new(),
                 subagent_calls: HashSet::new(),
                 subagent_sessions: HashMap::new(),
+                network_deadline,
             });
         }
 
@@ -547,9 +552,14 @@ impl AcpClient {
             prompt,
         };
 
-        let rpc_res = self
-            .request("session/prompt", serde_json::to_value(params)?)
-            .await;
+        let request = self.request("session/prompt", serde_json::to_value(params)?);
+        let rpc_res = tokio::select! {
+            biased;
+            result = request => result,
+            () = wait_for_network_recovery(network_recovery.clone()) => Err(AcpError::Network(
+                "Codex did not recover after switching from WebSockets to HTTPS.".into(),
+            )),
+        };
 
         // Flush any remaining buffered deltas before returning
         let _flush = self.stream_flush.lock().await;
@@ -590,6 +600,11 @@ impl AcpClient {
                 let res: PromptResult = serde_json::from_value(val).unwrap_or_default();
                 if res.stop_reason == "cancelled" {
                     return Err(AcpError::Cancelled);
+                }
+                if network_recovery.borrow().is_some() {
+                    return Err(AcpError::Network(
+                        "Codex ended the turn while reconnecting.".into(),
+                    ));
                 }
                 if self.is_agy && crate::is_antigravity_model_error(&output.final_text) {
                     return Err(AcpError::ModelUnavailable(output.final_text));
@@ -675,6 +690,20 @@ impl AcpClient {
                 || lower.contains("usage limit")
             {
                 return Err(AcpError::RateLimited(err.message));
+            }
+            if [
+                "stream disconnected before completion",
+                "connection refused",
+                "connection reset",
+                "network is unreachable",
+                "failed to lookup address",
+                "dns error",
+                "tls handshake eof",
+            ]
+            .iter()
+            .any(|part| lower.contains(part))
+            {
+                return Err(AcpError::Network(err.message));
             }
             return Err(AcpError::Rpc {
                 code: err.code,
@@ -856,6 +885,25 @@ impl AcpClient {
                 {
                     let mut guard = self.active_stream.lock().await;
                     let Some(acc) = guard.as_mut() else { return };
+                    if self.is_codex
+                        && txt.trim_start().starts_with(
+                            "Warning: Falling back from WebSockets to HTTPS transport.",
+                        )
+                    {
+                        if acc.network_deadline.borrow().is_none() {
+                            acc.network_deadline.send_replace(Some(
+                                tokio::time::Instant::now() + Duration::from_secs(60),
+                            ));
+                            acc.trajectory_buf.push((TrajectoryEventKind::Thought, json!({
+                                "kind": "network", "text": "Connection interrupted. Codex is retrying over HTTPS.",
+                                "detail": txt.trim(),
+                            })));
+                        }
+                        return;
+                    }
+                    if !txt.trim().is_empty() && acc.network_deadline.borrow().is_some() {
+                        acc.network_deadline.send_replace(None);
+                    }
                     if !acc.after_step_boundary && !acc.current_segment.is_empty() {
                         acc.text_buf.push_str(&txt);
                         acc.current_segment.push_str(&txt);
@@ -892,6 +940,9 @@ impl AcpClient {
                 if !txt.is_empty() {
                     let mut guard = self.active_stream.lock().await;
                     if let Some(acc) = guard.as_mut() {
+                        if acc.network_deadline.borrow().is_some() {
+                            acc.network_deadline.send_replace(None);
+                        }
                         if !acc.current_segment.trim().is_empty() {
                             acc.after_step_boundary = true;
                         }
@@ -916,6 +967,9 @@ impl AcpClient {
             }
             "tool_call" | "tool_call_update" => {
                 if let Some(acc) = self.active_stream.lock().await.as_mut() {
+                    if kind == "tool_call" && acc.network_deadline.borrow().is_some() {
+                        acc.network_deadline.send_replace(None);
+                    }
                     if let Some(id) = update.get("toolCallId").and_then(Value::as_str)
                         && ["name", "title"].into_iter().any(|key| {
                             update.get(key).and_then(Value::as_str).is_some_and(|name| {
@@ -978,6 +1032,22 @@ impl AcpClient {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+async fn wait_for_network_recovery(mut signal: watch::Receiver<Option<tokio::time::Instant>>) {
+    loop {
+        let deadline = *signal.borrow_and_update();
+        tokio::select! {
+            biased;
+            changed = signal.changed() => {
+                if changed.is_err() { return std::future::pending().await; }
+            }
+            () = async {
+                if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; }
+                else { std::future::pending::<()>().await; }
+            } => return,
         }
     }
 }

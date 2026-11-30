@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Terminal } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
 import type { TrajectoryEvent } from "../../types/api";
@@ -54,14 +54,14 @@ export function TurnActivityTimeline({
   compact?: boolean;
   liveLabel?: string;
 }) {
-  const [compactExpanded, setCompactExpanded] = useState(false);
-  const primaryExpanded = useAppStore((s) => !compact && s.expandedTurnSteps[turnId] === true);
-  const expanded = compact ? compactExpanded : primaryExpanded;
+  const expansionKey = compact ? `compact:${turnId}` : turnId;
+  const expanded = useAppStore((state) => state.expandedTurnSteps[expansionKey] === true);
   const setTurnStepsExpanded = useAppStore((s) => s.setTurnStepsExpanded);
   const showDetails = !compact || expanded;
   const events = useAppStore((s) => showDetails ? s.turnEvents[turnId] : undefined);
   const counters = useAppStore((s) => showDetails ? s.turnCounters[turnId] : undefined);
   const snapshotReady = useAppStore((s) => s.turnEventSnapshots[turnId]);
+  const snapshotFailed = useAppStore((s) => s.turnEventErrors[turnId]);
   const loadTurnEvents = useAppStore((s) => s.loadTurnEvents);
 
   useEffect(() => {
@@ -120,7 +120,9 @@ export function TurnActivityTimeline({
     const { event } = recent;
     if (event.event_kind === "thought") {
       const text = thoughtPreview(events ?? [], event);
-      return text ? { label: event.payload.kind === "narration" ? "Progress note" : "Thinking", text, tool: false } : null;
+      const label = event.payload.kind === "network" ? "Connection"
+        : event.payload.kind === "narration" ? "Progress note" : "Thinking";
+      return text ? { label, text, tool: false } : null;
     }
     if (event.event_kind === "diff" && typeof event.payload.path === "string") {
       return { label: "Edited", text: cleanWorktreePath(event.payload.path), tool: false };
@@ -150,8 +152,7 @@ export function TurnActivityTimeline({
       <button
         type="button"
         onClick={() => {
-          if (compact) setCompactExpanded(!expanded);
-          else setTurnStepsExpanded(turnId, !expanded);
+          setTurnStepsExpanded(expansionKey, !expanded);
         }}
         aria-expanded={expanded}
         className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-ink-muted hover:text-ink hover:bg-hover/60 transition-colors"
@@ -222,7 +223,7 @@ export function TurnActivityTimeline({
 
           {entries.length === 0 && fallbackNotes.length === 0 && !legacySkills?.length && (
             <div className="py-3 text-center text-[11px] text-ink-muted">
-              {snapshotReady ? (streaming ? "Waiting for the first step…" : "No steps recorded.") : "Loading steps…"}
+              {snapshotReady ? (streaming ? "Waiting for the first step…" : "No steps recorded.") : snapshotFailed ? <button type="button" className="settings-button" onClick={() => void loadTurnEvents(turnId)}>Retry loading steps</button> : "Loading steps…"}
             </div>
           )}
         </div>

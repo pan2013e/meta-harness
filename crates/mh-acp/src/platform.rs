@@ -424,46 +424,57 @@ impl ProcessTreeGuard {
     pub fn attach(child: &tokio::process::Child) -> Self {
         #[cfg(windows)]
         {
-            use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-            use windows_sys::Win32::System::JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject,
-            };
-
-            let mut job: HANDLE = std::ptr::null_mut();
-            // SAFETY: Standard Win32 Job Object creation and handle assignment for the spawned child.
-            unsafe {
-                let created = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if !created.is_null() {
-                    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                    let ok = SetInformationJobObject(
-                        created,
-                        JobObjectExtendedLimitInformation,
-                        (&raw const info).cast(),
-                        std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                    );
-                    if ok != 0
-                        && let Some(raw_proc) = child.raw_handle()
-                    {
-                        let proc_handle: HANDLE = raw_proc.cast();
-                        if AssignProcessToJobObject(created, proc_handle) != 0 {
-                            job = created;
-                        }
-                    }
-                    if job.is_null() {
-                        CloseHandle(created);
-                    }
-                }
-            }
-            Self { job }
+            Self::attach_windows(child.raw_handle())
         }
 
         #[cfg(unix)]
         {
-            let pgid = child.id().map(|id| id as i32);
-            Self { pgid }
+            Self::attach_process_group(child.id())
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn attach_windows(handle: Option<std::os::windows::io::RawHandle>) -> Self {
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+
+        let mut job: HANDLE = std::ptr::null_mut();
+        // SAFETY: Standard Win32 Job Object creation and handle assignment for the spawned child.
+        unsafe {
+            let created = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if !created.is_null() {
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    created,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if ok != 0
+                    && let Some(raw_proc) = handle
+                {
+                    let proc_handle: HANDLE = raw_proc.cast();
+                    if AssignProcessToJobObject(created, proc_handle) != 0 {
+                        job = created;
+                    }
+                }
+                if job.is_null() {
+                    CloseHandle(created);
+                }
+            }
+        }
+        Self { job }
+    }
+
+    #[cfg(unix)]
+    pub fn attach_process_group(pid: Option<u32>) -> Self {
+        Self {
+            pgid: pid.map(|id| id as i32),
         }
     }
 

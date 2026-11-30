@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -172,7 +173,7 @@ function quotaUsed(quota?: QuotaSnapshot): number | null {
 
 export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; sessionId: string };
 
-export function Composer({
+export const Composer = memo(function Composer({
   draftPreset,
   onConsumePreset,
 }: {
@@ -208,7 +209,36 @@ export function Composer({
     setShellOpen,
     setMemoryModalOpen,
     setError,
-  } = useAppStore();
+  } = useAppStore(useShallow((state) => ({
+    activeSession: state.activeSession,
+    members: state.members,
+    adapters: state.adapters,
+    adapterCatalogs: state.adapterCatalogs,
+    adapterDefaults: state.adapterDefaults,
+    globalPersonas: state.globalPersonas,
+    memberOptions: state.memberOptions,
+    probes: state.probes,
+    quotas: state.quotas,
+    memberStatuses: state.memberStatuses,
+    sessionContext: state.sessionContext,
+    memoryJobs: state.memoryJobs,
+    memoryFacts: state.memoryFacts,
+    skills: state.skills,
+    pendingPermissionPolicy: state.pendingPermissionPolicy,
+    setPendingPermissionPolicy: state.setPendingPermissionPolicy,
+    createAndSelectSession: state.createAndSelectSession,
+    archiveSession: state.archiveSession,
+    compactActiveSession: state.compactActiveSession,
+    sendMessage: state.sendMessage,
+    stopAll: state.stopAll,
+    selectSession: state.selectSession,
+    refreshSessionDiff: state.refreshSessionDiff,
+    setDiffModalOpen: state.setDiffModalOpen,
+    shellOpen: state.shellOpen,
+    setShellOpen: state.setShellOpen,
+    setMemoryModalOpen: state.setMemoryModalOpen,
+    setError: state.setError,
+  })));
 
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -358,10 +388,22 @@ export function Composer({
     setSelectedIdx(0);
   }, [mentionQuery, slashQuery]);
 
+  const [quotaClock, setQuotaClock] = useState(0);
+  useEffect(() => {
+    if (mentionQuery === null) return;
+    const now = Date.now();
+    const nextExpiry = Math.min(...Object.values(quotas)
+      .map((quota) => quota.rate_limited_until ?? 0)
+      .filter((expiry) => expiry > now));
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = window.setTimeout(() => setQuotaClock(Date.now()), nextExpiry - now);
+    return () => window.clearTimeout(timer);
+  }, [mentionQuery, quotas, quotaClock]);
+
   const memberQuotaLabel = (adapterId: string): string | null => {
     const q = quotas[adapterId];
     if (!q) return null;
-    if (q.rate_limited_until !== null && q.rate_limited_until !== undefined) {
+    if ((q.rate_limited_until ?? 0) > Math.max(quotaClock, Date.now())) {
       return "429";
     }
     const minPct =
@@ -402,7 +444,7 @@ export function Composer({
         : []),
     ];
     return base.filter((c) => c.handle.toLowerCase().startsWith(mentionQuery));
-  }, [mentionQuery, menuDismissed, availableMembers, orchestrator, adapters, quotas]);
+  }, [mentionQuery, menuDismissed, availableMembers, orchestrator, adapters, quotas, quotaClock]);
 
   const slashCommandsMap = useMemo(() => {
     const map = new Map<string, SlashCommandKind>(DEFAULT_SLASH_COMMANDS);
@@ -766,6 +808,11 @@ export function Composer({
     }
   };
 
+  const slashList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    slashList.current?.querySelector("[data-active=true]")?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedIdx, slashCandidates.length]);
+
   const activeAutocompleteCount =
     slashCandidates.length > 0 ? slashCandidates.length : candidates.length;
 
@@ -782,6 +829,7 @@ export function Composer({
               <button
                 key={c.handle}
                 type="button"
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => editorRef.current?.insertMention(c.handle)}
                 className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
                   idx === selectedIdx
@@ -809,7 +857,7 @@ export function Composer({
         )}
 
         {slashCandidates.length > 0 && (
-          <div className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-xl border border-line-strong bg-panel shadow-2xl overflow-hidden z-30 p-1 max-h-64 overflow-y-auto">
+          <div ref={slashList} className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-xl border border-line-strong bg-panel shadow-2xl overflow-hidden z-30 p-1 max-h-64 overflow-y-auto">
             <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
               Commands &amp; Skills (Tab / Enter)
             </div>
@@ -817,6 +865,8 @@ export function Composer({
               <button
                 key={item.command}
                 type="button"
+                data-active={idx === selectedIdx}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => editorRef.current?.insertSlash(item.command)}
                 className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
                   idx === selectedIdx
@@ -1070,10 +1120,10 @@ export function Composer({
                                     type="range"
                                     aria-label="Reasoning effort"
                                     aria-valuetext={effortLabel}
-                                    min={0}
+                                    min={-1}
                                     max={effortChoices.length - 1}
                                     step={1}
-                                    value={Math.max(0, effortIndex)}
+                                    value={openModelDraft.effort === null && effortIndex <= 0 ? -1 : effortIndex}
                                     onChange={(event) => editModelSettings({
                                       ...openModelDraft,
                                       effort: effortChoices[event.currentTarget.valueAsNumber]?.value ?? null,
@@ -1321,7 +1371,7 @@ export function Composer({
       </div>
     </div>
   );
-}
+});
 
 function ContextRing({ pct, accent = "var(--mh-brand)" }: { pct: number; accent?: string }) {
   const r = 5.5;

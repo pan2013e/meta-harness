@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reconnect stale browser sockets after wake, retry temporary harness startup failures, and show Codex transport recovery in turn steps. Surface unrecovered connections as resumable turn failures.
+
+- Keep dispatch cards and reconnecting chat in sync with paused, resumed, and cancelled work. Cancel queued turns promptly and retain unsaved integration edits.
+- Preserve chat scroll position and expanded threads, isolate project memory searches, and improve keyboard navigation, dialogs, and file previews.
+
 - Show the running tool or latest agent activity in the live timeline, with expandable steps available before the first reply.
 - Export sessions from the sidebar and copy their IDs. Pasted IDs use session titles in the composer and link to those sessions in chat. Agents can read transcripts explicitly referenced by the user.
 - Stop turns during harness startup, recover from stalled setup, and fix text and image paste from the desktop context menu.

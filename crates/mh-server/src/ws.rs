@@ -23,6 +23,7 @@ pub struct WsQuery {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientWsCmd {
+    Ping,
     SubscribeTrajectory { turn_id: Option<String> },
     SetSession { session_id: Option<String> },
 }
@@ -51,8 +52,11 @@ async fn handle_socket(
         loop {
             tokio::select! {
                 recv_res = rx.recv() => {
-                    let Ok(ev) = recv_res else {
-                        break;
+                    let ev = match recv_res {
+                        Ok(event) => event,
+                        // Reconnect to reload chat, permission, and hop state from a fresh snapshot.
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)
+                            | tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
                     if !should_forward(&ev, active_session.as_deref(), subscribed_turn.as_deref()) {
                         continue;
@@ -67,6 +71,11 @@ async fn handle_socket(
                         Some(Ok(Message::Text(txt))) => {
                             if let Ok(cmd) = serde_json::from_str::<ClientWsCmd>(&txt) {
                                 match cmd {
+                                    ClientWsCmd::Ping => {
+                                        if socket.send(Message::Text(r#"{"type":"pong"}"#.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
                                     ClientWsCmd::SubscribeTrajectory { turn_id } => {
                                         subscribed_turn = turn_id;
                                     }

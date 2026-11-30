@@ -327,6 +327,7 @@ export const api = {
       permission_rules: PermissionRule[];
       statuses: Record<string, [MemberStatus, string | null]>;
       pending_permissions: PendingPermissionView[];
+      hop_paused?: { chain_id: string; hops_used: number; max_hops: number; pending_targets: string[] } | null;
       discovered_options?: Record<string, DiscoveredConfigOption[]>;
       context?: SessionContextReport | null;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}`),
@@ -529,6 +530,9 @@ export const api = {
 export class WsHubClient {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
+  private heartbeatTimer: number | null = null;
+  private reconnectAttempts = 0;
+  private lastResponse = 0;
   private sessionId: string | null = null;
   private subscribedTurn: string | null = null;
   private closed = false;
@@ -542,6 +546,9 @@ export class WsHubClient {
   connect(sessionId: string | null) {
     this.sessionId = sessionId;
     this.closed = false;
+    window.addEventListener("online", this.wake);
+    document.addEventListener("visibilitychange", this.wake);
+    this.heartbeatTimer ??= window.setInterval(this.checkConnection, 15_000);
     this.openSocket();
   }
 
@@ -563,6 +570,12 @@ export class WsHubClient {
 
   disconnect() {
     this.closed = true;
+    window.removeEventListener("online", this.wake);
+    document.removeEventListener("visibilitychange", this.wake);
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -571,21 +584,42 @@ export class WsHubClient {
     this.ws = null;
   }
 
-  private openSocket() {
-    if (this.closed) return;
-    this.reconnectTimer = null;
-    if (this.ws && this.ws.readyState <= WebSocket.OPEN) {
-      this.ws.close();
+  private wake = () => {
+    if (this.closed || document.visibilityState === "hidden") return;
+    if (!this.ws) this.openSocket();
+    else this.checkConnection();
+  };
+
+  private checkConnection = () => {
+    if (!this.ws || this.closed || !navigator.onLine) return;
+    if (Date.now() - this.lastResponse >= 35_000) {
+      this.openSocket();
+    } else if (this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ type: "ping" }));
     }
+  };
+
+  private openSocket() {
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.closed || !navigator.onLine) return;
+    const previous = this.ws;
+    this.ws = null;
+    if (previous && previous.readyState <= WebSocket.OPEN) previous.close();
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
     if (this.sessionId) params.set("session_id", this.sessionId);
     const url = `${proto}//${window.location.host}/api/ws?${params.toString()}`;
     const socket = new WebSocket(url);
     this.ws = socket;
+    this.lastResponse = Date.now();
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
+      this.reconnectAttempts = 0;
+      this.lastResponse = Date.now();
       this.setSession(this.sessionId);
       this.subscribeTrajectory(this.subscribedTurn);
       this.onConnected?.();
@@ -593,9 +627,10 @@ export class WsHubClient {
 
     socket.onmessage = (msg) => {
       if (this.ws !== socket) return;
+      this.lastResponse = Date.now();
       try {
-        const ev = JSON.parse(String(msg.data)) as WsEvent;
-        this.onEvent(ev);
+        const ev = JSON.parse(String(msg.data)) as WsEvent | { type: "pong" };
+        if (ev.type !== "pong") this.onEvent(ev);
       } catch {
         // ignore malformed frames
       }
@@ -605,11 +640,12 @@ export class WsHubClient {
       if (this.ws === socket && !this.closed) {
         this.ws = null;
         if (event.code === 1008 && event.reason === "Authentication expired") {
-          this.closed = true;
+          this.disconnect();
           this.onSessionExpired?.();
           return;
         }
-        this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1500);
+        const delay = 1500 * 2 ** Math.min(this.reconnectAttempts++, 3);
+        this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
       }
     };
   }

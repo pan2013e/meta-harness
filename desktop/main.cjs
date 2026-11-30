@@ -14,6 +14,7 @@ let backend;
 let backendUrl;
 let quitting = false;
 let killTimer;
+let forceExitTimer;
 let startupTimer;
 let preparingUpdate = false;
 let updateDownloader;
@@ -95,6 +96,15 @@ function createWindow(url) {
       event.preventDefault();
       openExternalHttp(target, origin);
     }
+  });
+  window.webContents.on("context-menu", (_event, params) => {
+    if (!params.isEditable || params.formControlType === "none" ||
+        !params.frame || params.frame.parent || URL.parse(params.pageURL)?.origin !== origin) return;
+    Menu.buildFromTemplate([
+      { role: "cut", enabled: params.editFlags.canCut },
+      { role: "copy", enabled: params.editFlags.canCopy },
+      { role: "paste", enabled: params.editFlags.canPaste },
+    ]).popup({ window });
   });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
   window.once("ready-to-show", openWindow);
@@ -330,6 +340,7 @@ function startBackend() {
     backend = null;
     clearTimeout(startupTimer);
     clearTimeout(killTimer);
+    clearTimeout(forceExitTimer);
     if (quitting) app.quit();
     else showStartupError(new Error(code === privilegeRefusalCode ? privilegeRefusal : "The local backend exited (" + code + ")."));
   });
@@ -408,7 +419,13 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
     event.preventDefault();
     if (killTimer) return;
     backend.stdin.end();
-    killTimer = setTimeout(() => backend?.kill(), 7000);
+    killTimer = setTimeout(() => {
+      backend?.kill();
+      forceExitTimer = setTimeout(() => {
+        backend?.kill("SIGKILL");
+        forceExitTimer = setTimeout(() => app.exit(1), 500);
+      }, 2000);
+    }, 7000);
   });
   app.on("will-quit", (event) => {
     if (!updateInstaller) return;

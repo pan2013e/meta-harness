@@ -1,3 +1,4 @@
+import { ModalDialog } from "./ModalDialog";
 import { useMemo, useState } from "react";
 import {
   ChevronDown,
@@ -55,14 +56,8 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-5xl h-[84dvh] rounded-2xl border border-line-strong bg-panel shadow-2xl flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <ModalDialog label={"Review Changes"} className="max-w-5xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+      <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden h-[84dvh]">
         {/* Header */}
         <header className="px-5 py-3.5 border-b border-line bg-elevated/60 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -240,6 +235,6 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 }

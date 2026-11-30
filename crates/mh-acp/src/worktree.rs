@@ -399,8 +399,13 @@ pub async fn sync_member_worktree(
     member_wt: &Path,
     integration_branch: &str,
 ) -> Result<(), AcpError> {
-    let (ok, dirty, _) = run_git(member_wt, &["status", "--porcelain"]).await?;
-    if !ok || !dirty.is_empty() {
+    let (ok, dirty, error) = run_git(member_wt, &["status", "--porcelain"]).await?;
+    if !ok {
+        return Err(AcpError::Git(format!(
+            "Could not inspect the member worktree: {error}"
+        )));
+    }
+    if !dirty.is_empty() {
         return Ok(());
     }
     let (ff_ok, _, _) = run_git(member_wt, &["merge", "--ff-only", integration_branch]).await?;
@@ -465,6 +470,17 @@ pub async fn integrate_member_turn(
     let (diff_stat, touched_files) =
         compute_numstat_between(integration_wt, integration_branch, member_branch).await;
 
+    let (status_ok, dirty, error) = run_git(integration_wt, &["status", "--porcelain"]).await?;
+    if !status_ok {
+        return Err(AcpError::Git(format!(
+            "Could not inspect the integration worktree: {error}"
+        )));
+    }
+    if !dirty.is_empty() {
+        return Err(AcpError::Git(
+            "The integration worktree has unsaved edits. Commit or discard those edits before integrating the member branch.".into(),
+        ));
+    }
     let (merge_ok, _, merge_err) =
         run_git_with_author(integration_wt, &["merge", "--no-edit", member_branch]).await?;
 
@@ -901,10 +917,15 @@ pub async fn prune_session_worktree_checkouts(
             if let Ok(mut rd) = tokio::fs::read_dir(&session_wt_dir).await {
                 while let Ok(Some(entry)) = rd.next_entry().await {
                     let p = entry.path();
-                    if entry.file_type().await?.is_dir() && p.join(".git").is_file() {
+                    let kind = entry.file_type().await?;
+                    if kind.is_dir() && p.join(".git").is_file() {
                         let p_str = dunce::simplified(&p).to_string_lossy().into_owned();
                         let _ =
                             run_git(project_root, &["worktree", "remove", "--force", &p_str]).await;
+                    } else if kind.is_file()
+                        && matches!(entry.file_name().to_str(), Some(".DS_Store" | "Thumbs.db"))
+                    {
+                        tokio::fs::remove_file(p).await?;
                     }
                 }
             }
@@ -958,6 +979,83 @@ pub async fn prune_session_worktrees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn worktree_cleanup_removes_only_harmless_stray_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init_git_repo(root).await.unwrap();
+        let checkout = ensure_session_integration_worktree(root, "stray")
+            .await
+            .unwrap();
+        let session_dir = session_worktree_dir(root, "stray");
+        std::fs::write(session_dir.join(".DS_Store"), "metadata").unwrap();
+        std::fs::write(session_dir.join("Thumbs.db"), "metadata").unwrap();
+        std::fs::write(session_dir.join("empty"), []).unwrap();
+        let retained = session_dir.join("notes.txt");
+        std::fs::write(&retained, "Keep this file").unwrap();
+
+        assert!(
+            prune_session_worktree_checkouts(root, "stray")
+                .await
+                .is_err()
+        );
+        assert!(!checkout.path.exists());
+        assert_eq!(std::fs::read_dir(&session_dir).unwrap().count(), 2);
+        assert!(session_dir.join("empty").exists());
+        assert_eq!(
+            std::fs::read_to_string(&retained).unwrap(),
+            "Keep this file"
+        );
+
+        std::fs::remove_file(retained).unwrap();
+        std::fs::remove_file(session_dir.join("empty")).unwrap();
+        prune_session_worktree_checkouts(root, "stray")
+            .await
+            .unwrap();
+        assert!(!session_dir.exists());
+    }
+
+    #[tokio::test]
+    async fn integration_preserves_unsaved_edits_and_the_member_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init_git_repo(root).await.unwrap();
+        let integration = ensure_session_integration_worktree(root, "dirty")
+            .await
+            .unwrap();
+        let member = ensure_member_worktree(root, "dirty", &integration.branch, "codex")
+            .await
+            .unwrap();
+        let original = get_head_sha(&integration.path).await.unwrap();
+        let draft = integration.path.join("orchestrator-draft.txt");
+        std::fs::write(&draft, "Partial work").unwrap();
+        let member_file = member.path.join("finished.txt");
+        std::fs::write(&member_file, "Finished work").unwrap();
+
+        let error = integrate_member_turn(
+            &integration.path,
+            &integration.branch,
+            &member.path,
+            &member.branch,
+            "codex",
+            "Finished work",
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("unsaved edits"));
+        assert_eq!(std::fs::read_to_string(draft).unwrap(), "Partial work");
+        assert_eq!(
+            get_head_sha(&integration.path).await.as_deref(),
+            Some(original.as_str())
+        );
+        assert_ne!(
+            get_head_sha(&member.path).await.as_deref(),
+            Some(original.as_str())
+        );
+        assert!(!worktree_has_merge(&integration.path).await.unwrap());
+    }
 
     #[tokio::test]
     async fn automated_worktree_commits_skip_repository_hooks() {

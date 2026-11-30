@@ -92,7 +92,8 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     return <div className="px-3 py-2 text-ink-soft">Loaded skill {String(payload.skill_name ?? payload.skill_id ?? "")}</div>;
   }
   const plan = event.event_kind === "plan" && Array.isArray(payload.entries) ? payload.entries.map(asRecord) : null;
-  const label = payload.kind === "narration" ? "Progress note" : event.event_kind.replaceAll("_", " ");
+  const label = payload.kind === "network" ? "Connection"
+    : payload.kind === "narration" ? "Progress note" : event.event_kind.replaceAll("_", " ");
   return (
     <div className="space-y-1.5 rounded-xl border border-line bg-elevated/40 px-3 py-2 text-xs">
       <div className="flex items-center justify-between gap-2 text-ink-muted">
@@ -107,6 +108,12 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
         <MarkdownBlock content={payload.text.trim()} sessionId={sessionId} />
       ) : (
         <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-ink-soft">{JSON.stringify(payload, null, 2)}</pre>
+      )}
+      {payload.kind === "network" && typeof payload.detail === "string" && (
+        <details className="text-ink-muted">
+          <summary>Details</summary>
+          <p className="mt-1 whitespace-pre-wrap break-words font-mono">{payload.detail}</p>
+        </details>
       )}
     </div>
   );

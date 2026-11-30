@@ -64,6 +64,7 @@ pub struct ChainState {
     pub hops_used: u32,
     pub cancelled: bool,
     pub paused_targets: Vec<DispatchTaskSpec>,
+    paused_dispatches: Vec<PendingDispatch>,
 }
 
 pub struct PendingPermissionEntry {
@@ -450,6 +451,7 @@ impl SwitchEngine {
                 hops_used: 0,
                 cancelled: false,
                 paused_targets: Vec::new(),
+                paused_dispatches: Vec::new(),
             },
         );
 
@@ -650,6 +652,7 @@ impl SwitchEngine {
                 hops_used: 0,
                 cancelled: false,
                 paused_targets: Vec::new(),
+                paused_dispatches: Vec::new(),
             },
         );
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
@@ -792,7 +795,8 @@ impl SwitchEngine {
         let available = self.available_members(&[member]).await;
         validate_available_targets([target], &available)?;
         let chain_id = self.active_chain_for_member(session_id, caller).await;
-        self.try_consume_hop(session_id, &chain_id, vec![]).await?;
+        self.try_consume_hop(session_id, &chain_id, vec![], &[])
+            .await?;
 
         let rt = self.runtime(session_id).await;
         {
@@ -904,6 +908,25 @@ impl SwitchEngine {
                 .await;
         }
 
+        if let Err(error) = &result {
+            let status = match error {
+                SwitchError::Timeout(_) | SwitchError::Acp(AcpError::Timeout(_)) => "Timed out",
+                SwitchError::Cancelled | SwitchError::Acp(AcpError::Cancelled) => "Cancelled",
+                _ => "Failed",
+            };
+            let mut metadata = q_msg.metadata.clone();
+            metadata["consult_status"] = json!(status);
+            if let Ok(message) =
+                self.store
+                    .update_message(&q_msg.id, &q_msg.content, Some(metadata))
+            {
+                let _ = self.events_tx.send(WsEvent::SwitchConsultUpdated {
+                    session_id: session_id.to_string(),
+                    message,
+                });
+            }
+        }
+
         match result {
             Ok((turn_id, answer)) => {
                 let a_msg = self.store.append_message(NewMessageParams {
@@ -966,7 +989,7 @@ impl SwitchEngine {
         let status = if session.confirm_before_dispatch {
             "awaiting_confirmation"
         } else {
-            "dispatched"
+            "pending"
         };
 
         let recipients: Vec<String> = dispatches.iter().map(|d| d.target.clone()).collect();
@@ -987,18 +1010,6 @@ impl SwitchEngine {
                 "dispatches": dispatches,
             }),
         })?;
-        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
-            message: card.clone(),
-        });
-        let _ = self.events_tx.send(WsEvent::SwitchDispatchDecided {
-            session_id: session_id.to_string(),
-            dispatch_id: dispatch_id.clone(),
-            message_id: card.id.clone(),
-            status: status.into(),
-            rationale: rationale.clone(),
-            dispatches: dispatches.clone(),
-        });
-
         let pending = PendingDispatch {
             dispatch_id: dispatch_id.clone(),
             message_id: card.id.clone(),
@@ -1012,8 +1023,21 @@ impl SwitchEngine {
             rt.pending_dispatches
                 .lock()
                 .await
-                .insert(dispatch_id.clone(), pending);
-        } else {
+                .insert(dispatch_id.clone(), pending.clone());
+        }
+        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+            message: card.clone(),
+        });
+        let _ = self.events_tx.send(WsEvent::SwitchDispatchDecided {
+            session_id: session_id.to_string(),
+            dispatch_id: dispatch_id.clone(),
+            message_id: card.id.clone(),
+            status: status.into(),
+            rationale: pending.rationale.clone(),
+            dispatches: dispatches.clone(),
+        });
+
+        if !session.confirm_before_dispatch {
             self.launch_dispatch_tasks(session_id, pending).await?;
         }
 
@@ -1026,26 +1050,21 @@ impl SwitchEngine {
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await;
-        let mut dispatches = rt.pending_dispatches.lock().await;
-        let pending = dispatches
-            .get(dispatch_id)
-            .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
-        self.validate_dispatch_targets(session_id, &pending.dispatches)
-            .await?;
-        let pending = dispatches
+        let pending = rt
+            .pending_dispatches
+            .lock()
+            .await
             .remove(dispatch_id)
             .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
-        drop(dispatches);
+        self.launch_dispatch_tasks(session_id, pending).await
+    }
 
-        let result = self
-            .launch_dispatch_tasks(session_id, pending.clone())
-            .await;
-        let status = match &result {
-            Ok(()) => "dispatched",
-            Err(SwitchError::HopLimitReached { .. }) => "paused",
-            Err(SwitchError::Cancelled) => "cancelled",
-            Err(_) => "failed",
-        };
+    fn update_dispatch_status(
+        &self,
+        session_id: &str,
+        pending: &PendingDispatch,
+        status: &str,
+    ) -> Result<(), SwitchError> {
         let updated = self.store.update_message(
             &pending.message_id,
             &pending.rationale,
@@ -1067,7 +1086,7 @@ impl SwitchEngine {
             dispatches: pending.dispatches.clone(),
         });
 
-        result
+        Ok(())
     }
 
     pub async fn cancel_dispatch(
@@ -1082,19 +1101,7 @@ impl SwitchEngine {
             .await
             .remove(dispatch_id)
             .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
-        let updated = self.store.update_message(
-            &pending.message_id,
-            &pending.rationale,
-            Some(json!({
-                "dispatch_id": pending.dispatch_id,
-                "status": "cancelled",
-                "dispatches": pending.dispatches,
-            })),
-        )?;
-        let _ = self
-            .events_tx
-            .send(WsEvent::ChatMessageCompleted { message: updated });
-        Ok(())
+        self.update_dispatch_status(session_id, &pending, "cancelled")
     }
 
     async fn launch_dispatch_tasks(
@@ -1102,8 +1109,13 @@ impl SwitchEngine {
         session_id: &str,
         pending: PendingDispatch,
     ) -> Result<(), SwitchError> {
-        self.enqueue_hop_dispatches(session_id, &pending.chain_id, pending.dispatches)
-            .await
+        self.enqueue_dispatch_batch(
+            session_id,
+            &pending.chain_id,
+            pending.dispatches.clone(),
+            std::slice::from_ref(&pending),
+        )
+        .await
     }
 
     async fn enqueue_hop_dispatches(
@@ -1112,9 +1124,35 @@ impl SwitchEngine {
         chain_id: &str,
         specs: Vec<DispatchTaskSpec>,
     ) -> Result<(), SwitchError> {
-        self.validate_dispatch_targets(session_id, &specs).await?;
-        self.try_consume_hop(session_id, chain_id, specs.clone())
-            .await?;
+        self.enqueue_dispatch_batch(session_id, chain_id, specs, &[])
+            .await
+    }
+
+    async fn enqueue_dispatch_batch(
+        self: &Arc<Self>,
+        session_id: &str,
+        chain_id: &str,
+        specs: Vec<DispatchTaskSpec>,
+        cards: &[PendingDispatch],
+    ) -> Result<(), SwitchError> {
+        let result = async {
+            self.validate_dispatch_targets(session_id, &specs).await?;
+            self.try_consume_hop(session_id, chain_id, specs.clone(), cards)
+                .await
+        }
+        .await;
+        let status = match &result {
+            Ok(()) => Some("dispatched"),
+            Err(SwitchError::Cancelled) => Some("cancelled"),
+            Err(SwitchError::HopLimitReached { .. }) => None,
+            Err(_) => Some("failed"),
+        };
+        if let Some(status) = status {
+            for card in cards {
+                self.update_dispatch_status(session_id, card, status)?;
+            }
+        }
+        result?;
 
         let mut sequential = Vec::new();
         for spec in specs {
@@ -1157,6 +1195,7 @@ impl SwitchEngine {
         session_id: &str,
         chain_id: &str,
         pending_specs: Vec<DispatchTaskSpec>,
+        cards: &[PendingDispatch],
     ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await;
         let mut chains = rt.chains.lock().await;
@@ -1166,6 +1205,7 @@ impl SwitchEngine {
             hops_used: 0,
             cancelled: false,
             paused_targets: Vec::new(),
+            paused_dispatches: Vec::new(),
         });
 
         if chain.cancelled {
@@ -1174,6 +1214,10 @@ impl SwitchEngine {
         if chain.hops_used >= chain.max_hops {
             let target_names: Vec<String> =
                 pending_specs.iter().map(|s| s.target.clone()).collect();
+            for card in cards {
+                self.update_dispatch_status(session_id, card, "paused")?;
+            }
+            chain.paused_dispatches.extend_from_slice(cards);
             chain.paused_targets.extend(pending_specs);
             let _ = self.events_tx.send(WsEvent::SwitchHopLimitPaused {
                 session_id: session_id.to_string(),
@@ -1199,16 +1243,19 @@ impl SwitchEngine {
         extra_hops: u32,
     ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await;
-        let pending_specs = {
+        let (pending_specs, cards) = {
             let mut chains = rt.chains.lock().await;
             let chain = chains
                 .get_mut(chain_id)
                 .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
             chain.max_hops += extra_hops.max(1);
-            std::mem::take(&mut chain.paused_targets)
+            (
+                std::mem::take(&mut chain.paused_targets),
+                std::mem::take(&mut chain.paused_dispatches),
+            )
         };
         if !pending_specs.is_empty() {
-            self.enqueue_hop_dispatches(session_id, chain_id, pending_specs)
+            self.enqueue_dispatch_batch(session_id, chain_id, pending_specs, &cards)
                 .await?;
         }
         Ok(())
@@ -1269,6 +1316,13 @@ impl SwitchEngine {
             let mut chains = rt.chains.lock().await;
             for c in chains.values_mut() {
                 c.cancelled = true;
+                c.paused_targets.clear();
+                for card in c.paused_dispatches.drain(..) {
+                    if let Err(error) = self.update_dispatch_status(session_id, &card, "cancelled")
+                    {
+                        warn!(%error, "Could not cancel a paused dispatch card");
+                    }
+                }
             }
         }
         self.cancel_permissions(session_id, &rt, None).await;
@@ -1330,27 +1384,27 @@ impl SwitchEngine {
                         .or_insert_with(|| Arc::new(Mutex::new(()))),
                 )
             };
-            let lock = member_lock.lock();
-            let _member_guard = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline, lock)
-                    .await
-                    .map_err(|_| SwitchError::Timeout("Waiting for the consulted member".into()))?,
-                None => lock.await,
-            };
+            let _member_guard = wait_for_turn_lock(
+                &mut cancellation,
+                deadline,
+                member_lock.lock(),
+                "Waiting for the member",
+            )
+            .await?;
             let session = self.store.get_session(session_id)?;
             if session.archived_at.is_some() {
                 return Err(SwitchError::Cancelled);
             }
             let _shared_cwd_guard = if session.isolation_mode == IsolationMode::SharedCwd {
-                let lock = rt.shared_cwd_lock.lock();
-                Some(match deadline {
-                    Some(deadline) => {
-                        tokio::time::timeout_at(deadline, lock).await.map_err(|_| {
-                            SwitchError::Timeout("Waiting for the shared workspace".into())
-                        })?
-                    }
-                    None => lock.await,
-                })
+                Some(
+                    wait_for_turn_lock(
+                        &mut cancellation,
+                        deadline,
+                        rt.shared_cwd_lock.lock(),
+                        "Waiting for the shared workspace",
+                    )
+                    .await?,
+                )
             } else {
                 None
             };
@@ -1377,14 +1431,13 @@ impl SwitchEngine {
                 .adapter_activity(&member.adapter_id)
                 .await
                 .read_owned();
-            let _adapter_use = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline, use_adapter)
-                    .await
-                    .map_err(|_| {
-                        SwitchError::Timeout("Waiting for the consulted harness".into())
-                    })?,
-                None => use_adapter.await,
-            };
+            let _adapter_use = wait_for_turn_lock(
+                &mut cancellation,
+                deadline,
+                use_adapter,
+                "Waiting for the harness",
+            )
+            .await?;
             let cfg = self.config.read().await.clone();
             let adapter_cfg = cfg
                 .adapters
@@ -1528,6 +1581,8 @@ impl SwitchEngine {
             };
 
             let profile_dir = adapter_cfg.profile_dir.clone();
+            let startup_limit = tokio::time::Instant::now() + Duration::from_secs(60);
+            let startup_deadline = deadline.map_or(startup_limit, |end| end.min(startup_limit));
             let spawn_spec = MemberSpawnSpec {
                 session_id: session_id.to_string(),
                 member_handle: member.handle.clone(),
@@ -1544,18 +1599,47 @@ impl SwitchEngine {
                         previous_cwd.as_deref().map(Path::new) == Some(dunce::simplified(&work_cwd))
                     })
                     .and_then(|id| mh_acp::resume_profile_session(profile_dir.as_deref(), id)),
-                startup_deadline: deadline,
+                startup_deadline: Some(startup_deadline),
                 startup_cancel: Some(cancellation.clone()),
                 extra_env: Vec::new(),
                 mcp_bridge_spec: mcp_spec,
                 rules,
             };
 
-            let managed = match self
+            let mut launched = self
                 .supervisor
-                .get_or_spawn(spawn_spec, callbacks.clone())
-                .await
-            {
+                .get_or_spawn(spawn_spec.clone(), callbacks.clone())
+                .await;
+            for delay in [Duration::from_secs(1), Duration::from_secs(3)] {
+                let Err(error) = &launched else {
+                    break;
+                };
+                if !error.can_retry_startup()
+                    || tokio::time::Instant::now() + delay >= startup_deadline
+                {
+                    break;
+                }
+                callbacks
+                    .record_trajectory_event(
+                        &turn_id,
+                        TrajectoryEventKind::Thought,
+                        json!({
+                            "kind": "network", "text": "Retrying the harness connection.",
+                            "detail": error.to_string(),
+                        }),
+                    )
+                    .await;
+                tokio::select! {
+                    biased;
+                    _ = cancellation.changed() => { launched = Err(AcpError::Cancelled); break; }
+                    () = tokio::time::sleep(delay) => {}
+                }
+                launched = self
+                    .supervisor
+                    .get_or_spawn(spawn_spec.clone(), callbacks.clone())
+                    .await;
+            }
+            let managed = match launched {
                 Ok(m) => m,
                 Err(e) => {
                     stream_listener
@@ -1622,7 +1706,9 @@ impl SwitchEngine {
                 Ok(configured) => configured,
                 Err(error) => {
                     *managed.active_turn_id.write().await = None;
-                    managed.client.shutdown().await;
+                    self.supervisor
+                        .retire_member(session_id, &member.handle)
+                        .await;
                     stream_listener
                         .finish_failed_turn(&turn_id, &error, "configuration")
                         .await?;
@@ -1704,34 +1790,39 @@ impl SwitchEngine {
 
             let pre_head_sha = get_head_sha(&work_cwd).await;
             let prompt = managed.prompt(&turn_id, &full_prompt, &images, stream_listener.clone());
-            let (mut prompt_res, retire) = tokio::select! {
+            let mut prompt_res = tokio::select! {
                 biased;
-                _ = cancellation.changed() => (Err(AcpError::Cancelled), true),
+                _ = cancellation.changed() => Err(AcpError::Cancelled),
                 result = async {
                     if let Some(deadline) = deadline {
                         match tokio::time::timeout_at(deadline, prompt).await {
-                            Ok(result) => (result, false),
+                            Ok(result) => result,
                             Err(_) => {
                                 let detail = if matches!(purpose, TurnPurpose::PeerConsult { .. }) {
                                     "Peer consultation expired"
                                 } else {
                                     "Memory curation expired"
                                 };
-                                (Err(AcpError::Timeout(detail.into())), true)
+                                Err(AcpError::Timeout(detail.into()))
                             }
                         }
                     } else {
-                        (prompt.await, false)
+                        prompt.await
                     }
                 } => result,
             };
             *managed.active_turn_id.write().await = None;
-            if retire {
+            if matches!(
+                prompt_res,
+                Err(AcpError::Cancelled | AcpError::Timeout(_) | AcpError::Network(_))
+            ) {
                 self.cancel_permissions(session_id, &rt, Some(&turn_id))
                     .await;
                 let _ =
                     tokio::time::timeout(Duration::from_millis(125), managed.client.cancel()).await;
-                managed.client.shutdown().await;
+                self.supervisor
+                    .retire_member(session_id, &member.handle)
+                    .await;
             }
             if integration_edit.is_some() {
                 match mh_acp::worktree::worktree_has_merge(&work_cwd).await {
@@ -2248,6 +2339,21 @@ impl SwitchEngine {
                 }
                 Err(e) => {
                     warn!("git integration skipped/failed for {}: {e}", member.handle);
+                    if let Ok(message) = self.store.append_message(NewMessageParams {
+                        id: None,
+                        session_id: session.id.clone(),
+                        chain_id: chain_id.to_string(),
+                        parent_msg_id: None,
+                        sender_kind: SenderKind::System,
+                        sender_id: "git-broker".into(),
+                        recipients: Vec::new(),
+                        kind: MessageKind::MergeNotice,
+                        content: format!("Could not integrate @{}: {e}", member.handle),
+                        turn_id: Some(turn_id.to_string()),
+                        metadata: json!({ "error": true }),
+                    }) {
+                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                    }
                 }
             }
         }
@@ -2983,6 +3089,25 @@ fn fallback_title_from_prompt(raw: &str) -> String {
     }
 }
 
+async fn wait_for_turn_lock<T>(
+    cancellation: &mut tokio::sync::watch::Receiver<u64>,
+    deadline: Option<tokio::time::Instant>,
+    lock: impl std::future::Future<Output = T>,
+    description: &str,
+) -> Result<T, SwitchError> {
+    tokio::select! {
+        biased;
+        _ = cancellation.changed() => Err(SwitchError::Cancelled),
+        result = async {
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, lock).await
+                    .map_err(|_| SwitchError::Timeout(description.into())),
+                None => Ok(lock.await),
+            }
+        } => result,
+    }
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -3331,6 +3456,10 @@ impl SwitchStreamListener {
                         AcpError::ModelCatalogUnavailable => (
                             "model_catalog_unavailable",
                             "Antigravity could not load its model list. Check the network or proxy connection, then resume.",
+                        ),
+                        AcpError::Network(_) => (
+                            "network",
+                            "The harness lost its connection. Resume the turn when you are back online.",
                         ),
                         AcpError::AuthenticationRequired => (
                             "authentication_required",

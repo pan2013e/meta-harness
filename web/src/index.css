@@ -149,6 +149,11 @@ body {
   app-region: drag;
 }
 
+:root:has(.desktop-title-bar) .mh-modal {
+  inset-block-start: 36px;
+  max-height: calc(100dvh - 60px);
+}
+
 :root:has(.desktop-title-bar) dialog::backdrop {
   clip-path: inset(36px 0 0);
 }

@@ -141,10 +141,10 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
     }
 
     if (kind === "diff" && typeof payload.diff === "string") {
-      tool.edits.push({
-        path: cleanWorktreePath(asText(payload.path) ?? "File edit"),
-        diff: payload.diff,
-      });
+      const path = cleanWorktreePath(asText(payload.path) ?? "File edit");
+      if (!tool.edits.some((edit) => edit.path === path && edit.diff === payload.diff)) {
+        tool.edits.push({ path, diff: payload.diff });
+      }
     }
     if (Array.isArray(payload.content)) {
       const content: string[] = [];
@@ -153,14 +153,17 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEntr
         const text = asText(asRecord(block.content).text ?? block.text);
         if (text) content.push(text);
         if (block.type === "diff" && typeof block.path === "string") {
-          tool.edits.push({
-            path: cleanWorktreePath(block.path),
-            before: asText(block.oldText),
-            after: asText(block.newText),
-          });
+          const path = cleanWorktreePath(block.path);
+          const before = asText(block.oldText);
+          const after = asText(block.newText);
+          if (!tool.edits.some((edit) => edit.path === path && edit.before === before && edit.after === after)) {
+            tool.edits.push({ path, before, after });
+          }
         }
       }
-      tool.content = content;
+      for (const text of content) {
+        if (!tool.content.includes(text)) tool.content.push(text);
+      }
     }
   }
   return entries;

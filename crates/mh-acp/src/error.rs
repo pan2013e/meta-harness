@@ -40,10 +40,21 @@ pub enum AcpError {
     ModelUnavailable(String),
     #[error("Antigravity returned an ACP session without any model choices.")]
     ModelCatalogUnavailable,
+    #[error("network connection interrupted: {0}")]
+    Network(String),
     #[error("turn cancelled")]
     Cancelled,
     #[error("timeout: {0}")]
     Timeout(String),
     #[error("agent process exited unexpectedly: {0}")]
     ProcessExited(String),
+}
+
+impl AcpError {
+    pub fn can_retry_startup(&self) -> bool {
+        matches!(self, Self::Network(_) | Self::ModelCatalogUnavailable)
+            || matches!(self, Self::Io(error) if matches!(error.kind(),
+                std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut))
+    }
 }

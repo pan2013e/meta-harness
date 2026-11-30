@@ -59,6 +59,13 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    PtyChild {
+        parent_pid: u32,
+        #[arg(last = true, required = true)]
+        arguments: Vec<std::ffi::OsString>,
+    },
     Serve {
         #[arg(long)]
         bind: Option<String>,
@@ -141,6 +148,14 @@ fn main() -> anyhow::Result<()> {
         }
         eprintln!("{message}");
         std::process::exit(privilege::REFUSAL_EXIT_CODE);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(Commands::PtyChild {
+        parent_pid,
+        arguments,
+    }) = &cli.command
+    {
+        return mh_server::pty::exec_pty_shell(*parent_pid, arguments).map_err(Into::into);
     }
     let mut desktop_network_settings = None;
     if cli.desktop_child {

@@ -888,6 +888,16 @@ pub async fn get_session(
             discovered_options.insert(m.handle.clone(), opts);
         }
     }
+    let runtime = state.switch.runtime(&session_id).await;
+    let hop_paused = runtime.chains.lock().await.values()
+        .filter(|chain| !chain.cancelled && !chain.paused_targets.is_empty())
+        .min_by_key(|chain| &chain.chain_id)
+        .map(|chain| json!({
+            "chain_id": chain.chain_id,
+            "hops_used": chain.hops_used,
+            "max_hops": chain.max_hops,
+            "pending_targets": chain.paused_targets.iter().map(|task| &task.target).collect::<Vec<_>>()
+        }));
     let context = state.switch.compute_session_context(&session_id).await.ok();
     Ok(Json(json!({
         "session": sess,
@@ -895,6 +905,7 @@ pub async fn get_session(
         "permission_rules": rules,
         "statuses": statuses,
         "pending_permissions": pending_perms,
+        "hop_paused": hop_paused,
         "discovered_options": discovered_options,
         "context": context,
     })))
@@ -1968,13 +1979,18 @@ pub async fn promote_session_handler(
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         if let Ok(members) = state.switch.store.list_members(&session_id) {
             for m in members {
-                if let Some(p_wt) = m.worktree_path.as_deref() {
+                if let Some(p_wt) = m.worktree_path.as_deref()
+                    && Some(p_wt) != sess.integration_wt_path.as_deref()
+                    && m.worktree_branch.as_deref() != Some(int_br)
+                {
                     let member_lock = {
                         let mut locks = runtime.member_locks.lock().await;
-                        std::sync::Arc::clone(locks.entry(m.handle).or_default())
+                        std::sync::Arc::clone(locks.entry(m.handle.clone()).or_default())
                     };
-                    if let Ok(_idle) = member_lock.try_lock() {
-                        let _ = sync_member_worktree(Path::new(p_wt), int_br).await;
+                    if let Ok(_idle) = member_lock.try_lock()
+                        && let Err(error) = sync_member_worktree(Path::new(p_wt), int_br).await
+                    {
+                        tracing::warn!(%session_id, member = %m.handle, %error, "Could not sync member after promotion");
                     }
                 }
             }

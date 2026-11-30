@@ -280,7 +280,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             <p>Not a Git repo — using shared-folder mode.</p>
             <button
               type="button"
-              onClick={() => void gitInitActiveProject()}
+              onClick={() => runSessionAction(gitInitActiveProject())}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 font-semibold hover:bg-amber-400 transition-colors"
             >
               <GitBranch className="w-3 h-3" />
@@ -335,14 +335,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     : "text-ink-soft hover:bg-hover hover:text-ink border border-transparent"
                 }`}
               >
-                <span className="flex items-center gap-2 min-w-0 flex-1">
+                {isEditing ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
+                <button type="button" aria-current={active ? "page" : undefined}
+                  className="flex items-center gap-2 min-w-0 flex-1 text-left">
                   <MessageSquare
                     className={`w-3.5 h-3.5 shrink-0 ${
                       active ? "text-brand-ink" : "text-ink-muted"
                     }`}
                   />
                   {sessionTitle(s)}
-                </span>
+                </button>}
 
                 {!isEditing && (
                   <button

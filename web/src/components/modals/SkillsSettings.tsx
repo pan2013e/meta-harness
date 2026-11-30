@@ -578,6 +578,7 @@ export function SkillsSettings() {
 
       {folderPickerOpen && (
         <FolderPickerModal
+          purpose="skill"
           onClose={() => setFolderPickerOpen(false)}
           onSelect={handleInstallFolder}
         />

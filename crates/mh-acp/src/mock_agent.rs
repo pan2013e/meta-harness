@@ -87,6 +87,21 @@ pub async fn run_mock_acp_agent_stdio() {
                     .get("cwd")
                     .and_then(|v| v.as_str())
                     .map(PathBuf::from);
+                if let Some(folder) = &cwd
+                    && let Some(id) = &id
+                    && tokio::fs::remove_file(folder.join("mock-startup-disconnect-once"))
+                        .await
+                        .is_ok()
+                {
+                    write_json(
+                        &stdout,
+                        json!({"jsonrpc":"2.0", "id":id, "error":{
+                            "code": -32001, "message": "connection refused during harness startup"
+                        }}),
+                    )
+                    .await;
+                    continue;
+                }
                 let mcp = params
                     .get("mcpServers")
                     .and_then(|v| v.as_array())
@@ -237,6 +252,33 @@ async fn handle_prompt(
     };
 
     let directive_text = strip_context_blocks(&prompt_text);
+
+    if directive_text.contains("[MOCK:CODEX_TRANSPORT]") {
+        emit_update(&stdout, &sid, "agent_message_chunk", json!({ "type": "text", "text":
+            "Warning: Falling back from WebSockets to HTTPS transport. stream disconnected before completion: (os error 10061)"
+        })).await;
+        if let Some(id) = id {
+            if directive_text.contains("[MOCK:NETWORK_UNRECOVERED]") {
+                write_json(&stdout, json!({ "jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32001, "message": "stream disconnected before completion: connection refused"
+                } })).await;
+            } else {
+                emit_update(
+                    &stdout,
+                    &sid,
+                    "agent_message_chunk",
+                    json!({ "type": "text", "text": "Connection restored." }),
+                )
+                .await;
+                write_json(
+                    &stdout,
+                    json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+                )
+                .await;
+            }
+        }
+        return;
+    }
 
     if directive_text.contains("[MOCK:AGY_MODEL_ERROR]")
         && !prompt_text.contains("Resume the interrupted task")

@@ -4,7 +4,7 @@
 
 [server]
 bind = "127.0.0.1:4410"
-# A non-loopback bind requires authentication. Use `--auth-token` to supply a fixed token.
+# A non-loopback bind requires HTTPS and authentication. Supply the certificate and key on the CLI.
 open_browser_on_start = true
 
 [switch]
@@ -15,8 +15,9 @@ idle_process_ttl_secs = 900
 default_permission_policy = "require_approval" # "require_approval" | "approve_for_me" | "full_access"
 
 [git]
-# Isolated per-session integration worktree + per-executor worktrees by default
+# Git projects use isolated worktrees by default. "shared_cwd" edits the selected folder directly.
 isolation_mode = "worktree_per_member"
+# Set false to keep executor commits on their own branches for manual integration.
 auto_merge_clean_turns = true
 sync_idle_worktrees_after_merge = true
 

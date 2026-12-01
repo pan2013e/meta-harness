@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMentionTarget {
@@ -29,11 +29,10 @@ impl ParsedMentions {
 /// Masks blockquotes, fenced code blocks (```` ``` ```` or `~~~`) and inline code spans (`` `...` ``)
 /// with ASCII spaces while leaving surrounding markdown untouched.
 pub fn mask_code_regions(markdown: &str) -> String {
-    let lines: Vec<&str> = markdown.split_inclusive('\n').collect();
     let mut after_fences = String::with_capacity(markdown.len());
 
     let mut active_fence: Option<(char, usize)> = None;
-    for line in lines {
+    for line in markdown.split_inclusive('\n') {
         let trimmed = line.trim_start_matches([' ', '\t']);
         if let Some((fence_ch, fence_len)) = active_fence {
             // Closing fence: same char repeated >= fence_len, only optional whitespace after
@@ -72,51 +71,44 @@ pub fn mask_code_regions(markdown: &str) -> String {
         after_fences.push_str(line);
     }
 
-    // Mask inline code spans (`...`)
-    let mut result = String::with_capacity(after_fences.len());
-    let chars: Vec<char> = after_fences.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        if chars[i] == '`' {
-            let mut open_len = 0usize;
-            while i + open_len < chars.len() && chars[i + open_len] == '`' {
-                open_len += 1;
-            }
-            // Look ahead for matching backtick sequence of exact length `open_len`
-            let mut j = i + open_len;
-            let mut closed_at = None;
-            while j < chars.len() {
-                if chars[j] == '`' {
-                    let mut run = 0usize;
-                    while j + run < chars.len() && chars[j + run] == '`' {
-                        run += 1;
-                    }
-                    if run == open_len {
-                        closed_at = Some(j + run);
-                        break;
-                    }
-                    j += run;
-                } else {
-                    j += 1;
-                }
-            }
-
-            if let Some(end) = closed_at {
-                for ch in &chars[i..end] {
-                    if *ch == '\n' || *ch == '\r' {
-                        result.push(*ch);
-                    } else {
-                        result.push(' ');
-                    }
-                }
-                i = end;
-                continue;
-            }
+    // Pair each whole backtick run with the next run of equal length in its
+    // paragraph. Unmatched runs are literal and never need to rescan the text.
+    let mut runs: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut previous: HashMap<usize, usize> = HashMap::new();
+    let mut offset = 0;
+    for line in after_fences.split_inclusive('\n') {
+        if line.trim().is_empty() {
+            previous.clear();
         }
-        result.push(chars[i]);
-        i += 1;
+        let mut tail = line;
+        while let Some(index) = tail.find('`') {
+            let start = offset + line.len() - tail.len() + index;
+            tail = &tail[index..];
+            let after = tail.trim_start_matches('`');
+            let len = tail.len() - after.len();
+            if let Some(prior) = previous.insert(len, runs.len()) {
+                runs[prior].1 = Some(start + len);
+            }
+            runs.push((start, None));
+            tail = after;
+        }
+        offset += line.len();
     }
-
+    if runs.is_empty() {
+        return after_fences;
+    }
+    let mut result = String::with_capacity(after_fences.len());
+    let mut copied = 0;
+    for (start, end) in runs {
+        if start >= copied
+            && let Some(end) = end
+        {
+            result.push_str(&after_fences[copied..start]);
+            push_masked_line(&mut result, &after_fences[start..end]);
+            copied = end;
+        }
+    }
+    result.push_str(&after_fences[copied..]);
     result
 }
 
@@ -450,5 +442,21 @@ Real ping: @antigravity
         assert_eq!(routing.mentions.targets[0].handle, "codex");
         assert_eq!(parse_slash_tokens(draft), ["review"]);
         assert!(parse_mentions("> @claude referenced a peer", &handles()).is_unmentioned());
+    }
+
+    #[test]
+    fn unmatched_backticks_leave_mentions_and_directives_visible() {
+        let draft = "Literal `` @claude /plan ` and `\n\n@codex /test `.";
+        let parsed = parse_mentions(draft, &handles());
+        assert_eq!(
+            parsed
+                .targets
+                .iter()
+                .map(|target| target.handle.as_str())
+                .collect::<Vec<_>>(),
+            ["claude", "codex"]
+        );
+        assert_eq!(parse_slash_tokens(draft), ["plan", "test"]);
+        assert!(parse_mentions("Show ``多行 `\n@codex``.", &handles()).is_unmentioned());
     }
 }

@@ -68,6 +68,76 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn late_question_answers_follow_the_read_cursor_in_source_and_fork() {
+        let store = Store::open_in_memory().unwrap();
+        let session = store
+            .create_session(CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "Source".into(),
+                base_branch: None,
+                base_commit_sha: None,
+                integration_branch: None,
+                integration_wt_path: None,
+                isolation_mode: IsolationMode::SharedCwd,
+                orchestrator_member: None,
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: PermissionPolicy::RequireApproval,
+            })
+            .unwrap();
+        let add = |kind, content: &str, metadata| {
+            store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.id.clone(),
+                    chain_id: "test".into(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::Member,
+                    sender_id: "codex".into(),
+                    recipients: vec![],
+                    kind,
+                    content: content.into(),
+                    turn_id: None,
+                    metadata,
+                })
+                .unwrap()
+        };
+        let question = add(
+            MessageKind::UserQuestion,
+            "Which file?",
+            json!({"question_state":"pending"}),
+        );
+        let seen = add(MessageKind::Text, "I will check.", json!({}));
+        store
+            .resolve_question(
+                &question.id,
+                &json!({"question_state":"accept","answer":{"file":"main.rs"}}),
+            )
+            .unwrap();
+        let later = add(MessageKind::Text, "Continuing.", json!({}));
+        store
+            .save_session_fork(&session.id, "fork", "branch", "checkout", &[])
+            .unwrap();
+        for (session_id, prefix) in [(session.id.as_str(), ""), ("fork", "fork_")] {
+            let seen_seq = store
+                .get_message(&format!("{prefix}{}", seen.id))
+                .unwrap()
+                .seq;
+            let deltas = store.list_unseen_deltas(session_id, seen_seq, 1).unwrap();
+            assert_eq!(deltas.len(), 2);
+            assert_eq!(deltas[0].metadata["answer"]["file"], "main.rs");
+            assert_eq!(deltas[1].id, format!("{prefix}{}", later.id));
+            assert!(
+                store
+                    .list_unseen_deltas(session_id, deltas[1].seq, 1)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
     fn project_memory_replaces_facts_with_revision_checks() {
         let store = Store::open_in_memory().unwrap();
         let project = store

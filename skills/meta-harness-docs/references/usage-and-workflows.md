@@ -4,12 +4,12 @@
 
 Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. All harnesses with saved conversations must support ACP forking. **Settings → Session → Direct guidance during a turn** selects queueing or targeted interruption for messages with leading mentions.
 
-- **Git-backed projects:** Open a local folder from the sidebar. Desktop uses a native folder picker and the web UI browses folders on the server. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
+- **Git-backed projects:** Open the repository or linked-worktree root from the sidebar. Desktop uses a native folder picker and the web UI browses folders on the server. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
 - **Non-Git Folders:** Offer an **Initialize Git** button in the sidebar/Welcome screen or run in **Shared Folder** mode with turns serialized on one session lock.
-- **Quick Sessions:** Leave **Quick Sessions** selected in the project dropdown to work outside any repository. Checkouts live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), automatically Git-initialized.
+- **Quick Sessions:** Leave **Quick Sessions** selected in the project dropdown to work outside any repository. Checkouts live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), initialized with Git when it is installed.
 - **Session menu:** Right-click a session for **Rename**, **Archive**, **Delete**, **Export**, and **Copy Session ID**. Pasting an ID links to the session by title while preserving the ID in the message.
   - **Archive** checkpoints dirty edits, removes on-disk worktree directories to reclaim disk space, and retains chat history + `mh/<session_id>/*` branches under **Archived (N)**.
-  - **Unarchive** recreates the integration worktree.
+  - Open an archived chat to read its transcript. **Restore** recreates the integration worktree.
   - On Codex App Server and compatible Claude Code ACP adapters, archiving/restoring/deleting also synchronizes linked native CLI conversations.
 
 ---
@@ -58,16 +58,16 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Built-in workflow pills (green):** `/plan`, `/review`, `/test`, `/fix` (injected as structured `<slash_commands>` directives).
   - **Built-in action pills (amber):** `/compact`, `/diff`, `/shell`, `/memory`, `/new`, `/archive`.
   - **Skill pills:** Typing `/` lists enabled skills (e.g. `/meta-harness-docs`). Selecting one preloads `SKILL.md` and records the skill in the turn's expandable steps.
-- **Model, effort, and context:** The composer supports per-recipient overrides. Local GPT, Gemini, and Claude tokenizers estimate the component breakdown and draft. ACP supplies the live total and window when available. `/compact` saves a short summary and resets ACP sessions. Harnesses manage their own automatic compaction.
+- **Model, effort, and context:** The composer supports per-recipient overrides. Local GPT, Gemini, and Claude tokenizers estimate the component breakdown and draft. ACP supplies the live total and window when available. Start a message with `/compact` to save a short summary and reset ACP sessions. Follow it with text or an attachment to continue from the summary. Harnesses manage their own automatic compaction.
 - **Turn recovery:** Resume continues a failed or cancelled turn with the saved task and attachments. A newer user message supersedes earlier Resume actions. Codex transport recovery appears in turn steps.
 - **Approval Modes & Shortcuts:**
   - **Require approval** (`require_approval`, default) permits workspace edits and asks for external access and unapproved shell commands. A direct command and its exact arguments can be approved for the session within the workspace when there is no custom environment.
   - **Approve for me** (`approve_for_me`) uses native automatic review where available and can prompt when needed.
   - **Full access** (`full_access`) runs without routine prompts, subject to provider restrictions. Each persona takes the selected mode on its next turn.
   - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Reject).
-- **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to base branch.
+- **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to the checked-out base branch. Patch mode leaves the changes unstaged. With `git.auto_merge_clean_turns = false`, executor commits stay on their own branches for manual integration.
 - **Workspace tabs:** Chats, web links and file previews open in tabs. Middle-click closes a tab. **New** keeps a draft until the first send. File links open Monaco, image, PDF.js or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}`.
-- **Interactive PTY Terminal (`Ctrl+\``):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
+- **Interactive PTY Terminal (Ctrl + backtick, or Command + backtick on macOS):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
 - **Project Memory:** Shared across all sessions of a project (`episodic_jobs` + `project_facts` in FTS5).
 
 ---

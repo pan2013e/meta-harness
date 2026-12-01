@@ -2,6 +2,8 @@
 
 This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, reviewing diffs, previewing files, using the built-in terminal, and configuring profiles, personas, memory, and storage.
 
+The walkthrough screenshots show an earlier release. The instructions use the current control names and workspace tabs.
+
 ---
 
 ## 1. Workspaces: Projects vs. Quick Sessions
@@ -10,14 +12,16 @@ Meta-Harness supports three workspace modes from the left sidebar (`Ctrl+B` / `C
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone server browses folders on the server. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
 - **Non-Git Folders.** Folders without `.git` run in serialized **Shared Folder** mode, or you can click **Initialize Git** directly from the sidebar or Welcome screen to enable full worktree isolation.
-- **Quick Sessions.** Select **Quick Sessions** in the project switcher to start standalone sessions outside any named repository. Workspaces live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), automatically initialized with Git.
+- **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
+
+When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
 ### Archiving, Restoring, & Deleting Sessions
 
 Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete** it:
 
 - **Archive** checkpoints dirty worktree edits, removes on-disk checkouts to save space, and keeps chat history and Git branches (`mh/<session_id>/*`) intact under the collapsible **Archived (N)** list.
-- **Unarchive** restores the integration worktree so you can continue where you left off.
+- Open an archived title to read its transcript. Choose **Restore session** below the transcript, or **Restore** in the sidebar, to restore the integration worktree and continue the conversation.
 - **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed.
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
 
@@ -69,6 +73,7 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
   - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read skills autonomously via `skill_list` / `skill_read` MCP tools or brokered read-only access.
 - **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab.
 - **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too. A recipient needs to support ACP image prompts to receive them.
+- Start a message with `/compact` to summarize the conversation. Follow it with a task or an image to start the next turn from that summary. You can discuss or quote `/compact` elsewhere in a message.
 - **Approval Modes:**
   - **Require approval** is the default. Edit files in the workspace and ask before external edits, Internet access, and shell commands that require review.
   - **Approve for me** uses the harness's automatic review where available. Otherwise, the harness and broker approve routine local operations and can still ask for a decision.
@@ -87,8 +92,8 @@ Once an executor turn modifies files on the integration branch, the top header s
 
 ![Diff Review and Promote](media/diff-review.png)
 
-- Inspect file-by-file unified diffs inside the modal.
-- Choose **Promote to main** (or your repository's base branch) using **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch**.
+- Inspect file-by-file unified diffs inside the modal. If the preview reaches its size limit, the dialog identifies it as partial. Review the full changes in the integration worktree before promoting.
+- Check out the session’s original base branch in the project and commit or stash local changes before promoting. **Fast-Forward / Merge** preserves the session commits, **Squash Merge** combines the changes in a single commit, and **Apply Uncommitted Patch** leaves the changes unstaged for you to review and commit.
 - Standalone Quick Sessions track their own integration history (`Review Diff`) without promoting to an external checkout.
 
 ### Sandboxed HTML, Code, Image, & PDF Previews
@@ -104,7 +109,7 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 ## 4. Built-In Multi-Tab Terminal
 
-Open an interactive **Shell** workspace tab from the header, with `/shell` in the composer, or with `Ctrl+\`` (`Cmd+\``). The shortcut also returns from the shell to its chat.
+Open a **Shell** tab from the chat header or enter `/shell` in the composer. Press Ctrl + backtick (Command + backtick on macOS) to switch between the shell and its chat.
 
 ![Interactive Multi-Tab Terminal](media/terminal.png)
 
@@ -181,3 +186,31 @@ meta-harness serve --bind harness.example:4410 --tls-cert fullchain.pem --tls-ke
 ```
 
 For an existing HTTPS reverse proxy, keep Meta-Harness on `127.0.0.1`, set a strong `--auth-token`, and forward the original `Host` header and WebSocket upgrades. Open the proxy's HTTPS URL and enter the token at the pairing prompt. Pairing grants access to the workspace and the server user's terminal.
+
+### Configure a harness
+
+For the standalone server, pass `--config path/to/harnesses.toml` to select a file. Otherwise the server checks `configs/harnesses.local.toml` in its working directory, then `harnesses.toml` in the app config directory. Restart the server or desktop app after editing the file.
+
+You can override one built-in setting or add a CLI that speaks ACP over stdio. Set `command` to the executable and put each argument in its own `args` entry. Replace the custom executable below with your installed driver.
+
+```toml
+[adapters.codex]
+profile_dir = "profiles/codex"
+
+[adapters.reviewer]
+display_name = "Local reviewer"
+command = "my-acp-driver"
+args = ["--stdio"]
+```
+
+Relative profile directories are resolved under the app data directory. Open **Settings → Harnesses & Models** to check discovery. To create a specialist that uses an existing harness and shares its quota, use **Settings → Global Personas**. [Full configuration example](../configs/harnesses.example.toml)
+
+Under `[git]`, `isolation_mode = "shared_cwd"` selects shared-folder editing for new sessions. The default is `"worktree_per_member"` for Git projects. In isolated sessions, `auto_merge_clean_turns = false` keeps executor commits on their own branches for manual integration. The turn reports the branch to review.
+
+### Updates and removal
+
+- **Windows desktop.** The Microsoft Store manages updates. Remove the app in **Settings → Apps → Installed apps**. To move from an older EXE installation to the Store build, install the Store package.
+- **macOS desktop.** Open **Settings → About → Check for updates**. **Update and quit** downloads and verifies the disk image. Drag its app into Applications to replace the existing copy. To uninstall, quit the app and move it to the Trash.
+- **Standalone release.** Run the downloaded binary with `install` to copy it to a per-user bin directory. Use `meta-harness update --check` to check for a release and `meta-harness update` to install it. Restart running instances afterward. Use `meta-harness uninstall` to remove the installed copy. If you supplied `--bin-dir` during installation, supply the same directory for removal.
+
+Removing the application keeps the session database, profiles, and settings. By default, config and data live under `meta-harness` in the OS config and local data directories. On Windows these are `%APPDATA%` and `%LOCALAPPDATA%`. On macOS both use `~/Library/Application Support`. On Linux they follow XDG conventions, normally `~/.config` and `~/.local/share`. Use **Settings → Storage & Data** to inspect workspace usage.

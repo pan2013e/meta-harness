@@ -20,7 +20,7 @@ use crate::AcpError;
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, PermissionResolution};
 use crate::client::{AcpClient, PromptTextOutput, TurnStreamListener};
 use crate::platform::{
-    ProcessTreeGuard, find_cli_binary, prepare_isolated_command, resolve_command,
+    ProcessTreeGuard, cli_process, find_cli_binary, prepare_isolated_command, resolve_command,
 };
 use crate::protocol::{McpEnvVar, McpServerSpec, PromptResult, SWITCH_MCP_SERVER_NAME};
 use crate::quota::{AdapterProbeStatus, probe_installed_adapters};
@@ -772,7 +772,7 @@ pub(crate) fn codex_model_command(adapter: &AdapterConfig) -> Option<Command> {
         .and_then(|path| path.into_string().ok())
         .filter(|path| !path.is_empty())
     {
-        return find_cli_binary(&override_path).map(Command::new);
+        return find_cli_binary(&override_path).as_deref().map(cli_process);
     }
     if let Ok((launcher, _)) = resolve_adapter_command(adapter) {
         let launcher = PathBuf::from(launcher);
@@ -806,7 +806,7 @@ pub(crate) fn codex_model_command(adapter: &AdapterConfig) -> Option<Command> {
             return Some(command);
         }
     }
-    find_cli_binary("codex").map(Command::new)
+    find_cli_binary("codex").as_deref().map(cli_process)
 }
 
 async fn read_rpc_result(
@@ -1401,8 +1401,11 @@ fn cached_npm_adapter(cache: &Path, package: &str, executable: &str) -> Option<P
             }
             let modules = entry.path().join("node_modules");
             let shim = modules.join(".bin").join(&shim_name);
-            (shim.is_file() && modules.join(package).join("package.json").is_file())
-                .then(|| (manifest.metadata().and_then(|m| m.modified()).ok(), shim))
+            if !modules.join(package).join("package.json").is_file() {
+                return None;
+            }
+            let shim = which::which(shim).ok()?;
+            Some((manifest.metadata().and_then(|m| m.modified()).ok(), shim))
         })
         .max()
         .map(|(_, shim)| shim)
@@ -1495,6 +1498,11 @@ mod tests {
             "codex-acp"
         });
         std::fs::write(&shim, "cached shim").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let installed = app.join("node_modules").join(package);
         std::fs::create_dir_all(&installed).unwrap();
         std::fs::write(installed.join("package.json"), "{}").unwrap();

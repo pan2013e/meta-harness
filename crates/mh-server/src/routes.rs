@@ -469,6 +469,22 @@ pub struct CreateProjectRequest {
     pub name: Option<String>,
 }
 
+async fn require_repository_root(path: &Path) -> Result<(), (StatusCode, Json<Value>)> {
+    let root = mh_acp::worktree::repository_root(path)
+        .await
+        .map_err(|e| err_resp(StatusCode::CONFLICT, e.to_string()))?;
+    if root == path {
+        return Ok(());
+    }
+    Err(err_resp(
+        StatusCode::BAD_REQUEST,
+        format!(
+            "Git worktrees include the whole repository. Open its root folder: {}",
+            root.display()
+        ),
+    ))
+}
+
 pub async fn create_project(
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
@@ -494,6 +510,9 @@ pub async fn create_project(
                 .to_string()
         });
     let repo = inspect_repo(&norm).await;
+    if repo.is_git_repo {
+        require_repository_root(&norm).await?;
+    }
     let project = state
         .switch
         .store
@@ -533,24 +552,44 @@ pub async fn delete_project(
     State(state): State<AppState>,
     AxumPath(project_id): AxumPath<String>,
 ) -> ApiResult<Value> {
-    let _workspaces = state.switch.workspace_paths_lock.lock().await;
-    let proj = state
-        .switch
-        .store
-        .get_project(&project_id)
-        .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-    if let Ok(sessions) = state.switch.store.list_sessions(Some(&project_id), true) {
-        for s in sessions {
-            state.switch.supervisor.shutdown_session(&s.id).await;
-            let _ = prune_session_worktrees(Path::new(&proj.root_path), &s.id).await;
+    tokio::spawn(async move {
+        let _workspaces = state.switch.workspace_paths_lock.lock().await;
+        let store = &state.switch.store;
+        let project = store.get_project(&project_id).map_err(|error| match error {
+            mh_store::StoreError::NotFound(_) => err_resp(StatusCode::NOT_FOUND, error.to_string()),
+            _ => err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        })?;
+        let mut warnings = Vec::new();
+        loop {
+            let sessions = store.list_sessions(Some(&project_id), true)
+                .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            if sessions.is_empty() {
+                break;
+            }
+            // A fork holds its source lifecycle lock through insertion. Drain children
+            // published during this pass before deleting the project row.
+            for session in sessions {
+                let runtime = state.switch.runtime(&session.id).await;
+                let _lifecycle = runtime.lifecycle_lock.lock().await;
+                let session = match store.get_session(&session.id) {
+                    Ok(session) => session,
+                    Err(mh_store::StoreError::NotFound(_)) => continue,
+                    Err(error) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
+                };
+                let (removed, session_warnings) = remove_session(&state, &session).await?;
+                warnings.extend(session_warnings.into_iter().map(|warning| format!("Session {}. {warning}", session.id)));
+                if !removed {
+                    warnings.push(format!(
+                        "Git cleanup was incomplete for session {}. Inspect the worktrees and branches in {}.",
+                        session.id, project.root_path
+                    ));
+                }
+            }
         }
-    }
-    state
-        .switch
-        .store
-        .delete_project(&project_id)
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "deleted": true })))
+        store.delete_project(&project_id)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        Ok(Json(json!({ "deleted": true, "harness_warnings": warnings })))
+    }).await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -625,40 +664,72 @@ async fn create_session_internal(
     project_id: Option<String>,
     body: CreateSessionRequest,
 ) -> ApiResult<Value> {
+    // Finish provisioning or rollback even when the client disconnects during a Git operation.
+    tokio::spawn(provision_session(state, project_id, body))
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+async fn provision_session(
+    state: AppState,
+    project_id: Option<String>,
+    body: CreateSessionRequest,
+) -> ApiResult<Value> {
+    // Finish provisioning or its rollback even if the requesting tab disconnects.
+    tokio::spawn(create_session_workspace(state, project_id, body))
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+async fn create_session_workspace(
+    state: AppState,
+    project_id: Option<String>,
+    body: CreateSessionRequest,
+) -> ApiResult<Value> {
     let _workspaces = state.switch.workspace_paths_lock.lock().await;
     let cfg = state.switch.config.read().await.clone();
     let sid = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
-    let root_path = if let Some(ref pid) = project_id {
+    let managed_workspace;
+    let (root_path, git_workspace) = if let Some(ref pid) = project_id {
         let proj = state
             .switch
             .store
             .get_project(pid)
             .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-        PathBuf::from(proj.root_path)
+        let path = PathBuf::from(proj.root_path);
+        if !path.is_dir() {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "The project folder is unavailable.",
+            ));
+        }
+        let git =
+            proj.is_git_repo || path.join(".git").exists() || inspect_repo(&path).await.is_git_repo;
+        managed_workspace = None;
+        (path, git)
     } else {
-        let ws_root = state.switch.app_paths.standalone_session_root(&sid);
-        tokio::fs::create_dir_all(&ws_root)
+        let parent = &state.switch.app_paths.workspaces_dir;
+        tokio::fs::create_dir_all(parent)
             .await
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let _ = init_git_repo(&ws_root).await;
-        ws_root
-    };
-    let repo = inspect_repo(&root_path).await;
-
-    let want_worktree = body.isolation_mode != Some(IsolationMode::SharedCwd) && repo.is_git_repo;
-    let (isolation_mode, base_branch, base_sha, int_branch, int_wt_path) = if want_worktree {
-        match ensure_session_integration_worktree(&root_path, &sid).await {
-            Ok(int) => (
-                IsolationMode::WorktreePerMember,
-                int.base_branch,
-                Some(int.base_commit_sha),
-                Some(int.branch),
-                Some(dunce::simplified(&int.path).to_string_lossy().into_owned()),
-            ),
-            Err(_) => (IsolationMode::SharedCwd, None, None, None, None),
+        // Own only a freshly created directory. Roll it back if Git setup or session insertion fails.
+        let workspace = tempfile::Builder::new()
+            .prefix(&sid)
+            .rand_bytes(0)
+            .tempdir_in(parent)
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let path = workspace.path().to_path_buf();
+        let git = which::which("git").is_ok();
+        if git {
+            init_git_repo(&path).await.map_err(|e| {
+                err_resp(
+                    StatusCode::CONFLICT,
+                    format!("Could not initialize the Quick Session repository: {e}"),
+                )
+            })?;
         }
-    } else {
-        (IsolationMode::SharedCwd, None, None, None, None)
+        managed_workspace = Some(workspace);
+        (path, git)
     };
 
     let probes = probe_installed_adapters(&cfg);
@@ -728,82 +799,123 @@ async fn create_session_internal(
         .map(str::to_string)
         .unwrap_or_else(|| "New session".into());
 
-    let sess = state
-        .switch
-        .store
-        .create_session(CreateSessionParams {
-            id: Some(sid.clone()),
-            project_id,
-            title: clean_title,
-            base_branch,
-            base_commit_sha: base_sha,
-            integration_branch: int_branch,
-            integration_wt_path: int_wt_path,
-            isolation_mode,
-            orchestrator_member: orch.clone(),
-            confirm_before_dispatch: body.confirm_before_dispatch.unwrap_or(false),
-            max_hops: cfg.switch.max_agent_hops_per_user_turn,
-            permission_policy: body
-                .permission_policy
-                .unwrap_or_else(|| PermissionPolicy::parse(&cfg.switch.default_permission_policy)),
-        })
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
     let model_prefs = state
         .switch
         .store
         .list_adapter_model_prefs()
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut members = Vec::new();
-    for m in member_inputs {
-        let role = if orch.as_deref() == Some(&m.handle) {
-            MemberRole::Both
-        } else {
-            m.role.unwrap_or(MemberRole::Executor)
-        };
-        let display = m.display_name.unwrap_or_else(|| {
-            cfg.adapters
-                .get(&m.adapter_id)
-                .map(|a| a.display_name.clone())
-                .unwrap_or_else(|| m.handle.clone())
-        });
-        let adapter_id = m.adapter_id.clone();
-        let inserted = state
-            .switch
-            .store
-            .upsert_member(UpsertMemberParams {
-                session_id: sess.id.clone(),
+    let initial_members = member_inputs
+        .into_iter()
+        .map(|m| {
+            let role = if orch.as_deref() == Some(&m.handle) {
+                MemberRole::Both
+            } else {
+                m.role.unwrap_or(MemberRole::Executor)
+            };
+            let display_name = m.display_name.unwrap_or_else(|| {
+                cfg.adapters
+                    .get(&m.adapter_id)
+                    .map(|a| a.display_name.clone())
+                    .unwrap_or_else(|| m.handle.clone())
+            });
+            let pref = model_prefs.iter().find(|p| p.adapter_id == m.adapter_id);
+            mh_store::sessions::CreateSessionMember {
+                active_model: m
+                    .active_model
+                    .or_else(|| pref.and_then(|p| p.default_model.clone())),
+                active_effort: m
+                    .active_effort
+                    .or_else(|| pref.and_then(|p| p.default_effort.clone())),
                 handle: m.handle,
-                adapter_id: adapter_id.clone(),
-                display_name: display,
+                adapter_id: m.adapter_id,
+                display_name,
                 role,
                 persona_prompt: m.persona_prompt.unwrap_or_default(),
-                worktree_branch: None,
-                worktree_path: None,
-            })
-            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-        let pref = model_prefs.iter().find(|p| p.adapter_id == adapter_id);
-        let model = m
-            .active_model
-            .as_deref()
-            .or_else(|| pref.and_then(|p| p.default_model.as_deref()));
-        let effort = m
-            .active_effort
-            .as_deref()
-            .or_else(|| pref.and_then(|p| p.default_effort.as_deref()));
-        let final_member = if model.is_some() || effort.is_some() {
-            state
-                .switch
-                .store
-                .update_member_model_effort(&sess.id, &inserted.handle, Some(model), Some(effort))
-                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        } else {
-            inserted
-        };
-        members.push(final_member);
-    }
+            }
+        })
+        .collect();
 
-    Ok(Json(json!({ "session": sess, "members": members })))
+    let want_worktree = match body.isolation_mode {
+        Some(IsolationMode::WorktreePerMember) => true,
+        Some(IsolationMode::SharedCwd) => false,
+        None => {
+            git_workspace
+                && IsolationMode::parse(&cfg.git.isolation_mode) == IsolationMode::WorktreePerMember
+        }
+    };
+    let integration = if want_worktree {
+        if !git_workspace {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "Initialize Git in the project or choose shared-folder mode to create a session.",
+            ));
+        }
+        if project_id.is_some() {
+            require_repository_root(&root_path).await?;
+        }
+        Some(
+            mh_acp::worktree::create_session_integration_worktree(&root_path, &sid)
+                .await
+                .map_err(|e| {
+                    err_resp(
+                        StatusCode::CONFLICT,
+                        format!("Could not create the session's isolated Git worktree: {e}"),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+
+    let created = state.switch.store.create_session_with_members(
+        CreateSessionParams {
+            id: Some(sid),
+            project_id,
+            title: clean_title,
+            base_branch: integration.as_ref().and_then(|int| int.base_branch.clone()),
+            base_commit_sha: integration.as_ref().map(|int| int.base_commit_sha.clone()),
+            integration_branch: integration.as_ref().map(|int| int.branch.clone()),
+            integration_wt_path: integration
+                .as_ref()
+                .map(|int| dunce::simplified(&int.path).to_string_lossy().into_owned()),
+            isolation_mode: if want_worktree {
+                IsolationMode::WorktreePerMember
+            } else {
+                IsolationMode::SharedCwd
+            },
+            orchestrator_member: orch,
+            confirm_before_dispatch: body.confirm_before_dispatch.unwrap_or(false),
+            max_hops: cfg.switch.max_agent_hops_per_user_turn,
+            permission_policy: body
+                .permission_policy
+                .unwrap_or_else(|| PermissionPolicy::parse(&cfg.switch.default_permission_policy)),
+        },
+        initial_members,
+    );
+    match created {
+        Ok((session, members)) => {
+            if let Some(workspace) = managed_workspace {
+                let _ = workspace.keep();
+            }
+            Ok(Json(json!({ "session": session, "members": members })))
+        }
+        Err(error) => {
+            if managed_workspace.is_none()
+                && let Some(int) = integration
+                && let Err(cleanup) =
+                    mh_acp::worktree::discard_new_integration_worktree(&root_path, &int).await
+            {
+                return Err(err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("{error}. Could not remove the new session worktree: {cleanup}"),
+                ));
+            }
+            Err(err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                error.to_string(),
+            ))
+        }
+    }
 }
 
 pub async fn fork_session(
@@ -822,7 +934,7 @@ pub async fn get_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
 ) -> ApiResult<Value> {
-    let mut sess = state
+    let sess = state
         .switch
         .store
         .get_session(&session_id)
@@ -841,16 +953,11 @@ pub async fn get_session(
         if sess.forked_from.is_none()
             && is_installed
             && !all_members.iter().any(|m| m.handle == *id)
-            && let Ok(created) = state.switch.store.upsert_member(UpsertMemberParams {
-                session_id: session_id.clone(),
-                handle: id.clone(),
-                adapter_id: id.clone(),
-                display_name: a.display_name.clone(),
-                role: MemberRole::Executor,
-                persona_prompt: String::new(),
-                worktree_branch: None,
-                worktree_path: None,
-            })
+            && let Some(created) = state
+                .switch
+                .store
+                .provision_default_member(&session_id, id, &a.display_name)
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         {
             all_members.push(created);
         }
@@ -864,24 +971,6 @@ pub async fn get_session(
                 .any(|p| p.adapter_id == m.adapter_id && p.installed)
         })
         .collect();
-
-    if let Some(ref orch) = sess.orchestrator_member
-        && !members.iter().any(|m| m.handle == *orch)
-    {
-        let fallback_orch = members
-            .iter()
-            .min_by_key(|m| m.handle != "antigravity")
-            .map(|m| m.handle.clone());
-        if let Ok(updated) = state.switch.store.patch_session(
-            &session_id,
-            PatchSessionParams {
-                orchestrator_member: Some(fallback_orch),
-                ..Default::default()
-            },
-        ) {
-            sess = updated;
-        }
-    }
 
     let rules = state
         .switch

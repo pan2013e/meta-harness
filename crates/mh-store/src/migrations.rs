@@ -324,5 +324,31 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
              COMMIT;",
         )?;
     }
+    if current_ver < 10 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE INDEX idx_messages_question_resolution ON messages(
+                session_id, json_extract(metadata_json, '$.resolved_after_seq')
+             ) WHERE kind = 'user_question';
+             INSERT INTO schema_migrations (version) VALUES (10);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 11 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE removed_session_members (
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 handle TEXT NOT NULL,
+                 PRIMARY KEY (session_id, handle)
+             );
+             CREATE TRIGGER clear_removed_member AFTER INSERT ON session_members
+             BEGIN
+                 DELETE FROM removed_session_members WHERE session_id = NEW.session_id AND handle = NEW.handle;
+             END;
+             INSERT INTO schema_migrations (version) VALUES (11);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

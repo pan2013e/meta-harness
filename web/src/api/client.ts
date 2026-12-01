@@ -294,7 +294,7 @@ export const api = {
       { method: "POST" }
     ),
   deleteProject: (projectId: string) =>
-    apiFetch<{ deleted: boolean }>(
+    apiFetch<{ deleted: boolean; harness_warnings?: string[] }>(
       `/api/projects/${encodeURIComponent(projectId)}`,
       { method: "DELETE" }
     ),

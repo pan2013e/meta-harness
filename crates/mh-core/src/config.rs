@@ -227,6 +227,45 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    fn from_toml(raw: &str) -> Result<Self, String> {
+        // Serde's struct defaults cannot distinguish a partial built-in adapter from
+        // a new custom adapter. Overlay tables by name and replace arrays as a unit.
+        fn overlay(base: &mut toml::Value, configured: toml::Value) {
+            match (base, configured) {
+                (toml::Value::Table(base), toml::Value::Table(configured)) => {
+                    for (key, value) in configured {
+                        if let Some(existing) = base.get_mut(&key) {
+                            overlay(existing, value);
+                        } else {
+                            base.insert(key, value);
+                        }
+                    }
+                }
+                (base, value) => *base = value,
+            }
+        }
+
+        let configured: toml::Value = toml::from_str(raw).map_err(|e| e.to_string())?;
+        let mut defaults = Self::default();
+        for (name, adapter) in &mut defaults.adapters {
+            let command = configured
+                .get("adapters")
+                .and_then(|adapters| adapters.get(name))
+                .and_then(|adapter| adapter.get("command"))
+                .and_then(toml::Value::as_str);
+            if command.is_some_and(|command| command != adapter.command) {
+                // A replacement executable has its own arguments and fallback chain.
+                adapter.args.clear();
+                adapter.fallback_commands.clear();
+            }
+        }
+        let mut merged = toml::Value::try_from(defaults).map_err(|e| e.to_string())?;
+        overlay(&mut merged, configured);
+        merged
+            .try_into()
+            .map_err(|e: toml::de::Error| e.to_string())
+    }
+
     pub fn load_or_default(
         explicit_path: Option<&Path>,
         app_paths: &AppPaths,
@@ -243,13 +282,8 @@ impl AppConfig {
         for candidate in candidates {
             if candidate.exists() {
                 let raw = std::fs::read_to_string(&candidate)?;
-                let mut cfg: AppConfig = toml::from_str(&raw)
+                let mut cfg = Self::from_toml(&raw)
                     .map_err(|e| CoreError::Config(format!("{}: {e}", candidate.display())))?;
-                // Preserve built-in defaults for any adapter not overridden
-                let defaults = AppConfig::default();
-                for (k, v) in defaults.adapters {
-                    cfg.adapters.entry(k).or_insert(v);
-                }
                 for adapter in cfg.adapters.values_mut() {
                     if let Some(dir) = adapter.profile_dir.as_mut()
                         && dir.is_relative()
@@ -267,5 +301,47 @@ impl AppConfig {
         }
 
         Ok(Self::default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adapter_overrides_preserve_launcher_defaults_and_respect_explicit_empty_lists() {
+        let config = AppConfig::from_toml(
+            r#"
+            [adapters.codex]
+            profile_dir = "profiles/codex"
+            [adapters.codex.characteristics]
+            latency_tier = "slow"
+            [adapters.antigravity]
+            command = "custom-acp"
+            [adapters.claude]
+            args = []
+            [adapters.local]
+            command = "local-acp"
+        "#,
+        )
+        .unwrap();
+        let codex = &config.adapters["codex"];
+        let defaults = AppConfig::default();
+        assert_eq!(codex.command, defaults.adapters["codex"].command);
+        assert_eq!(codex.args, defaults.adapters["codex"].args);
+        assert_eq!(codex.quota_provider, "codex_local");
+        assert_eq!(
+            codex.profile_dir.as_deref(),
+            Some(Path::new("profiles/codex"))
+        );
+        assert_eq!(codex.characteristics.latency_tier, "slow");
+        assert_eq!(
+            codex.characteristics.strengths,
+            defaults.adapters["codex"].characteristics.strengths
+        );
+        assert!(config.adapters["antigravity"].fallback_commands.is_empty());
+        assert!(config.adapters["antigravity"].args.is_empty());
+        assert!(config.adapters["claude"].args.is_empty());
+        assert_eq!(config.adapters["local"].quota_provider, "manual");
     }
 }

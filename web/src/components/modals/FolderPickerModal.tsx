@@ -318,13 +318,15 @@ export function FolderPickerModal({
                           e.stopPropagation();
                           void submitPath(entry.path);
                         }}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-0.5 rounded-md bg-brand hover:bg-brand-hover text-[11px] text-white font-medium transition-opacity"
+                        aria-label={`Open ${entry.name} as a project`}
+                        className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-1 rounded-md bg-brand hover:bg-brand-hover text-[11px] text-white font-medium transition-opacity"
                       >
                         Open
                       </button>
                       <button
                         type="button"
                         title="Open folder contents"
+                        aria-label={`Browse ${entry.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           void load(entry.path);

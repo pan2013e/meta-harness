@@ -26,9 +26,16 @@ import { cleanWorktreePath, groupTrajectoryEvents } from "./components/drawer/tr
 import { TrajectoryRow } from "./components/drawer/TrajectoryRow";
 import { terminalDirectory } from "./components/chat/terminalPaths";
 import { api, WsHubClient } from "./api/client";
-import { useAppStore } from "./store/useAppStore";
+import { composerDraftKey, useAppStore } from "./store/useAppStore";
 import { notifyInApp, useInAppNotifications } from "./inAppNotifications";
 import type { ChatMessage, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
+
+const testSession: Session = {
+  id: "test-chat", title: "Test chat", project_id: null, isolation_mode: "shared_cwd",
+  base_branch: null, base_commit_sha: null, integration_branch: null, integration_wt_path: null,
+  orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6,
+  permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
+};
 
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -489,7 +496,76 @@ it("keeps a new session draft across tab switches without creating a sidebar ent
   expect(useAppStore.getState().sessions).toEqual([session]);
 });
 
+it("keeps text typed during the first send in the newly created chat", async () => {
+  const welcomeKey = composerDraftKey(undefined, null);
+  const store = useAppStore.getState();
+  store.startSessionDraft();
+  store.updateComposerDraft(welcomeKey, () => ({ sending: true }));
+  useAppStore.setState({ selectSession: vi.fn().mockResolvedValue(undefined) });
+  vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session: testSession, members: [] });
+  let finish!: () => void;
+  const post = vi.spyOn(api, "postMessage").mockImplementation(() => new Promise((resolve) => {
+    finish = () => resolve({ message: {
+      id: "sent", seq: 1, session_id: testSession.id, chain_id: "chain", parent_msg_id: null,
+      sender_kind: "user", sender_id: "user", recipients: [], kind: "text", content: "First message",
+      turn_id: null, metadata: {}, created_at: 0,
+    } });
+  }));
+  const sending = store.sendMessage("First message");
+  await waitFor(() => expect(post).toHaveBeenCalledOnce());
+  store.updateComposerDraft(welcomeKey, () => ({ text: "My follow-up" }));
+  finish();
+  await sending;
+  const drafts = useAppStore.getState().composerDrafts;
+  expect(drafts[testSession.id].text).toBe("My follow-up");
+  expect(drafts[welcomeKey].text).toBe("");
+});
+
 describe("Chat approvals and image inputs", () => {
+  it("only resolves approval shortcuts from the visible chat", () => {
+    const resolvePermission = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      activeSession: testSession, activeTabId: `session:${testSession.id}`, resolvePermission,
+      pendingPermissions: [{
+        request_id: "pending", session_id: testSession.id, member_handle: "agent", turn_id: "turn",
+        title: "Run command", detail: "", tool_kind: "terminal", suggested_pattern: null,
+        options: [{ option_id: "once", label: "Allow once", kind: "allow_once" }], created_at: 0,
+      }],
+    });
+    render(<WorkspaceTabs><ChatPane /></WorkspaceTabs>);
+    act(() => useAppStore.getState().openWebTab("https://example.org"));
+    const approve = () => fireEvent.keyDown(window, { key: "a", code: "KeyA", altKey: true });
+    approve();
+    expect(resolvePermission).not.toHaveBeenCalled();
+    act(() => { void useAppStore.getState().openSessionTab(testSession.id); });
+    approve();
+    expect(resolvePermission).toHaveBeenCalledExactlyOnceWith(testSession.id, "pending", "once");
+  });
+
+  it.each(["/compact", "/compact explain this screenshot"])("keeps the image with %s", async (command) => {
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:compact"; }
+      static revokeObjectURL() {}
+    });
+    const sendMessage = vi.fn().mockRejectedValueOnce(new Error("Offline")).mockResolvedValue(undefined);
+    useAppStore.setState({ activeSession: testSession, sendMessage });
+    render(<Composer />);
+    const editor = screen.getByRole("textbox", { name: "Message group chat" });
+    editor.textContent = command;
+    fireEvent.input(editor);
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "screen.png", { type: "image/png" });
+    fireEvent.paste(editor, { clipboardData: { files: [file] } });
+    const send = screen.getByRole("button", { name: "Send" });
+    fireEvent.click(send);
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith(command, {
+      images: [{ data: "iVBORw==", mime_type: "image/png" }],
+    }));
+    expect(serializeMentionDom(editor)).toBe(command);
+    expect(screen.getByRole("img", { name: file.name })).toBeTruthy();
+    fireEvent.click(send);
+    await waitFor(() => expect(screen.queryByRole("img", { name: file.name })).toBeNull());
+  });
+
   it("removes a permission card as soon as the server accepts the decision", async () => {
     const prompt: PendingPermissionView = {
       request_id: "permission", session_id: "session", member_handle: "codex", turn_id: "turn",
@@ -623,6 +699,53 @@ describe("Startup and file previews", () => {
 });
 
 describe("Session navigation", () => {
+  it("retries the selected chat after a failed load without opening a new composer", async () => {
+    vi.spyOn(api, "getSession").mockRejectedValueOnce(new Error("Disconnected")).mockResolvedValue({
+      session: testSession, members: [], statuses: {}, permission_rules: [], pending_permissions: [],
+    });
+    vi.spyOn(api, "listMessages").mockResolvedValue({ messages: [] });
+    vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [] });
+    vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null });
+    const store = useAppStore.getState();
+    await store.selectSession(testSession.id);
+    render(<ChatPane />);
+    expect(screen.queryByRole("textbox", { name: "Message group chat" })).toBeNull();
+    expect(screen.getByRole("alert").textContent).toContain("Could not open this session.");
+    await expect(store.sendMessage("Hello")).rejects.toThrow("Open the session");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("textbox", { name: "Message group chat" });
+    expect(useAppStore.getState().activeSession?.id).toBe(testSession.id);
+  });
+
+  it("keeps a draft selected while its project finishes loading sessions", async () => {
+    let finish!: (result: { sessions: Session[] }) => void;
+    vi.spyOn(api, "listSessions").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    vi.spyOn(api, "getMemory").mockRejectedValue(new Error("Memory unavailable"));
+    vi.spyOn(api, "listSkills").mockResolvedValue({ skills: [], skills_dir: "" });
+    const loadSession = vi.spyOn(api, "getSession");
+    const store = useAppStore.getState();
+    const project = store.selectProject("project");
+    store.startSessionDraft();
+    finish({ sessions: [testSession] });
+    await project;
+    expect(useAppStore.getState()).toMatchObject({ activeTabId: "draft:project", sessions: [testSession], activeSession: null });
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it("opens an archived transcript with a restore action and no composer", () => {
+    const session = { ...testSession, archived_at: 1 };
+    const archiveSession = vi.fn().mockResolvedValue(undefined);
+    const openSessionTab = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ activeSession: session, sessions: [session], archiveSession, openSessionTab });
+    render(<><Sidebar /><ChatPane /></>);
+    fireEvent.click(screen.getByRole("button", { name: "Archived (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: session.title }));
+    expect(openSessionTab).toHaveBeenCalledExactlyOnceWith(session.id);
+    expect(screen.queryByRole("textbox", { name: "Message group chat" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Restore session" }));
+    expect(archiveSession).toHaveBeenCalledExactlyOnceWith(session.id, false);
+  });
+
   it("discards skill responses for projects that are no longer selected", async () => {
     type SkillListing = Awaited<ReturnType<typeof api.listSkills>>;
     let finishFirst: (result: SkillListing) => void = () => {};

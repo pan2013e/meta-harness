@@ -66,6 +66,10 @@ export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   text: "", quotes: [], images: [], modelOverrides: {}, sending: false,
 };
 
+export function composerDraftKey(sessionId: string | undefined, projectId: string | null): string {
+  return sessionId ?? "welcome:" + (projectId ?? "");
+}
+
 const VALID_THEMES: ThemeId[] = ["obsidian", "tokyo-night", "catppuccin", "daylight"];
 
 function getInitialTheme(): ThemeId {
@@ -148,6 +152,7 @@ interface AppState {
   setQuestionDraftValue: (sessionId: string, questionId: string, field: string, value: string) => void;
   updateComposerDraft: (key: string, update: (draft: ComposerDraft) => Partial<ComposerDraft>) => void;
   sessionLoading: { sessionId: string | null } | null;
+  workspaceLoadError: { message: string; retry: () => Promise<void> } | null;
   members: SessionMember[];
   memberOptions: Record<string, DiscoveredConfigOption[]>;
   memberStatuses: Record<string, { status: MemberStatus; turnId: string | null }>;
@@ -226,7 +231,6 @@ interface AppState {
   forkSession: (sessionId: string) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean) => Promise<void>;
   deleteSessionById: (sessionId: string) => Promise<void>;
-  compactActiveSession: () => Promise<void>;
   refreshSessionDiff: () => Promise<void>;
   refreshSessionContext: () => Promise<void>;
 
@@ -278,6 +282,7 @@ function streamRevision(message: ChatMessage): number {
 
 const emptySessionState = {
   activeSession: null,
+  workspaceLoadError: null,
   members: [],
   memberOptions: {},
   memberStatuses: {},
@@ -428,6 +433,7 @@ export const useAppStore = create<AppState>((set, get) => {
       return { composerDrafts: { ...state.composerDrafts, [key]: { ...draft, ...update(draft) } } };
     }),
     sessionLoading: null,
+    workspaceLoadError: null,
     members: [],
     memberOptions: {},
     memberStatuses: {},
@@ -665,7 +671,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const auth = await api.authStatus().catch(() => null);
         set({
           bootstrapping: false,
-          startupFailed: true,
+          startupFailed: !(auth?.required && !auth.authenticated),
           startupTasks: [],
           ...(auth && { authRequired: auth.required, authenticated: auth.authenticated }),
         });
@@ -689,29 +695,25 @@ export const useAppStore = create<AppState>((set, get) => {
 
     selectProject: async (projectId, sessionId) => {
       const request = ++projectRequest;
-      const memoryAtStart = ++memoryRequest;
       clearSession({ sessionId: null });
-      set({ activeProjectId: projectId, activeTabId: sessionId ? `session:${sessionId}` : null,
+      const selection = sessionRequest;
+      const tabId = sessionId ? `session:${sessionId}` : null;
+      set({ activeProjectId: projectId, activeTabId: tabId,
         sessions: [], memoryJobs: [], memoryFacts: [], skills: [], skillsLoading: true });
       void get().refreshSkills().catch(() => undefined);
+      if (projectId) {
+        void get().refreshMemory().catch((error: unknown) => {
+          if (request === projectRequest) reportError(error);
+        });
+      }
       try {
-        const [{ sessions }, mem] = await Promise.all([
-          projectId
-            ? api.listSessions(projectId, true)
-            : api.listStandaloneSessions(true),
-          projectId
-            ? api.getMemory(projectId)
-            : Promise.resolve({ jobs: [], facts: [] }),
-        ]);
+        const { sessions } = projectId
+          ? await api.listSessions(projectId, true)
+          : await api.listStandaloneSessions(true);
         if (request !== projectRequest) return;
         const visible = visibleSessions(projectId, sessions);
-        set({
-          sessions: visible,
-          ...(memoryAtStart === memoryRequest && {
-            memoryJobs: mem.jobs,
-            memoryFacts: mem.facts,
-          }),
-        });
+        set({ sessions: visible });
+        if (selection !== sessionRequest || get().activeTabId !== tabId) return;
         if (sessionId === null) {
           get().startSessionDraft();
         } else {
@@ -720,7 +722,12 @@ export const useAppStore = create<AppState>((set, get) => {
           if (target) await get().selectSession(target);
         }
       } catch (error) {
-        if (request === projectRequest) reportError(error);
+        if (request === projectRequest) {
+          if (selection === sessionRequest && get().activeTabId === tabId) {
+            set({ workspaceLoadError: { message: "Could not load the session list.", retry: () => get().selectProject(projectId, sessionId) } });
+          }
+          reportError(error);
+        }
       } finally {
         if (request === projectRequest && !sessionLoad && get().sessionLoading) set({ sessionLoading: null });
       }
@@ -821,7 +828,10 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch (error) {
         if (request === sessionRequest) {
           sessionLoad = null;
-          set({ sessionLoading: null });
+          set({
+            sessionLoading: null,
+            workspaceLoadError: current ? null : { message: "Could not open this session.", retry: () => get().selectSession(sessionId) },
+          });
           for (const event of load.events) get().handleWsEvent(event);
           reportError(error);
         }
@@ -879,30 +889,29 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     archiveSession: async (sessionId: string, archived: boolean) => {
-      const pid = get().activeProjectId;
       const request = projectRequest;
+      const selection = sessionRequest;
+      const activeTabId = get().activeTabId;
       const { session, harness_warnings } = await api.patchSession(sessionId, { archived });
-      const { sessions } = pid
-        ? await api.listSessions(pid, true)
-        : await api.listStandaloneSessions(true);
-      if (request !== projectRequest) return;
-      const visible = visibleSessions(pid, sessions);
-      set({ sessions: visible });
+      if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
+      set((state) => ({
+        sessions: state.sessions.map((item) => item.id === sessionId ? session : item).sort(compareSessions),
+        activeSession: state.activeSession?.id === sessionId ? session : state.activeSession,
+      }));
       if (
         archived &&
         (get().activeSession?.id === sessionId || sessionLoad?.id === sessionId)
       ) {
-        const nextActive = visible.find((s) => s.archived_at == null);
+        const nextActive = get().sessions.find((s) => s.id !== sessionId && s.archived_at == null);
         if (nextActive) {
           await get().selectSession(nextActive.id);
         } else {
           clearSession();
         }
-      } else if (!archived) {
+      } else if (!archived && request === projectRequest && selection === sessionRequest && get().activeTabId === activeTabId) {
         await get().selectSession(session.id);
       }
       if (archived) closeSessionTabs(sessionId);
-      if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
     },
 
     deleteSessionById: async (sessionId: string) => {
@@ -928,24 +937,6 @@ export const useAppStore = create<AppState>((set, get) => {
         if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
       } finally {
         set((state) => ({ deletingSessionIds: state.deletingSessionIds.filter((id) => id !== sessionId) }));
-      }
-    },
-
-    compactActiveSession: async () => {
-      const sid = get().activeSession?.id;
-      if (!sid) return;
-      const { message } = await api.compactSession(sid);
-      get().handleWsEvent({ type: "chat.message_created", message });
-      try {
-        const detail = await api.getSession(sid);
-        if (get().activeSession?.id === sid) {
-          set((s) => ({
-            activeSession: detail.session,
-            sessionContext: detail.context ?? s.sessionContext,
-          }));
-        }
-      } catch {
-        // ignore transient refresh failure
       }
     },
 
@@ -1064,6 +1055,7 @@ export const useAppStore = create<AppState>((set, get) => {
     sendMessage: async (content, opts) => {
       if (!content.trim() && !opts?.images?.length) return;
       const current = get();
+      if (current.sessionLoading || current.workspaceLoadError) throw new Error("Open the session before sending a message.");
       const project = current.activeProjectId;
       const request = projectRequest;
       const selection = sessionRequest;
@@ -1089,6 +1081,18 @@ export const useAppStore = create<AppState>((set, get) => {
         pendingDraftSessions.delete(project);
         const created = draftSession;
         const canSelect = request === projectRequest && selection === sessionRequest && get().activeTabId === current.activeTabId;
+        const welcomeKey = composerDraftKey(undefined, project);
+        const followUp = get().composerDrafts[welcomeKey];
+        if (followUp?.sending && followUp.text && (canSelect || get().activeTabId !== current.activeTabId)) {
+          set(({ composerDrafts }) => {
+            const destination = composerDrafts[created.id] ?? EMPTY_COMPOSER_DRAFT;
+            return { composerDrafts: {
+              ...composerDrafts,
+              [welcomeKey]: { ...followUp, text: "" },
+              [created.id]: { ...destination, text: [destination.text, followUp.text].filter(Boolean).join("\n") },
+            } };
+          });
+        }
         if (get().activeProjectId === project) {
           set((state) => ({
             sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)].sort(compareSessions),
@@ -1247,7 +1251,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!pid) return;
       const request = ++memoryRequest;
       const mem = await api.getMemory(pid);
-      if (request === memoryRequest) {
+      if (request === memoryRequest && pid === get().activeProjectId) {
         set({ memoryJobs: mem.jobs, memoryFacts: mem.facts });
       }
     },
@@ -1308,10 +1312,10 @@ export const useAppStore = create<AppState>((set, get) => {
 
     handleWsEvent: (ev: WsEvent) => {
       if (ev.type === "activity.notification") {
-        const { notificationPreferences: prefs, activeSession } = get();
+        const { notificationPreferences: prefs, activeTabId } = get();
         const approval = ev.kind === "approval_required";
         const enabled = approval ? prefs.approval_requests : prefs.turn_completions;
-        const viewingSession = activeSession?.id === ev.session_id && document.visibilityState === "visible" && document.hasFocus();
+        const viewingSession = activeTabId === `session:${ev.session_id}` && document.visibilityState === "visible" && document.hasFocus();
         if (enabled && !viewingSession) {
           const status = approval ? "is waiting for approval" : ev.kind === "turn_failed" ? "could not finish a turn" : "finished a turn";
           void showNotification(`@${ev.member_handle} ${status}.`, ev.id).catch(() => undefined);

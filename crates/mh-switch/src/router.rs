@@ -323,6 +323,11 @@ impl SwitchEngine {
                 "Restore the session before sending a message.".into(),
             ));
         }
+        let (compact_first, content) = match compact_command_body(&content) {
+            Some("") if images.is_empty() => return self.compact_session(session_id).await,
+            Some(body) => (true, body.to_owned()),
+            None => (false, content),
+        };
         let members = self.store.list_members(session_id)?;
         if members.is_empty() {
             return Err(SwitchError::Validation(
@@ -413,14 +418,10 @@ impl SwitchEngine {
         }
         validate_available_targets(recipients.iter().map(String::as_str), &available)?;
 
-        let (slash_cmds, cleaned_body) = extract_workflow_slash_commands(&content);
-        if slash_cmds.iter().any(|c| c == "compact") {
-            let notice = self.compact_session(session_id).await?;
-            if cleaned_body.trim().is_empty() && images.is_empty() {
-                return Ok(notice);
-            }
+        if compact_first {
+            self.compact_session(session_id).await?;
         }
-        let directive_prefix = build_slash_directive_prefix(&slash_cmds);
+        let directive_prefix = build_slash_directive_prefix(&parse_slash_tokens(&content));
         let dispatch_content = if content.trim().is_empty() {
             "The user attached an image.".to_string()
         } else if directive_prefix.is_empty() {
@@ -429,21 +430,17 @@ impl SwitchEngine {
             format!("{directive_prefix}\n{content}")
         };
 
-        let is_first_user_msg = self
-            .store
-            .list_messages(session_id, None, 20)
-            .map(|msgs| !msgs.iter().any(|m| m.sender_kind == SenderKind::User))
-            .unwrap_or(false);
-        let should_auto_title = is_first_user_msg && session.title == "New session";
-
-        let user_msg = {
+        let (user_msg, should_auto_title) = {
             let _lifecycle = rt.lifecycle_lock.lock().await;
-            if self.store.get_session(session_id)?.archived_at.is_some() {
+            let current = self.store.get_session(session_id)?;
+            if current.archived_at.is_some() {
                 return Err(SwitchError::Validation(
                     "Restore the session before sending a message.".into(),
                 ));
             }
-            self.store.append_message_with_images(
+            let should_auto_title = current.title == "New session"
+                && !self.store.has_newer_user_message(session_id, 0)?;
+            let message = self.store.append_message_with_images(
                 NewMessageParams {
                     id: None,
                     session_id: session_id.to_string(),
@@ -458,11 +455,9 @@ impl SwitchEngine {
                     metadata: json!({}),
                 },
                 &images,
-            )?
+            )?;
+            (message, should_auto_title)
         };
-        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
-            message: user_msg.clone(),
-        });
 
         rt.chains.lock().await.insert(
             chain_id.clone(),
@@ -475,6 +470,9 @@ impl SwitchEngine {
                 paused_dispatches: Vec::new(),
             },
         );
+        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+            message: user_msg.clone(),
+        });
 
         if session.guidance_mode == GuidanceMode::Interrupt
             && routing.has_leading_recipients
@@ -1023,6 +1021,12 @@ impl SwitchEngine {
             .await?;
         let chain_id = self.active_chain_for_member(session_id, caller).await;
         let rt = self.runtime(session_id).await;
+        // Serialize publication with Stop All so a cancelled turn cannot leave a
+        // newly actionable card behind after its chain has been stopped.
+        let chains = rt.chains.lock().await;
+        if chains.get(&chain_id).is_some_and(|chain| chain.cancelled) {
+            return Err(SwitchError::Cancelled);
+        }
         rt.orchestrator_dispatched_turn
             .lock()
             .await
@@ -1079,6 +1083,7 @@ impl SwitchEngine {
             rationale: pending.rationale.clone(),
             dispatches: dispatches.clone(),
         });
+        drop(chains);
 
         if !session.confirm_before_dispatch {
             self.launch_dispatch_tasks(session_id, pending).await?;
@@ -1291,7 +1296,7 @@ impl SwitchEngine {
             let chain = chains
                 .get_mut(chain_id)
                 .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
-            chain.max_hops += extra_hops.max(1);
+            chain.max_hops = chain.max_hops.saturating_add(extra_hops.max(1));
             (
                 std::mem::take(&mut chain.paused_targets),
                 std::mem::take(&mut chain.paused_dispatches),
@@ -1360,14 +1365,17 @@ impl SwitchEngine {
         }
         {
             let mut chains = rt.chains.lock().await;
+            let mut cards = std::mem::take(&mut *rt.pending_dispatches.lock().await)
+                .into_values()
+                .collect::<Vec<_>>();
             for c in chains.values_mut() {
                 c.cancelled = true;
                 c.paused_targets.clear();
-                for card in c.paused_dispatches.drain(..) {
-                    if let Err(error) = self.update_dispatch_status(session_id, &card, "cancelled")
-                    {
-                        warn!(%error, "Could not cancel a paused dispatch card");
-                    }
+                cards.append(&mut c.paused_dispatches);
+            }
+            for card in cards {
+                if let Err(error) = self.update_dispatch_status(session_id, &card, "cancelled") {
+                    warn!(%error, "Could not cancel a dispatch card");
                 }
             }
         }
@@ -2233,7 +2241,7 @@ impl SwitchEngine {
         reply_text: &str,
         touched_files: &[String],
         purpose: &TurnPurpose,
-        integration_committed_in_turn: bool,
+        committed_in_turn: bool,
         integration_edit: Option<tokio::sync::MutexGuard<'_, ()>>,
     ) {
         if matches!(
@@ -2266,7 +2274,7 @@ impl SwitchEngine {
                     merged_files = files;
                 }
             }
-            if (committed_dirty || integration_committed_in_turn)
+            if (committed_dirty || committed_in_turn)
                 && let Ok(report) = get_session_diff(
                     project_root,
                     &int_wt,
@@ -2299,19 +2307,62 @@ impl SwitchEngine {
         {
             let int_wt = PathBuf::from(int_wt_str);
             let rt = self.runtime(&session.id).await;
-            let _merge_guard = rt.git_merge_lock.lock().await;
-
-            match integrate_member_turn(
-                &int_wt,
-                int_br,
-                work_cwd,
-                mem_br,
-                &member.handle,
-                task_brief,
-                false,
-            )
-            .await
-            {
+            let notice = |content, metadata| {
+                if let Ok(message) = self.store.append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.id.clone(),
+                    chain_id: chain_id.to_owned(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::System,
+                    sender_id: "git-broker".into(),
+                    recipients: Vec::new(),
+                    kind: MessageKind::MergeNotice,
+                    content,
+                    turn_id: Some(turn_id.to_owned()),
+                    metadata,
+                }) {
+                    let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                }
+            };
+            let auto_merge = self.config.read().await.git.auto_merge_clean_turns;
+            let _merge_guard = if auto_merge {
+                Some(rt.git_merge_lock.lock().await)
+            } else {
+                None
+            };
+            let outcome = if auto_merge {
+                integrate_member_turn(
+                    &int_wt,
+                    int_br,
+                    work_cwd,
+                    mem_br,
+                    &member.handle,
+                    task_brief,
+                    false,
+                )
+                .await
+            } else {
+                commit_worktree_if_dirty(work_cwd, &member.handle, task_brief)
+                    .await
+                    .map(|checkpoint| {
+                        if checkpoint.is_some() || committed_in_turn {
+                            if let Some((_, _, files)) = checkpoint
+                                && !files.is_empty()
+                            {
+                                merged_files = files;
+                            }
+                            notice(
+                                format!(
+                                    "@{} saved changes on `{mem_br}` for manual integration.",
+                                    member.handle
+                                ),
+                                json!({ "member_branch": mem_br }),
+                            );
+                        }
+                        MergeOutcome::NoChanges
+                    })
+            };
+            match outcome {
                 Ok(MergeOutcome::NoChanges) => {}
                 Ok(MergeOutcome::Clean {
                     merged_sha,
@@ -2321,33 +2372,19 @@ impl SwitchEngine {
                     if !git_touched.is_empty() {
                         merged_files = git_touched;
                     }
-                    let notice = self.store.append_message(NewMessageParams {
-                        id: None,
-                        session_id: session.id.clone(),
-                        chain_id: chain_id.to_string(),
-                        parent_msg_id: None,
-                        sender_kind: SenderKind::System,
-                        sender_id: "git-broker".into(),
-                        recipients: Vec::new(),
-                        kind: MessageKind::MergeNotice,
-                        content: format!(
+                    notice(
+                        format!(
                             "Auto-merged @{} ({} files, +{}/-{}) into `{int_br}`",
                             member.handle,
                             diff_stat.files_changed,
                             diff_stat.insertions,
                             diff_stat.deletions
                         ),
-                        turn_id: Some(turn_id.to_string()),
-                        metadata: json!({
+                        json!({
                             "merged_sha": merged_sha,
                             "diff_stat": diff_stat,
                         }),
-                    });
-                    if let Ok(m) = notice {
-                        let _ = self
-                            .events_tx
-                            .send(WsEvent::ChatMessageCreated { message: m });
-                    }
+                    );
                     let (ahead_commits, total_stat) = match get_session_diff(
                         project_root,
                         &int_wt,
@@ -2434,22 +2471,12 @@ impl SwitchEngine {
                     }
                 }
                 Err(e) => {
-                    warn!("git integration skipped/failed for {}: {e}", member.handle);
-                    if let Ok(message) = self.store.append_message(NewMessageParams {
-                        id: None,
-                        session_id: session.id.clone(),
-                        chain_id: chain_id.to_string(),
-                        parent_msg_id: None,
-                        sender_kind: SenderKind::System,
-                        sender_id: "git-broker".into(),
-                        recipients: Vec::new(),
-                        kind: MessageKind::MergeNotice,
-                        content: format!("Could not integrate @{}: {e}", member.handle),
-                        turn_id: Some(turn_id.to_string()),
-                        metadata: json!({ "error": true }),
-                    }) {
-                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
-                    }
+                    let operation = if auto_merge { "integrate" } else { "save" };
+                    warn!(member = %member.handle, %e, "Could not {operation} executor changes");
+                    notice(
+                        format!("Could not {operation} @{}'s changes: {e}", member.handle),
+                        json!({ "error": true }),
+                    );
                 }
             }
         }
@@ -3127,40 +3154,12 @@ impl SwitchEngine {
     }
 }
 
-fn extract_workflow_slash_commands(raw: &str) -> (Vec<String>, String) {
-    let mut cmds = Vec::new();
-    let mut remaining = Vec::new();
-    let mut in_fence = false;
-    for line in raw.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-            remaining.push(line.to_string());
-            continue;
-        }
-        if in_fence {
-            remaining.push(line.to_string());
-            continue;
-        }
-        let mut kept_words = Vec::new();
-        for tok in line.split_whitespace() {
-            let lower = tok.to_ascii_lowercase();
-            let stripped = lower.trim_end_matches(|c: char| ",.;:!?".contains(c));
-            if matches!(
-                stripped,
-                "/plan" | "/review" | "/test" | "/fix" | "/compact"
-            ) {
-                let name = stripped.trim_start_matches('/').to_string();
-                if !cmds.contains(&name) {
-                    cmds.push(name);
-                }
-            } else {
-                kept_words.push(tok);
-            }
-        }
-        remaining.push(kept_words.join(" "));
-    }
-    (cmds, remaining.join("\n"))
+fn compact_command_body(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let (command, body) = raw.split_once(char::is_whitespace).unwrap_or((raw, ""));
+    command
+        .eq_ignore_ascii_case("/compact")
+        .then(|| body.trim_start())
 }
 
 fn build_slash_directive_prefix(cmds: &[String]) -> String {
@@ -3240,13 +3239,19 @@ fn messages_after_compaction(messages: &[ChatMessage]) -> &[ChatMessage] {
 }
 
 fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
-    if message.kind == MessageKind::UserQuestion
-        && let Some(answer) = message.metadata.get("answer")
-    {
-        format!("{}\nUser answered: {answer}", message.content).into()
-    } else {
-        message.content.as_str().into()
+    if message.kind == MessageKind::UserQuestion {
+        if let Some(answer) = message.metadata.get("answer") {
+            return format!("{}\nUser answered: {answer}", message.content).into();
+        }
+        match message.metadata["question_state"].as_str() {
+            Some("decline") => {
+                return format!("{}\nUser declined to answer.", message.content).into();
+            }
+            Some("cancel") => return format!("{}\nQuestion cancelled.", message.content).into(),
+            _ => {}
+        }
     }
+    message.content.as_str().into()
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

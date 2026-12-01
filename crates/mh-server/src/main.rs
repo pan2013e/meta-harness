@@ -31,15 +31,15 @@ struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    #[arg(long)]
+    #[arg(long, global = true)]
     bind: Option<String>,
-    #[arg(long)]
+    #[arg(long, global = true)]
     no_open: bool,
-    #[arg(long)]
+    #[arg(long, global = true)]
     auth_token: Option<String>,
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
     /// Server-side outbound proxy URL for Meta-Harness and its harnesses.
     #[arg(long, global = true)]
@@ -66,18 +66,8 @@ enum Commands {
         #[arg(last = true, required = true)]
         arguments: Vec<std::ffi::OsString>,
     },
-    Serve {
-        #[arg(long)]
-        bind: Option<String>,
-        #[arg(long)]
-        no_open: bool,
-        #[arg(long)]
-        auth_token: Option<String>,
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        data_dir: Option<PathBuf>,
-    },
+    /// Start the workspace server (the default when no subcommand is given).
+    Serve,
     McpBridge {
         #[arg(long)]
         url: String,
@@ -179,7 +169,7 @@ fn main() -> anyhow::Result<()> {
     if !cfg!(debug_assertions)
         && !cli.no_tray
         && !cli.desktop_child
-        && matches!(cli.command, None | Some(Commands::Serve { .. }))
+        && matches!(cli.command, None | Some(Commands::Serve))
     {
         return tray::run(cli, runtime);
     }
@@ -227,35 +217,18 @@ async fn run(
         )
         .init();
 
-    let (bind_opt, no_open, auth_token, config_path, data_dir_opt) = match cli.command {
-        Some(Commands::Serve {
-            bind,
-            no_open,
-            auth_token,
-            config,
-            data_dir,
-        }) => (bind, no_open, auth_token, config, data_dir),
-        _ => (
-            cli.bind,
-            cli.no_open,
-            cli.auth_token,
-            cli.config,
-            cli.data_dir,
-        ),
-    };
-
     let mut paths = AppPaths::resolve();
-    if let Some(dd) = data_dir_opt {
+    if let Some(dd) = cli.data_dir {
         paths.data_dir = dd;
     }
 
-    let mut cfg = AppConfig::load_or_default(config_path.as_deref(), &paths)?;
+    let mut cfg = AppConfig::load_or_default(cli.config.as_deref(), &paths)?;
     mh_server::harness_jobs::restore_profiles(&mut cfg, &paths.data_dir);
-    let bind = bind_opt.unwrap_or_else(|| cfg.server.bind.clone());
-    let open_browser = !no_open && !cli.desktop_child && cfg.server.open_browser_on_start;
+    let bind = cli.bind.unwrap_or_else(|| cfg.server.bind.clone());
+    let open_browser = !cli.no_open && !cli.desktop_child && cfg.server.open_browser_on_start;
     let listener = TcpListener::bind(&bind).await?;
     let local_addr = listener.local_addr()?;
-    let auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), auth_token)
+    let auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), cli.auth_token)
         .map_err(anyhow::Error::msg)?;
     let tls = match (cli.tls_cert, cli.tls_key) {
         (Some(cert), Some(key)) => {
@@ -409,10 +382,38 @@ async fn shutdown_signal(tray: Option<oneshot::Receiver<()>>, desktop_child: boo
 
 #[cfg(test)]
 mod tests {
+    use super::Cli;
+    use clap::Parser;
     use mh_server::proxy_health::proxy_reaches_internet;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::time::Duration;
+
+    #[test]
+    fn serve_uses_options_on_either_side_of_the_subcommand() {
+        let cli = Cli::try_parse_from([
+            "meta-harness",
+            "--bind",
+            "127.0.0.1:0",
+            "--no-open",
+            "--auth-token",
+            "test-token",
+            "serve",
+            "--config",
+            "custom.toml",
+            "--data-dir",
+            "data",
+        ])
+        .unwrap();
+        assert_eq!(cli.bind.as_deref(), Some("127.0.0.1:0"));
+        assert!(cli.no_open);
+        assert_eq!(cli.auth_token.as_deref(), Some("test-token"));
+        assert_eq!(
+            cli.config.as_deref(),
+            Some(std::path::Path::new("custom.toml"))
+        );
+        assert_eq!(cli.data_dir.as_deref(), Some(std::path::Path::new("data")));
+    }
 
     #[tokio::test]
     async fn a_reachable_proxy_without_internet_fails_health_check() {

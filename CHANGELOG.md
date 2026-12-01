@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Preserve untracked files during archive, Git exclusion rules containing non-UTF-8 bytes, and Unicode and renamed paths in change reports. Apply patch promotions from older subfolder projects across the full repository.
+- Report Git worktree setup failures before starting a chat. Honor configured isolation and automatic-merge settings, preserve built-in harness settings under partial overrides, and accept server options on either side of `serve`.
+- Preserve terminal output through process exit, including the newest bytes when a harness requests a limit. Recognize PowerShell-only harness launchers on Windows.
+- Keep failed chat loads retryable, preserve drafts across slow sends and navigation, and allow archived chats to be read before restoring them. Scope approval shortcuts to the displayed chat and show when a diff preview is partial.
+- Keep quoted commands out of routing, carry attachments through `/compact`, cancel pending dispatch confirmations with Stop All, and deliver question answers to resumed harness conversations.
+- Show the backend’s startup diagnostic in the desktop error dialog and keep a session’s orchestrator selection when a harness is temporarily unavailable.
+- Roll back new worktrees and member records after a failed session creation. Preserve explicit member removals when reopening a chat, and cancel active sessions during project deletion.
+- Reorganize installation and first-chat instructions, document custom adapters and promotion modes, and serve HTML preview assets through the Vite development proxy.
 - Use one workspace header for tabs and chat controls. Add middle-click tab closing and keep session shells connected in their own tabs.
 - Keep new chat drafts out of the sidebar until the first message is sent.
 - Fix Windows Store startup on machines without MinGW and verify the backend loads with a system-only PATH during release builds.

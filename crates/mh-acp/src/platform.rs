@@ -7,17 +7,11 @@ use crate::AcpError;
 /// Resolves an executable command across Windows (`.exe`, `.cmd`, `.bat`, `.ps1`),
 /// macOS, and Linux via `which` before spawning.
 pub fn resolve_command(cmd: &str, args: &[String]) -> Result<(PathBuf, Vec<String>), AcpError> {
-    let resolved = if Path::new(cmd).components().count() > 1 {
-        let p = PathBuf::from(cmd);
-        if p.exists() {
-            p
-        } else {
-            return Err(AcpError::CommandNotFound(cmd.to_string()));
-        }
-    } else {
-        which::which(cmd).map_err(|_| AcpError::CommandNotFound(cmd.to_string()))?
-    };
+    let resolved = probe_executable(cmd).ok_or_else(|| AcpError::CommandNotFound(cmd.into()))?;
+    Ok(command_invocation(&resolved, args))
+}
 
+fn command_invocation(resolved: &Path, args: &[String]) -> (PathBuf, Vec<String>) {
     #[cfg(windows)]
     {
         if let Some(ext) = resolved.extension().and_then(|e| e.to_str())
@@ -28,32 +22,38 @@ pub fn resolve_command(cmd: &str, args: &[String]) -> Result<(PathBuf, Vec<Strin
                 "-ExecutionPolicy".to_string(),
                 "Bypass".to_string(),
                 "-File".to_string(),
-                dunce::simplified(&resolved).to_string_lossy().into_owned(),
+                dunce::simplified(resolved).to_string_lossy().into_owned(),
             ];
             wrapped.extend(args.iter().cloned());
             let ps =
                 which::which("powershell.exe").unwrap_or_else(|_| PathBuf::from("powershell.exe"));
-            return Ok((ps, wrapped));
+            return (ps, wrapped);
         }
     }
 
-    Ok((dunce::simplified(&resolved).to_path_buf(), args.to_vec()))
+    (dunce::simplified(resolved).to_path_buf(), args.to_vec())
 }
 
 /// Checks whether a command (or any of its configured fallbacks) can be resolved on `PATH`.
 pub fn probe_executable(cmd: &str) -> Option<PathBuf> {
-    if Path::new(cmd).components().count() > 1 {
-        let p = PathBuf::from(cmd);
-        p.exists().then_some(p)
-    } else {
-        which::which(cmd).ok()
-    }
+    let found = which::which(cmd).ok();
+    #[cfg(windows)]
+    let found = found.or_else(|| {
+        // PowerShell scripts need an interpreter and are usually absent from PATHEXT.
+        (Path::new(cmd).extension().is_none())
+            .then(|| which::which(format!("{cmd}.ps1")).ok())
+            .flatten()
+    });
+    found
 }
 
 /// Locates an AI harness CLI executable on `PATH` or standard per-OS user installation paths.
 pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
     if let Some(found) = probe_executable(name) {
         return Some(found);
+    }
+    if Path::new(name).components().count() > 1 {
+        return None;
     }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -96,8 +96,15 @@ pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
 
     candidates
         .into_iter()
-        .find(|p| p.is_file())
+        .find_map(|p| which::which(p).ok())
         .map(|p| dunce::simplified(&p).to_path_buf())
+}
+
+pub(crate) fn cli_process(path: &Path) -> Command {
+    let (program, prefix) = command_invocation(path, &[]);
+    let mut command = Command::new(program);
+    command.args(prefix);
+    command
 }
 
 /// Opens a native OS folder selection dialog on the local desktop machine.
@@ -521,6 +528,37 @@ impl Drop for ProcessTreeGuard {
                 }
                 self.job = std::ptr::null_mut();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_adapter_commands_must_be_executable_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(find_cli_binary(tmp.path().to_str().unwrap()).is_none());
+        #[cfg(unix)]
+        {
+            let script = tmp.path().join("adapter");
+            std::fs::write(&script, "#!/bin/sh\n").unwrap();
+            assert!(find_cli_binary(script.to_str().unwrap()).is_none());
+        }
+        #[cfg(windows)]
+        {
+            let script = tmp.path().join("test adapter.ps1");
+            std::fs::write(&script, "exit 0").unwrap();
+            let bare = script.with_extension("");
+            let (program, args) =
+                resolve_command(bare.to_str().unwrap(), &["--version".into()]).unwrap();
+            assert!(program.ends_with("powershell.exe"));
+            assert_eq!(args[4], script.to_str().unwrap());
+            assert_eq!(args[5], "--version");
+            let probe = cli_process(&script);
+            assert_eq!(probe.as_std().get_program(), program.as_os_str());
+            assert_eq!(probe.as_std().get_args().last(), Some(script.as_os_str()));
         }
     }
 }

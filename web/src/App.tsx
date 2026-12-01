@@ -154,6 +154,7 @@ function AppContent() {
           </p>
           <input
             type="password"
+            aria-label="Remote access token"
             value={tokenInput}
             onChange={(e) => setTokenInput(e.target.value)}
             placeholder="Paste access token..."

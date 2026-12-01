@@ -7,6 +7,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      "/preview/": "http://127.0.0.1:4410",
       "/api": {
         target: "http://127.0.0.1:4410",
         ws: true

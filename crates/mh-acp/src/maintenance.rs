@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use crate::AcpError;
 use crate::platform::{
-    ProcessTreeGuard, find_cli_binary, prepare_isolated_command, resolve_command,
+    ProcessTreeGuard, cli_process, find_cli_binary, prepare_isolated_command, resolve_command,
 };
 use crate::profile::{apply_profile, is_agy};
 use crate::supervisor::{codex_model_command, resolve_adapter_command};
@@ -54,10 +54,7 @@ fn adapter_binary(adapter: &AdapterConfig, kind: CliKind) -> Option<Command> {
         CliKind::Claude => find_cli_binary("claude")?,
         CliKind::Agy | CliKind::Gemini => resolve_adapter_command(adapter).ok()?.0.into(),
     };
-    let (program, args) = resolve_command(&binary.to_string_lossy(), &[]).ok()?;
-    let mut command = Command::new(program);
-    command.args(args);
-    Some(command)
+    Some(cli_process(&binary))
 }
 
 fn npm_codex_launcher(adapter: &AdapterConfig) -> bool {
@@ -154,13 +151,14 @@ pub async fn cli_login_command(
         CliKind::Gemini => return Err(unavailable()),
     };
     let mut env = Vec::new();
-    apply_profile(
-        adapter,
-        &process.as_std().get_program().to_string_lossy(),
-        &mut args,
-        &mut env,
-    )
-    .await?;
+    // Profile flags belong to the CLI, even when the executable is its interpreter.
+    let cli = match kind {
+        CliKind::Agy => "agy",
+        CliKind::Codex => "codex",
+        CliKind::Claude => "claude",
+        CliKind::Gemini => "gemini",
+    };
+    apply_profile(adapter, cli, &mut args, &mut env).await?;
     process
         .args(args)
         .envs(env)

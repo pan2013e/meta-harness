@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -79,9 +79,46 @@ pub struct MemberBrokerContext {
 
 struct ManagedTerminal {
     stop: watch::Sender<bool>,
-    output: Arc<Mutex<Vec<u8>>>,
-    output_limit: usize,
+    output: Arc<Mutex<TerminalOutput>>,
     exit_code: watch::Receiver<Option<i32>>,
+}
+
+#[derive(Default)]
+struct TerminalOutput {
+    bytes: VecDeque<u8>,
+    limit: usize,
+    truncated: bool,
+}
+
+impl TerminalOutput {
+    fn append(&mut self, chunk: &[u8]) {
+        let overflow = self
+            .bytes
+            .len()
+            .saturating_add(chunk.len())
+            .saturating_sub(self.limit);
+        self.truncated |= overflow > 0;
+        self.bytes.drain(..overflow.min(self.bytes.len()));
+        self.bytes
+            .extend(&chunk[chunk.len().saturating_sub(self.limit)..]);
+    }
+
+    fn snapshot(&mut self) -> (String, bool) {
+        let bytes = self.bytes.make_contiguous();
+        // A byte cap may cut through the first retained UTF-8 character.
+        let start = if self.truncated {
+            bytes
+                .iter()
+                .take_while(|byte| **byte & 0xc0 == 0x80)
+                .count()
+        } else {
+            0
+        };
+        let text = String::from_utf8_lossy(&bytes[start..]);
+        // Replacing invalid bytes can expand the UTF-8 representation.
+        let start = text.ceil_char_boundary(text.len().saturating_sub(self.limit));
+        (text[start..].to_owned(), self.truncated || start > 0)
+    }
 }
 
 impl ManagedTerminal {
@@ -339,20 +376,19 @@ impl WorkspaceBroker {
 
         let mut child = cmd.spawn()?;
         let mut guard = ProcessTreeGuard::attach(&child);
-        let output_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let output_limit = params.output_byte_limit.unwrap_or(64 * 1024).max(1024);
+        let output_buf = Arc::new(Mutex::new(TerminalOutput {
+            limit: params.output_byte_limit.unwrap_or(64 * 1024),
+            ..Default::default()
+        }));
 
+        let mut readers = tokio::task::JoinSet::new();
         if let Some(mut stdout) = child.stdout.take() {
             let buf_clone = Arc::clone(&output_buf);
-            tokio::spawn(async move {
-                pump_stream(&mut stdout, buf_clone, output_limit).await;
-            });
+            readers.spawn(async move { pump_stream(&mut stdout, buf_clone).await });
         }
         if let Some(mut stderr) = child.stderr.take() {
             let buf_clone = Arc::clone(&output_buf);
-            tokio::spawn(async move {
-                pump_stream(&mut stderr, buf_clone, output_limit).await;
-            });
+            readers.spawn(async move { pump_stream(&mut stderr, buf_clone).await });
         }
 
         let terminal_id = format!("term_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
@@ -367,13 +403,19 @@ impl WorkspaceBroker {
                     child.wait().await
                 }
             };
+            drop(guard);
+            // Drain the last pipe writes before publishing the final status. A detached
+            // process can still inherit a pipe, so bound how long it can delay release.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while readers.join_next().await.is_some() {}
+            })
+            .await;
             let code = status.ok().and_then(|status| status.code()).unwrap_or(-1);
             let _ = exit.send(Some(code));
         });
         let term = Arc::new(ManagedTerminal {
             stop,
             output: output_buf,
-            output_limit,
             exit_code,
         });
 
@@ -406,12 +448,8 @@ impl WorkspaceBroker {
         params: TerminalIdParams,
     ) -> Result<Value, AcpError> {
         let term = self.get_terminal(&params.terminal_id).await?;
-        let text = {
-            let buf = term.output.lock().await;
-            String::from_utf8_lossy(&buf).into_owned()
-        };
         let exit_code = *term.exit_code.borrow();
-        let truncated = text.len() >= term.output_limit;
+        let (text, truncated) = term.output.lock().await.snapshot();
         Ok(json!({
             "output": text,
             "truncated": truncated,
@@ -428,15 +466,9 @@ impl WorkspaceBroker {
 
         if let Some(turn_id) = self.ctx.active_turn_id.read().await.clone() {
             let out_tail = {
-                let buf = term.output.lock().await;
-                let s = String::from_utf8_lossy(&buf);
-                s.chars()
-                    .rev()
-                    .take(1500)
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect::<String>()
+                let (text, _) = term.output.lock().await.snapshot();
+                let start = text.char_indices().rev().nth(1499).map_or(0, |(i, _)| i);
+                text[start..].to_owned()
             };
             self.callbacks()
                 .await
@@ -741,21 +773,11 @@ fn slice_lines(content: &str, line: Option<u32>, limit: Option<u32>) -> String {
 
 async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
-    buf: Arc<Mutex<Vec<u8>>>,
-    limit: usize,
+    buf: Arc<Mutex<TerminalOutput>>,
 ) {
     let mut chunk = [0u8; 4096];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let mut guard = buf.lock().await;
-                if guard.len() < limit {
-                    let take = (limit - guard.len()).min(n);
-                    guard.extend_from_slice(&chunk[..take]);
-                }
-            }
-        }
+    while let Ok(n @ 1..) = reader.read(&mut chunk).await {
+        buf.lock().await.append(&chunk[..n]);
     }
 }
 
@@ -819,6 +841,84 @@ pub fn wildcard_match(pattern: &str, candidate: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_output_retains_the_latest_complete_characters_within_the_requested_limit() {
+        let mut output = TerminalOutput {
+            limit: 4,
+            ..Default::default()
+        };
+        output.append(b"a");
+        output.append("日".as_bytes());
+        assert_eq!(output.snapshot(), ("a日".into(), false));
+        output.append(b"xy");
+        assert_eq!(output.snapshot(), ("xy".into(), true));
+        output.append(b"0123456789");
+        assert_eq!(output.snapshot(), ("6789".into(), true));
+        output.append(b"z");
+        assert_eq!(output.snapshot(), ("789z".into(), true));
+
+        let mut empty = TerminalOutput::default();
+        assert_eq!(empty.snapshot(), (String::new(), false));
+        empty.append(b"x");
+        assert_eq!(empty.snapshot(), (String::new(), true));
+    }
+
+    #[tokio::test]
+    async fn terminal_wait_exposes_the_final_output_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                session_id: "s1".into(),
+                member_handle: "codex".into(),
+                project_root: tmp.path().into(),
+                member_worktree: tmp.path().into(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::FullAccess,
+                active_turn_id: Default::default(),
+                rules: Default::default(),
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+        let terminal = broker
+            .handle_terminal_create(TerminalCreateParams {
+                session_id: "s1".into(),
+                command: "git".into(),
+                args: [
+                    "-c",
+                    "test.output=0123456789",
+                    "config",
+                    "--get",
+                    "test.output",
+                ]
+                .map(String::from)
+                .to_vec(),
+                cwd: None,
+                env: Vec::new(),
+                output_byte_limit: Some(4),
+            })
+            .await
+            .unwrap();
+        let id = TerminalIdParams {
+            session_id: "s1".into(),
+            terminal_id: terminal["terminalId"].as_str().unwrap().into(),
+        };
+        assert_eq!(
+            broker
+                .handle_terminal_wait_for_exit(id.clone())
+                .await
+                .unwrap()["exitCode"],
+            0
+        );
+        let final_output = broker.handle_terminal_output(id).await.unwrap();
+        assert_eq!(final_output["output"], "789\n");
+        assert_eq!(final_output["truncated"], true);
+    }
 
     struct TestCallbacks {
         decision: PermissionResolution,

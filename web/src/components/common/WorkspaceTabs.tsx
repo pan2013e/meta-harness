@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
 import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { sessionFileUrl } from "../../api/client";
@@ -48,6 +48,10 @@ export function WorkspaceTabs({ children, navigation }: {
     toggleSidebar: state.toggleSidebar,
   })));
   const active = tabs.find(({ id }) => id === activeId);
+  const selectedTab = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    selectedTab.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active?.id]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
   const collapsed = navigation?.collapsed ?? dockedCollapsed;
   const stat = sessionDiff?.diff_stat;
@@ -99,7 +103,7 @@ export function WorkspaceTabs({ children, navigation }: {
                 closeTab(tab.id);
               }}
               className={`flex max-w-52 shrink-0 items-center rounded-md ${selected ? "bg-brand-soft text-ink" : "text-ink-muted hover:bg-hover"}`}>
-              <button type="button" title={tab.title} aria-current={selected ? "page" : undefined}
+              <button type="button" ref={selected ? selectedTab : undefined} title={tab.title} aria-current={selected ? "page" : undefined}
                 className="flex min-w-0 items-center gap-1.5 py-1.5 pl-2 pr-1 text-xs"
                 onClick={() => void activateTab(tab.id)}>
                 <Icon className="h-3.5 w-3.5 shrink-0" />
@@ -164,7 +168,7 @@ export function WorkspaceTabs({ children, navigation }: {
         )}
       </div>
     </header>
-    <div className={chatVisible ? "flex min-h-0 flex-1" : "hidden"}>{children}</div>
+    <div hidden={!chatVisible} className={chatVisible ? "flex min-h-0 flex-1" : "hidden"}>{children}</div>
     {tabs.map((tab) => {
       if (tab.kind === "session" || tab.kind === "draft") return null;
       const visible = tab.id === activeId;

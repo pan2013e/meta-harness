@@ -11,6 +11,7 @@ import {
   MessageSquare,
 } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
+import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
 import { MessageRow } from "./MessageRow";
@@ -70,6 +71,8 @@ export function ChatPane() {
     activeProjectId,
     activeSession,
     sessionLoading,
+    workspaceLoadError,
+    archiveSession,
     messages,
     hasOlderMessages,
     loadingOlderMessages,
@@ -89,6 +92,8 @@ export function ChatPane() {
     activeProjectId: state.activeProjectId,
     activeSession: state.activeSession,
     sessionLoading: state.sessionLoading,
+    workspaceLoadError: state.workspaceLoadError,
+    archiveSession: state.archiveSession,
     messages: state.messages,
     hasOlderMessages: state.hasOlderMessages,
     loadingOlderMessages: state.loadingOlderMessages,
@@ -105,7 +110,9 @@ export function ChatPane() {
     memberStatuses: state.memberStatuses,
   })));
   const parentRef = useRef<HTMLDivElement | null>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
   const [awayFromTail, setAwayFromTail] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [projPickerOpen, setProjPickerOpen] = useState(false);
   const [draftPreset, setDraftPreset] = useState<ComposerPreset | null>(null);
   const clearDraftPreset = useCallback(() => setDraftPreset(null), []);
@@ -175,7 +182,7 @@ export function ChatPane() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector("dialog[open], [aria-modal=true]") ||
+      if (e.defaultPrevented || paneRef.current?.closest("[hidden], [inert]") || document.querySelector("dialog[open], [aria-modal=true]") ||
           (e.target instanceof Element && e.target.closest(".xterm"))) return;
       if (!activeSession || pendingPermissions.length !== 1) return;
       const top = pendingPermissions[0];
@@ -197,8 +204,13 @@ export function ChatPane() {
   }, [activeSession, pendingPermissions, resolvePermission]);
 
   return (
-    <main className="flex-1 flex flex-col min-w-0 bg-app h-full">
-      {sessionLoading ? <SessionLoadingSkeleton /> : !activeSession ? (
+    <main ref={paneRef} className="flex-1 flex flex-col min-w-0 bg-app h-full">
+      {sessionLoading ? <SessionLoadingSkeleton /> : workspaceLoadError ? (
+        <div role="alert" className="m-auto space-y-3 px-4 text-center">
+          <p className="text-sm text-ink-soft">{workspaceLoadError.message}</p>
+          <button type="button" className="settings-button" onClick={() => void workspaceLoadError.retry()}>Retry</button>
+        </div>
+      ) : !activeSession ? (
         <div className="flex-1 flex flex-col justify-between overflow-y-auto">
           <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-8">
             <div className="w-full max-w-[44rem] space-y-6 text-center">
@@ -352,10 +364,10 @@ export function ChatPane() {
               setAwayFromTail(scrollHeight - scrollTop - clientHeight >= 80);
             }}
           >
-            {visibleMessages.length === 0 ? (
+            {visibleMessages.length === 0 && !hasOlderMessages ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
                 <MessageSquare className="mb-1 h-6 w-6 text-brand-ink" />
-                <h3 className="text-base font-semibold">Start a conversation</h3>
+                  <h3 className="text-base font-semibold">{activeSession.archived_at == null ? "Start a conversation" : "No messages"}</h3>
               </div>
             ) : (
               <div
@@ -394,7 +406,7 @@ export function ChatPane() {
                     >
                       <MessageRow
                         message={msg}
-                        onQuote={quoteInComposer}
+                        onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
                         legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
                         consultReplies={
                           repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES
@@ -469,9 +481,18 @@ export function ChatPane() {
             </section>
           )}
 
-          <Composer key={activeSession.id}
+          {activeSession.archived_at == null ? <Composer key={activeSession.id}
             draftPreset={draftPreset?.kind === "quote" && draftPreset.sessionId === activeSession.id ? draftPreset : null}
-            onConsumePreset={clearDraftPreset} />
+            onConsumePreset={clearDraftPreset} /> : (
+            <div className="flex flex-wrap items-center justify-center gap-3 border-t border-line bg-panel p-3 text-xs">
+              <p className="text-ink-muted">This session is archived.</p>
+              <button type="button" className="settings-button" disabled={restoringId === activeSession.id} onClick={() => {
+                setRestoringId(activeSession.id);
+                void archiveSession(activeSession.id, false).catch(reportInAppError)
+                  .finally(() => setRestoringId((id) => id === activeSession.id ? null : id));
+              }}>{restoringId === activeSession.id ? "Restoring…" : "Restore session"}</button>
+            </div>
+          )}
 
         </>
       )}

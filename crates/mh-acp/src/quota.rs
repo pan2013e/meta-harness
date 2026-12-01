@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(target_os = "macos")]
 use tokio::process::Command;
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
@@ -13,7 +14,7 @@ use tokio::task::JoinSet;
 use crate::AcpError;
 use mh_core::{AdapterConfig, AppConfig, QuotaSnapshot, QuotaSource, QuotaWindow};
 
-use crate::platform::{ProcessTreeGuard, find_cli_binary, prepare_isolated_command};
+use crate::platform::{ProcessTreeGuard, cli_process, find_cli_binary, prepare_isolated_command};
 use crate::profile::{has_agy_keyring_entry, is_agy, profile_home};
 use crate::supervisor::resolve_adapter_command;
 
@@ -646,7 +647,7 @@ async fn probe_codex_app_server(
     now: i64,
     profile: Option<&Path>,
 ) -> Option<LiveProbeOutcome> {
-    let mut cmd = Command::new(codex_bin);
+    let mut cmd = cli_process(codex_bin);
     if let Some(path) = profile {
         cmd.env("CODEX_HOME", dunce::simplified(path));
     }

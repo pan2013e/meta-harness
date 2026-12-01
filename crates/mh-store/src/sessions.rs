@@ -48,14 +48,34 @@ pub struct UpsertMemberParams {
     pub worktree_path: Option<String>,
 }
 
+pub struct CreateSessionMember {
+    pub handle: String,
+    pub adapter_id: String,
+    pub display_name: String,
+    pub role: MemberRole,
+    pub persona_prompt: String,
+    pub active_model: Option<String>,
+    pub active_effort: Option<String>,
+}
+
 impl Store {
     pub fn create_session(&self, params_in: CreateSessionParams) -> Result<Session, StoreError> {
+        self.create_session_with_members(params_in, Vec::new())
+            .map(|(session, _)| session)
+    }
+
+    pub fn create_session_with_members(
+        &self,
+        params_in: CreateSessionParams,
+        initial_members: Vec<CreateSessionMember>,
+    ) -> Result<(Session, Vec<SessionMember>), StoreError> {
         let now = now_millis();
         let id = params_in
             .id
             .unwrap_or_else(|| format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
-        let conn = self.conn()?;
-        conn.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO sessions (
                 id, project_id, title, base_branch, base_commit_sha,
                 integration_branch, integration_wt_path, isolation_mode,
@@ -79,8 +99,39 @@ impl Store {
                 now,
             ],
         )?;
-        drop(conn);
-        self.get_session(&id)
+        let mut members = Vec::with_capacity(initial_members.len());
+        for member in initial_members {
+            let row = UpsertMemberParams {
+                session_id: id.clone(),
+                handle: member.handle,
+                adapter_id: member.adapter_id,
+                display_name: member.display_name,
+                role: member.role,
+                persona_prompt: member.persona_prompt,
+                worktree_branch: None,
+                worktree_path: None,
+            };
+            Self::write_member(&tx, &row)?;
+            if member.active_model.is_some() || member.active_effort.is_some() {
+                let selection = |value: Option<String>| {
+                    value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+                };
+                tx.execute(
+                    "UPDATE session_members SET active_model = ?1, active_effort = ?2
+                     WHERE session_id = ?3 AND handle = ?4",
+                    params![
+                        selection(member.active_model),
+                        selection(member.active_effort),
+                        id,
+                        row.handle
+                    ],
+                )?;
+            }
+            members.push(Self::read_member(&tx, &id, &row.handle)?);
+        }
+        let session = read_session(&tx, &id)?;
+        tx.commit()?;
+        Ok((session, members))
     }
 
     pub fn get_session(&self, id: &str) -> Result<Session, StoreError> {
@@ -257,6 +308,16 @@ impl Store {
              FROM messages WHERE session_id = ?1 ORDER BY seq",
             params![source, id],
         )?;
+        // Message sequence numbers change when copying history. The resolution
+        // marker and each member's read cursor must refer to the same timeline.
+        tx.execute(
+            "UPDATE messages AS question
+             SET metadata_json = json_set(question.metadata_json, '$.resolved_after_seq', forked.seq)
+             FROM messages original JOIN messages forked ON forked.id = ?2 || '_' || original.id
+             WHERE question.session_id = ?2 AND question.kind = 'user_question'
+               AND original.session_id = ?1 AND original.seq = json_extract(question.metadata_json, '$.resolved_after_seq')",
+            params![source, id],
+        )?;
         tx.execute(
             "INSERT INTO message_images (message_id, image_index, mime_type, bytes)
              SELECT ?2 || '_' || i.message_id, i.image_index, i.mime_type, i.bytes
@@ -373,6 +434,33 @@ impl Store {
 
     pub fn upsert_member(&self, m: UpsertMemberParams) -> Result<SessionMember, StoreError> {
         let conn = self.conn()?;
+        Self::write_member(&conn, &m)?;
+        Self::read_member(&conn, &m.session_id, &m.handle)
+    }
+
+    /// Add a newly available harness without replacing an existing persona or
+    /// undoing a user's explicit roster change.
+    pub fn provision_default_member(
+        &self,
+        session_id: &str,
+        adapter_id: &str,
+        display_name: &str,
+    ) -> Result<Option<SessionMember>, StoreError> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "INSERT INTO session_members (session_id, handle, adapter_id, display_name)
+             SELECT id, ?2, ?2, ?3 FROM sessions
+             WHERE id = ?1 AND forked_from IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM removed_session_members WHERE session_id = ?1 AND handle = ?2
+             )
+             ON CONFLICT(session_id, handle) DO NOTHING
+             RETURNING session_id, handle, adapter_id, display_name, role, persona_prompt,
+                       worktree_branch, worktree_path, acp_session_id, active_model, active_effort, last_seen_msg_seq",
+            params![session_id, adapter_id, display_name], map_member_row,
+        ).optional().map_err(Into::into)
+    }
+
+    fn write_member(conn: &rusqlite::Connection, m: &UpsertMemberParams) -> Result<(), StoreError> {
         conn.execute(
             "INSERT INTO session_members (
                 session_id, handle, adapter_id, display_name, role,
@@ -396,12 +484,19 @@ impl Store {
                 m.worktree_path,
             ],
         )?;
-        drop(conn);
-        self.get_member(&m.session_id, &m.handle)
+        Ok(())
     }
 
     pub fn get_member(&self, session_id: &str, handle: &str) -> Result<SessionMember, StoreError> {
         let conn = self.conn()?;
+        Self::read_member(&conn, session_id, handle)
+    }
+
+    fn read_member(
+        conn: &rusqlite::Connection,
+        session_id: &str,
+        handle: &str,
+    ) -> Result<SessionMember, StoreError> {
         conn.query_row(
             "SELECT session_id, handle, adapter_id, display_name, role, persona_prompt,
                     worktree_branch, worktree_path, acp_session_id, active_model, active_effort,
@@ -438,6 +533,10 @@ impl Store {
                 "member {session_id}/{handle}"
             )));
         }
+        tx.execute(
+            "INSERT INTO removed_session_members (session_id, handle) VALUES (?1, ?2)",
+            params![session_id, handle],
+        )?;
         tx.execute(
             "UPDATE sessions SET orchestrator_member = NULL WHERE id = ?1 AND orchestrator_member = ?2",
             params![session_id, handle],

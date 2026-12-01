@@ -95,9 +95,7 @@ impl SwitchEngine {
         if let Some(content) = &answer.content {
             metadata["answer"] = json!(content);
         }
-        let message = self
-            .store
-            .update_message(id, &original.content, Some(metadata))?;
+        let message = self.store.resolve_question(id, &metadata)?;
         if let Some(entry) = state.pending.remove(id) {
             let _ = entry.reply.send(answer);
         }

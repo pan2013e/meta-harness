@@ -89,6 +89,9 @@ fn workspace_git(dir: &Path, args: &[&str]) -> tokio::process::Command {
         "core.hooksPath=/dev/null",
         "-c",
         "core.fsmonitor=false",
+        // Dirty checks protect files before worktree cleanup, regardless of the user's display preference.
+        "-c",
+        "status.showUntrackedFiles=normal",
     ]);
     if args.first() == Some(&"diff") {
         command
@@ -191,6 +194,29 @@ pub async fn inspect_repo(project_root: &Path) -> RepoStatus {
     }
 }
 
+/// Resolves the worktree containing a directory, including linked worktrees.
+pub async fn repository_root(dir: &Path) -> Result<PathBuf, AcpError> {
+    let output = git_output(dir, &["rev-parse", "--show-toplevel"]).await?;
+    if !output.status.success() {
+        return Err(AcpError::Git(format!(
+            "Could not locate the repository root: {}",
+            String::from_utf8_lossy(&output.stderr).trim_end()
+        )));
+    }
+    let path = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        Path::new(std::ffi::OsStr::from_bytes(path))
+    };
+    #[cfg(windows)]
+    let path = Path::new(
+        std::str::from_utf8(path.strip_suffix(b"\r").unwrap_or(path))
+            .map_err(|error| AcpError::Git(format!("Invalid repository root: {error}")))?,
+    );
+    Ok(dunce::canonicalize(path)?)
+}
+
 pub async fn init_git_repo(project_root: &Path) -> Result<RepoStatus, AcpError> {
     let (ok, _, err) = run_git(project_root, &["init", "-b", "main"]).await?;
     if !ok {
@@ -206,7 +232,12 @@ pub async fn init_git_repo(project_root: &Path) -> Result<RepoStatus, AcpError> 
 
     let status = inspect_repo(project_root).await;
     if status.head_sha.is_none() {
-        let _ = run_git(project_root, &["add", "-A"]).await;
+        let (added, _, error) = run_git(project_root, &["add", "-A"]).await?;
+        if !added {
+            return Err(AcpError::Git(format!(
+                "could not stage the initial files: {error}"
+            )));
+        }
         let (c_ok, _, c_err) = run_git_with_author(
             project_root,
             &[
@@ -240,16 +271,28 @@ async fn ensure_git_exclude(project_root: &Path) -> Result<(), AcpError> {
     tokio::fs::create_dir_all(&info_dir).await?;
     let exclude_path = info_dir.join("exclude");
 
-    let existing = tokio::fs::read_to_string(&exclude_path)
-        .await
-        .unwrap_or_default();
-    if !existing.lines().any(|l| l.trim() == ".meta-harness/") {
-        let mut updated = existing;
-        if !updated.is_empty() && !updated.ends_with('\n') {
-            updated.push('\n');
-        }
-        updated.push_str(".meta-harness/\n");
-        tokio::fs::write(&exclude_path, updated).await?;
+    let existing = match tokio::fs::read(&exclude_path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if !existing
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.strip_suffix(b"\r").unwrap_or(line) == b".meta-harness/")
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(exclude_path)
+            .await?;
+        let addition = if existing.is_empty() || existing.ends_with(b"\n") {
+            b".meta-harness/\n".as_slice()
+        } else {
+            b"\n.meta-harness/\n"
+        };
+        file.write_all(addition).await?;
+        file.flush().await?;
     }
     Ok(())
 }
@@ -257,6 +300,29 @@ async fn ensure_git_exclude(project_root: &Path) -> Result<(), AcpError> {
 pub async fn ensure_session_integration_worktree(
     project_root: &Path,
     session_id: &str,
+) -> Result<IntegrationWorktree, AcpError> {
+    setup_integration_worktree(project_root, session_id, false).await
+}
+
+pub async fn create_session_integration_worktree(
+    project_root: &Path,
+    session_id: &str,
+) -> Result<IntegrationWorktree, AcpError> {
+    let dir = session_worktree_dir(project_root, session_id);
+    tokio::fs::create_dir_all(project_root.join(".meta-harness/worktrees")).await?;
+    // Reserve this session ID without adopting another session's files or archived branch.
+    tokio::fs::create_dir(&dir).await?;
+    let result = setup_integration_worktree(project_root, session_id, true).await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_dir(&dir).await;
+    }
+    result
+}
+
+async fn setup_integration_worktree(
+    project_root: &Path,
+    session_id: &str,
+    fresh: bool,
 ) -> Result<IntegrationWorktree, AcpError> {
     let status = inspect_repo(project_root).await;
     if !status.is_git_repo {
@@ -298,28 +364,30 @@ pub async fn ensure_session_integration_worktree(
         .join(&sid)
         .join("_integration");
 
-    if !wt_path.join(".git").exists() {
+    if fresh || !wt_path.join(".git").exists() {
         if let Some(parent) = wt_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
         let wt_str = dunce::simplified(&wt_path).to_string_lossy().into_owned();
         let branch_ref = format!("refs/heads/{branch}");
-        let branch_exists = run_git(project_root, &["rev-parse", "--verify", &branch_ref])
-            .await
-            .is_ok_and(|(ok, _, _)| ok);
-        let (ok, _, err) = if branch_exists {
-            run_git(project_root, &["worktree", "add", &wt_str, &branch]).await?
-        } else {
-            run_git(
-                project_root,
-                &["worktree", "add", "-B", &branch, &wt_str, &base_sha],
-            )
-            .await?
-        };
-        if !ok {
-            return Err(AcpError::Git(format!(
-                "failed to create integration worktree: {err}"
-            )));
+        let branch_exists = !fresh
+            && run_git(project_root, &["rev-parse", "--verify", &branch_ref])
+                .await
+                .is_ok_and(|(ok, _, _)| ok);
+        if !branch_exists {
+            // The empty old value makes this an exclusive creation even across app processes.
+            git_change(project_root, &["update-ref", &branch_ref, &base_sha, ""]).await?;
+        }
+        if let Err(error) = git_change(project_root, &["worktree", "add", &wt_str, &branch]).await {
+            if !branch_exists
+                && let Err(cleanup) =
+                    git_change(project_root, &["update-ref", "-d", &branch_ref, &base_sha]).await
+            {
+                return Err(AcpError::Git(format!(
+                    "{error}. Could not remove the new branch: {cleanup}"
+                )));
+            }
+            return Err(error);
         }
     }
 
@@ -329,6 +397,35 @@ pub async fn ensure_session_integration_worktree(
         base_branch: status.head_branch,
         base_commit_sha: base_sha,
     })
+}
+
+/// Rolls back a checkout returned by create_session_integration_worktree before it became a session.
+pub async fn discard_new_integration_worktree(
+    project_root: &Path,
+    checkout: &IntegrationWorktree,
+) -> Result<(), AcpError> {
+    let path = dunce::simplified(&checkout.path).to_string_lossy();
+    git_change(project_root, &["worktree", "remove", &path]).await?;
+    // Compare-and-delete leaves any concurrent commit on the branch recoverable.
+    let branch_ref = format!("refs/heads/{}", checkout.branch);
+    git_change(
+        project_root,
+        &["update-ref", "-d", &branch_ref, &checkout.base_commit_sha],
+    )
+    .await?;
+    if let Some(parent) = checkout.path.parent() {
+        tokio::fs::remove_dir(parent).await?;
+    }
+    Ok(())
+}
+
+async fn git_change(root: &Path, args: &[&str]) -> Result<(), AcpError> {
+    let (ok, _, detail) = run_git(root, args).await?;
+    if ok {
+        Ok(())
+    } else {
+        Err(AcpError::Git(detail))
+    }
 }
 
 fn session_worktree_dir(project_root: &Path, session_id: &str) -> PathBuf {
@@ -498,12 +595,15 @@ pub async fn integrate_member_turn(
         });
     }
 
-    let (_, conflict_out, _) =
-        run_git(integration_wt, &["diff", "--name-only", "--diff-filter=U"]).await?;
+    let conflict_out = checked_diff_git(
+        integration_wt,
+        None,
+        &["diff", "--name-only", "--diff-filter=U", "-z"],
+    )
+    .await?;
     let conflicting_files: Vec<String> = conflict_out
-        .lines()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
+        .split_terminator('\0')
+        .map(str::to_owned)
         .collect();
 
     if conflicting_files.is_empty() {
@@ -573,13 +673,11 @@ pub async fn compute_numstat_between(
     to_ref: &str,
 ) -> (DiffStat, Vec<String>) {
     let range = format!("{from_ref}..{to_ref}");
-    let Ok((ok, out, _)) = run_git(repo_dir, &["diff", "--numstat", &range]).await else {
+    let Ok(out) = checked_diff_git(repo_dir, None, &["diff", "--numstat", "-z", &range]).await
+    else {
         return (DiffStat::default(), Vec::new());
     };
-    if !ok {
-        return (DiffStat::default(), Vec::new());
-    }
-    parse_numstat_lines(&out)
+    parse_numstat(&out)
 }
 
 /// Auto-commits any uncommitted changes in `wt_path` and returns the resulting commit SHA,
@@ -605,7 +703,7 @@ pub async fn commit_worktree_if_dirty(
         return Ok(None);
     }
 
-    let _ = ensure_git_exclude(wt_path).await;
+    ensure_git_exclude(wt_path).await?;
     let prev_sha = get_head_sha(wt_path).await;
 
     let (add_ok, _, add_err) = run_git(wt_path, &["add", "-A"]).await?;
@@ -765,12 +863,12 @@ async fn diff_worktree_snapshot(
     }
     let mut stat_args = args.clone();
     args.extend([base, "--"]);
-    stat_args.extend(["--numstat", base, "--"]);
+    stat_args.extend(["--numstat", "-z", base, "--"]);
     let (patch, stat) = tokio::try_join!(
         checked_diff_git(worktree, snapshot, &args),
         checked_diff_git(worktree, snapshot, &stat_args),
     )?;
-    Ok((patch, parse_numstat_lines(&stat).0))
+    Ok((patch, parse_numstat(&stat).0))
 }
 
 async fn checked_diff_git(
@@ -796,19 +894,29 @@ async fn checked_diff_git(
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn parse_numstat_lines(out: &str) -> (DiffStat, Vec<String>) {
+fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
     let mut stat = DiffStat::default();
     let mut files = Vec::new();
-    for line in out.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() == 3 {
-            let ins = parts[0].parse::<u32>().unwrap_or(0);
-            let del = parts[1].parse::<u32>().unwrap_or(0);
-            stat.files_changed += 1;
-            stat.insertions += ins;
-            stat.deletions += del;
-            files.push(parts[2].to_string());
+    let mut records = out.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, '\t');
+        let (Some(insertions), Some(deletions), Some(path)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if path.is_empty() {
+            // With -z, renames and copies supply the old and new paths as separate records.
+            let (Some(old), Some(new)) = (records.next(), records.next()) else {
+                break;
+            };
+            files.extend([old.to_owned(), new.to_owned()]);
+        } else {
+            files.push(path.to_owned());
         }
+        stat.files_changed += 1;
+        stat.insertions += insertions.parse::<u32>().unwrap_or(0);
+        stat.deletions += deletions.parse::<u32>().unwrap_or(0);
     }
     (stat, files)
 }
@@ -820,18 +928,38 @@ pub async fn promote_session(
     integration_branch: &str,
     mode: PromoteMode,
 ) -> Result<PromoteResult, AcpError> {
-    let status = inspect_repo(project_root).await;
-    if !status.is_git_repo {
-        return Err(AcpError::Git("project is not a git repository".into()));
+    // Older projects could be registered from a subdirectory. Git apply skips paths
+    // outside its working directory, while the session branch represents the full tree.
+    let root = repository_root(project_root).await?;
+    let project_root = root.as_path();
+    let (ok, dirty, error) = run_git(project_root, &["status", "--porcelain"]).await?;
+    if !ok {
+        return Err(AcpError::Git(format!(
+            "Could not inspect the project checkout: {error}"
+        )));
     }
-    if status.is_dirty {
+    if !dirty.is_empty() {
         return Err(AcpError::Git(
-            "main checkout has uncommitted changes; commit or stash them before promoting session changes".into(),
+            "The project checkout has uncommitted changes. Commit or stash them before promoting session changes.".into(),
         ));
     }
 
-    if status.head_branch.as_deref() != Some(base_branch) {
-        let current = status.head_branch.as_deref().unwrap_or("detached HEAD");
+    let (attached, branch, error) = run_git(
+        project_root,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )
+    .await?;
+    if !attached && !error.is_empty() {
+        return Err(AcpError::Git(format!(
+            "Could not read the project branch: {error}"
+        )));
+    }
+    let current = if attached {
+        branch.as_str()
+    } else {
+        "detached HEAD"
+    };
+    if current != base_branch {
         return Err(AcpError::Git(format!(
             "check out the session base branch '{base_branch}' before promoting (currently on '{current}')"
         )));
@@ -983,8 +1111,7 @@ pub async fn prune_session_worktree_checkouts(
         )));
     }
 
-    let _ = run_git(project_root, &["worktree", "prune"]).await;
-    Ok(())
+    git_change(project_root, &["worktree", "prune"]).await
 }
 
 pub async fn prune_session_worktrees(
@@ -999,24 +1126,191 @@ pub async fn prune_session_worktrees(
 
     let sid = sanitize_ref_component(session_id);
     let ref_prefix = format!("refs/heads/mh/{sid}/");
-    if let Ok((ok, branches, _)) = run_git(
+    let (ok, branches, detail) = run_git(
         project_root,
-        &["for-each-ref", "--format=%(refname:short)", &ref_prefix],
+        &["for-each-ref", "--format=%(refname)", &ref_prefix],
     )
-    .await
-        && ok
+    .await?;
+    if !ok {
+        return Err(AcpError::Git(format!(
+            "Could not list session branches: {detail}"
+        )));
+    }
+    let mut failures = Vec::new();
+    for branch in branches
+        .lines()
+        .filter_map(|name| name.strip_prefix("refs/heads/"))
     {
-        for br in branches.lines().map(str::trim).filter(|b| !b.is_empty()) {
-            let _ = run_git(project_root, &["branch", "-D", br]).await;
+        // Git refuses deletion when another checkout still has the branch open.
+        if let Err(error) = git_change(project_root, &["branch", "-D", "--", branch]).await {
+            failures.push(format!("{branch}: {error}"));
         }
     }
-
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(AcpError::Git(format!(
+            "Could not remove all session branches: {}",
+            failures.join("\n")
+        )))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_reports_a_branch_in_an_external_checkout_and_preserves_its_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        init_git_repo(&root).await.unwrap();
+        let integration = create_session_integration_worktree(&root, "held")
+            .await
+            .unwrap();
+        let member = ensure_member_worktree(&root, "held", &integration.branch, "codex")
+            .await
+            .unwrap();
+        prune_session_worktree_checkouts(&root, "held")
+            .await
+            .unwrap();
+        let external = tmp.path().join("my-checkout");
+        git_change(
+            &root,
+            &[
+                "worktree",
+                "add",
+                external.to_str().unwrap(),
+                &member.branch,
+            ],
+        )
+        .await
+        .unwrap();
+        let file = external.join("draft.txt");
+        std::fs::write(&file, "ongoing work").unwrap();
+
+        let error = prune_session_worktrees(&root, "held").await.unwrap_err();
+        assert!(error.to_string().contains(&member.branch));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "ongoing work");
+        assert_eq!(
+            run_git(&external, &["symbolic-ref", "--short", "HEAD"])
+                .await
+                .unwrap()
+                .1,
+            member.branch
+        );
+        assert!(
+            !run_git(
+                &root,
+                &[
+                    "show-ref",
+                    "--verify",
+                    &format!("refs/heads/{}", integration.branch)
+                ]
+            )
+            .await
+            .unwrap()
+            .0
+        );
+    }
+
+    #[tokio::test]
+    async fn new_checkout_cannot_adopt_an_archived_branch_or_discard_an_existing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init_git_repo(root).await.unwrap();
+        let old = create_session_integration_worktree(root, "archived")
+            .await
+            .unwrap();
+        prune_session_worktree_checkouts(root, "archived")
+            .await
+            .unwrap();
+        assert!(
+            create_session_integration_worktree(root, "archived")
+                .await
+                .is_err()
+        );
+        assert!(!session_worktree_dir(root, "archived").exists());
+        assert_eq!(
+            run_git(root, &["rev-parse", &old.branch]).await.unwrap().1,
+            old.base_commit_sha
+        );
+
+        let occupied = session_worktree_dir(root, "occupied").join("_integration");
+        std::fs::create_dir_all(&occupied).unwrap();
+        let user_file = occupied.join("keep");
+        std::fs::write(&user_file, "existing").unwrap();
+        assert!(
+            ensure_session_integration_worktree(root, "occupied")
+                .await
+                .is_err()
+        );
+        assert!(
+            !run_git(
+                root,
+                &["show-ref", "--verify", "refs/heads/mh/occupied/integration"]
+            )
+            .await
+            .unwrap()
+            .0
+        );
+        assert_eq!(std::fs::read_to_string(user_file).unwrap(), "existing");
+    }
+
+    #[test]
+    fn numstat_preserves_git_paths_and_counts_a_rename_once() {
+        let (stat, files) = parse_numstat("0\t0\t\0旧名.txt\0new\tname.txt\0-\t-\ta\nb.bin\0");
+        assert_eq!(stat.files_changed, 2);
+        assert_eq!((stat.insertions, stat.deletions), (0, 0));
+        assert_eq!(files, ["旧名.txt", "new\tname.txt", "a\nb.bin"]);
+    }
+
+    #[tokio::test]
+    async fn worktree_setup_preserves_existing_git_exclude_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert!(run_git(root, &["init"]).await.unwrap().0);
+        let exclude = root.join(".git/info/exclude");
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        std::fs::write(&exclude, b"private/\r\nlegacy-\xff").unwrap();
+        ensure_git_exclude(root).await.unwrap();
+        ensure_git_exclude(root).await.unwrap();
+        assert_eq!(
+            std::fs::read(exclude).unwrap(),
+            b"private/\r\nlegacy-\xff\n.meta-harness/\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_checkpoints_new_files_hidden_by_git_status_preferences() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init_git_repo(root).await.unwrap();
+        let checkout = ensure_session_integration_worktree(root, "hidden")
+            .await
+            .unwrap();
+        assert!(
+            run_git(root, &["config", "status.showUntrackedFiles", "no"])
+                .await
+                .unwrap()
+                .0
+        );
+        std::fs::write(checkout.path.join("未提交.txt"), "keep this work").unwrap();
+        checkpoint_session_worktrees(root, "hidden", "Archive")
+            .await
+            .unwrap();
+        prune_session_worktree_checkouts(root, "hidden")
+            .await
+            .unwrap();
+        let restored = ensure_session_integration_worktree(root, "hidden")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(restored.path.join("未提交.txt")).unwrap(),
+            "keep this work"
+        );
+    }
 
     #[tokio::test]
     async fn worktree_cleanup_removes_only_harmless_stray_files() {
@@ -1199,6 +1493,83 @@ mod tests {
                 .unwrap()
                 .1,
             "?? draft.txt"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_nested_project_promotes_the_full_patch_and_checks_the_whole_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let subproject = root.join("sub");
+        std::fs::create_dir(&subproject).unwrap();
+        std::fs::write(subproject.join("inside.txt"), "base\n").unwrap();
+        std::fs::write(root.join("outside.txt"), "base\n").unwrap();
+        init_git_repo(root).await.unwrap();
+        let checkout = ensure_session_integration_worktree(&subproject, "legacy")
+            .await
+            .unwrap();
+        assert_eq!(
+            repository_root(&subproject).await.unwrap(),
+            dunce::canonicalize(root).unwrap()
+        );
+        assert_eq!(
+            repository_root(&checkout.path).await.unwrap(),
+            checkout.path
+        );
+        std::fs::write(checkout.path.join("sub/inside.txt"), "session\n").unwrap();
+        std::fs::write(checkout.path.join("outside.txt"), "session\n").unwrap();
+        commit_worktree_if_dirty(&checkout.path, "codex", "Change both files")
+            .await
+            .unwrap();
+        assert!(
+            run_git(root, &["config", "diff.relative", "true"])
+                .await
+                .unwrap()
+                .0
+        );
+        assert!(
+            run_git(root, &["config", "status.showUntrackedFiles", "no"])
+                .await
+                .unwrap()
+                .0
+        );
+        let promote = || {
+            promote_session(
+                &subproject,
+                checkout.base_branch.as_deref().unwrap(),
+                &checkout.base_commit_sha,
+                &checkout.branch,
+                PromoteMode::Patch,
+            )
+        };
+        let draft = root.join("draft.txt");
+        std::fs::write(&draft, "uncommitted").unwrap();
+        assert!(
+            promote()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("uncommitted")
+        );
+        std::fs::remove_file(draft).unwrap();
+        promote().await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(subproject.join("inside.txt"))
+                .unwrap()
+                .trim_end(),
+            "session"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("outside.txt"))
+                .unwrap()
+                .trim_end(),
+            "session"
+        );
+        assert!(
+            run_git(root, &["diff", "--cached", "--quiet"])
+                .await
+                .unwrap()
+                .0
         );
     }
 

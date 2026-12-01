@@ -13,6 +13,250 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn project_deletion_cleans_up_a_concurrent_fork_and_reports_preserved_files() {
+    let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
+    let repo = tmp.path().join("delete-project");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("user.txt"), "primary checkout").unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Project", repo.to_str().unwrap(), true)
+        .unwrap();
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"members":[]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let source = created["session"]["id"].as_str().unwrap();
+    let runtime = engine.runtime(source).await;
+    let git_lock = runtime.git_merge_lock.lock().await;
+    let forking = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let id = source.to_owned();
+        async move { engine.fork_group_chat(&id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while runtime.lifecycle_lock.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let note = repo
+        .join(".meta-harness/worktrees")
+        .join(source)
+        .join("notes.txt");
+    std::fs::write(&note, "preserve this").unwrap();
+    let deleting = tokio::spawn(
+        client
+            .delete(format!("{base}/api/projects/{}", project.id))
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while engine.workspace_paths_lock.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(git_lock);
+    let fork = forking.await.unwrap().unwrap();
+    let response: Value = deleting
+        .await
+        .unwrap()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["deleted"], true);
+    assert!(
+        response["harness_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.as_str().unwrap().contains(source))
+    );
+    assert!(*runtime.cancel_epoch.read().await > 0);
+    assert!(*engine.runtime(&fork.id).await.cancel_epoch.read().await > 0);
+    assert!(engine.store.get_project(&project.id).is_err());
+    assert!(engine.store.get_session(&fork.id).is_err());
+    assert!(!std::path::Path::new(fork.integration_wt_path.as_deref().unwrap()).exists());
+    assert_eq!(
+        std::fs::read_to_string(repo.join("user.txt")).unwrap(),
+        "primary checkout"
+    );
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "preserve this");
+    server.abort();
+}
+
+#[tokio::test]
+async fn failed_member_insert_rolls_back_the_session_and_its_new_workspace() {
+    let (base, engine, server, tmp, paths) = start_test_server_with_paths().await;
+    let repo = tmp.path().join("atomic-creation");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let preserved = mh_acp::ensure_session_integration_worktree(&repo, "existing")
+        .await
+        .unwrap();
+    let project = engine
+        .store
+        .upsert_project("Project", repo.to_str().unwrap(), true)
+        .unwrap();
+    let sqlite = rusqlite::Connection::open(paths.db_path()).unwrap();
+    sqlite.execute_batch(
+        "CREATE TRIGGER reject_test_member BEFORE INSERT ON session_members WHEN NEW.handle = 'second'
+         BEGIN SELECT RAISE(FAIL, 'injected member failure'); END;"
+    ).unwrap();
+    let client = reqwest::Client::new();
+    for url in [
+        format!("{base}/api/projects/{}/sessions", project.id),
+        format!("{base}/api/sessions"),
+    ] {
+        let result = client
+            .post(url)
+            .json(&json!({"members":[
+                {"handle":"first","adapter_id":"codex"},
+                {"handle":"second","adapter_id":"claude"}
+            ]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            result
+                .text()
+                .await
+                .unwrap()
+                .contains("injected member failure")
+        );
+    }
+    assert!(engine.store.list_sessions(None, true).unwrap().is_empty());
+    assert_eq!(
+        sqlite
+            .query_row("SELECT count(*) FROM session_members", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(
+        std::fs::read_dir(&paths.workspaces_dir)
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let remaining = std::fs::read_dir(repo.join(".meta-harness/worktrees"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(remaining, [std::ffi::OsString::from("existing")]);
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args([
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/mh/",
+        ])
+        .output()
+        .unwrap();
+    assert!(branches.status.success());
+    assert_eq!(
+        String::from_utf8(branches.stdout).unwrap().trim(),
+        preserved.branch
+    );
+    assert!(preserved.path.is_dir());
+    server.abort();
+}
+
+#[tokio::test]
+async fn failed_worktree_setup_keeps_project_sessions_out_of_the_primary_checkout() {
+    let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
+    let repo = tmp.path().join("project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let http = reqwest::Client::new();
+    let subfolder = repo.join("component");
+    std::fs::create_dir(&subfolder).unwrap();
+    std::fs::create_dir(subfolder.join(".git")).unwrap();
+    let nested = http
+        .post(format!("{base}/api/projects"))
+        .json(&json!({"root_path": subfolder}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(nested.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        nested.json::<Value>().await.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("root folder")
+    );
+    let project = engine
+        .store
+        .upsert_project("Project", repo.to_str().unwrap(), true)
+        .unwrap();
+    std::fs::write(repo.join(".meta-harness"), "existing file").unwrap();
+    let url = format!("{base}/api/projects/{}/sessions", project.id);
+    let response = http.post(&url).json(&json!({})).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    assert!(
+        engine
+            .store
+            .list_sessions(Some(&project.id), true)
+            .unwrap()
+            .is_empty()
+    );
+
+    let shared: Value = http
+        .post(&url)
+        .json(&json!({"isolation_mode":"shared_cwd"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(shared["session"]["isolation_mode"], "shared_cwd");
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".meta-harness")).unwrap(),
+        "existing file"
+    );
+    engine.config.write().await.git.isolation_mode = "shared_cwd".into();
+    let configured: Value = http
+        .post(&url)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(configured["session"]["isolation_mode"], "shared_cwd");
+    let explicit = http
+        .post(&url)
+        .json(&json!({"isolation_mode":"worktree_per_member"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(explicit.status(), reqwest::StatusCode::CONFLICT);
+    server.abort();
+}
+
+#[tokio::test]
 async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
@@ -82,6 +326,13 @@ async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
         .await
         .unwrap();
     let fork_id = fork["session"]["id"].as_str().unwrap();
+    assert!(
+        engine
+            .store
+            .provision_default_member(fork_id, "later", "Later")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(fork["session"]["forked_from"], source_id);
     assert_eq!(fork["session"]["pinned"], false);
     assert_eq!(fork["session"]["guidance_mode"], "interrupt");
@@ -348,6 +599,15 @@ async fn agents_can_wait_for_native_and_mcp_answers_and_stop_cancels_questions()
             .unwrap()
             .error_for_status()
             .unwrap();
+        let resolved = engine
+            .store
+            .list_unseen_deltas(sid, question.seq, 50)
+            .unwrap();
+        let updated = resolved
+            .iter()
+            .find(|message| message.id == question.id)
+            .unwrap();
+        assert_eq!(updated.metadata["answer"], answer["content"]);
         let turn: Value = http
             .get(format!(
                 "{base}/api/trajectories/{}",
@@ -642,6 +902,120 @@ async fn stop_all_releases_turn_waiting_for_a_busy_member() {
 }
 
 #[tokio::test]
+async fn opening_a_session_preserves_its_unavailable_orchestrator() {
+    let (base, switch, server, _tmp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Routing preferences", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    for enabled in [false, true] {
+        switch
+            .config
+            .write()
+            .await
+            .adapters
+            .get_mut("codex")
+            .unwrap()
+            .enabled = enabled;
+        let detail: Value = http
+            .get(format!("{base}/api/sessions/{sid}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["session"]["orchestrator_member"], "codex");
+        assert_eq!(
+            detail["session"]["updated_at"],
+            created["session"]["updated_at"]
+        );
+        assert_eq!(
+            detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|member| member["handle"] == "codex"),
+            enabled
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn disabled_auto_merge_saves_executor_edits_on_its_branch() {
+    let (base, switch, server, _tmp, _) = start_test_server_with_paths().await;
+    switch.config.write().await.git.auto_merge_clean_turns = false;
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title": "Review executor edits"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let integration =
+        std::path::Path::new(created["session"]["integration_wt_path"].as_str().unwrap());
+    let before = mh_acp::get_head_sha(integration).await.unwrap();
+    switch
+        .handle_user_message(
+            sid,
+            "@codex [MOCK:WRITE path=\"draft.txt\" content=\"draft\"]\n> /compact".into(),
+        )
+        .await
+        .unwrap();
+    let branch = format!("mh/{sid}/exec-codex");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let messages = switch.store.list_messages(sid, None, 20).unwrap();
+            assert!(
+                !messages
+                    .iter()
+                    .any(|m| m.metadata["compacted_context"] == true)
+            );
+            if messages
+                .iter()
+                .any(|m| m.metadata["member_branch"] == branch)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let member = switch.store.get_member(sid, "codex").unwrap();
+    let checkout = std::path::Path::new(member.worktree_path.as_deref().unwrap());
+    let saved = mh_acp::worktree::clean_worktree_head(checkout)
+        .await
+        .unwrap();
+    assert_ne!(saved, before);
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("draft.txt")).unwrap(),
+        "draft"
+    );
+    assert_eq!(mh_acp::get_head_sha(integration).await.unwrap(), before);
+    assert!(!integration.join("draft.txt").exists());
+    switch.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
     let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
@@ -651,13 +1025,17 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
         .await
         .switch
         .max_agent_hops_per_user_turn = 0;
-    for (title, should_continue) in [("Resume work", true), ("Stop work", false)] {
+    for (title, should_continue, confirm_first) in [
+        ("Resume work", true, false),
+        ("Stop paused work", false, false),
+        ("Stop unconfirmed work", false, true),
+    ] {
         let detail: Value = http
             .post(format!("{base}/api/sessions"))
             .json(&json!({
                 "title": title,
                 "orchestrator_member": "codex",
-                "confirm_before_dispatch": false
+                "confirm_before_dispatch": confirm_first
             }))
             .send()
             .await
@@ -682,7 +1060,6 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
                 }],
             )
             .await;
-        assert!(matches!(result, Err(SwitchError::HopLimitReached { .. })));
         let status = || {
             switch
                 .store
@@ -696,6 +1073,18 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
                 .unwrap()
                 .to_string()
         };
+        if confirm_first {
+            let id = result.unwrap();
+            assert_eq!(status(), "awaiting_confirmation");
+            switch.cancel_all_in_session(session_id).await;
+            assert_eq!(status(), "cancelled");
+            assert!(matches!(
+                switch.confirm_dispatch(session_id, &id).await,
+                Err(SwitchError::NotFound(_))
+            ));
+            continue;
+        }
+        assert!(matches!(result, Err(SwitchError::HopLimitReached { .. })));
         assert_eq!(status(), "paused");
         let snapshot: Value = http
             .get(format!("{base}/api/sessions/{session_id}"))
@@ -838,7 +1227,7 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
     assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
     let response: Value = http
         .post(&messages)
-        .json(&json!({"content":"", "images":[{"mime_type":"image/png", "data":pixels}]}))
+        .json(&json!({"content":"/compact", "images":[{"mime_type":"image/png", "data":pixels}]}))
         .send()
         .await
         .unwrap()
@@ -848,6 +1237,15 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
         .await
         .unwrap();
     let id = response["message"]["id"].as_str().unwrap();
+    assert_eq!(response["message"]["content"], "");
+    assert!(
+        switch
+            .store
+            .list_messages(session, None, 20)
+            .unwrap()
+            .iter()
+            .any(|message| message.metadata["compacted_context"] == true)
+    );
     assert_eq!(
         response["message"]["metadata"]["images"],
         json!(["image/png"])
@@ -2015,7 +2413,7 @@ async fn standalone_archive_compact_and_storage_cleanup_lifecycle() {
 
 #[tokio::test]
 async fn personas_share_an_adapter_with_independent_preferences_and_can_be_removed() {
-    let (base_url, switch, srv, _tmp, _paths) = start_test_server_with_paths().await;
+    let (base_url, switch, srv, _tmp, paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     let created: Value = http
         .post(format!("{base_url}/api/sessions"))
@@ -2075,6 +2473,65 @@ async fn personas_share_an_adapter_with_independent_preferences_and_can_be_remov
     let writer = switch.store.get_member(sid, "writer").unwrap();
     assert_eq!(writer.active_model.as_deref(), Some("gpt-5.4-mini"));
     assert_eq!(writer.active_effort.as_deref(), Some("low"));
+
+    {
+        let mut config = switch.config.write().await;
+        let added = config.adapters["codex"].clone();
+        config.adapters.insert("later".into(), added);
+    }
+    for _ in 0..2 {
+        http.delete(format!("{endpoint}/members/codex"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let detail: Value = http
+            .get(&endpoint)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["handle"] == "codex")
+        );
+        assert!(
+            detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["handle"] == "writer")
+        );
+        assert!(
+            detail["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["handle"] == "later")
+        );
+        assert!(
+            Store::open(&paths.db_path())
+                .unwrap()
+                .provision_default_member(sid, "codex", "Codex")
+                .unwrap()
+                .is_none()
+        );
+        http.post(format!("{endpoint}/members"))
+            .json(&json!({"handle":"codex","adapter_id":"codex"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
     switch.supervisor.shutdown_all().await;
     srv.abort();
 }

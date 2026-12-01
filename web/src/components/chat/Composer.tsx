@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import { EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
+import { composerDraftKey, EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
 import type {
   ChatImageInput,
   MemberContextBreakdown,
@@ -84,10 +84,6 @@ const EFFORT_ORDER = Object.keys(EFFORT_LABELS);
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]+))?$/i;
 
 const DEFAULT_MODEL_SETTINGS: ModelSelection = { model: null, effort: null };
-
-function composerDraftKey(sessionId: string | undefined, projectId: string | null): string {
-  return sessionId ?? "welcome:" + (projectId ?? "");
-}
 
 function recipientKey(member: SessionMember): string {
   return member.adapter_id + "/" + member.handle;
@@ -204,7 +200,6 @@ export const Composer = memo(function Composer({
     setPendingPermissionPolicy,
     startSessionDraft,
     archiveSession,
-    compactActiveSession,
     sendMessage,
     stopAll,
     selectSession,
@@ -232,7 +227,6 @@ export const Composer = memo(function Composer({
     setPendingPermissionPolicy: state.setPendingPermissionPolicy,
     startSessionDraft: state.startSessionDraft,
     archiveSession: state.archiveSession,
-    compactActiveSession: state.compactActiveSession,
     sendMessage: state.sendMessage,
     stopAll: state.stopAll,
     selectSession: state.selectSession,
@@ -459,8 +453,11 @@ export const Composer = memo(function Composer({
         kind: "skill" as SlashCommandKind,
         desc: `${s.name} — ${s.description}`,
       }));
-    return [...SLASH_ITEMS, ...skillItems];
-  }, [skills]);
+    const commands = activeSession ? SLASH_ITEMS : SLASH_ITEMS.filter((item) =>
+      item.kind !== "action" || item.command === "memory" || item.command === "new"
+    );
+    return [...commands, ...skillItems];
+  }, [skills, activeSession]);
 
   const slashCandidates = useMemo(() => {
     if (slashQuery === null || menuDismissed) return [];
@@ -487,6 +484,11 @@ export const Composer = memo(function Composer({
   ).join("\n\n"), [quotes]);
   const raw = [draft, quotedText].filter(Boolean).join("\n\n");
   const compactMatch = raw.match(COMPACT_COMMAND);
+  const lowerRaw = raw.toLowerCase();
+  const sessionAction = compactMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
+  const canSend = Boolean(raw || images.length) && !sending && (sessionAction
+    ? activeSession !== null
+    : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/new");
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
   const roster = activeSession ? members : availableMembers;
   const routingHandles = useMemo(() => new Set(roster.map((member) => member.handle.toLowerCase())), [roster]);
@@ -691,7 +693,7 @@ export const Composer = memo(function Composer({
   const usage = reportedQuotaUse.length ? Math.max(...reportedQuotaUse) : null;
 
   const handleSend = async () => {
-    if ((!raw && !images.length) || sending) return;
+    if (!canSend) return;
 
     const overrides = Object.fromEntries(recipients.flatMap((member) => {
       const selection = modelOverrides[recipientKey(member)];
@@ -711,7 +713,6 @@ export const Composer = memo(function Composer({
       if (draft) updateComposerDraft(draftKey, ({ text }) => ({ text: text ? `${draft}\n${text}` : draft }));
     };
 
-    const lowerRaw = raw.toLowerCase();
     if (lowerRaw === "/diff") {
       if (activeSession) {
         setText("");
@@ -744,6 +745,7 @@ export const Composer = memo(function Composer({
         try {
           await archiveSession(activeSession.id, true);
         } catch (error) {
+          restoreDraft();
           setError(error instanceof Error ? error.message : String(error));
         } finally {
           setSending(false);
@@ -752,27 +754,6 @@ export const Composer = memo(function Composer({
       return;
     }
 
-    if (compactMatch) {
-      if (!activeSession) return;
-      setText("");
-      setSending(true);
-      try {
-        await compactActiveSession();
-        if (routingText) {
-          checkSendTarget();
-          await sendMessage(routingText, opts);
-        }
-        clearSentQuotes();
-      } catch (error) {
-        restoreDraft();
-        setError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
-
-    if (!availableMembers.length) return;
     setText("");
     setSending(true);
     try {
@@ -806,10 +787,10 @@ export const Composer = memo(function Composer({
     }
   };
 
-  const slashList = useRef<HTMLDivElement>(null);
+  const autocompleteList = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    slashList.current?.querySelector("[data-active=true]")?.scrollIntoView?.({ block: "nearest" });
-  }, [selectedIdx, slashCandidates.length]);
+    autocompleteList.current?.querySelector("[data-active=true]")?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedIdx, slashCandidates.length, candidates.length]);
 
   const activeAutocompleteCount =
     slashCandidates.length > 0 ? slashCandidates.length : candidates.length;
@@ -819,7 +800,7 @@ export const Composer = memo(function Composer({
       <div className="relative mx-auto max-w-[52rem] @container">
         {/* Autocomplete Dropdown (@mentions or /slash commands) */}
         {candidates.length > 0 && (
-          <div className="absolute bottom-full left-0 mb-2 w-80 max-w-full rounded-xl border border-line-strong bg-panel shadow-2xl overflow-hidden z-30 p-1">
+          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-xl border border-line-strong bg-panel p-1 shadow-2xl">
             <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
               Route target (Tab / Enter)
             </div>
@@ -827,6 +808,7 @@ export const Composer = memo(function Composer({
               <button
                 key={c.handle}
                 type="button"
+                data-active={idx === selectedIdx}
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => editorRef.current?.insertMention(c.handle)}
                 className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors ${
@@ -855,7 +837,7 @@ export const Composer = memo(function Composer({
         )}
 
         {slashCandidates.length > 0 && (
-          <div ref={slashList} className="absolute bottom-full left-0 mb-2 w-96 max-w-full rounded-xl border border-line-strong bg-panel shadow-2xl overflow-hidden z-30 p-1 max-h-64 overflow-y-auto">
+          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 max-w-full overflow-y-auto rounded-xl border border-line-strong bg-panel p-1 shadow-2xl">
             <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
               Commands &amp; Skills (Tab / Enter)
             </div>
@@ -947,7 +929,7 @@ export const Composer = memo(function Composer({
                   );
                   return;
                 }
-                if (e.key === "Tab" || e.key === "Enter") {
+                if (!e.shiftKey && (e.key === "Tab" || e.key === "Enter")) {
                   e.preventDefault();
                   if (slashCandidates.length > 0) {
                     const chosen = slashCandidates[selectedIdx] ?? slashCandidates[0];
@@ -1182,6 +1164,7 @@ export const Composer = memo(function Composer({
                 <button
                   type="button"
                   aria-label="Permission policy"
+                  aria-expanded={permOpen}
                   title={approval.label + " approval"}
                   onClick={() => {
                     const next = !permOpen;
@@ -1279,6 +1262,7 @@ export const Composer = memo(function Composer({
                   <button
                     type="button"
                     aria-label="Context usage"
+                    aria-expanded={contextOpen}
                     onClick={() => {
                       const next = !contextOpen;
                       closeAllMenus();
@@ -1370,11 +1354,7 @@ export const Composer = memo(function Composer({
               <button
                 type="button"
                 title="Send (Enter or Ctrl+Enter)"
-                disabled={
-                  (!raw && !images.length) ||
-                  sending ||
-                  (!availableMembers.length && !/^\/(diff|shell|memory|new|archive|compact)\b/i.test(text.trim()))
-                }
+                disabled={!canSend}
                 onClick={() => void handleSend()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white transition-colors"
               >

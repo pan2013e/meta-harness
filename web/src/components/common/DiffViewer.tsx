@@ -130,6 +130,7 @@ export function DiffViewer({
           >
             <button
               type="button"
+              aria-expanded={!isClosed}
               onClick={() =>
                 setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }))
               }

@@ -148,7 +148,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                       >
                         <div className="font-medium text-ink">Apply Uncommitted Patch</div>
                         <div className="text-[11px] text-ink-muted">
-                          Stage changes in checkout without committing
+                          Leave the applied changes unstaged in your checkout
                         </div>
                       </button>
                     </div>
@@ -167,6 +167,11 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </header>
+        {ready && sessionDiff?.truncated && (
+          <p role="status" className="border-b border-warn/30 bg-warn-soft px-5 py-2 text-xs text-warn">
+            Only part of the diff fits in this preview. The totals above include all changes.
+          </p>
+        )}
 
         {/* 2-Column Body: File Sidebar + Diff Pane */}
         <div className="flex-1 flex min-h-0">
@@ -227,7 +232,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                         sessionId={activeSession.id}
                         path={sec.filename}
                         title={`Open ${sec.filename}`}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 text-ink-muted hover:text-brand-ink"
+                        className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-ink-muted hover:text-brand-ink"
                       >
                         <ExternalLink className="w-3 h-3" />
                       </SessionFileLink>

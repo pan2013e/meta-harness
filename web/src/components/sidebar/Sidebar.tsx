@@ -379,7 +379,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                         location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                       });
                     }}
-                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-ink-muted hover:text-ink p-0.5 transition-opacity"
+                    className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 rounded-md p-1 text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
                   >
                     <MoreHorizontal className="w-3.5 h-3.5" />
                   </button>
@@ -404,6 +404,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             <button
               type="button"
               onClick={() => setArchivedOpen((v) => !v)}
+              aria-expanded={archivedOpen}
               className="w-full flex items-center gap-1.5 px-1 py-1 text-[10.5px] font-medium text-ink-muted hover:text-ink transition-colors"
             >
               <ChevronRight
@@ -423,10 +424,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     }}
                     className="group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover hover:text-ink transition-colors"
                   >
-                    <span className="flex items-center gap-2 min-w-0 flex-1 truncate">
+                    {editingSessionId === s.id ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
+                    <button type="button" aria-current={s.id === selectedSessionId ? "page" : undefined}
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                      onClick={() => { void selectSession(s.id); onNavigate?.(); }}>
                       <Archive className="w-3 h-3 shrink-0 opacity-70" />
                       {sessionTitle(s)}
-                    </span>
+                    </button>}
                     <button type="button" aria-label={`Restore ${s.title}`} title="Restore session"
                       onClick={() => runSessionAction(archiveSession(s.id, false))}
                       className="rounded-md p-1 text-ink-muted hover:bg-panel hover:text-brand-ink">
@@ -443,7 +447,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                           location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                         });
                       }}
-                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 text-ink-muted hover:text-ink p-0.5 transition-opacity"
+                      className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 rounded-md p-1 text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
                     >
                       <MoreHorizontal className="w-3.5 h-3.5" />
                     </button>

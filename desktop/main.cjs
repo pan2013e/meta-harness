@@ -296,13 +296,17 @@ function startBackend() {
     "--desktop-child", "--no-tray", "--no-open", "--bind", "127.0.0.1:0",
   ], { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env });
   backend.stdin.on("error", () => undefined);
-  backend.stderr.resume();
+  let startupError = "";
+  backend.stderr.setEncoding("utf8");
+  backend.stderr.on("data", (chunk) => {
+    if (!backendUrl) startupError = (startupError + chunk).slice(-4096);
+  });
   backend.once("error", (error) => {
     clearTimeout(startupTimer);
     backend = null;
     showStartupError(error);
   });
-  backend.once("exit", (code) => {
+  backend.once("close", (code, signal) => {
     backend = null;
     clearTimeout(startupTimer);
     clearTimeout(killTimer);
@@ -311,7 +315,11 @@ function startBackend() {
     else if (code === privilegeRefusalCode) showStartupError(new Error(privilegeRefusal));
     else if (windows && (code >>> 0) === missingWindowsDependency) {
       showStartupError(new Error("Windows could not load a runtime library required by the bundled backend (0xC0000135). Update or reinstall Meta-Harness."));
-    } else showStartupError(new Error("The local backend exited (" + code + ")."));
+    } else {
+      const reason = signal || `exit code ${code}`;
+      const detail = startupError.trim();
+      showStartupError(new Error(`The local backend stopped (${reason}).${detail ? "\n\n" + detail : ""}`));
+    }
   });
 
   startupTimer = setTimeout(() => showStartupError(new Error("The local backend did not become ready.")), 30000);
@@ -332,6 +340,7 @@ function startBackend() {
     const match = /^MH_READY (http:\/\/127\.0\.0\.1:\d+)\/#token=([a-f0-9]+)$/.exec(line.trim());
     if (!match || match[2] !== token || backendUrl || quitting) return;
     backendUrl = String(match[1]) + "/#token=" + token;
+    startupError = "";
     clearTimeout(startupTimer);
     void applyBrowserProxy().then(() => {
       if (quitting || !backend) return;

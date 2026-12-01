@@ -211,6 +211,19 @@ impl Store {
         self.get_message(id)
     }
 
+    /// Keep the question at its original chat position while making its answer
+    /// available to peers that already read past that position.
+    pub fn resolve_question(&self, id: &str, metadata: &Value) -> Result<ChatMessage, StoreError> {
+        self.conn()?.query_row(
+            "UPDATE messages SET metadata_json = json_set(?2, '$.resolved_after_seq',
+                (SELECT MAX(peer.seq) FROM messages peer WHERE peer.session_id = messages.session_id))
+             WHERE id = ?1 AND kind = 'user_question' AND json_extract(metadata_json, '$.question_state') = 'pending'
+             RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind, sender_id,
+                       recipients_json, kind, content, turn_id, metadata_json, created_at",
+            params![id, serde_json::to_string(metadata)?], map_message_row,
+        ).optional()?.ok_or_else(|| StoreError::NotFound("This question is no longer open.".into()))
+    }
+
     /// Persists a coalesced streaming update and returns its revision for replay and reconnect.
     pub fn append_message_delta(
         &self,
@@ -315,11 +328,16 @@ impl Store {
             "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
                     sender_id, recipients_json, kind, content, turn_id,
                     metadata_json, created_at
-             FROM messages
-             WHERE session_id = ?1 AND seq > ?2
-               AND kind IN ('text', 'consult_thread', 'merge_notice', 'dispatch_card')
-             ORDER BY seq ASC
-             LIMIT ?3",
+             FROM messages WHERE seq IN (
+                 SELECT seq FROM (
+                     SELECT seq FROM messages WHERE session_id = ?1 AND seq > ?2
+                       AND kind IN ('text', 'consult_thread', 'merge_notice', 'dispatch_card', 'user_question')
+                     ORDER BY seq LIMIT ?3
+                 )
+                 UNION ALL
+                 SELECT seq FROM messages WHERE session_id = ?1 AND seq <= ?2 AND kind = 'user_question'
+                   AND json_extract(metadata_json, '$.resolved_after_seq') >= ?2
+             ) ORDER BY seq",
         )?;
         let rows = stmt.query_map(params![session_id, since_seq, limit_i], map_message_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)

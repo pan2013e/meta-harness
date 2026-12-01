@@ -182,7 +182,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   return (
     <aside aria-label="Workspace navigation" className={`flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
-      <div className="px-4 h-14 border-b border-line flex items-center justify-between gap-2 shrink-0">
+      <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <img src="/meta-harness.svg" alt="" className="h-7 w-7 shrink-0" />
           <h1 className="text-[13px] font-semibold tracking-tight text-ink truncate">

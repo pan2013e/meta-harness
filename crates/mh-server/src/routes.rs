@@ -17,9 +17,8 @@ use serde_json::{Value, json};
 use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
 use mh_acp::{
     checkpoint_session_worktrees, commit_worktree_if_dirty, ensure_session_integration_worktree,
-    get_session_diff, init_git_repo, inspect_repo, probe_installed_adapters, promote_session,
-    prune_session_worktree_checkouts, prune_session_worktrees, reset_worktree_to_sha,
-    sync_member_worktree,
+    get_session_diff, init_git_repo, inspect_repo, probe_installed_adapters,
+    prune_session_worktree_checkouts, prune_session_worktrees, sync_member_worktree,
 };
 use mh_core::{
     ChatImage, ChatImageInput, DiffStat, GuidanceMode, IsolationMode, MemberRole, MemberStatus,
@@ -387,7 +386,10 @@ pub async fn shared_antigravity_usage(
         .quota
         .shared_antigravity_usage(&adapter_id, &adapter)
         .await
-        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(|error| match error {
+            mh_acp::AcpError::Rpc { message, .. } => err_resp(StatusCode::BAD_REQUEST, message),
+            error => err_resp(StatusCode::BAD_REQUEST, error.to_string()),
+        })?;
     Ok(Json(json!({ "windows": windows })))
 }
 
@@ -1038,6 +1040,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn orphan_fork_ids_are_only_managed_inside_project_worktree_roots() {
+        assert!(is_managed_workspace_name("s_abcdef123456", false));
+        assert!(!is_managed_workspace_name("s_abcdef123456", true));
+        assert!(is_managed_workspace_name("s_ab12345678", true));
+        assert!(!is_managed_workspace_name("s_pers_onal_1", false));
+        assert!(!StorageScan::Caches.includes(Some(false)));
+        assert!(!StorageScan::Archived.includes(Some(false)));
+    }
+
+    #[test]
     fn orchestrator_patch_can_leave_set_or_clear_the_member() {
         for (body, expected) in [
             (json!({}), None),
@@ -1207,7 +1219,9 @@ async fn sync_harness_conversations(
         if matches!(
             adapter.quota_provider.as_str(),
             "codex_local" | "claude_local"
-        ) {
+        ) || (adapter.quota_provider == "google_local"
+            && matches!(action, HarnessConversationAction::Delete))
+        {
             let _activity = state
                 .switch
                 .supervisor
@@ -1220,6 +1234,10 @@ async fn sync_harness_conversations(
                     "{} couldn’t {verb} all linked conversations.",
                     adapter.display_name
                 ));
+            }
+        } else if adapter.quota_provider == "google_local" {
+            if matches!(action, HarnessConversationAction::Archive) {
+                warnings.push(format!("The group chat was archived in Meta-Harness. {} keeps its native conversation available for restore.", adapter.display_name));
             }
         } else {
             warnings.push(format!(
@@ -1721,9 +1739,16 @@ pub async fn delete_permission_rule(
     Ok(Json(json!({ "deleted": true })))
 }
 
+#[derive(Default, Deserialize)]
+pub struct DiffQuery {
+    #[serde(default)]
+    summary: bool,
+}
+
 pub async fn get_session_diff_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<DiffQuery>,
 ) -> ApiResult<Value> {
     let sess = state
         .switch
@@ -1743,6 +1768,18 @@ pub async fn get_session_diff_handler(
             "isolation_mode": sess.isolation_mode
         })));
     };
+    if query.summary {
+        let summary = mh_acp::get_session_diff_summary(
+            &repo_root,
+            Path::new(wt),
+            sess.base_branch.as_deref(),
+            sess.base_commit_sha.as_deref(),
+            br,
+        )
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+        return Ok(Json(json!({ "diff": summary })));
+    }
     let report = get_session_diff(
         &repo_root,
         Path::new(wt),
@@ -2029,12 +2066,24 @@ pub async fn open_session_terminal() -> ApiResult<Value> {
 #[derive(Debug, Deserialize)]
 pub struct PromoteRequest {
     pub mode: PromoteMode,
+    pub expected_target_sha: Option<String>,
 }
 
 pub async fn promote_session_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<PromoteRequest>,
+) -> ApiResult<Value> {
+    // Finish the checkout transaction and session baseline update if the browser disconnects.
+    tokio::spawn(promote_session_changes(state, session_id, body))
+        .await
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
+async fn promote_session_changes(
+    state: AppState,
+    session_id: String,
+    body: PromoteRequest,
 ) -> ApiResult<Value> {
     let runtime = state.switch.runtime(&session_id).await;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
@@ -2065,7 +2114,12 @@ pub async fn promote_session_handler(
         .integration_branch
         .as_deref()
         .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "session has no integration branch"))?;
-    let base_br = sess.base_branch.as_deref().unwrap_or("main");
+    let base_br = sess.base_branch.as_deref().ok_or_else(|| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "This session started on a detached HEAD and has no target branch.",
+        )
+    })?;
     let base_sha = sess.base_commit_sha.as_deref().unwrap_or(base_br);
 
     if let Some(wt) = sess.integration_wt_path.as_deref() {
@@ -2079,13 +2133,20 @@ pub async fn promote_session_handler(
             })?;
     }
 
-    let res = promote_session(&repo_root, base_br, base_sha, int_br, body.mode)
-        .await
-        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+    let res = mh_acp::worktree::promote_reviewed_session(
+        &repo_root,
+        base_br,
+        base_sha,
+        int_br,
+        body.mode,
+        body.expected_target_sha.as_deref(),
+    )
+    .await
+    .map_err(|e| err_resp(StatusCode::CONFLICT, e.to_string()))?;
 
     if let Some(new_sha) = res.new_head_sha.as_deref() {
         if let Some(wt) = sess.integration_wt_path.as_deref() {
-            reset_worktree_to_sha(Path::new(wt), new_sha).await.map_err(|error| {
+            mh_acp::worktree::sync_promoted_integration(Path::new(wt), int_br, &res.integration_commit_sha, new_sha).await.map_err(|error| {
                 err_resp(StatusCode::CONFLICT, format!(
                     "Promoted changes to {base_br}, but could not update the session worktree: {error}",
                 ))
@@ -2306,10 +2367,23 @@ pub async fn delete_memory_job(
     Ok(Json(json!({ "deleted": true })))
 }
 
+fn storage_link(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_symlink()
+    }
+}
+
 async fn dir_size_bytes(root: PathBuf) -> u64 {
     tokio::task::spawn_blocking(move || {
         let mut total = 0u64;
-        if !root.exists() {
+        if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !storage_link(&m)) {
             return 0;
         }
         let mut stack = vec![root];
@@ -2318,15 +2392,13 @@ async fn dir_size_bytes(root: PathBuf) -> u64 {
                 continue;
             };
             for entry in rd.flatten() {
-                let path = entry.path();
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink() {
+                // DirEntry supplies metadata from the enumeration on Windows.
+                let Ok(meta) = entry.metadata() else { continue };
+                if storage_link(&meta) {
                     continue;
                 }
                 if meta.is_dir() {
-                    stack.push(path);
+                    stack.push(entry.path());
                 } else if meta.is_file() {
                     total = total.saturating_add(meta.len());
                 }
@@ -2338,7 +2410,39 @@ async fn dir_size_bytes(root: PathBuf) -> u64 {
     .unwrap_or(0)
 }
 
-async fn compute_storage_summary(switch: &mh_switch::SwitchEngine) -> StorageSummary {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StorageScan {
+    All,
+    Caches,
+    Archived,
+}
+
+impl StorageScan {
+    fn includes(self, archived: Option<bool>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Caches => archived.is_none(),
+            Self::Archived => archived == Some(true),
+        }
+    }
+
+    fn bytes(self, summary: &StorageSummary) -> u64 {
+        match self {
+            Self::All => summary.total_bytes,
+            Self::Caches => summary
+                .cache_and_orphans_bytes
+                .saturating_add(summary.database_bytes),
+            Self::Archived => summary
+                .archived_bytes
+                .saturating_add(summary.database_bytes),
+        }
+    }
+}
+
+async fn compute_storage_summary(
+    switch: &mh_switch::SwitchEngine,
+    scan: StorageScan,
+) -> Result<StorageSummary, mh_store::StoreError> {
     let db_path = switch.app_paths.db_path();
     let mut database_bytes = 0u64;
     for candidate in [
@@ -2350,20 +2454,8 @@ async fn compute_storage_summary(switch: &mh_switch::SwitchEngine) -> StorageSum
             database_bytes = database_bytes.saturating_add(meta.len());
         }
     }
-
-    let projects = switch.store.list_projects().unwrap_or_default();
-    let all_sessions = switch.store.list_all_sessions(true).unwrap_or_default();
-    let active_ids: std::collections::HashSet<String> = all_sessions
-        .iter()
-        .filter(|s| s.archived_at.is_none())
-        .map(|s| s.id.clone())
-        .collect();
-    let archived_ids: std::collections::HashSet<String> = all_sessions
-        .iter()
-        .filter(|s| s.archived_at.is_some())
-        .map(|s| s.id.clone())
-        .collect();
-
+    let projects = switch.store.list_projects()?;
+    let sessions = switch.store.session_archive_states()?;
     let mut active_worktrees_bytes = 0u64;
     let mut active_worktrees_count = 0u32;
     let mut standalone_workspaces_bytes = 0u64;
@@ -2372,67 +2464,56 @@ async fn compute_storage_summary(switch: &mh_switch::SwitchEngine) -> StorageSum
     let mut cache_and_orphans_bytes = 0u64;
     let mut orphan_dirs_count = 0u32;
 
-    for proj in &projects {
-        let wt_root = Path::new(&proj.root_path)
-            .join(".meta-harness")
-            .join("worktrees");
-        if let Ok(mut rd) = tokio::fs::read_dir(&wt_root).await {
-            while let Ok(Some(entry)) = rd.next_entry().await {
-                let p = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !p.is_dir()
-                    || (!active_ids.contains(&name)
-                        && !archived_ids.contains(&name)
-                        && !is_managed_workspace_name(&name))
-                    || !is_path_within(&p, &wt_root)
-                {
-                    continue;
-                }
-                let sz = dir_size_bytes(p).await;
-                if active_ids.contains(&name) {
-                    active_worktrees_count = active_worktrees_count.saturating_add(1);
-                    active_worktrees_bytes = active_worktrees_bytes.saturating_add(sz);
-                } else if archived_ids.contains(&name) {
-                    archived_bytes = archived_bytes.saturating_add(sz);
-                } else {
-                    orphan_dirs_count = orphan_dirs_count.saturating_add(1);
-                    cache_and_orphans_bytes = cache_and_orphans_bytes.saturating_add(sz);
-                }
-            }
-        }
-    }
-
     let ws_root = &switch.app_paths.workspaces_dir;
-    if let Ok(mut rd) = tokio::fs::read_dir(ws_root).await {
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            let p = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !p.is_dir()
-                || (!active_ids.contains(&name)
-                    && !archived_ids.contains(&name)
-                    && !is_managed_workspace_name(&name))
-                || !is_path_within(&p, ws_root)
+    let roots = projects
+        .iter()
+        .map(|project| {
+            (
+                Path::new(&project.root_path).join(".meta-harness/worktrees"),
+                false,
+            )
+        })
+        .chain(std::iter::once((ws_root.clone(), true)));
+    for (root, standalone) in roots {
+        let Ok(mut rd) = tokio::fs::read_dir(&root).await else {
+            continue;
+        };
+        while let Some(entry) = rd.next_entry().await? {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let state = sessions.get(name.as_ref()).copied();
+            if !scan.includes(state)
+                || (state.is_none() && !is_managed_workspace_name(&name, standalone))
+                || !entry.file_type().await.is_ok_and(|kind| kind.is_dir())
             {
                 continue;
             }
-            let sz = dir_size_bytes(p).await;
-            if active_ids.contains(&name) {
-                standalone_count = standalone_count.saturating_add(1);
-                standalone_workspaces_bytes = standalone_workspaces_bytes.saturating_add(sz);
-            } else if archived_ids.contains(&name) {
-                archived_bytes = archived_bytes.saturating_add(sz);
-            } else {
-                orphan_dirs_count = orphan_dirs_count.saturating_add(1);
-                cache_and_orphans_bytes = cache_and_orphans_bytes.saturating_add(sz);
+            let path = entry.path();
+            if !is_path_within(&path, &root) {
+                continue;
+            }
+            let bytes = dir_size_bytes(path).await;
+            match state {
+                Some(false) if standalone => {
+                    standalone_count += 1;
+                    standalone_workspaces_bytes = standalone_workspaces_bytes.saturating_add(bytes);
+                }
+                Some(false) => {
+                    active_worktrees_count += 1;
+                    active_worktrees_bytes = active_worktrees_bytes.saturating_add(bytes);
+                }
+                Some(true) => archived_bytes = archived_bytes.saturating_add(bytes),
+                None => {
+                    orphan_dirs_count += 1;
+                    cache_and_orphans_bytes = cache_and_orphans_bytes.saturating_add(bytes);
+                }
             }
         }
     }
-
-    for sub in ["cache", "logs"] {
-        let dir = switch.app_paths.data_dir.join(sub);
-        if dir.exists() {
-            cache_and_orphans_bytes =
-                cache_and_orphans_bytes.saturating_add(dir_size_bytes(dir).await);
+    if scan != StorageScan::Archived {
+        for sub in ["cache", "logs"] {
+            cache_and_orphans_bytes = cache_and_orphans_bytes
+                .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)).await);
         }
     }
 
@@ -2442,14 +2523,14 @@ async fn compute_storage_summary(switch: &mh_switch::SwitchEngine) -> StorageSum
         .saturating_add(archived_bytes)
         .saturating_add(cache_and_orphans_bytes);
 
-    StorageSummary {
+    Ok(StorageSummary {
         total_bytes,
         database_bytes,
         active_worktrees_bytes,
         active_worktrees_count,
         standalone_workspaces_bytes,
         standalone_count,
-        archived_sessions_count: archived_ids.len() as u32,
+        archived_sessions_count: sessions.values().filter(|&&archived| archived).count() as u32,
         archived_bytes,
         cache_and_orphans_bytes,
         orphan_dirs_count,
@@ -2459,17 +2540,20 @@ async fn compute_storage_summary(switch: &mh_switch::SwitchEngine) -> StorageSum
         workspaces_dir: dunce::simplified(&switch.app_paths.workspaces_dir)
             .to_string_lossy()
             .into_owned(),
-    }
+    })
 }
 
 pub async fn get_storage_handler(State(state): State<AppState>) -> ApiResult<Value> {
-    let storage = compute_storage_summary(&state.switch).await;
+    let storage = compute_storage_summary(&state.switch, StorageScan::All)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "storage": storage })))
 }
 
-fn is_managed_workspace_name(name: &str) -> bool {
+fn is_managed_workspace_name(name: &str, standalone: bool) -> bool {
     name.strip_prefix("s_").is_some_and(|id| {
-        id.len() == 10
+        // Forks use 12 digits and exist only in a project's managed worktree directory.
+        (id.len() == 10 || (!standalone && id.len() == 12))
             && id
                 .bytes()
                 .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
@@ -2493,21 +2577,26 @@ pub async fn cleanup_storage_handler(
         ));
     }
 
-    let before = compute_storage_summary(&state.switch).await;
+    // Count only candidates before cleanup. The final report scans active checkouts once.
+    let scan = if action == "clear_caches" {
+        StorageScan::Caches
+    } else {
+        StorageScan::Archived
+    };
+    let before = compute_storage_summary(&state.switch, scan)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let mut removed_sessions = 0usize;
     let mut removed_dirs = 0usize;
     let mut harness_warnings = std::collections::BTreeSet::new();
 
     if action == "clear_caches" {
         let _workspaces = state.switch.workspace_paths_lock.lock().await;
-        let all_ids: std::collections::HashSet<String> = state
+        let sessions = state
             .switch
             .store
-            .list_all_sessions(true)
-            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-            .into_iter()
-            .map(|s| s.id)
-            .collect();
+            .session_archive_states()
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         let projects = state
             .switch
             .store
@@ -2526,10 +2615,21 @@ pub async fn cleanup_storage_handler(
                         continue;
                     }
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    if is_managed_workspace_name(&name) && !all_ids.contains(&name) {
-                        let _ = prune_session_worktrees(Path::new(&proj.root_path), &name).await;
-                        if !p.exists() || tokio::fs::remove_dir_all(&p).await.is_ok() {
-                            removed_dirs += 1;
+                    if is_managed_workspace_name(&name, false) && !sessions.contains_key(&name) {
+                        match prune_session_worktrees(Path::new(&proj.root_path), &name).await {
+                            Ok(()) if !p.exists() => removed_dirs += 1,
+                            Ok(()) => {
+                                harness_warnings.insert(format!(
+                                    "Retained unrecognized files under {}.",
+                                    p.display()
+                                ));
+                            }
+                            Err(error) => {
+                                harness_warnings.insert(format!(
+                                    "Could not finish cleaning {}: {error}",
+                                    p.display()
+                                ));
+                            }
                         }
                     }
                 }
@@ -2545,8 +2645,8 @@ pub async fn cleanup_storage_handler(
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_managed_workspace_name(&name)
-                    && !all_ids.contains(&name)
+                if is_managed_workspace_name(&name, true)
+                    && !sessions.contains_key(&name)
                     && tokio::fs::remove_dir_all(&p).await.is_ok()
                 {
                     removed_dirs += 1;
@@ -2559,7 +2659,6 @@ pub async fn cleanup_storage_handler(
                 let _ = tokio::fs::remove_dir_all(&dir).await;
             }
         }
-        let _ = state.switch.store.vacuum();
     } else {
         let archived = state
             .switch
@@ -2582,11 +2681,22 @@ pub async fn cleanup_storage_handler(
                 harness_warnings.extend(warnings);
             }
         }
-        let _ = state.switch.store.vacuum();
     }
 
-    let after = compute_storage_summary(&state.switch).await;
-    let freed_bytes = before.total_bytes.saturating_sub(after.total_bytes);
+    let switch = state.switch.clone();
+    match tokio::task::spawn_blocking(move || switch.store.vacuum()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            harness_warnings.insert(format!("Database cleanup: {error}"));
+        }
+        Err(error) => {
+            harness_warnings.insert(format!("Database cleanup was interrupted: {error}"));
+        }
+    }
+    let after = compute_storage_summary(&state.switch, StorageScan::All)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let freed_bytes = scan.bytes(&before).saturating_sub(scan.bytes(&after));
     Ok(Json(json!({
         "result": {
             "action": action,

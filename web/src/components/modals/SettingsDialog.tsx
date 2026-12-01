@@ -24,7 +24,7 @@ import {
 import { api } from "../../api/client";
 import { useAppStore, type SettingsSection } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
-import { APPROVAL_MODES } from "../common/approvalModes";
+import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
@@ -34,6 +34,7 @@ import { AboutUpdates } from "./AboutUpdates";
 import { NotificationSettings } from "./NotificationSettings";
 import { NetworkSettings } from "./NetworkSettings";
 import { LicenseNotices } from "./LicenseNotices";
+import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
 
 const sections = [
@@ -65,6 +66,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
   const page = useRef<HTMLDivElement>(null);
+  const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
   const hopWrites = useRef(Promise.resolve());
@@ -161,6 +163,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     page.current?.scrollTo?.(0, 0);
+    const nav = sectionNav.current;
+    if (!nav) return;
+    const reveal = () => {
+      if (nav.scrollWidth > nav.clientWidth) {
+        nav.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "nearest", inline: "center" });
+      }
+    };
+    reveal();
+    const media = window.matchMedia?.("(min-width: 640px)");
+    media?.addEventListener("change", reveal);
+    return () => media?.removeEventListener("change", reveal);
   }, [section, showLicenses]);
 
   useEffect(() => {
@@ -205,8 +218,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         notifyInApp(`Cleared ${res.removed_dirs} orphan/cache directories (freed ${formatBytes(res.freed_bytes)}).`, "success");
       } else {
         notifyInApp(`Deleted ${res.removed_sessions} archived sessions & ${res.removed_dirs} worktree dirs (freed ${formatBytes(res.freed_bytes)}).`, "success");
-        if (res.harness_warnings?.length) notifyInApp(res.harness_warnings.join(" "), "warning");
       }
+      if (res.harness_warnings?.length) notifyInApp(res.harness_warnings.join(" "), "warning");
     } catch (cause) {
       reportInAppError(cause);
     }
@@ -294,6 +307,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         {/* 2-Column Body */}
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
           <nav
+            ref={sectionNav}
             aria-label="Settings sections"
             className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-3 flex sm:flex-col gap-1 overflow-x-auto"
           >
@@ -320,6 +334,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               <h2 className="text-lg font-semibold tracking-tight text-ink">
                 {sections.find(([id]) => id === section)?.[1]}
               </h2>
+              {section === "session" && activeSession && <p className="mt-1 truncate text-xs text-ink-soft">{activeSession.title}</p>}
             </header>
             {section === "notifications" && <NotificationSettings />}
             {section === "network" && <NetworkSettings />}
@@ -404,7 +419,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       </div>
                       <div className="rounded-xl border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">
-                          Project Worktrees ({storageSummary.active_worktrees_count})
+                          Active project sessions ({storageSummary.active_worktrees_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.active_worktrees_bytes)}
@@ -639,6 +654,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                             <QuotaSnapshotSummary quota={quota} />
                           </div>
                         )}
+                        {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-line pt-3 text-xs">
                           <label className="space-y-1">
@@ -772,10 +788,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   </div>
                 ) : (
                   <>
+                    <SessionBehaviorSettings key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
+                      onHopsChange={(value) => {
+                        const draft = { id: activeSession.id, value };
+                        setHopDraft(draft);
+                        window.clearTimeout(hopTimer.current);
+                        hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
+                      }} />
                     {/* Orchestrator & Session Members (installed only) */}
-                    <section className="space-y-2.5">
+                    {installedAdapters.length > 0 && <section className="space-y-2.5">
                       <h2 className="settings-heading">
-                        Session Roster &amp; Orchestrator
+                        Session members
                       </h2>
                       <div className="space-y-1.5">
                         {visibleMembers.map((m) => {
@@ -802,6 +825,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
                               <button
                                 type="button"
+                                aria-pressed={isOrch}
                                 onClick={() => void updateSession((id) => api.patchSession(id, {
                                   orchestrator_member: isOrch ? null : m.handle,
                                 }))}
@@ -892,86 +916,22 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           </div>
                         </div>
                       )}
-                    </section>
-
-                    {/* Permission Policy & Hops */}
-                    <section className="space-y-2.5 pt-3 border-t border-line">
-                      <label className="block space-y-1.5">
-                        <span className="font-medium text-ink">Direct guidance during a turn</span>
-                        <select
-                          className="w-full rounded-lg border border-line bg-inset px-3 py-2 text-xs text-ink"
-                          value={activeSession.guidance_mode ?? "queue"}
-                          onChange={(event) => {
-                            const mode = event.currentTarget.value === "interrupt" ? "interrupt" : "queue";
-                            void updateSession((id) => api.patchSession(id, { guidance_mode: mode }));
-                          }}
-                        >
-                          <option value="queue">Queue after the current turn</option>
-                          <option value="interrupt">Interrupt the addressed agent</option>
-                        </select>
-                      </label>
-                      <h2 className="settings-heading">
-                        Permissions &amp; Loop Guard
-                      </h2>
-                      <p className="text-[11px] text-ink-muted">Changes apply to each persona’s next turn.</p>
-                      <div className="space-y-1.5">
-                        {APPROVAL_MODES.map(({ value, label, description, Icon, color }) => {
-                          const active = activeSession.permission_policy === value;
-                          return (
-                            <button
-                              key={value}
-                              type="button"
-                              onClick={() => void updateSession((id) => api.patchSession(id, { permission_policy: value }))}
-                              className={`w-full text-left px-3 py-2 rounded-xl border transition-colors ${
-                                active
-                                  ? "bg-brand-soft border-brand text-ink"
-                                  : "bg-inset border-line text-ink-soft hover:bg-hover"
-                              }`}
-                            >
-                              <div className="flex items-center gap-1.5 font-medium text-ink">
-                                <Icon aria-hidden="true" className={`h-3.5 w-3.5 ${color}`} />
-                                {label}
-                              </div>
-                              <div className="text-[11px] text-ink-muted">{description}</div>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="rounded-xl border border-line bg-inset p-3">
-                        <label className="block text-ink-soft font-medium mb-1.5">
-                          Max Agent Hops Per User Turn ({maxHops})
-                        </label>
-                        <input
-                          type="range"
-                          min={2}
-                          max={16}
-                          value={maxHops ?? activeSession.max_hops}
-                          onChange={(event) => {
-                            const draft = { id: activeSession.id, value: event.currentTarget.valueAsNumber };
-                            setHopDraft(draft);
-                            window.clearTimeout(hopTimer.current);
-                            hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
-                          }}
-                          className="w-full accent-indigo-500"
-                        />
-                      </div>
+                    </section>}
 
                       {permissionRules.length > 0 && (
-                        <div className="space-y-1.5">
-                          <div className="text-[11px] text-ink-muted font-medium">
-                            Allowed Command Patterns for Session
-                          </div>
+                        <section className="space-y-2.5">
+                          <h3 className="settings-heading">Approved commands</h3>
                           {permissionRules.map((r) => (
                             <div
                               key={r.id}
                               className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-inset border border-line font-mono text-[11px] text-ink-soft"
                             >
-                              <span>
+                              <span className="min-w-0 break-all">
                                 {r.tool_kind}: {r.pattern}
                               </span>
                               <button
                                 type="button"
+                                aria-label={`Remove approval for ${r.pattern}`}
                                 onClick={() => void updateSession((id) => api.deletePermissionRule(id, r.id))}
                                 className="text-ink-muted hover:text-neg"
                               >
@@ -979,9 +939,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               </button>
                             </div>
                           ))}
-                        </div>
+                        </section>
                       )}
-                    </section>
                   </>
                 )}
               </div>

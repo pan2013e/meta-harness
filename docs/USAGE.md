@@ -2,8 +2,6 @@
 
 This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, reviewing diffs, previewing files, using the built-in terminal, and configuring profiles, personas, memory, and storage.
 
-The walkthrough screenshots show an earlier release. The instructions use the current control names and workspace tabs.
-
 ---
 
 ## 1. Workspaces: Projects vs. Quick Sessions
@@ -24,8 +22,9 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 - Open an archived title to read its transcript. Choose **Restore session** below the transcript, or **Restore** in the sidebar, to restore the integration worktree and continue the conversation.
 - **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed.
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
+- **Antigravity CLI** keeps the native conversation available across archive and restore. Deleting the chat asks `agy conversations clean` to remove its linked conversation IDs in the profile that created them. Antigravity applies its own rules for subagent conversations and skips active trees. If another app still has a conversation open, Meta-Harness reports the incomplete cleanup. [Antigravity conversation management](https://antigravity.google/docs/cli/conversations/)
 
-Use **Pin** in the same menu to keep a chat above unpinned chats in the project. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Every agent with saved native context must support ACP forking and use the profile that created the conversation. Meta-Harness reports which harness is unavailable or cannot fork.
+Use **Pin** in the same menu to keep a chat above unpinned chats in the project. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. For other participants, including Antigravity CLI versions without ACP fork support, the fork names the affected agents in chat. They start fresh native conversations using the copied transcript on their next turn.
 
 Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. Web links in chat open web tabs, which offer **Open in browser** for sites that block embedded viewing.
 
@@ -37,7 +36,7 @@ Chat tabs share the workspace header with the chat controls. Use the close butto
 
 ### Addressing Harnesses
 
-In **Settings → Session**, set **Direct guidance during a turn** to **Queue after the current turn** or **Interrupt the addressed agent**. This applies to direct messages that start with an agent mention. Peer messages keep their existing queue behavior.
+In **Settings → Session**, set **Direct guidance** to **Queue after the current turn** or **Interrupt the addressed agent**. This applies to direct messages that start with an agent mention. Peer messages keep their existing queue behavior.
 
 | Prompt pattern | How Meta-Harness routes it |
 | :--- | :--- |
@@ -96,6 +95,14 @@ Once an executor turn modifies files on the integration branch, the top header s
 - Check out the session’s original base branch in the project and commit or stash local changes before promoting. **Fast-Forward / Merge** preserves the session commits, **Squash Merge** combines the changes in a single commit, and **Apply Uncommitted Patch** leaves the changes unstaged for you to review and commit.
 - Standalone Quick Sessions track their own integration history (`Review Diff`) without promoting to an external checkout.
 
+### When another agent works directly on the base branch
+
+Keep the Meta-Harness session open while the other agent works. **Review Changes** shows the session’s starting commit and the commit currently checked out in the project. The diff describes what the session changed since it started. If the other agent commits to the base branch, refresh the review to see the new target.
+
+- If the primary checkout has staged or unstaged work, let the other agent finish, commit, or stash it. Promotion also waits for an in-progress merge or rebase.
+- When the target is clean, promotion combines compatible changes with the current branch. A moved target after review, a rewritten baseline, a conflicting edit, or an ignored file that would be overwritten can block promotion. The dialog gives the reason. The session branch remains available for review and reconciliation.
+- If Git reports a filesystem error partway through checkout, inspect `git status` and `git diff` in the primary checkout before retrying. An editor holding a file open on Windows can prevent Git from completing a multi-file update.
+
 ### Sandboxed HTML, Code, Image, & PDF Previews
 
 Click a workspace file link in a harness message to open it in a preview tab.
@@ -141,10 +148,10 @@ Open **Settings** in the bottom-left sidebar.
   - Inspect CLI availability, live subscription usage windows, **Check CLI version**, and **Upgrade CLI** where supported.
   - Set adapter-level **Default Model** and **Default Reasoning Effort**.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
-  - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. Windows can share credentials through its credential store even when conversation history uses a separate directory.
+  - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
 - **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
 - **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
-- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Max Agent Hops** (`2–16`), and prune saved command allow-rules.
+- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Agent hop limit** (`2–16`), and prune saved command allow-rules.
 - **Network** shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup.
   - **Service latency** measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
 - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
@@ -155,6 +162,18 @@ Open **Settings** in the bottom-left sidebar.
 - **About:** Displays app version, 6-character build commit, and repository link. Open third-party license notices in the read-only viewer.
 
 ---
+
+### Session settings
+
+![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
+
+### Disk use in large repositories
+
+Each active Git session checks out one integration copy of the tracked files. An executor gets a separate checkout when it first needs one. The checkouts share the repository’s Git object database. Their working files and any dependencies or build outputs created inside them occupy additional disk space. Archive idle sessions to reclaim the managed checkouts while retaining the transcript and branches.
+
+**Settings → Storage & Data → Recalculate** totals logical file sizes in the managed workspace directories. Files in your original project and its shared Git object store are outside these totals. For a managed Quick Session, its own repository is inside the workspace and is included. Filesystem compression, hard links, and allocation overhead can make the OS’s free-space change differ from this estimate.
+
+Chat loads changed-file and line totals first. Opening diff review requests up to 256 KiB of patch text along with the complete totals. A partial diff notice means there are additional changes to inspect in the integration checkout.
 
 ## 7. CLI Flags, Environment Overrides, & Remote Access
 

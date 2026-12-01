@@ -169,6 +169,59 @@ samp,
 }
 
 @layer components {
+  .workspace-header {
+    @apply flex h-12 shrink-0 items-center border-b border-line bg-panel;
+  }
+
+  .session-hop-range {
+    appearance: none;
+    height: 1.5rem;
+    background: transparent;
+    --range-track: linear-gradient(to right, var(--mh-brand) var(--range-progress), var(--mh-line-strong) var(--range-progress));
+  }
+
+  .session-hop-range::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--range-track);
+  }
+
+  .session-hop-range::-moz-range-track {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--range-track);
+  }
+
+  .session-hop-range::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5px;
+    border: 2px solid var(--mh-brand);
+    border-radius: 50%;
+    background: var(--mh-panel);
+  }
+
+  .session-hop-range::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--mh-brand);
+    border-radius: 50%;
+    background: var(--mh-panel);
+  }
+
+  .session-hop-range:focus-visible {
+    outline: 2px solid var(--mh-brand-ink);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  @media (forced-colors: active) {
+    .session-hop-range { appearance: auto; }
+    .session-hop-range::-webkit-slider-thumb { appearance: auto; }
+  }
+
   .settings-card {
     @apply rounded-xl border border-line bg-elevated/55 p-4;
   }

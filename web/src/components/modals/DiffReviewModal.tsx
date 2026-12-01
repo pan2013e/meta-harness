@@ -1,20 +1,22 @@
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronDown,
+  CircleAlert,
   ExternalLink,
   FileCode2,
   FileImage,
   GitMerge,
   Loader2,
+  RefreshCw,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
 import { SessionFileLink } from "../common/SessionFileLink";
 import { useAppStore } from "../../store/useAppStore";
-import type { PromoteMode } from "../../types/api";
+import type { PromoteMode, SessionDiffReport } from "../../types/api";
 import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 
 export function DiffReviewModal({ onClose }: { onClose: () => void }) {
@@ -23,44 +25,62 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
     sessionDiff,
     sessionDiffStatus,
     refreshSessionDiff,
-    setError,
   } = useAppStore(useShallow((state) => ({
     activeSession: state.activeSession,
     sessionDiff: state.sessionDiff,
     sessionDiffStatus: state.sessionDiffStatus,
     refreshSessionDiff: state.refreshSessionDiff,
-    setError: state.setError,
   })));
 
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [promoteOpen, setPromoteOpen] = useState(false);
+  const [promotionReview, setPromotionReview] = useState<SessionDiffReport | null>(null);
+  const [promotionError, setPromotionError] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false);
 
   const sections = useMemo(
     () => parseUnifiedDiff(sessionDiff?.unified_diff ?? ""),
     [sessionDiff?.unified_diff]
   );
+  useEffect(() => {
+    const onFocus = () => {
+      if (!promoting && useAppStore.getState().sessionDiffStatus !== "loading") void refreshSessionDiff();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshSessionDiff, promoting]);
 
   if (!activeSession) return null;
 
-  const baseBranch = activeSession.base_branch ?? "main";
+  const baseBranch = activeSession.base_branch ?? sessionDiff?.base_branch ?? "project checkout";
   const stat = sessionDiff?.diff_stat;
   const hasChanges =
     (stat?.files_changed ?? 0) > 0 || (sessionDiff?.ahead_commits ?? 0) > 0;
 
   const ready = sessionDiffStatus === "ready";
+  const checkout = sessionDiff?.project_checkout;
+  const head = checkout?.head_sha;
+  const base = sessionDiff?.base_commit_sha;
+  const baseChanged = checkout?.branch === baseBranch && head && base && head !== base;
+  const blockedReason = checkout?.blocked_reason ?? (!head ? "The project checkout could not be verified. Refresh to check again." : null);
+  const promoteOpen = ready && !!sessionDiff && promotionReview === sessionDiff && !blockedReason;
   const handlePromote = async (mode: PromoteMode) => {
     const current = useAppStore.getState();
-    if (current.activeSession?.id !== activeSession.id || current.sessionDiffStatus !== "ready" || promoting) return;
-    setPromoteOpen(false);
+    if (current.activeSession?.id !== activeSession.id || current.sessionDiffStatus !== "ready" ||
+        current.sessionDiff !== promotionReview || !head || blockedReason || promoting) return;
+    setPromotionReview(null);
+    setPromotionError(null);
     setPromoting(true);
     try {
-      const res = await api.promoteSession(activeSession.id, mode);
+      const res = await api.promoteSession(activeSession.id, mode, head);
       notifyInApp(res.result.summary, "success");
-      await refreshSessionDiff();
+      if (useAppStore.getState().activeSession?.id !== activeSession.id) return;
       onClose();
+      void refreshSessionDiff(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (useAppStore.getState().activeSession?.id === activeSession.id) {
+        setPromotionError(e instanceof Error ? e.message : String(e));
+        await refreshSessionDiff();
+      }
     } finally {
       setPromoting(false);
     }
@@ -70,7 +90,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
     <ModalDialog label={"Review Changes"} className="max-w-5xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden h-[84dvh]">
         {/* Header */}
-        <header className="px-5 py-3.5 border-b border-line bg-elevated/60 flex flex-wrap items-center justify-between gap-3">
+        <header className="@container relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-elevated/60 px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-pos-soft border border-pos/30 flex items-center justify-center text-pos shrink-0">
               <GitMerge className="w-4 h-4" />
@@ -91,7 +111,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                 )}
                 {ready && stat && stat.files_changed > 0 && (
                   <span>
-                    · {stat.files_changed} files (
+                    · {stat.files_changed} {stat.files_changed === 1 ? "file" : "files"} (
                     <span className="text-pos">+{stat.insertions}</span> /{" "}
                     <span className="text-neg">-{stat.deletions}</span>)
                   </span>
@@ -100,27 +120,33 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 relative">
+          <div className="flex items-center gap-2 @min-[36rem]:relative">
+            <button type="button" aria-label="Refresh changes" title="Refresh changes" disabled={sessionDiffStatus === "loading" || promoting}
+              className="rounded-lg p-2 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
+              onClick={() => { setPromotionReview(null); setPromotionError(null); void refreshSessionDiff(); }}>
+              <RefreshCw className="h-4 w-4" />
+            </button>
             {hasChanges && activeSession.project_id !== null && (
-              <div className="relative">
+              <div className="@min-[36rem]:relative">
                 <button
                   type="button"
-                  disabled={promoting || !ready}
-                  onClick={() => setPromoteOpen((o) => !o)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+                  disabled={promoting || !ready || !!blockedReason}
+                  aria-expanded={promoteOpen}
+                  onClick={() => setPromotionReview(promoteOpen ? null : sessionDiff)}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-pos/30 bg-pos-soft px-3 py-2 text-xs font-semibold text-pos hover:border-pos disabled:opacity-50"
                 >
                   {promoting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Promote to {baseBranch}</span>
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
 
-                {promoteOpen && ready && (
+                {promoteOpen && (
                   <>
                     <div
                       className="fixed inset-0 z-20"
-                      onClick={() => setPromoteOpen(false)}
+                      onClick={() => setPromotionReview(null)}
                     />
-                    <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 z-30 space-y-0.5 text-xs">
+                    <div className="absolute right-3 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-5rem)] space-y-0.5 rounded-xl border border-line-strong bg-panel p-1 text-xs shadow-2xl @min-[36rem]:right-0">
                       <button
                         type="button"
                         onClick={() => void handlePromote("merge")}
@@ -167,6 +193,15 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
             </button>
           </div>
         </header>
+        {ready && activeSession.project_id && sessionDiff && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-panel px-5 py-2.5 text-xs">
+            {base && <span className="text-ink-muted">Session base <code title={base} className="ml-1 text-ink-soft">{base.slice(0, 8)}</code></span>}
+            {head && <span className="min-w-0 break-all text-ink-muted">Project checkout <code title={head} className="ml-1 text-ink-soft">{checkout?.branch ?? "Detached HEAD"} · {head.slice(0, 8)}</code></span>}
+            {blockedReason ? <p className="flex w-full items-start gap-1.5 text-warn"><CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{blockedReason}</p>
+              : baseChanged && <p className="w-full text-ink-soft">{baseBranch} has moved since this session started. Promotion applies the session changes to its current commit.</p>}
+          </div>
+        )}
+        {promotionError && promotionError !== blockedReason && <p role="alert" className="border-b border-neg/30 bg-neg-soft px-5 py-2 text-xs text-neg">{promotionError}</p>}
         {ready && sessionDiff?.truncated && (
           <p role="status" className="border-b border-warn/30 bg-warn-soft px-5 py-2 text-xs text-warn">
             Only part of the diff fits in this preview. The totals above include all changes.
@@ -255,7 +290,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                 <button type="button" className="settings-button" onClick={() => void refreshSessionDiff()}>Retry</button>
               </div>
             ) : (
-              <DiffViewer diffText={sessionDiff?.unified_diff ?? ""} selectedFile={selectedFile} />
+              <DiffViewer parsedSections={sections} selectedFile={selectedFile} />
             )}
           </div>
         </div>

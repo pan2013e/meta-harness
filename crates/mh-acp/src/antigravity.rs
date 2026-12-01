@@ -1,10 +1,13 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
 use mh_core::{AdapterModelCatalog, ConfigOptionChoice, ModelChoiceDetail, QuotaWindow};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::Command;
 
+use crate::AcpError;
 use crate::platform::{ProcessTreeGuard, prepare_isolated_command, resolve_command};
 
 pub fn is_antigravity_model_error(text: &str) -> bool {
@@ -29,8 +32,29 @@ pub(crate) async fn run_agy(
     profile: Option<&Path>,
     args: &[&str],
 ) -> Option<String> {
+    run_agy_checked(command, profile, args).await.ok()
+}
+
+/// Standalone agy commands resolve data under the OS home directory even when
+/// GEMINI_HOME is set. ACP has explicit directory flags, which the CLI rejects.
+fn cli_home(profile: &Path) -> Result<tempfile::TempDir, AcpError> {
+    let profile = dunce::canonicalize(profile)?;
+    let home = tempfile::tempdir()?;
+    let gemini = home.path().join(".gemini");
+    #[cfg(windows)]
+    junction::create(&profile, &gemini)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&profile, &gemini)?;
+    Ok(home)
+}
+
+pub(crate) async fn run_agy_checked(
+    command: &str,
+    profile: Option<&Path>,
+    args: &[&str],
+) -> Result<String, AcpError> {
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let (program, args) = resolve_command(command, &args).ok()?;
+    let (program, args) = resolve_command(command, &args)?;
     let mut process = Command::new(program);
     process
         .args(args)
@@ -41,21 +65,60 @@ pub(crate) async fn run_agy(
         .env("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(path) = profile {
-        process.env("GEMINI_HOME", dunce::simplified(path));
+    let home = profile.map(cli_home).transpose()?;
+    if let (Some(path), Some(home)) = (profile, &home) {
+        process
+            .env("GEMINI_HOME", dunce::simplified(path))
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path());
     }
     prepare_isolated_command(&mut process);
-    let child = process.spawn().ok()?;
+    let mut child = process.spawn()?;
     let mut guard = ProcessTreeGuard::attach(&child);
-    let result = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output()).await;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AcpError::ProcessExited("Missing Antigravity stdout".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| AcpError::ProcessExited("Missing Antigravity stderr".into()))?;
+    let result = tokio::time::timeout(Duration::from_secs(15), async {
+        let mut output = Vec::new();
+        let diagnostic = async {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Some(line) = lines.next_line().await? {
+                if line.contains("Authentication required")
+                    || line.contains("Waiting for authentication")
+                {
+                    return Err(AcpError::AuthenticationRequired);
+                }
+            }
+            Ok(())
+        };
+        let (status, _, _) = tokio::try_join!(
+            async { child.wait().await.map_err(AcpError::from) },
+            async {
+                stdout
+                    .read_to_end(&mut output)
+                    .await
+                    .map_err(AcpError::from)
+            },
+            diagnostic,
+        )?;
+        if !status.success() {
+            return Err(AcpError::ProcessExited(format!(
+                "Antigravity CLI exited with {status}"
+            )));
+        }
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    })
+    .await;
     guard.kill_tree();
-    let output = result.ok()?.ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+    result.map_err(|_| AcpError::Timeout("Antigravity CLI".into()))?
 }
 
 pub(crate) fn model_catalog(text: &str, adapter_id: &str) -> Option<AdapterModelCatalog> {
@@ -139,6 +202,68 @@ pub(crate) fn model_catalog(text: &str, adapter_id: &str) -> Option<AdapterModel
     })
 }
 
+pub(crate) async fn delete_conversations(
+    command: &str,
+    profile: Option<&Path>,
+    ids: &HashSet<String>,
+) -> Result<(), AcpError> {
+    // The CLI also accepts ambiguous prefixes and cleaning rules. Only hand it
+    // canonical, full UUIDs recorded by this session.
+    if !ids
+        .iter()
+        .all(|id| uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id))
+    {
+        return Err(AcpError::InvalidProfile(
+            "Antigravity cleanup requires full conversation IDs.".into(),
+        ));
+    }
+    let listed = || async {
+        let output =
+            run_agy_checked(command, profile, &["conversations", "list", "--limit", "0"]).await?;
+        if output.trim() == "No saved conversations found." {
+            return Ok(HashSet::new());
+        }
+        let count = output
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("Saved conversations: "))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|count| count.parse::<usize>().ok());
+        let listed: HashSet<_> = output
+            .lines()
+            .filter_map(|line| {
+                let id = line.split_whitespace().next()?;
+                uuid::Uuid::parse_str(id)
+                    .ok()
+                    .filter(|uuid| uuid.to_string() == id)
+                    .map(|_| id.to_owned())
+            })
+            .collect();
+        if count != Some(listed.len()) {
+            return Err(AcpError::ProcessExited(
+                "Unrecognized Antigravity conversation listing".into(),
+            ));
+        }
+        Ok(listed)
+    };
+    let before = listed().await?;
+    let pending: Vec<_> = ids.intersection(&before).map(String::as_str).collect();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    for chunk in pending.chunks(32) {
+        let mut args = vec!["conversations", "clean", "--yes"];
+        args.extend_from_slice(chunk);
+        run_agy_checked(command, profile, &args).await?;
+    }
+    if !ids.is_disjoint(&listed().await?) {
+        return Err(AcpError::ProcessExited(
+            "Antigravity retained a conversation, which may still be open.".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn quota_windows(text: &str) -> Vec<QuotaWindow> {
     text.lines()
         .filter_map(|line| {
@@ -175,6 +300,47 @@ pub(crate) fn quota_windows(text: &str) -> Vec<QuotaWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_cli_home_exposes_only_the_chosen_profile_and_preserves_it_on_drop() {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(profile.path().join("marker"), "private").unwrap();
+        let home = cli_home(profile.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(".gemini/marker")).unwrap(),
+            "private"
+        );
+        home.close().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(profile.path().join("marker")).unwrap(),
+            "private"
+        );
+    }
+
+    #[tokio::test]
+    async fn cleanup_rejects_prefixes_and_rules_before_launching_the_cli() {
+        for id in ["12ab", "--older-than", ""] {
+            let error = delete_conversations("unused", None, &HashSet::from([id.to_owned()]))
+                .await
+                .unwrap_err();
+            assert!(matches!(error, AcpError::InvalidProfile(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_request_on_stderr_is_distinct_from_empty_usage_output() {
+        #[cfg(windows)]
+        let (command, args) = (
+            "cmd.exe",
+            vec!["/d", "/c", "echo Authentication required. 1>&2"],
+        );
+        #[cfg(unix)]
+        let (command, args) = ("sh", vec!["-c", "echo 'Authentication required.' >&2"]);
+        assert!(matches!(
+            run_agy_checked(command, None, &args).await,
+            Err(AcpError::AuthenticationRequired)
+        ));
+    }
 
     #[test]
     fn catalog_groups_cli_variants_into_acp_model_and_effort_choices() {

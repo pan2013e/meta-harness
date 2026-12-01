@@ -12,8 +12,8 @@ use mh_acp::{
     AcpError, AcpSupervisor, BrokerCallbacks, MemberSpawnSpec, MergeOutcome, PermissionResolution,
     QuotaTracker, TurnStreamListener, build_mcp_bridge_spec, builtin_adapter_catalog,
     commit_worktree_if_dirty, ensure_member_worktree, ensure_session_integration_worktree,
-    get_head_sha, get_session_diff, init_git_repo, integrate_member_turn, probe_installed_adapters,
-    sync_member_worktree,
+    get_head_sha, get_session_diff_summary, init_git_repo, integrate_member_turn,
+    probe_installed_adapters, sync_member_worktree,
 };
 use mh_core::{
     ActivityNotificationKind, AppConfig, AppPaths, ChatImage, ChatMessage, DiffStat,
@@ -2275,7 +2275,7 @@ impl SwitchEngine {
                 }
             }
             if (committed_dirty || committed_in_turn)
-                && let Ok(report) = get_session_diff(
+                && let Ok(report) = get_session_diff_summary(
                     project_root,
                     &int_wt,
                     session.base_branch.as_deref(),
@@ -2385,7 +2385,7 @@ impl SwitchEngine {
                             "diff_stat": diff_stat,
                         }),
                     );
-                    let (ahead_commits, total_stat) = match get_session_diff(
+                    let (ahead_commits, total_stat) = match get_session_diff_summary(
                         project_root,
                         &int_wt,
                         session.base_branch.as_deref(),

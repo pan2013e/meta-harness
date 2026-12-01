@@ -23,7 +23,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const {
     tabs, activeId, activateTab, closeTab, openShellTab, activeSession, sessionLoading,
     pendingTitle, projectName, members, orchestrator, sessionDiff, memoryCount,
-    setSettingsOpen, setMemoryModalOpen, setDiffModalOpen, refreshSessionDiff, dockedCollapsed, toggleSidebar,
+    setSettingsOpen, setMemoryModalOpen, setDiffModalOpen, dockedCollapsed, toggleSidebar,
   } = useAppStore(useShallow((state) => ({
     tabs: state.workspaceTabs,
     activeId: state.activeTabId,
@@ -38,12 +38,11 @@ export function WorkspaceTabs({ children, navigation }: {
     orchestrator: state.members.find((member) =>
       member.handle === state.activeSession?.orchestrator_member &&
       state.probes.some((probe) => probe.installed && probe.adapter_id === member.adapter_id)),
-    sessionDiff: state.sessionDiff,
+    sessionDiff: state.sessionDiffSummary,
     memoryCount: state.memoryJobs.length + state.memoryFacts.length,
     setSettingsOpen: state.setSettingsOpen,
     setMemoryModalOpen: state.setMemoryModalOpen,
     setDiffModalOpen: state.setDiffModalOpen,
-    refreshSessionDiff: state.refreshSessionDiff,
     dockedCollapsed: state.sidebarCollapsed,
     toggleSidebar: state.toggleSidebar,
   })));
@@ -78,7 +77,7 @@ export function WorkspaceTabs({ children, navigation }: {
   }, []);
 
   return <>
-    <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-line bg-panel px-2">
+    <header className="workspace-header gap-1.5 px-2">
       {(collapsed || navigation) && (
         <button type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
           title="Toggle sidebar (Ctrl+B)" onClick={navigation?.toggle ?? toggleSidebar}>
@@ -128,7 +127,7 @@ export function WorkspaceTabs({ children, navigation }: {
           {showDiff && (
             <button type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
               className={`${actionClass} text-pos`}
-              onClick={() => { void refreshSessionDiff(); setDiffModalOpen(true); }}>
+              onClick={() => setDiffModalOpen(true)}>
               <GitMerge className="h-3.5 w-3.5" />
               <span className="hidden font-mono md:inline">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
             </button>

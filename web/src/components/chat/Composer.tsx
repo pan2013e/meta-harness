@@ -203,7 +203,6 @@ export const Composer = memo(function Composer({
     sendMessage,
     stopAll,
     selectSession,
-    refreshSessionDiff,
     setDiffModalOpen,
     openShellTab,
     setMemoryModalOpen,
@@ -230,7 +229,6 @@ export const Composer = memo(function Composer({
     sendMessage: state.sendMessage,
     stopAll: state.stopAll,
     selectSession: state.selectSession,
-    refreshSessionDiff: state.refreshSessionDiff,
     setDiffModalOpen: state.setDiffModalOpen,
     openShellTab: state.openShellTab,
     setMemoryModalOpen: state.setMemoryModalOpen,
@@ -716,7 +714,6 @@ export const Composer = memo(function Composer({
     if (lowerRaw === "/diff") {
       if (activeSession) {
         setText("");
-        void refreshSessionDiff();
         setDiffModalOpen(true);
       }
       return;

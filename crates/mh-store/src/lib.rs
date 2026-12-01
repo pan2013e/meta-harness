@@ -117,7 +117,7 @@ mod tests {
             .unwrap();
         let later = add(MessageKind::Text, "Continuing.", json!({}));
         store
-            .save_session_fork(&session.id, "fork", "branch", "checkout", &[])
+            .save_session_fork(&session.id, "fork", "branch", "checkout", &[], &[])
             .unwrap();
         for (session_id, prefix) in [(session.id.as_str(), ""), ("fork", "fork_")] {
             let seen_seq = store

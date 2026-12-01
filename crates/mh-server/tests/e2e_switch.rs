@@ -257,7 +257,7 @@ async fn failed_worktree_setup_keeps_project_sessions_out_of_the_primary_checkou
 }
 
 #[tokio::test]
-async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
+async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_worktrees() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     let repo = tmp.path().join("fork-project");
@@ -315,6 +315,15 @@ async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    engine
+        .config
+        .write()
+        .await
+        .adapters
+        .get_mut("antigravity")
+        .unwrap()
+        .args
+        .push("--no-fork".into());
     let fork: Value = http
         .post(format!("{base}/api/sessions/{source_id}/fork"))
         .send()
@@ -345,6 +354,11 @@ async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
         let copied = engine.store.get_member(fork_id, handle).unwrap();
         assert_ne!(original.worktree_path, copied.worktree_path);
         let original_acp = original.acp_session_id.unwrap();
+        if handle == "antigravity" {
+            assert!(copied.acp_session_id.is_none());
+            assert_eq!(copied.last_seen_msg_seq, 0);
+            continue;
+        }
         let copied_acp = copied.acp_session_id.unwrap();
         assert!(copied_acp.starts_with("fork_"));
         assert!(copied_acp.ends_with(&original_acp));
@@ -352,7 +366,14 @@ async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
     let original = engine.store.list_messages(source_id, None, 50).unwrap();
     let copied = engine.store.list_messages(fork_id, None, 50).unwrap();
     assert!(!original.is_empty());
-    assert_eq!(original.len(), copied.len());
+    assert_eq!(original.len() + 1, copied.len());
+    assert!(
+        copied
+            .last()
+            .unwrap()
+            .content
+            .contains("@antigravity will start a fresh harness conversation")
+    );
     for (original, copied) in original.iter().zip(&copied) {
         assert_eq!(original.content, copied.content);
         assert_ne!(original.id, copied.id);
@@ -386,6 +407,36 @@ async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
             .unwrap()
             .acp_session_id,
         forked_member.acp_session_id
+    );
+    engine
+        .execute_member_turn(
+            fork_id,
+            "fork_fresh",
+            DispatchTaskSpec {
+                target: "antigravity".into(),
+                task_brief: "[MOCK:REPLY text=\"Using forked history\"]".into(),
+                model: None,
+                effort: None,
+                mode: "parallel".into(),
+            },
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let fresh = engine
+        .store
+        .get_member(fork_id, "antigravity")
+        .unwrap()
+        .acp_session_id
+        .unwrap();
+    assert_ne!(
+        engine
+            .store
+            .get_member(source_id, "antigravity")
+            .unwrap()
+            .acp_session_id
+            .as_deref(),
+        Some(fresh.as_str())
     );
     assert_eq!(
         engine
@@ -899,6 +950,41 @@ async fn stop_all_releases_turn_waiting_for_a_busy_member() {
         .unwrap();
     assert!(matches!(outcome, Err(SwitchError::Cancelled)));
     server.abort();
+}
+
+#[tokio::test]
+async fn antigravity_native_deletion_is_scoped_to_recorded_profiles_and_ids() {
+    use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
+    let tmp = tempfile::tempdir().unwrap();
+    let executable = tmp
+        .path()
+        .join(if cfg!(windows) { "agy.exe" } else { "agy" });
+    std::fs::copy(env!("CARGO_BIN_EXE_mh-test-fixture"), &executable).unwrap();
+    let profile = tmp.path().join("selected");
+    let root = profile.join("fixture-conversations");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(".fixture"), "").unwrap();
+    let target = uuid::Uuid::new_v4().to_string();
+    let other = uuid::Uuid::new_v4().to_string();
+    for id in [&target, &other] {
+        std::fs::write(root.join(id), "").unwrap();
+    }
+    let adapter = AdapterConfig {
+        command: executable.to_string_lossy().into_owned(),
+        args: vec!["acp".into()],
+        // The current setting can change between creating and deleting a conversation.
+        profile_dir: None,
+        quota_provider: "google_local".into(),
+        ..Default::default()
+    };
+    let ids = [mh_acp::store_profile_session(Some(&profile), &target)];
+    for _ in 0..2 {
+        assert!(
+            update_harness_conversations(&adapter, HarnessConversationAction::Delete, &ids).await
+        );
+        assert!(!root.join(&target).exists());
+        assert!(root.join(&other).exists());
+    }
 }
 
 #[tokio::test]
@@ -1849,9 +1935,54 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         .unwrap();
     assert_eq!(preview_escape.status(), reqwest::StatusCode::NOT_FOUND);
 
+    let reviewed: Value = http
+        .get(format!("{base_url}/api/sessions/{session_id}/diff"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let target = reviewed["diff"]["project_checkout"]["head_sha"]
+        .as_str()
+        .unwrap();
+    let header: Value = http
+        .get(format!(
+            "{base_url}/api/sessions/{session_id}/diff?summary=true"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(header["diff"]["diff_stat"], reviewed["diff"]["diff_stat"]);
+    assert_eq!(
+        header["diff"]["ahead_commits"],
+        reviewed["diff"]["ahead_commits"]
+    );
+    assert!(header["diff"].get("unified_diff").is_none());
+    assert!(header["diff"].get("project_checkout").is_none());
+    assert_eq!(reviewed["diff"]["base_commit_sha"], target);
+    assert!(reviewed["diff"]["project_checkout"]["blocked_reason"].is_null());
+    let stale = http
+        .post(format!("{base_url}/api/sessions/{session_id}/promote"))
+        .json(&json!({"mode":"squash", "expected_target_sha":"stale-review"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        mh_acp::get_head_sha(repo_root).await.as_deref(),
+        Some(target)
+    );
     let prom_resp = http
         .post(format!("{base_url}/api/sessions/{session_id}/promote"))
-        .json(&json!({ "mode": PromoteMode::Squash }))
+        .json(&json!({ "mode": PromoteMode::Squash, "expected_target_sha": target }))
         .send()
         .await
         .unwrap();

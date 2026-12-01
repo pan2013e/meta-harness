@@ -2,7 +2,7 @@
 
 ## 1. Workspaces: Git Projects, Shared Folders, & Quick Sessions
 
-Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. All harnesses with saved conversations must support ACP forking. **Settings → Session → Direct guidance during a turn** selects queueing or targeted interruption for messages with leading mentions.
+Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. Participants without ACP fork support start fresh native conversations from the copied chat. **Settings → Session → Direct guidance** selects queueing or targeted interruption for messages with leading mentions.
 
 - **Git-backed projects:** Open the repository or linked-worktree root from the sidebar. Desktop uses a native folder picker and the web UI browses folders on the server. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
 - **Non-Git Folders:** Offer an **Initialize Git** button in the sidebar/Welcome screen or run in **Shared Folder** mode with turns serialized on one session lock.
@@ -10,7 +10,7 @@ Use **Pin** in the session menu to keep a chat at the top of its project. **Fork
 - **Session menu:** Right-click a session for **Rename**, **Archive**, **Delete**, **Export**, and **Copy Session ID**. Pasting an ID links to the session by title while preserving the ID in the message.
   - **Archive** checkpoints dirty edits, removes on-disk worktree directories to reclaim disk space, and retains chat history + `mh/<session_id>/*` branches under **Archived (N)**.
   - Open an archived chat to read its transcript. **Restore** recreates the integration worktree.
-  - On Codex App Server and compatible Claude Code ACP adapters, archiving/restoring/deleting also synchronizes linked native CLI conversations.
+  - On Codex App Server and compatible Claude Code ACP adapters, archiving/restoring/deleting also synchronizes linked native CLI conversations. Antigravity archive and restore keep native history. Deletion cleans linked conversation IDs in their original profiles.
 
 ---
 
@@ -66,6 +66,7 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Full access** (`full_access`) runs without routine prompts, subject to provider restrictions. Each persona takes the selected mode on its next turn.
   - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Reject).
 - **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to the checked-out base branch. Patch mode leaves the changes unstaged. With `git.auto_merge_clean_turns = false`, executor commits stay on their own branches for manual integration.
+- **Working alongside another agent:** Review the session base and current checkout commits. Refresh after a target change. A dirty checkout, an in-progress Git operation, or conflicting changes can block promotion.
 - **Workspace tabs:** Chats, web links and file previews open in tabs. Middle-click closes a tab. **New** keeps a draft until the first send. File links open Monaco, image, PDF.js or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}`.
 - **Interactive PTY Terminal (Ctrl + backtick, or Command + backtick on macOS):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
 - **Project Memory:** Shared across all sessions of a project (`episodic_jobs` + `project_facts` in FTS5).

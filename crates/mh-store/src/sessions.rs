@@ -177,6 +177,16 @@ impl Store {
         }
     }
 
+    /// Minimal roster for disk accounting and orphan detection.
+    pub fn session_archive_states(
+        &self,
+    ) -> Result<std::collections::HashMap<String, bool>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare("SELECT id, archived_at IS NOT NULL FROM sessions")?;
+        let entries = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(entries.collect::<Result<_, _>>()?)
+    }
+
     pub fn list_all_sessions(&self, include_archived: bool) -> Result<Vec<Session>, StoreError> {
         let conn = self.conn()?;
         let where_clause = if include_archived {
@@ -265,6 +275,7 @@ impl Store {
         integration_branch: &str,
         integration_path: &str,
         members: &[SessionMember],
+        fresh_contexts: &[String],
     ) -> Result<Session, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -347,6 +358,17 @@ impl Store {
                 )?;
             }
         }
+        if !fresh_contexts.is_empty() {
+            let content = format!(
+                "This fork includes the chat and worktrees. {} will start a fresh harness conversation using the copied chat because their harness does not support native forking.",
+                fresh_contexts.join(", ")
+            );
+            tx.execute(
+                "INSERT INTO messages (id, session_id, chain_id, sender_kind, sender_id, recipients_json, kind, content, metadata_json, created_at)
+                 VALUES (?1 || '_fork_context', ?1, ?1 || '_fork', 'system', 'switch', '[]', 'system_notice', ?2, '{}', ?3)",
+                params![id, content, now_millis()],
+            )?;
+        }
         let session = read_session(&tx, id)?;
         tx.commit()?;
         Ok(session)
@@ -387,7 +409,11 @@ impl Store {
 
     pub fn vacuum(&self) -> Result<(), StoreError> {
         let conn = self.conn()?;
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+        let free_pages: u64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;
+        if free_pages > 0 {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+        }
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 

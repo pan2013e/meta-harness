@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Show Antigravity quota diagnostics for the selected profile and provide a separate shared CLI usage check. Preserve native history on archive, clean linked IDs on delete, and allow transcript-based continuation when a harness cannot fork native context.
+- Display the current project checkout in diff review. Guard promotion against a stale reviewed commit, local edits, and conflicts with work committed outside Meta-Harness.
+- Load diff totals separately from patch text, cap previews while reading Git output, and avoid writing untracked file contents into temporary Git objects. Reduce repeated storage scans during cleanup.
+- Align the sidebar and tab-bar dividers. Group Session settings for direct guidance, hop limits, and approval mode with consistent keyboard, touch, and theme behavior.
+- Refresh the README walkthrough and all seven documentation screenshots from the current interface at 2880 × 1800.
+
 - Preserve untracked files during archive, Git exclusion rules containing non-UTF-8 bytes, and Unicode and renamed paths in change reports. Apply patch promotions from older subfolder projects across the full repository.
 - Report Git worktree setup failures before starting a chat. Honor configured isolation and automatic-merge settings, preserve built-in harness settings under partial overrides, and accept server options on either side of `serve`.
 - Preserve terminal output through process exit, including the newest bytes when a harness requests a limit. Recognize PowerShell-only harness launchers on Windows.

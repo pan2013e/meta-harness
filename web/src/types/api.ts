@@ -444,11 +444,16 @@ export interface DispatchTaskSpec {
   mode: string;
 }
 
-export interface SessionDiffReport {
+export interface SessionDiffSummary {
   integration_branch: string;
-  base_branch: string;
   ahead_commits: number;
   diff_stat: DiffStat;
+}
+
+export interface SessionDiffReport extends SessionDiffSummary {
+  base_branch: string;
+  base_commit_sha: string;
+  project_checkout: { branch: string | null; head_sha: string | null; blocked_reason: string | null } | null;
   unified_diff: string;
   truncated: boolean;
 }

@@ -20,7 +20,7 @@ struct State {
 }
 
 /// Runs the deterministic offline Mock ACP Agent over stdio.
-pub async fn run_mock_acp_agent_stdio() {
+pub async fn run_mock_acp_agent_stdio(supports_fork: bool) {
     let stdin = tokio::io::stdin();
     let stdout = Arc::new(Mutex::new(tokio::io::stdout()));
     let state = Arc::new(Mutex::new(State {
@@ -75,7 +75,7 @@ pub async fn run_mock_acp_agent_stdio() {
                             "result": {
                                 "protocolVersion": 1,
                                 "agentInfo": { "name": "mock-acp-agent", "version": "0.1.0" },
-                                "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "fork": {} }, "promptCapabilities": { "image": true } }
+                                "agentCapabilities": { "loadSession": true, "sessionCapabilities": if supports_fork {json!({"fork":{}})} else {json!({})}, "promptCapabilities": { "image": true } }
                             }
                         }),
                     )

@@ -24,9 +24,11 @@ import type {
   ProjectFact,
   PromoteMode,
   QuotaSnapshot,
+  QuotaWindow,
   Session,
   SessionContextReport,
   SessionDiffReport,
+  SessionDiffSummary,
   SessionMember,
   SettingsFile,
   SkillDetail,
@@ -262,6 +264,8 @@ export const api = {
       method: "POST", body: JSON.stringify({ value }),
     }),
   listQuotas: () => apiFetch<{ quotas: QuotaSnapshot[] }>("/api/quotas"),
+  checkSharedUsage: (adapterId: string) =>
+    apiFetch<{ windows: QuotaWindow[] }>(`/api/adapters/${encodeURIComponent(adapterId)}/shared-usage`, { method: "POST" }),
   refreshQuotasLive: () =>
     apiFetch<{ quotas: QuotaSnapshot[] }>("/api/quotas/refresh", {
       method: "POST",
@@ -498,17 +502,19 @@ export const api = {
     apiFetch<{ diff: SessionDiffReport | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/diff`
     ),
+  getSessionDiffSummary: (sessionId: string) =>
+    apiFetch<{ diff: SessionDiffSummary | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff?summary=true`),
   runSessionCommand: (sessionId: string, command: string, cwd?: string) =>
     apiFetch<{ cwd: string; exit_code: number; stdout: string; stderr: string }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/run-command`,
       { method: "POST", body: JSON.stringify({ command, ...(cwd ? { cwd } : {}) }) }
     ),
-  promoteSession: (sessionId: string, mode: PromoteMode) =>
+  promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string) =>
     apiFetch<{
       result: { mode: PromoteMode; target_branch: string; summary: string };
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/promote`, {
       method: "POST",
-      body: JSON.stringify({ mode }),
+      body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha }),
     }),
 
   listTrajectories: (sessionId: string) =>

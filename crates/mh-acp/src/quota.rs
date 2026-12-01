@@ -1086,17 +1086,16 @@ async fn probe_google_live(
             .map(|p| p.to_string_lossy().into_owned())
     });
     if let Some(command) = executable.as_deref().filter(|command| is_agy(command)) {
-        let credentials = has_google_cli_auth(None, true);
-        let windows = if credentials {
-            crate::antigravity::run_agy(command, None, &["-p", "/usage", "--print-timeout", "12s"])
-                .await
-                .map_or_else(Vec::new, |output| {
-                    crate::antigravity::quota_windows(&output)
-                })
-        } else {
-            Vec::new()
-        };
-        if !windows.is_empty() {
+        let usage = crate::antigravity::run_agy_checked(
+            command,
+            profile,
+            &["-p", "/usage", "--print-timeout", "12s"],
+        )
+        .await
+        .map(|output| crate::antigravity::quota_windows(&output));
+        if let Ok(windows) = usage.as_ref()
+            && !windows.is_empty()
+        {
             let limiting = |minutes| {
                 windows
                     .iter()
@@ -1112,10 +1111,9 @@ async fn probe_google_live(
                     window_5h_resets_at: five.and_then(|window| window.resets_at),
                     weekly_remaining_pct: week.map(|window| window.remaining_pct),
                     weekly_resets_at: week.and_then(|window| window.resets_at),
-                    windows,
+                    windows: windows.clone(),
                     source: Some(QuotaSource::LiveProbe),
                     status_note: Some("Live · Antigravity CLI".into()),
-                    shared_profile_usage: profile.is_some(),
                     ..Default::default()
                 },
                 LIVE_QUOTA_CACHE_TTL_MS,
@@ -1123,15 +1121,13 @@ async fn probe_google_live(
         }
         return (
             LiveProbeOutcome {
-                plan_label: credentials.then(|| "Google Account".into()),
-                status_note: Some(
-                    if credentials {
-                        "Shared Antigravity CLI usage is unavailable"
-                    } else {
-                        "Sign in to the shared Antigravity CLI for usage"
-                    }
-                    .into(),
-                ),
+                status_note: Some(match usage {
+                    Err(AcpError::AuthenticationRequired) if profile.is_some() => "Antigravity requested sign-in for the separate profile. Sign in under Settings → Harnesses, then refresh usage.",
+                    Err(AcpError::AuthenticationRequired) => "The shared Antigravity CLI requested sign-in. Open agy in your terminal, sign in, then refresh usage.",
+                    Err(AcpError::Timeout(_)) => "Antigravity did not return usage in time. Check your connection and refresh usage.",
+                    Err(_) => "Antigravity could not run its usage command. Check the CLI installation and refresh usage.",
+                    Ok(_) => "Antigravity returned no quota windows for this account.",
+                }.into()),
                 source: Some(QuotaSource::Unavailable),
                 ..Default::default()
             },

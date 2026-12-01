@@ -48,10 +48,19 @@ pub enum MergeOutcome {
 pub struct SessionDiffReport {
     pub integration_branch: String,
     pub base_branch: String,
+    pub base_commit_sha: String,
+    pub project_checkout: ProjectCheckout,
     pub ahead_commits: u32,
     pub diff_stat: DiffStat,
     pub unified_diff: String,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectCheckout {
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub blocked_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +69,8 @@ pub struct PromoteResult {
     pub target_branch: String,
     pub summary: String,
     pub new_head_sha: Option<String>,
+    #[serde(skip)]
+    pub integration_commit_sha: String,
 }
 
 pub fn sanitize_ref_component(raw: &str) -> String {
@@ -81,6 +92,14 @@ pub fn sanitize_ref_component(raw: &str) -> String {
 }
 
 fn workspace_git(dir: &Path, args: &[&str]) -> tokio::process::Command {
+    workspace_git_with_config(dir, &[], args)
+}
+
+fn workspace_git_with_config(
+    dir: &Path,
+    config: &[&str],
+    args: &[&str],
+) -> tokio::process::Command {
     let mut command = crate::platform::background_command("git");
     // The desktop launcher holds the server's stdin open for shutdown signaling.
     command.stdin(std::process::Stdio::null());
@@ -93,6 +112,9 @@ fn workspace_git(dir: &Path, args: &[&str]) -> tokio::process::Command {
         "-c",
         "status.showUntrackedFiles=normal",
     ]);
+    for setting in config {
+        command.args(["-c", setting]);
+    }
     if args.first() == Some(&"diff") {
         command
             .args(["diff", "--no-ext-diff", "--no-textconv"])
@@ -595,13 +617,17 @@ pub async fn integrate_member_turn(
         });
     }
 
-    let conflict_out = checked_diff_git(
+    let conflict_out = git_output(
         integration_wt,
-        None,
         &["diff", "--name-only", "--diff-filter=U", "-z"],
     )
     .await?;
-    let conflicting_files: Vec<String> = conflict_out
+    if !conflict_out.status.success() {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&conflict_out.stderr).into_owned(),
+        ));
+    }
+    let conflicting_files: Vec<String> = String::from_utf8_lossy(&conflict_out.stdout)
         .split_terminator('\0')
         .map(str::to_owned)
         .collect();
@@ -612,8 +638,11 @@ pub async fn integrate_member_turn(
         return Err(AcpError::Git(format!("merge failed: {merge_err}")));
     }
 
-    let (_, diff_raw, _) = run_git(integration_wt, &["diff"]).await?;
-    let diff_preview: String = diff_raw.chars().take(12_000).collect();
+    let (diff_preview, _) = review::git_prefix(
+        workspace_git(integration_wt, &["diff", "--no-color"]),
+        12_000,
+    )
+    .await?;
 
     let merge_head = run_git(integration_wt, &["rev-parse", "--verify", "MERGE_HEAD"]).await;
     if !keep_conflict_for_orchestrator {
@@ -673,11 +702,10 @@ pub async fn compute_numstat_between(
     to_ref: &str,
 ) -> (DiffStat, Vec<String>) {
     let range = format!("{from_ref}..{to_ref}");
-    let Ok(out) = checked_diff_git(repo_dir, None, &["diff", "--numstat", "-z", &range]).await
-    else {
-        return (DiffStat::default(), Vec::new());
-    };
-    parse_numstat(&out)
+    match git_output(repo_dir, &["diff", "--numstat", "-z", &range]).await {
+        Ok(out) if out.status.success() => parse_numstat(&String::from_utf8_lossy(&out.stdout)),
+        _ => (DiffStat::default(), Vec::new()),
+    }
 }
 
 /// Auto-commits any uncommitted changes in `wt_path` and returns the resulting commit SHA,
@@ -777,122 +805,8 @@ pub async fn reset_worktree_to_sha(wt_path: &Path, sha: &str) -> Result<(), AcpE
     Ok(())
 }
 
-pub async fn get_session_diff(
-    project_root: &Path,
-    integration_wt: &Path,
-    base_branch: Option<&str>,
-    base_commit_sha: Option<&str>,
-    integration_branch: &str,
-) -> Result<SessionDiffReport, AcpError> {
-    // Keep the review aligned with the session's recorded baseline and patch promotion.
-    let resolved_base_sha = if let Some(sha) = base_commit_sha {
-        sha.to_string()
-    } else if let Some(br) = base_branch {
-        match run_git(project_root, &["rev-parse", "--verify", br]).await {
-            Ok((true, sha, _)) if !sha.is_empty() => sha,
-            _ => "HEAD".to_string(),
-        }
-    } else {
-        "HEAD".to_string()
-    };
-
-    let range = format!("{resolved_base_sha}..{integration_branch}");
-    let (cnt_ok, cnt_out, _) = run_git(integration_wt, &["rev-list", "--count", &range]).await?;
-    let ahead_commits: u32 = if cnt_ok {
-        cnt_out.parse().unwrap_or(0)
-    } else {
-        0
-    };
-
-    let (raw_diff, diff_stat) = diff_worktree_snapshot(integration_wt, &resolved_base_sha).await?;
-
-    const MAX_DIFF_BYTES: usize = 256 * 1024;
-    let truncated = raw_diff.len() > MAX_DIFF_BYTES;
-    let unified_diff = if truncated {
-        raw_diff[..raw_diff.floor_char_boundary(MAX_DIFF_BYTES)].to_string()
-    } else {
-        raw_diff
-    };
-
-    Ok(SessionDiffReport {
-        integration_branch: integration_branch.to_string(),
-        base_branch: base_branch.unwrap_or(&resolved_base_sha).to_string(),
-        ahead_commits,
-        diff_stat,
-        unified_diff,
-        truncated,
-    })
-}
-
-async fn diff_worktree_snapshot(
-    worktree: &Path,
-    base: &str,
-) -> Result<(String, DiffStat), AcpError> {
-    let untracked = checked_diff_git(
-        worktree,
-        None,
-        &["ls-files", "--others", "--exclude-standard", "-z"],
-    )
-    .await?;
-    let alternate = if untracked.is_empty() {
-        None
-    } else {
-        Some(tempfile::tempdir()?)
-    };
-    let snapshot = alternate.as_ref().map(tempfile::TempDir::path);
-    let mut args = vec!["diff"];
-    if let Some(path) = snapshot {
-        let source_objects = checked_diff_git(
-            worktree,
-            None,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-path",
-                "objects",
-            ],
-        )
-        .await?;
-        let info = path.join("objects/info");
-        tokio::fs::create_dir_all(&info).await?;
-        tokio::fs::write(info.join("alternates"), source_objects).await?;
-        // Borrow existing Git objects and keep the snapshot's new objects in the temporary directory.
-        checked_diff_git(worktree, Some(path), &["read-tree", "HEAD"]).await?;
-        checked_diff_git(worktree, Some(path), &["add", "-A", "--"]).await?;
-        args.push("--cached");
-    }
-    let mut stat_args = args.clone();
-    args.extend([base, "--"]);
-    stat_args.extend(["--numstat", "-z", base, "--"]);
-    let (patch, stat) = tokio::try_join!(
-        checked_diff_git(worktree, snapshot, &args),
-        checked_diff_git(worktree, snapshot, &stat_args),
-    )?;
-    Ok((patch, parse_numstat(&stat).0))
-}
-
-async fn checked_diff_git(
-    worktree: &Path,
-    snapshot: Option<&Path>,
-    args: &[&str],
-) -> Result<String, AcpError> {
-    let mut command = workspace_git(worktree, args);
-    command.env("GIT_OPTIONAL_LOCKS", "0");
-    if let Some(path) = snapshot {
-        command.env("GIT_INDEX_FILE", dunce::simplified(&path.join("index")));
-        command.env(
-            "GIT_OBJECT_DIRECTORY",
-            dunce::simplified(&path.join("objects")),
-        );
-    }
-    let out = command.output().await?;
-    if !out.status.success() {
-        return Err(AcpError::Git(
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
+mod review;
+pub use review::{SessionDiffSummary, get_session_diff, get_session_diff_summary};
 
 fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
     let mut stat = DiffStat::default();
@@ -921,6 +835,343 @@ fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
     (stat, files)
 }
 
+async fn git_value(root: &Path, args: &[&str]) -> Result<String, AcpError> {
+    let (ok, value, error) = run_git(root, args).await?;
+    if ok {
+        Ok(value)
+    } else {
+        Err(AcpError::Git(error))
+    }
+}
+
+async fn project_checkout(
+    root: &Path,
+    expected_branch: Option<&str>,
+    baseline: &str,
+) -> Result<ProjectCheckout, AcpError> {
+    let mut status_cmd = workspace_git(
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--no-ahead-behind",
+            "--ignore-submodules=none",
+        ],
+    );
+    status_cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    // Branch headers precede changed paths. A heavily modified external checkout
+    // only needs to yield a blocked state, regardless of its number of paths.
+    let ((status, truncated), git_dir) = tokio::try_join!(
+        review::git_prefix(status_cmd, 64 * 1024),
+        review::git_path(workspace_git(root, &["rev-parse", "--absolute-git-dir"])),
+    )?;
+    let mut branch = None;
+    let mut head_sha = None;
+    let mut dirty = truncated;
+    for record in status.split('\0') {
+        if let Some(value) = record.strip_prefix("# branch.head ") {
+            branch = (value != "(detached)").then(|| value.to_owned());
+        } else if let Some(value) = record.strip_prefix("# branch.oid ") {
+            head_sha = (value != "(initial)").then(|| value.to_owned());
+        } else if !record.is_empty() && !record.starts_with("# ") {
+            dirty = true;
+            break;
+        }
+    }
+    let blocked_reason = if expected_branch.is_none() {
+        Some("This session started on a detached HEAD and has no target branch.".into())
+    } else if branch.as_deref() != expected_branch {
+        Some(format!(
+            "Check out the session base branch '{}' before promoting (currently on '{}').",
+            expected_branch.unwrap_or_default(),
+            branch.as_deref().unwrap_or("detached HEAD")
+        ))
+    } else if [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-apply",
+        "rebase-merge",
+        "sequencer",
+        "BISECT_START",
+    ]
+    .iter()
+    .any(|name| git_dir.join(name).exists())
+    {
+        Some(
+            "Finish the Git operation already in progress in this checkout before promoting."
+                .into(),
+        )
+    } else if dirty {
+        Some("The checkout has uncommitted changes. Commit or stash them before promoting.".into())
+    } else if let Some(head) = &head_sha {
+        if head == baseline {
+            None
+        } else {
+            let output = git_output(root, &["merge-base", "--is-ancestor", baseline, head]).await?;
+            match output.status.code() {
+                Some(0) => None,
+                Some(1) => Some("The target branch no longer contains the session baseline. Reconcile its rewritten history before promoting.".into()),
+                _ => return Err(AcpError::Git(String::from_utf8_lossy(&output.stderr).into_owned())),
+            }
+        }
+    } else {
+        Some("The project checkout has no committed HEAD.".into())
+    };
+    Ok(ProjectCheckout {
+        branch,
+        head_sha,
+        blocked_reason,
+    })
+}
+
+async fn clean_target(
+    root: &Path,
+    branch: &str,
+    baseline: &str,
+    expected: Option<&str>,
+) -> Result<String, AcpError> {
+    let checkout = project_checkout(root, Some(branch), baseline).await?;
+    if let Some(reason) = checkout.blocked_reason {
+        return Err(AcpError::Git(reason));
+    }
+    let head = checkout
+        .head_sha
+        .ok_or_else(|| AcpError::Git("Missing checkout HEAD".into()))?;
+    if expected.is_some_and(|sha| sha != head) {
+        return Err(AcpError::Git("The target branch changed after review. Refresh the diff and review the new target before promoting.".into()));
+    }
+    Ok(head)
+}
+
+/// Hold Git's actual index.lock across both checkout and ref publication. A
+/// competing git switch must fail before it changes either files or staged data.
+struct PromotionIndex {
+    _lock: tempfile::NamedTempFile,
+    directory: PathBuf,
+    split: bool,
+}
+
+impl PromotionIndex {
+    async fn lock(root: &Path) -> Result<Self, AcpError> {
+        let directory =
+            review::git_path(workspace_git(root, &["rev-parse", "--absolute-git-dir"])).await?;
+        let lock = tempfile::Builder::new().prefix("index.lock").rand_bytes(0).tempfile_in(&directory)
+            .map_err(|error| AcpError::Git(format!("Could not lock the Git index. Wait for any active Git operation, then retry: {error}")))?;
+        Ok(Self {
+            _lock: lock,
+            directory,
+            split: !git_value(root, &["rev-parse", "--shared-index-path"])
+                .await?
+                .is_empty(),
+        })
+    }
+
+    async fn copy(&self) -> Result<tempfile::TempPath, AcpError> {
+        let candidate = tempfile::NamedTempFile::new_in(&self.directory)?.into_temp_path();
+        tokio::fs::copy(self.directory.join("index"), &candidate).await?;
+        Ok(candidate)
+    }
+
+    async fn publish(&self, root: &Path, index: tempfile::TempPath) -> Result<(), AcpError> {
+        if self.split {
+            let res = workspace_git(root, &["update-index", "--split-index"])
+                .env("GIT_INDEX_FILE", dunce::simplified(&index))
+                .output()
+                .await?;
+            if !res.status.success() {
+                return Err(AcpError::Git(format!(
+                    "Could not prepare the split index after updating working files. Inspect git status before retrying: {}",
+                    String::from_utf8_lossy(&res.stderr).trim()
+                )));
+            }
+        }
+        index.persist(self.directory.join("index")).map_err(|error|
+            AcpError::Git(format!("Working files were updated but Git's index could not be replaced. Inspect git status before retrying: {error}")))
+    }
+}
+
+/// Install a prepared fast-forward through Git's checkout machinery. The private
+/// detached HEAD lets Git update files while our transaction owns the real HEAD.
+async fn checkout_candidate(
+    root: &Path,
+    old: &str,
+    candidate: &str,
+    index: &Path,
+) -> Result<(), AcpError> {
+    // Git creates only the detached HEAD and its metadata, including any sparse
+    // checkout settings. The worktree files and index checked below are the user's.
+    let admin = tempfile::tempdir()?;
+    let temp = dunce::simplified(admin.path()).to_string_lossy();
+    git_change(
+        root,
+        &["worktree", "add", "--detach", "--no-checkout", &temp, old],
+    )
+    .await?;
+    let result = workspace_git(
+        root,
+        &[
+            // A split index written by this temporary worktree would reference
+            // sharedindex.* in its private admin directory after cleanup.
+            "-c",
+            "core.splitIndex=false",
+            "merge",
+            "--ff-only",
+            "--no-autostash",
+            "--no-overwrite-ignore",
+            "--no-edit",
+            candidate,
+        ],
+    )
+    .env("GIT_DIR", dunce::simplified(&admin.path().join(".git")))
+    .env("GIT_WORK_TREE", dunce::simplified(root))
+    .env("GIT_INDEX_FILE", dunce::simplified(index))
+    .output()
+    .await;
+    if let Err(error) = git_change(root, &["worktree", "remove", "--force", &temp]).await {
+        tracing::warn!(%error, "Could not remove the temporary promotion worktree metadata");
+    }
+    let result = result?;
+    if !result.status.success() {
+        let status = git_value(root, &["status", "--porcelain"]).await;
+        let recovery = if status.is_ok_and(|status| status.is_empty()) {
+            ""
+        } else {
+            " The branch did not advance. Inspect git status, git diff and git diff --cached before retrying. An interrupted checkout can leave individual files changed."
+        };
+        return Err(AcpError::Git(format!(
+            "Could not update the checkout: {}{recovery}",
+            String::from_utf8_lossy(&result.stderr).trim()
+        )));
+    }
+    Ok(())
+}
+
+/// Git holds the real HEAD and branch locks from prepare through commit. The
+/// checkout refuses to overwrite conflicting local edits, including ignored files.
+async fn update_checkout(
+    root: &Path,
+    branch: &str,
+    old: &str,
+    candidate: &str,
+    new_head: Option<&str>,
+) -> Result<(), AcpError> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let index = PromotionIndex::lock(root).await?;
+    let mut transaction = workspace_git(
+        root,
+        &[
+            "update-ref",
+            "-m",
+            "Meta-Harness session promotion",
+            "--stdin",
+        ],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    // On cancellation, closing stdin lets Git abort and clean up its lock files.
+    .kill_on_drop(false)
+    .spawn()?;
+    let mut input = transaction
+        .stdin
+        .take()
+        .ok_or_else(|| AcpError::Git("Missing Git transaction input".into()))?;
+    let output = transaction
+        .stdout
+        .take()
+        .ok_or_else(|| AcpError::Git("Missing Git transaction output".into()))?;
+    let mut replies = BufReader::new(output).lines();
+    let change = match new_head {
+        Some(new) => format!("update HEAD {new} {old}"),
+        None => format!("verify HEAD {old}"),
+    };
+    let result: Result<(), AcpError> = async {
+        input.write_all(format!("start\n{change}\nprepare\n").as_bytes()).await?;
+        for expected in ["start: ok", "prepare: ok"] {
+            if replies.next_line().await?.as_deref() != Some(expected) {
+                return Err(AcpError::Git("The checkout changed or is locked. Refresh the review and try again.".into()));
+            }
+        }
+        clean_target(root, branch, old, Some(old)).await?;
+        if old != candidate {
+            let staged = index.copy().await?;
+            checkout_candidate(root, old, candidate, &staged).await?;
+            if new_head.is_some() {
+                index.publish(root, staged).await?;
+            }
+        }
+        input.write_all(b"commit\n").await?;
+        if replies.next_line().await?.as_deref() != Some("commit: ok") {
+            return Err(AcpError::Git("Git updated the working files but could not finalize the branch transaction. Inspect git status before retrying.".into()));
+        }
+        Ok(())
+    }.await;
+    drop(input);
+    let finished = transaction.wait_with_output().await?;
+    if let Err(error) = result {
+        let detail = String::from_utf8_lossy(&finished.stderr);
+        return if detail.trim().is_empty() {
+            Err(error)
+        } else {
+            Err(AcpError::Git(format!("{error} {}", detail.trim())))
+        };
+    }
+    Ok(())
+}
+
+pub async fn sync_promoted_integration(
+    worktree: &Path,
+    branch: &str,
+    old: &str,
+    new: &str,
+) -> Result<(), AcpError> {
+    if old != new {
+        let ancestor = git_value(worktree, &["merge-base", old, new]).await?;
+        let candidate = if ancestor == old {
+            new.to_owned()
+        } else {
+            // Squashing rewrites ancestry. Install its tree as a fast-forward from
+            // the integration commit, then publish the actual squash commit.
+            let tree = git_value(worktree, &["rev-parse", &format!("{new}^{{tree}}")]).await?;
+            promotion_commit(
+                worktree,
+                &tree,
+                old,
+                None,
+                "Update session after squash promotion",
+            )
+            .await?
+        };
+        update_checkout(worktree, branch, old, &candidate, Some(new)).await?;
+    }
+    Ok(())
+}
+
+async fn promotion_commit(
+    root: &Path,
+    tree: &str,
+    parent: &str,
+    second_parent: Option<&str>,
+    message: &str,
+) -> Result<String, AcpError> {
+    let mut args = vec!["commit-tree", tree, "-p", parent];
+    if let Some(parent) = second_parent {
+        args.extend(["-p", parent]);
+    }
+    args.extend(["-m", message]);
+    let (ok, commit, error) = run_git_with_author(root, &args).await?;
+    if ok {
+        Ok(commit)
+    } else {
+        Err(AcpError::Git(error))
+    }
+}
+
 pub async fn promote_session(
     project_root: &Path,
     base_branch: &str,
@@ -928,141 +1179,147 @@ pub async fn promote_session(
     integration_branch: &str,
     mode: PromoteMode,
 ) -> Result<PromoteResult, AcpError> {
-    // Older projects could be registered from a subdirectory. Git apply skips paths
-    // outside its working directory, while the session branch represents the full tree.
-    let root = repository_root(project_root).await?;
-    let project_root = root.as_path();
-    let (ok, dirty, error) = run_git(project_root, &["status", "--porcelain"]).await?;
-    if !ok {
-        return Err(AcpError::Git(format!(
-            "Could not inspect the project checkout: {error}"
-        )));
-    }
-    if !dirty.is_empty() {
-        return Err(AcpError::Git(
-            "The project checkout has uncommitted changes. Commit or stash them before promoting session changes.".into(),
-        ));
-    }
-
-    let (attached, branch, error) = run_git(
+    promote_reviewed_session(
         project_root,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        base_branch,
+        base_commit_sha,
+        integration_branch,
+        mode,
+        None,
+    )
+    .await
+}
+
+fn promotion_conflict(base_branch: &str, paths: &str) -> AcpError {
+    AcpError::Git(format!(
+        "The target and session have conflicting edits ({paths}). Merge {base_branch} into the session worktree, resolve the conflicts there, then refresh the review."
+    ))
+}
+
+async fn merged_session_tree(
+    root: &Path,
+    target: &str,
+    source: &str,
+    base_branch: &str,
+) -> Result<String, AcpError> {
+    let output = git_output(
+        root,
+        &["merge-tree", "--write-tree", "--name-only", target, source],
     )
     .await?;
-    if !attached && !error.is_empty() {
-        return Err(AcpError::Git(format!(
-            "Could not read the project branch: {error}"
-        )));
+    let report = String::from_utf8_lossy(&output.stdout);
+    match output.status.code() {
+        Some(0) => report
+            .lines()
+            .next()
+            .map(str::to_owned)
+            .ok_or_else(|| AcpError::Git("Git returned no merged tree".into())),
+        Some(1) => {
+            let paths = report
+                .lines()
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(promotion_conflict(base_branch, &paths))
+        }
+        Some(129) => merge_in_scratch_worktree(root, target, source, base_branch).await,
+        _ => Err(AcpError::Git(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )),
     }
-    let current = if attached {
-        branch.as_str()
+}
+
+// Git before 2.38 lacks merge-tree --write-tree. Compute the same three-way
+// result in a temporary checkout without starting a merge in either user's tree.
+async fn merge_in_scratch_worktree(
+    root: &Path,
+    target: &str,
+    source: &str,
+    base_branch: &str,
+) -> Result<String, AcpError> {
+    let scratch = tempfile::tempdir()?;
+    let temp = dunce::simplified(scratch.path()).to_string_lossy();
+    git_change(root, &["worktree", "add", "--detach", &temp, target]).await?;
+    let result = async {
+        let (ok, _, detail) = run_git_with_author(
+            scratch.path(),
+            &["merge", "--no-commit", "--no-ff", "--no-autostash", source],
+        )
+        .await?;
+        if ok {
+            return git_value(scratch.path(), &["write-tree"]).await;
+        }
+        let paths = git_value(scratch.path(), &["diff", "--name-only", "--diff-filter=U"]).await?;
+        if paths.is_empty() {
+            Err(AcpError::Git(detail))
+        } else {
+            Err(promotion_conflict(
+                base_branch,
+                &paths.lines().take(8).collect::<Vec<_>>().join(", "),
+            ))
+        }
+    }
+    .await;
+    git_change(root, &["worktree", "remove", "--force", &temp]).await?;
+    result
+}
+
+pub async fn promote_reviewed_session(
+    project_root: &Path,
+    base_branch: &str,
+    base_commit_sha: &str,
+    integration_branch: &str,
+    mode: PromoteMode,
+    expected_target: Option<&str>,
+) -> Result<PromoteResult, AcpError> {
+    let root = repository_root(project_root).await?;
+    let root = root.as_path();
+    let target = clean_target(root, base_branch, base_commit_sha, expected_target).await?;
+    let source = git_value(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{integration_branch}^{{commit}}"),
+        ],
+    )
+    .await?;
+    let ancestor = git_value(root, &["merge-base", &target, &source]).await?;
+    let fast_forward = ancestor == target;
+    let target_tree = git_value(root, &["rev-parse", &format!("{target}^{{tree}}")]).await?;
+    let tree = if fast_forward {
+        git_value(root, &["rev-parse", &format!("{source}^{{tree}}")]).await?
+    } else if ancestor == source {
+        target_tree.clone()
     } else {
-        "detached HEAD"
+        merged_session_tree(root, &target, &source, base_branch).await?
     };
-    if current != base_branch {
-        return Err(AcpError::Git(format!(
-            "check out the session base branch '{base_branch}' before promoting (currently on '{current}')"
-        )));
-    }
-    let target_branch = base_branch.to_string();
-
-    match mode {
-        PromoteMode::Merge => {
-            let (ok, _, err) =
-                run_git_with_author(project_root, &["merge", "--no-edit", integration_branch])
-                    .await?;
-            if !ok {
-                let _ = run_git(project_root, &["merge", "--abort"]).await;
-                return Err(AcpError::Git(format!("merge promotion failed: {err}")));
-            }
-            let sha = get_head_sha(project_root).await;
-            Ok(PromoteResult {
-                mode,
-                target_branch: target_branch.clone(),
-                summary: format!("Merged {integration_branch} into {target_branch}"),
-                new_head_sha: sha,
-            })
+    let candidate = match mode {
+        PromoteMode::Merge | PromoteMode::Patch if fast_forward => source.clone(),
+        PromoteMode::Merge if ancestor == source => target.clone(),
+        PromoteMode::Patch | PromoteMode::Squash if tree == target_tree => target.clone(),
+        _ => {
+            let msg = format!("Promote session {integration_branch} into {base_branch}");
+            let second_parent = (mode == PromoteMode::Merge).then_some(source.as_str());
+            promotion_commit(root, &tree, &target, second_parent, &msg).await?
         }
-        PromoteMode::Squash => {
-            let (ok, _, err) =
-                run_git(project_root, &["merge", "--squash", integration_branch]).await?;
-            if !ok {
-                let _ = run_git(project_root, &["reset", "--merge"]).await;
-                return Err(AcpError::Git(format!("squash merge failed: {err}")));
-            }
-            let (unchanged, _, _) = run_git(project_root, &["diff", "--cached", "--quiet"]).await?;
-            if unchanged {
-                return Ok(PromoteResult {
-                    mode,
-                    target_branch,
-                    summary: "No changes to squash".into(),
-                    new_head_sha: get_head_sha(project_root).await,
-                });
-            }
-            let msg = format!("feat(meta-harness): squash session {integration_branch}");
-            let (c_ok, _, c_err) =
-                run_git_with_author(project_root, &["commit", "-m", &msg]).await?;
-            if !c_ok {
-                let _ = run_git(project_root, &["reset", "--merge"]).await;
-                return Err(AcpError::Git(format!("squash commit failed: {c_err}")));
-            }
-            let sha = get_head_sha(project_root).await;
-            Ok(PromoteResult {
-                mode,
-                target_branch: target_branch.clone(),
-                summary: format!("Squash-merged {integration_branch} into {target_branch}"),
-                new_head_sha: sha,
-            })
-        }
-        PromoteMode::Patch => {
-            let range = format!("{base_commit_sha}..{integration_branch}");
-            let diff_out = git_output(project_root, &["diff", "--binary", &range, "--"]).await?;
-            if !diff_out.status.success() {
-                return Err(AcpError::Git(
-                    String::from_utf8_lossy(&diff_out.stderr).into_owned(),
-                ));
-            }
-            if diff_out.stdout.is_empty() {
-                return Ok(PromoteResult {
-                    mode,
-                    target_branch,
-                    summary: "No patch changes to apply".into(),
-                    new_head_sha: get_head_sha(project_root).await,
-                });
-            }
-
-            let mut apply = workspace_git(project_root, &["apply", "-"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()?;
-            let mut stdin = apply
-                .stdin
-                .take()
-                .ok_or_else(|| AcpError::Git("git apply is missing stdin".into()))?;
-            let (written, apply_res) = tokio::join!(
-                async move {
-                    use tokio::io::AsyncWriteExt;
-                    stdin.write_all(&diff_out.stdout).await
-                },
-                apply.wait_with_output()
-            );
-            let apply_res = apply_res?;
-            if !apply_res.status.success() {
-                return Err(AcpError::Git(format!(
-                    "git apply failed: {}",
-                    String::from_utf8_lossy(&apply_res.stderr)
-                )));
-            }
-            written?;
-            Ok(PromoteResult {
-                mode,
-                target_branch,
-                summary: format!("Applied uncommitted patch from {integration_branch}"),
-                new_head_sha: None,
-            })
-        }
-    }
+    };
+    let new_head = (mode != PromoteMode::Patch).then(|| candidate.clone());
+    update_checkout(root, base_branch, &target, &candidate, new_head.as_deref()).await?;
+    let summary = match mode {
+        PromoteMode::Merge => format!("Merged {integration_branch} into {base_branch}"),
+        PromoteMode::Squash => format!("Squash-merged {integration_branch} into {base_branch}"),
+        PromoteMode::Patch => format!("Applied session changes to {base_branch} as unstaged edits"),
+    };
+    Ok(PromoteResult {
+        mode,
+        target_branch: base_branch.into(),
+        summary,
+        new_head_sha: new_head,
+        integration_commit_sha: source,
+    })
 }
 
 /// Removes `.meta-harness/worktrees/<sid>` checkouts on disk while preserving
@@ -1159,6 +1416,355 @@ pub async fn prune_session_worktrees(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_racing_git_switch_cannot_stage_files_during_promotion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        init_git_repo(root).await.unwrap();
+        let session = ensure_session_integration_worktree(root, "switch-race")
+            .await
+            .unwrap();
+        std::fs::write(session.path.join("session.txt"), "session").unwrap();
+        let source = commit_worktree_if_dirty(&session.path, "session", "Session change")
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        git_change(root, &["switch", "-c", "external"])
+            .await
+            .unwrap();
+        std::fs::write(root.join("external.txt"), "external").unwrap();
+        let external = commit_worktree_if_dirty(root, "external", "Other branch")
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        git_change(root, &["switch", session.base_branch.as_deref().unwrap()])
+            .await
+            .unwrap();
+
+        // Stop at the two real publication boundaries so the competing Git
+        // command runs deterministically while the new files are visible.
+        git_change(root, &["update-index", "--split-index"])
+            .await
+            .unwrap();
+        let index = PromotionIndex::lock(root).await.unwrap();
+        let staged = index.copy().await.unwrap();
+        checkout_candidate(root, &session.base_commit_sha, &source, &staged)
+            .await
+            .unwrap();
+        assert!(!run_git(root, &["switch", "external"]).await.unwrap().0);
+        assert!(
+            git_value(root, &["diff", "--cached", "--name-only"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        index.publish(root, staged).await.unwrap();
+        assert!(!run_git(root, &["switch", "external"]).await.unwrap().0);
+        git_change(
+            root,
+            &["update-ref", "HEAD", &source, &session.base_commit_sha],
+        )
+        .await
+        .unwrap();
+        drop(index);
+        assert_eq!(get_head_sha(root).await.as_deref(), Some(source.as_str()));
+        assert_eq!(
+            git_value(root, &["rev-parse", "external"]).await.unwrap(),
+            external
+        );
+        assert!(!root.join("external.txt").exists());
+        assert!(
+            git_value(root, &["status", "--porcelain"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn partial_windows_checkout_reports_recovery_without_advancing_the_branch() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for name in ["a.txt", "z.txt"] {
+            std::fs::write(root.join(name), "original").unwrap();
+        }
+        init_git_repo(root).await.unwrap();
+        let session = ensure_session_integration_worktree(root, "locked")
+            .await
+            .unwrap();
+        for name in ["a.txt", "z.txt"] {
+            std::fs::write(session.path.join(name), "session").unwrap();
+        }
+        commit_worktree_if_dirty(&session.path, "session", "Update both files")
+            .await
+            .unwrap();
+        // Permit readers and writers while preventing Git from unlinking this file.
+        let _open = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2)
+            .open(root.join("z.txt"))
+            .unwrap();
+        let err = promote_session(
+            root,
+            session.base_branch.as_deref().unwrap(),
+            &session.base_commit_sha,
+            &session.branch,
+            PromoteMode::Merge,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("git status"), "{err}");
+        assert_eq!(
+            get_head_sha(root).await.as_deref(),
+            Some(session.base_commit_sha.as_str())
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("z.txt")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("a.txt")).unwrap(),
+            "session"
+        );
+    }
+
+    #[tokio::test]
+    async fn promotion_protects_ignored_files_and_existing_merge_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join(".gitignore"), ".env\n").unwrap();
+        init_git_repo(root).await.unwrap();
+        let session = ensure_session_integration_worktree(root, "ignored")
+            .await
+            .unwrap();
+        let base = session.base_branch.as_deref().unwrap();
+        std::fs::write(session.path.join(".env"), "session contents").unwrap();
+        git_change(&session.path, &["add", "-f", ".env"])
+            .await
+            .unwrap();
+        commit_worktree_if_dirty(&session.path, "session", "Track .env")
+            .await
+            .unwrap();
+        std::fs::write(root.join(".env"), "local ignored contents").unwrap();
+        for mode in [PromoteMode::Merge, PromoteMode::Squash, PromoteMode::Patch] {
+            let err = promote_session(root, base, &session.base_commit_sha, &session.branch, mode)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(".env"), "{err}");
+            assert_eq!(
+                std::fs::read_to_string(root.join(".env")).unwrap(),
+                "local ignored contents"
+            );
+            assert_eq!(
+                get_head_sha(root).await.as_deref(),
+                Some(session.base_commit_sha.as_str())
+            );
+            assert!(
+                git_value(root, &["status", "--porcelain"])
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        // An empty commit can start a real merge without changing index or working files.
+        git_change(root, &["checkout", "-b", "external"])
+            .await
+            .unwrap();
+        assert!(
+            run_git_with_author(root, &["commit", "--allow-empty", "-m", "External work"])
+                .await
+                .unwrap()
+                .0
+        );
+        git_change(root, &["checkout", base]).await.unwrap();
+        assert!(
+            run_git_with_author(root, &["merge", "--no-ff", "--no-commit", "external"])
+                .await
+                .unwrap()
+                .0
+        );
+        let pending = git_value(root, &["rev-parse", "MERGE_HEAD"]).await.unwrap();
+        assert!(
+            git_value(root, &["status", "--porcelain"])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let err = promote_session(
+            root,
+            base,
+            &session.base_commit_sha,
+            &session.branch,
+            PromoteMode::Squash,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("in progress"), "{err}");
+        assert_eq!(
+            git_value(root, &["rev-parse", "MERGE_HEAD"]).await.unwrap(),
+            pending
+        );
+    }
+
+    #[tokio::test]
+    async fn promotion_preserves_external_and_session_commits_on_separate_lines() {
+        for mode in [PromoteMode::Patch, PromoteMode::Squash, PromoteMode::Merge] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let original = "first\n2\n3\n4\n5\n6\n7\n8\n9\nlast\n";
+            std::fs::write(root.join("both.txt"), original).unwrap();
+            init_git_repo(root).await.unwrap();
+            let session = ensure_session_integration_worktree(root, "concurrent")
+                .await
+                .unwrap();
+            let base = session.base_branch.as_deref().unwrap();
+            std::fs::write(
+                session.path.join("both.txt"),
+                original.replace("first", "session"),
+            )
+            .unwrap();
+            let source = commit_worktree_if_dirty(&session.path, "session", "Session change")
+                .await
+                .unwrap()
+                .unwrap()
+                .0;
+            std::fs::write(root.join("both.txt"), original.replace("last", "external")).unwrap();
+            let target = commit_worktree_if_dirty(root, "external", "External change")
+                .await
+                .unwrap()
+                .unwrap()
+                .0;
+            if mode == PromoteMode::Merge {
+                assert_eq!(
+                    merge_in_scratch_worktree(root, &target, &source, base)
+                        .await
+                        .unwrap(),
+                    merged_session_tree(root, &target, &source, base)
+                        .await
+                        .unwrap()
+                );
+            }
+            let stale = promote_reviewed_session(
+                root,
+                base,
+                &session.base_commit_sha,
+                &session.branch,
+                mode,
+                Some(&session.base_commit_sha),
+            )
+            .await
+            .unwrap_err();
+            assert!(stale.to_string().contains("after review"));
+            let result = promote_reviewed_session(
+                root,
+                base,
+                &session.base_commit_sha,
+                &session.branch,
+                mode,
+                Some(&target),
+            )
+            .await
+            .unwrap();
+            let combined = std::fs::read_to_string(root.join("both.txt"))
+                .unwrap()
+                .replace("\r\n", "\n");
+            assert_eq!(
+                combined,
+                original
+                    .replace("first", "session")
+                    .replace("last", "external")
+            );
+            if mode == PromoteMode::Patch {
+                assert_eq!(get_head_sha(root).await.as_deref(), Some(target.as_str()));
+                assert!(result.new_head_sha.is_none());
+                assert!(
+                    run_git(root, &["diff", "--cached", "--quiet"])
+                        .await
+                        .unwrap()
+                        .0
+                );
+            } else {
+                let parents = git_value(root, &["show", "-s", "--format=%P", "HEAD"])
+                    .await
+                    .unwrap();
+                let expected = if mode == PromoteMode::Merge {
+                    format!("{target} {source}")
+                } else {
+                    target
+                };
+                assert_eq!(parents, expected);
+                assert!(
+                    git_value(root, &["status", "--porcelain"])
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn conflicts_and_racing_local_changes_leave_the_checkout_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("same.txt"), "original").unwrap();
+        init_git_repo(root).await.unwrap();
+        let session = ensure_session_integration_worktree(root, "overlap")
+            .await
+            .unwrap();
+        let base = session.base_branch.as_deref().unwrap();
+        std::fs::write(session.path.join("same.txt"), "session").unwrap();
+        let source = commit_worktree_if_dirty(&session.path, "session", "Session change")
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        std::fs::write(root.join("same.txt"), "external").unwrap();
+        let target = commit_worktree_if_dirty(root, "external", "External change")
+            .await
+            .unwrap()
+            .unwrap()
+            .0;
+        for mode in [PromoteMode::Merge, PromoteMode::Squash, PromoteMode::Patch] {
+            let err = promote_session(root, base, &session.base_commit_sha, &session.branch, mode)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("same.txt"), "{err}");
+            assert_eq!(get_head_sha(root).await.as_deref(), Some(target.as_str()));
+            assert!(
+                git_value(root, &["status", "--porcelain"])
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(!worktree_has_merge(root).await.unwrap());
+        }
+        // Exercise the final, locked checkout separately: these changes arrive after
+        // the outer preflight and candidate computation, just before installation.
+        std::fs::write(root.join("same.txt"), "staged outside work").unwrap();
+        git_change(root, &["add", "same.txt"]).await.unwrap();
+        std::fs::write(root.join("same.txt"), "later unstaged work").unwrap();
+        assert!(
+            update_checkout(root, base, &target, &source, Some(&source))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            git_value(root, &["show", ":same.txt"]).await.unwrap(),
+            "staged outside work"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("same.txt")).unwrap(),
+            "later unstaged work"
+        );
+        assert_eq!(get_head_sha(root).await.as_deref(), Some(target.as_str()));
+        assert!(!root.join(".git/HEAD.lock").exists());
+    }
 
     #[tokio::test]
     async fn cleanup_reports_a_branch_in_an_external_checkout_and_preserves_its_files() {

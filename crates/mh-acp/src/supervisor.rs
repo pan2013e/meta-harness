@@ -253,8 +253,9 @@ impl AcpSupervisor {
             let init = client.initialize().await?;
             let initialize_ms = started.elapsed().as_millis();
             let resumed = if let Some(source) = fork_source {
+                let fork = &init.agent_capabilities.session_capabilities["fork"];
                 if !init.agent_capabilities.load_session
-                    || !init.agent_capabilities.session_capabilities["fork"].is_object()
+                    || !(fork.is_object() || fork.as_bool() == Some(true))
                 {
                     return Err(AcpError::SessionForkUnsupported(
                         spec.adapter.display_name.clone(),
@@ -262,7 +263,13 @@ impl AcpSupervisor {
                 }
                 client
                     .fork_session(source, &spec.member_worktree, mcp_servers.clone())
-                    .await?;
+                    .await
+                    .map_err(|error| match error {
+                        AcpError::Rpc { code: -32601, .. } => {
+                            AcpError::SessionForkUnsupported(spec.adapter.display_name.clone())
+                        }
+                        other => other,
+                    })?;
                 true
             } else if init.agent_capabilities.load_session
                 && let Some(prev_sid) = spec.existing_acp_session_id.as_deref()
@@ -888,6 +895,24 @@ async fn change_profile_conversations(
     action: HarnessConversationAction,
     thread_ids: HashSet<String>,
 ) -> Result<(), AcpError> {
+    if adapter.quota_provider == "google_local" {
+        let (command, args) = resolve_adapter_command(adapter)?;
+        if matches!(action, HarnessConversationAction::Delete)
+            && crate::profile::is_agy(&command)
+            && args.first().is_some_and(|arg| arg == "acp")
+            && !args.iter().any(|arg| {
+                matches!(
+                    arg.split('=').next(),
+                    Some("--gemini-dir" | "--gemini_dir" | "--app-data-dir" | "--app_data_dir")
+                )
+            })
+        {
+            return crate::antigravity::delete_conversations(&command, profile, &thread_ids).await;
+        }
+        return Err(AcpError::InvalidProfile(
+            "The configured Google harness does not support this conversation operation.".into(),
+        ));
+    }
     let codex = adapter.quota_provider == "codex_local";
     let mut cmd = if codex {
         codex_app_server_command(adapter, profile)

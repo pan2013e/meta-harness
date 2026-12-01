@@ -2,7 +2,9 @@
 
 Work with Codex, Claude Code, Antigravity, Gemini CLI, or a custom ACP agent in one local group chat. Ask one agent to investigate a file, or let an orchestrator divide a task among several agents. In a Git project, agents can edit in parallel in separate worktrees. Review their combined changes before bringing them into your checkout.
 
-![Agents taking a task from group chat through diff review and HTML preview](docs/media/demo.gif)
+![A group chat about a health endpoint, a peer consult, the resulting Git diff, and the running HTML preview](docs/media/demo.gif)
+
+In the `pulse-api` demo, Codex asks Claude which HTTP status to return when a dependency fails. Follow their decision into the Git diff and the service dashboard. [Open the full-size animation](docs/media/demo.gif)
 
 ## Install and launch
 
@@ -22,11 +24,11 @@ Install Git for worktree isolation and sign in to at least one harness on the ma
 1. Open **Settings → Harnesses & Models** and check that your harness appears. This is also where you can choose a model, check usage, or sign in with a separate profile.
 2. Select **Open** in the sidebar to choose a project, or choose **Quick Sessions** for a scratch workspace. A folder without Git can use a shared working directory, where agents take turns editing the same files.
 3. Send a message such as `@codex explain how this project starts`. A leading list such as `@codex @claude` addresses both agents. Leave off the handles to let the session orchestrator answer or delegate. **New** starts a draft and the chat appears in the sidebar after your first send.
-4. Open a reply’s turn steps to inspect tool calls, follow a file link to preview the result, or use **Shell** to try it. When a Git project session has changes, open the diff in the header. Promote by merge or squash, or apply an unstaged patch to the checked-out base branch.
+4. Open a reply’s turn steps to inspect tool calls, follow a file link to preview the result, or use **Shell** to try it. When a Git project session has changes, open the diff in the header. If someone else has committed to the base branch, the review shows its current commit alongside your session’s starting commit. Promote by merge or squash, or apply an unstaged patch to the checked-out base branch. [Working alongside another agent](docs/USAGE.md#when-another-agent-works-directly-on-the-base-branch)
 
 ![Example group chat with an orchestrator dispatch and a conversation between agents](docs/media/workspace-chat.png)
 
-The example shows an earlier release. In the current workspace, chats, previews, and shells open as tabs in the header.
+Use the tabs in the header to switch between a chat, its previews, and its shell.
 
 The [usage guide](docs/USAGE.md) covers approvals, follow-up questions, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
 

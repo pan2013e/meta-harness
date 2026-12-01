@@ -265,7 +265,7 @@ export function QuotaSnapshotSummary({
 
       {windows.length === 0 && !isCooldown && (
         <div className="text-[10px] text-ink-muted flex items-center justify-between gap-2 py-0.5">
-          <span className="truncate">
+          <span className={compact ? "truncate" : "break-words"} title={quota.status_note ?? undefined}>
             {quota.status_note ?? "Quota unavailable"}
           </span>
         </div>
@@ -273,7 +273,7 @@ export function QuotaSnapshotSummary({
 
       {!compact && (quota.status_note || quota.credits_label) && windows.length > 0 && (
         <div className="flex items-center justify-between gap-2 text-[10px] text-ink-muted pt-0.5">
-          {quota.status_note && <span className="truncate">{quota.status_note}</span>}
+          {quota.status_note && <span className="min-w-0 break-words">{quota.status_note}</span>}
           {quota.credits_label && (
             <span className="font-mono text-ink-soft shrink-0">
               {formatCreditsDisplay(quota.credits_label)}

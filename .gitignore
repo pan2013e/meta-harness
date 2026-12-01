@@ -5,6 +5,7 @@
 # Frontend / Node
 /web/node_modules/
 /web/dist/
+/web/*.tsbuildinfo
 /web/public/third-party-licenses.txt
 /desktop/node_modules/
 /desktop/staging/

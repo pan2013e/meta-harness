@@ -17,6 +17,7 @@ import { FilePreviewModal } from "./components/modals/FilePreviewModal";
 import { FolderPickerModal } from "./components/modals/FolderPickerModal";
 import { MemoryModal } from "./components/modals/MemoryModal";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
+import { SharedAntigravityUsage } from "./components/modals/SharedAntigravityUsage";
 import { HarnessMaintenance } from "./components/modals/HarnessMaintenance";
 import { AboutUpdates } from "./components/modals/AboutUpdates";
 import { NetworkSettings } from "./components/modals/NetworkSettings";
@@ -370,6 +371,21 @@ it("delivers enabled desktop notifications for activity in another session", () 
   expect(notify).toHaveBeenCalledExactlyOnceWith("@codex is waiting for approval.");
 });
 
+it("checks shared Antigravity usage on request and keeps it separate from the private quota", async () => {
+  const original = useAppStore.getState().quotas;
+  const check = vi.spyOn(api, "checkSharedUsage")
+    .mockResolvedValueOnce({ windows: [{ id: "shared", label: "Shared daily", remaining_pct: 63, resets_at: null, window_mins: null }] })
+    .mockRejectedValueOnce(new Error("Sign in to the shared CLI profile."));
+  render(<SharedAntigravityUsage adapterId="antigravity" />);
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Check shared CLI usage" }));
+  await screen.findByText("63%");
+  expect(useAppStore.getState().quotas).toBe(original);
+  fireEvent.click(screen.getByRole("button", { name: "Check shared CLI usage" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Sign in to the shared CLI profile");
+  expect(screen.queryByText("63%")).toBeNull();
+});
+
 it("shows direct fallback and recovery from a manual proxy check", async () => {
   const fallback = { host: "proxy.example:8080", checked_at: 1, proxy_not_used: true, desktop_override: true, generation: 1 };
   vi.spyOn(api, "proxyStatus").mockResolvedValue(fallback);
@@ -705,7 +721,7 @@ describe("Session navigation", () => {
     });
     vi.spyOn(api, "listMessages").mockResolvedValue({ messages: [] });
     vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [] });
-    vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null });
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
     const store = useAppStore.getState();
     await store.selectSession(testSession.id);
     render(<ChatPane />);
@@ -803,7 +819,7 @@ describe("Session navigation", () => {
     });
     vi.spyOn(api, "listMessages").mockResolvedValue({ messages: [] });
     vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [] });
-    vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null });
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
 
     const selectSession = useAppStore.getState().selectSession;
     await selectSession("previous");
@@ -822,7 +838,7 @@ describe("Session navigation", () => {
     expect(useAppStore.getState().activeSession?.id).toBe("second");
     expect(screen.getByRole("button", { name: "second" })).toBeTruthy();
     expect(screen.queryByText("Loading session…")).toBeNull();
-    expect(vi.mocked(api.getSessionDiff).mock.calls).toEqual([["previous"], ["second"]]);
+    expect(vi.mocked(api.getSessionDiffSummary).mock.calls).toEqual([["previous"], ["second"]]);
   });
 
   it("applies session and trajectory subscriptions queued during the socket handshake", () => {
@@ -913,7 +929,7 @@ describe("Session navigation", () => {
     }));
     vi.spyOn(api, "listMessages").mockResolvedValue({ messages: [] });
     vi.spyOn(api, "listTrajectories").mockImplementation(async (id) => ({ trajectories: id === "first" ? [turn] : [] }));
-    vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null });
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
     let deliverSnapshot!: () => void;
     vi.spyOn(api, "getTrajectory").mockImplementation(() => new Promise((resolve) => {
       deliverSnapshot = () => resolve({ trajectory: turn, events: [firstStep] });
@@ -2109,6 +2125,8 @@ describe("UI primitives", () => {
       },
       sessionDiff: {
         integration_branch: "mh/s_standalone/integration",
+        base_commit_sha: "abc123",
+        project_checkout: null,
         base_branch: "main",
         ahead_commits: 1,
         diff_stat: { files_changed: 1, insertions: 4, deletions: 1 },
@@ -2124,6 +2142,8 @@ describe("UI primitives", () => {
   it("withholds the cached diff and blocks promotion until the current diff has loaded", async () => {
     const stale = {
       integration_branch: "mh/s_review/integration",
+      base_commit_sha: "abc123",
+      project_checkout: { branch: "main", head_sha: "def456", blocked_reason: null },
       base_branch: "main",
       ahead_commits: 1,
       diff_stat: { files_changed: 1, insertions: 1, deletions: 1 },
@@ -2156,6 +2176,58 @@ describe("UI primitives", () => {
     });
     expect(screen.getByText(/fresh version/)).toBeTruthy();
     expect(button.disabled).toBe(false);
+    expect(screen.getByText(/main has moved since this session started/)).toBeTruthy();
+    promote.mockRejectedValueOnce(new Error("The project checkout changed. Review the latest changes."));
+    const blocked = { ...stale, project_checkout: { branch: "main", head_sha: "fed123", blocked_reason: "Commit or stash your project changes first." } };
+    vi.mocked(api.getSessionDiff).mockResolvedValueOnce({ diff: blocked });
+    fireEvent.click(button);
+    fireEvent.click(screen.getByRole("button", { name: /Squash Merge/ }));
+    await screen.findByText(blocked.project_checkout.blocked_reason);
+    expect(promote).toHaveBeenCalledExactlyOnceWith("s_review", "squash", "def456");
+    expect(screen.getByRole("alert").textContent).toContain("project checkout changed");
+    expect(button.disabled).toBe(true);
+  });
+
+  it("uses branch event totals in the header and refreshes a full diff only for open reviews", async () => {
+    const store = useAppStore.getState();
+    useAppStore.setState({ activeSession: { ...testSession, isolation_mode: "worktree_per_member" } });
+    const full = vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: null });
+    const summary = vi.spyOn(api, "getSessionDiffSummary");
+    const event = { type: "git.branch_updated" as const, session_id: testSession.id, integration_branch: "integration",
+      ahead_commits: 1, diff_stat: { files_changed: 2, insertions: 10, deletions: 3 } };
+    store.handleWsEvent(event);
+    expect(useAppStore.getState().sessionDiffSummary?.diff_stat).toEqual(event.diff_stat);
+    expect(full).not.toHaveBeenCalled();
+    expect(summary).not.toHaveBeenCalled();
+    store.setDiffModalOpen(true);
+    await waitFor(() => expect(full).toHaveBeenCalledTimes(1));
+    store.handleWsEvent(event);
+    await waitFor(() => expect(full).toHaveBeenCalledTimes(2));
+    store.setDiffModalOpen(false);
+    store.handleWsEvent(event);
+    expect(full).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies the labeled approval and turn controls to the current session", async () => {
+    const close = vi.fn();
+    useAppStore.setState({ activeSession: testSession, settingsSection: "session" });
+    const patch = vi.spyOn(api, "patchSession").mockImplementation(async (_id, change) => ({
+      session: { ...useAppStore.getState().activeSession!, ...change }, harness_warnings: [],
+    }));
+    render(<SettingsDialog onClose={close} />);
+    const radio = screen.getByRole<HTMLInputElement>("radio", { name: "Require approval" });
+    expect(radio.checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Approve for me" }));
+    await waitFor(() => expect(radio.checked).toBe(false));
+    const guidance = screen.getByRole<HTMLSelectElement>("combobox", { name: "Direct guidance" });
+    fireEvent.change(guidance, { target: { value: "interrupt" } });
+    await waitFor(() => expect(guidance.value).toBe("interrupt"));
+    const slider = screen.getByRole("slider", { name: "Agent hop limit" });
+    fireEvent.change(slider, { target: { value: "9" } });
+    expect(slider.getAttribute("aria-valuetext")).toBe("9 hops");
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    await waitFor(() => expect(patch).toHaveBeenLastCalledWith(testSession.id, { max_hops: 9 }));
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("renders Storage & Data tab in Settings and runs cleanup actions", async () => {

@@ -98,19 +98,19 @@ export function parseUnifiedDiff(diffText: string): DiffSection[] {
 
 export function DiffViewer({
   diffText,
+  parsedSections,
   selectedFile,
-}: {
-  diffText: string;
-  selectedFile?: string | null;
-}) {
+}: { selectedFile?: string | null } & (
+  { diffText: string; parsedSections?: never } | { parsedSections: DiffSection[]; diffText?: never }
+)) {
+  const parsed = useMemo(() => parsedSections ?? parseUnifiedDiff(diffText), [diffText, parsedSections]);
   const sections = useMemo(() => {
-    const parsed = parseUnifiedDiff(diffText);
     const selected = selectedFile ? parsed.filter((section) => section.filename === selectedFile) : [];
     return selected.length ? selected : parsed;
-  }, [diffText, selectedFile]);
+  }, [parsed, selectedFile]);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
-  if (!diffText.trim() || sections.length === 0) {
+  if (sections.length === 0) {
     return (
       <div className="p-8 text-center text-xs text-ink-muted">
         No changes yet on integration branch.

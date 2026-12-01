@@ -24,6 +24,7 @@ import type {
   Session,
   SessionContextReport,
   SessionDiffReport,
+  SessionDiffSummary,
   SessionMember,
   ShellHistoryEntry,
   SkillSummary,
@@ -159,6 +160,7 @@ interface AppState {
   permissionRules: PermissionRule[];
   pendingPermissions: PendingPermissionView[];
   sessionDiff: SessionDiffReport | null;
+  sessionDiffSummary: SessionDiffSummary | null;
   sessionDiffStatus: "ready" | "loading" | "error";
   sessionContext: SessionContextReport | null;
   hopPaused: HopPausedBanner | null;
@@ -231,7 +233,7 @@ interface AppState {
   forkSession: (sessionId: string) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean) => Promise<void>;
   deleteSessionById: (sessionId: string) => Promise<void>;
-  refreshSessionDiff: () => Promise<void>;
+  refreshSessionDiff: (summaryOnly?: boolean) => Promise<void>;
   refreshSessionContext: () => Promise<void>;
 
   loadStorage: () => Promise<void>;
@@ -289,6 +291,7 @@ const emptySessionState = {
   permissionRules: [],
   pendingPermissions: [],
   sessionDiff: null,
+  sessionDiffSummary: null,
   sessionDiffStatus: "ready" as const,
   sessionContext: null,
   hopPaused: null,
@@ -440,6 +443,7 @@ export const useAppStore = create<AppState>((set, get) => {
     permissionRules: [],
     pendingPermissions: [],
     sessionDiff: null,
+    sessionDiffSummary: null,
     sessionDiffStatus: "ready",
     sessionContext: null,
     hopPaused: null,
@@ -482,7 +486,10 @@ export const useAppStore = create<AppState>((set, get) => {
     setSettingsOpen: (open) => set({ settingsOpen: open, settingsSection: "harnesses" }),
     setSettingsSection: (section) => set({ settingsSection: section }),
     setMemoryModalOpen: (open) => set({ memoryModalOpen: open }),
-    setDiffModalOpen: (open) => set({ diffModalOpen: open }),
+    setDiffModalOpen: (open) => {
+      set({ diffModalOpen: open });
+      if (open) void get().refreshSessionDiff();
+    },
     openFileTab: (sessionId, path) => {
       set({ diffModalOpen: false });
       showTab({ id: `file:${sessionId}:${path}`, kind: "file", sessionId, path,
@@ -824,7 +831,7 @@ export const useAppStore = create<AppState>((set, get) => {
           if (message.turn_id && message.metadata.streaming === true) runningTurns.add(message.turn_id);
         }
         for (const turnId of runningTurns) void get().loadTurnEvents(turnId);
-        await get().refreshSessionDiff();
+        await get().refreshSessionDiff(!get().diffModalOpen);
       } catch (error) {
         if (request === sessionRequest) {
           sessionLoad = null;
@@ -869,7 +876,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (pendingForks.has(sessionId)) return;
       const request = projectRequest;
       pendingForks.add(sessionId);
-      notifyInApp("Forking chat and agent contexts…");
+      notifyInApp("Forking chat…");
       try {
         const { session } = await api.forkSession(sessionId);
         if (request === projectRequest) {
@@ -940,16 +947,26 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    refreshSessionDiff: async () => {
+    refreshSessionDiff: async (summaryOnly = false) => {
       const sid = get().activeSession?.id;
       if (!sid) return;
       const request = ++diffRequest;
       const selected = sessionRequest;
+      if (summaryOnly) {
+        try {
+          const { diff } = await api.getSessionDiffSummary(sid);
+          if (request === diffRequest && selected === sessionRequest) set({ sessionDiffSummary: diff });
+        } catch {
+          // A later branch update or a manual review can refresh the header.
+        }
+        return;
+      }
       set({ sessionDiffStatus: "loading" });
       try {
         const { diff } = await api.getSessionDiff(sid);
         if (request === diffRequest && selected === sessionRequest) {
-          set({ sessionDiff: diff, sessionDiffStatus: "ready" });
+          const summary = diff && { integration_branch: diff.integration_branch, ahead_commits: diff.ahead_commits, diff_stat: diff.diff_stat };
+          set({ sessionDiff: diff, sessionDiffSummary: summary, sessionDiffStatus: "ready" });
         }
       } catch {
         if (request === diffRequest && selected === sessionRequest) {
@@ -1489,7 +1506,9 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         case "git.branch_updated": {
           if (ev.session_id === activeSid) {
-            void get().refreshSessionDiff();
+            ++diffRequest;
+            set({ sessionDiffSummary: { integration_branch: ev.integration_branch, ahead_commits: ev.ahead_commits, diff_stat: ev.diff_stat } });
+            if (get().diffModalOpen) void get().refreshSessionDiff();
           }
           break;
         }

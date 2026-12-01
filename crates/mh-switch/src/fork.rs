@@ -65,6 +65,7 @@ impl SwitchEngine {
         let id = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let mut created_conversations: HashMap<String, Vec<String>> = HashMap::new();
         let result = async {
+            let mut fresh_contexts = Vec::new();
             let integration = ensure_session_integration_worktree(&root, &id).await?;
             reset_worktree_to_sha(&integration.path, &integration_head).await?;
             for member in &mut members {
@@ -119,13 +120,23 @@ impl SwitchEngine {
                         mcp_bridge_spec: None,
                         rules: Arc::new(RwLock::new(Vec::new())),
                     };
-                    let forked = self.supervisor.fork_member(spec, &acp_source).await?;
-                    let forked = mh_acp::store_profile_session(profile_dir.as_deref(), &forked);
-                    created_conversations
-                        .entry(member.adapter_id.clone())
-                        .or_default()
-                        .push(forked.clone());
-                    member.acp_session_id = Some(forked);
+                    match self.supervisor.fork_member(spec, &acp_source).await {
+                        Ok(forked) => {
+                            let forked =
+                                mh_acp::store_profile_session(profile_dir.as_deref(), &forked);
+                            created_conversations
+                                .entry(member.adapter_id.clone())
+                                .or_default()
+                                .push(forked.clone());
+                            member.acp_session_id = Some(forked);
+                        }
+                        Err(mh_acp::AcpError::SessionForkUnsupported(_)) => {
+                            fresh_contexts.push(format!("@{}", member.handle));
+                            member.acp_session_id = None;
+                            member.last_seen_msg_seq = 0;
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 member.session_id.clone_from(&id);
                 member.worktree_branch = Some(branch);
@@ -137,6 +148,7 @@ impl SwitchEngine {
                 &integration.branch,
                 &integration.path.to_string_lossy(),
                 &members,
+                &fresh_contexts,
             )?)
         }
         .await;

@@ -224,12 +224,37 @@ async fn run(
 
     let mut cfg = AppConfig::load_or_default(cli.config.as_deref(), &paths)?;
     mh_server::harness_jobs::restore_profiles(&mut cfg, &paths.data_dir);
-    let bind = cli.bind.unwrap_or_else(|| cfg.server.bind.clone());
+    let bind = if cli.desktop_child {
+        "127.0.0.1:0".to_owned()
+    } else {
+        cli.bind.unwrap_or_else(|| cfg.server.bind.clone())
+    };
     let open_browser = !cli.no_open && !cli.desktop_child && cfg.server.open_browser_on_start;
     let listener = TcpListener::bind(&bind).await?;
     let local_addr = listener.local_addr()?;
-    let auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), cli.auth_token)
+    let mut auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), cli.auth_token)
         .map_err(anyhow::Error::msg)?;
+    if !cli.desktop_child {
+        if let Some(root) = std::env::var_os("MH_REMOTE_ROOT") {
+            let root = dunce::canonicalize(root)?;
+            anyhow::ensure!(
+                cfg!(target_os = "linux")
+                    && (std::path::Path::new("/.dockerenv").exists()
+                        || std::path::Path::new("/run/.containerenv").exists()),
+                "MH_REMOTE_ROOT requires an isolated Docker or Podman container"
+            );
+            anyhow::ensure!(
+                root.is_dir() && root.parent().is_some(),
+                "Select a directory below the filesystem root for remote workspaces"
+            );
+            auth.required = true;
+            auth.workspace_root = Some(root);
+        }
+        anyhow::ensure!(
+            local_addr.ip().is_loopback() || auth.workspace_root.is_some(),
+            "Public listeners require an isolated remote container. See docs/REMOTE.md."
+        );
+    }
     let tls = match (cli.tls_cert, cli.tls_key) {
         (Some(cert), Some(key)) => {
             Some(axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?)

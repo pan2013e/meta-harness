@@ -67,6 +67,7 @@ export function FolderPickerModal({
   const projects = useAppStore((state) => state.projects);
   const pickingSkill = purpose === "skill";
   const pickerTitle = pickingSkill ? "Select Skill Folder" : "Open Project Folder";
+  const [sharedRoot, setSharedRoot] = useState<string | null>(null);
   const [current, setCurrent] = useState("");
   const [parent, setParent] = useState<string | null>(null);
   const [entries, setEntries] = useState<FsEntry[]>([]);
@@ -91,6 +92,7 @@ export function FolderPickerModal({
       const res = await api.listFs(target, signal);
       if (signal.aborted) return;
       setCurrent(res.current);
+      setSharedRoot(res.root ?? null);
       setParent(res.parent);
       setEntries(res.entries);
       setManualPath(res.current);
@@ -132,7 +134,10 @@ export function FolderPickerModal({
     }
   };
 
-  const breadcrumbs = useMemo(() => splitBreadcrumbs(current), [current]);
+  const breadcrumbs = useMemo(() => {
+    const crumbs = splitBreadcrumbs(current);
+    return sharedRoot ? crumbs.filter((crumb) => crumb.path === sharedRoot || crumb.path.startsWith(sharedRoot + "/")) : crumbs;
+  }, [current, sharedRoot]);
   const visibleEntries = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
     return q

@@ -1,0 +1,40 @@
+name: meta-harness-remote
+services:
+  app:
+    image: ${MH_IMAGE:-meta-harness:local}
+    init: true
+    restart: unless-stopped
+    environment:
+      MH_REMOTE_TRANSPORT: published-https
+    ports:
+      - "127.0.0.1:${MH_REMOTE_PORT:-4411}:4410"
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - workspace:/workspace
+      - runtime:/home/node
+      - ./deploy/packages.json:/etc/meta-harness/packages.json:ro
+
+  # The optional host-side sync client talks only to this helper via docker exec.
+  share:
+    profiles: [share]
+    restart: unless-stopped
+    depends_on: [app]
+    image: ${MH_IMAGE:-meta-harness:local}
+    user: node
+    init: true
+    command: ["sleep", "infinity"]
+    network_mode: none
+    cap_drop: [ALL]
+    # Mutagen uses docker exec as root to chown its copied agent to node.
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - workspace:/workspace
+
+volumes:
+  workspace:
+  runtime:

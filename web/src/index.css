@@ -271,3 +271,21 @@ samp,
 details[open] > summary .details-chevron {
   transform: rotate(90deg);
 }
+
+@media (pointer: coarse) {
+  .app-frame {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  :where(button, [role="button"], select, summary, .workspace-header a) {
+    min-height: 44px;
+    min-width: 44px;
+    touch-action: manipulation;
+  }
+
+  .workspace-header { min-height: 52px; height: auto; }
+  :where(input:not([type="range"], [type="checkbox"], [type="radio"]), textarea, select, [contenteditable="true"]) {
+    font-size: 16px;
+  }
+}

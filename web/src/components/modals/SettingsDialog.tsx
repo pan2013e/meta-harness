@@ -10,6 +10,8 @@ import {
   Crown,
   Globe,
   HardDrive,
+  KeyRound,
+  Package,
   Info,
   Palette,
   Plus,
@@ -32,18 +34,22 @@ import { SettingsBackup } from "./SettingsBackup";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
 import { NotificationSettings } from "./NotificationSettings";
+import { AuthenticationSettings } from "./AuthenticationSettings";
+import { PackagesSettings } from "./PackagesSettings";
 import { NetworkSettings } from "./NetworkSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
 
-const sections = [
+const allSections = [
   ["appearance", "Appearance", Palette],
   ["notifications", "Notifications", Bell],
   ["harnesses", "Harnesses & Models", Terminal],
   ["skills", "Skills", Sparkles],
   ["personas", "Global Personas", UserPlus],
   ["session", "Session", Sliders],
+  ["authentication", "Authentication", KeyRound],
+  ["packages", "Packages", Package],
   ["network", "Network", Globe],
   ["storage", "Storage & Data", HardDrive],
   ["about", "About", Info],
@@ -62,6 +68,8 @@ function formatBytes(bytes: number): string {
 }
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const remote = useAppStore((state) => state.remoteAccess);
+  const sections = allSections.filter(([id]) => remote || (id !== "authentication" && id !== "packages"));
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
@@ -337,6 +345,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               {section === "session" && activeSession && <p className="mt-1 truncate text-xs text-ink-soft">{activeSession.title}</p>}
             </header>
             {section === "notifications" && <NotificationSettings />}
+            {remote && section === "authentication" && <AuthenticationSettings />}
+            {remote && section === "packages" && <PackagesSettings />}
             {section === "network" && <NetworkSettings />}
             {section === "about" && (showLicenses ? (
               <LicenseNotices onBack={() => setShowLicenses(false)} />

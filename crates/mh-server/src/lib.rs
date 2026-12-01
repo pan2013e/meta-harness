@@ -1,6 +1,8 @@
 pub mod auth;
 pub mod harness_jobs;
 pub mod mcp_bridge;
+mod packages;
+mod passkeys;
 pub mod proxy_health;
 pub mod pty;
 pub mod release;
@@ -38,6 +40,7 @@ pub struct AppState {
 
 pub fn build_router(state: AppState) -> Router {
     let public_and_authed_api = Router::new()
+        .merge(packages::routes())
         .route("/api/health", get(routes::health))
         .route("/api/update", get(release::check_handler))
         .route(
@@ -52,6 +55,20 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/session", post(create_auth_session))
+        .route("/api/auth/logout", post(auth::logout))
+        .route(
+            "/api/auth/passkey/register/start",
+            post(passkeys::register_start),
+        )
+        .route(
+            "/api/auth/passkey/register/finish",
+            post(passkeys::register_finish),
+        )
+        .route("/api/auth/passkey/login/start", post(passkeys::login_start))
+        .route(
+            "/api/auth/passkey/login/finish",
+            post(passkeys::login_finish),
+        )
         .route("/api/fs/list", get(routes::list_fs))
         .route("/api/fs/pick-folder", post(routes::pick_fs_folder))
         .route("/api/adapters", get(routes::list_adapters))
@@ -269,6 +286,10 @@ pub fn build_router(state: AppState) -> Router {
             get(web_preview::read),
         )
         .fallback(routes::serve_embedded_spa)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::listener_scope,
+        ))
         .with_state(state)
         .layer(middleware::from_fn(auth::browser_response_headers))
 }

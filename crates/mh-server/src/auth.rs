@@ -1,5 +1,7 @@
 use std::{
+    collections::HashMap,
     net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -14,22 +16,25 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use rand::{RngCore, rngs::OsRng};
-use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use subtle::ConstantTimeEq;
+use tokio_util::sync::CancellationToken;
 
 use crate::AppState;
 
 const SESSION_LIFETIME_SECS: u64 = 24 * 60 * 60;
 
-#[derive(Clone, Copy)]
-pub(crate) struct SessionAccess(Option<u64>);
+#[derive(Clone)]
+pub(crate) struct SessionAccess(Option<(u64, CancellationToken)>);
 
 impl SessionAccess {
     pub(crate) async fn expires(self) {
-        if let Some(expires) = self.0 {
-            tokio::time::sleep(Duration::from_secs(expires.saturating_sub(now()))).await;
+        if let Some((expires, revoked)) = self.0 {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(expires.saturating_sub(now()))) => {},
+                () = revoked.cancelled() => {},
+            }
         } else {
             std::future::pending::<()>().await;
         }
@@ -44,13 +49,21 @@ pub(crate) async fn close_expired_socket(socket: &mut WebSocket) {
     let _ = tokio::time::timeout(Duration::from_secs(1), close).await;
 }
 
+struct BrowserSession {
+    authority: Authority,
+    expires: u64,
+    revoked: CancellationToken,
+}
+
 #[derive(Clone)]
 pub struct AuthConfig {
     pub required: bool,
     pub token: String,
     tls: bool,
     cookie_name: String,
-    cookie_key: hmac::Key,
+    sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
+    pub(crate) ceremonies: crate::passkeys::Ceremonies,
+    pub workspace_root: Option<std::path::PathBuf>,
 }
 
 impl AuthConfig {
@@ -72,14 +85,14 @@ impl AuthConfig {
                 "Use an access token with 24 to 256 printable ASCII characters without spaces, or let Meta-Harness generate one.",
             );
         }
-        let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
         Ok(Self {
             required: !is_loopback || explicit_token.is_some(),
             token: explicit_token.unwrap_or_else(generate_random_hex_token),
             tls,
             cookie_name: format!("mh_session_{}", address.port()),
-            cookie_key: hmac::Key::new(hmac::HMAC_SHA256, &key),
+            sessions: Default::default(),
+            ceremonies: Default::default(),
+            workspace_root: None,
         })
     }
 
@@ -101,42 +114,44 @@ impl AuthConfig {
             return Some(SessionAccess(None));
         }
         let authority = request_authority(req)?;
-        let current = now();
-        req.headers()
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|header| header.to_str().ok())
-            .flat_map(|header| header.split(';'))
-            .filter_map(|part| part.trim().split_once('='))
-            .filter(|(name, _)| *name == self.cookie_name)
-            .find_map(|(_, value)| self.cookie_expiration(&authority, value, current))
-            .map(|expires| SessionAccess(Some(expires)))
+        let sessions = self.sessions.lock().ok()?;
+        cookie_values(req.headers(), &self.cookie_name).find_map(|value| {
+            let session = sessions.get(value)?;
+            (session.authority == authority && session.expires > now())
+                .then(|| SessionAccess(Some((session.expires, session.revoked.clone()))))
+        })
     }
 
-    fn signed_cookie(&self, authority: &Authority, expires: u64) -> String {
-        let signature = hmac::sign(&self.cookie_key, &cookie_scope(authority, expires));
-        format!("{expires}.{}", hex::encode(signature.as_ref()))
-    }
-
-    fn cookie_expiration(&self, authority: &Authority, value: &str, current: u64) -> Option<u64> {
-        let (expires, signature) = value.split_once('.')?;
-        let expires = expires.parse::<u64>().ok()?;
-        if expires <= current || signature.len() != 64 {
+    fn new_session(&self, authority: &Authority, expires: u64) -> Option<String> {
+        let mut sessions = self.sessions.lock().ok()?;
+        sessions.retain(|_, session| session.expires > now());
+        if sessions.len() >= 4096 {
             return None;
         }
-        let signature = hex::decode(signature).ok()?;
-        hmac::verify(
-            &self.cookie_key,
-            &cookie_scope(authority, expires),
-            &signature,
-        )
-        .ok()?;
-        Some(expires)
+        let id = generate_random_hex_token();
+        sessions.insert(
+            id.clone(),
+            BrowserSession {
+                authority: authority.clone(),
+                expires,
+                revoked: CancellationToken::new(),
+            },
+        );
+        Some(id)
     }
 }
 
-fn cookie_scope(authority: &Authority, expires: u64) -> Vec<u8> {
-    format!("{}\n{expires}", authority.as_str().to_ascii_lowercase()).into_bytes()
+fn cookie_values<'a>(
+    headers: &'a header::HeaderMap,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|h| h.split(';'))
+        .filter_map(|s| s.trim().split_once('='))
+        .filter_map(move |(n, v)| (n == name).then_some(v))
 }
 
 fn now() -> u64 {
@@ -160,6 +175,7 @@ pub fn generate_random_hex_token() -> String {
 pub struct AuthStatusResponse {
     pub required: bool,
     pub authenticated: bool,
+    pub remote: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -170,6 +186,7 @@ pub struct AuthSessionRequest {
 pub async fn auth_status(State(state): State<AppState>, req: Request) -> Json<AuthStatusResponse> {
     Json(AuthStatusResponse {
         required: state.auth.required,
+        remote: state.auth.workspace_root.is_some(),
         authenticated: state.auth.authenticated(&req),
     })
 }
@@ -193,19 +210,28 @@ pub async fn create_auth_session(
     let Some(authority) = authority_from(&uri, &request_headers) else {
         return forbidden_origin();
     };
+    issue_session(&state.auth, &authority, &request_headers)
+}
+
+pub(crate) fn issue_session(
+    auth: &AuthConfig,
+    authority: &Authority,
+    request_headers: &header::HeaderMap,
+) -> Response {
     // A trusted HTTPS reverse proxy can retain the browser's HTTPS Origin on a loopback backend.
-    let secure = state.auth.tls
+    let secure = !local_authority(authority)
+        || auth.tls
         || request_headers
             .get(header::ORIGIN)
             .and_then(|origin| origin.to_str().ok())
             .and_then(|origin| origin.parse::<Uri>().ok())
             .is_some_and(|origin| origin.scheme_str() == Some("https"));
-    let session = state
-        .auth
-        .signed_cookie(&authority, now() + SESSION_LIFETIME_SECS);
+    let Some(session) = auth.new_session(authority, now() + SESSION_LIFETIME_SECS) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let cookie = format!(
         "{}={session}; Path=/api/; HttpOnly; SameSite=Strict{}",
-        state.auth.cookie_name,
+        auth.cookie_name,
         if secure { "; Secure" } else { "" }
     );
     (
@@ -215,18 +241,82 @@ pub async fn create_auth_session(
         .into_response()
 }
 
+pub async fn logout(State(state): State<AppState>, req: Request) -> Response {
+    if state.auth.workspace_root.is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(authority) = request_authority(&req) else {
+        return forbidden_origin();
+    };
+    let Ok(mut sessions) = state.auth.sessions.lock() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    for value in cookie_values(req.headers(), &state.auth.cookie_name) {
+        if sessions
+            .get(value)
+            .is_some_and(|s| s.authority == authority)
+            && let Some(s) = sessions.remove(value)
+        {
+            s.revoked.cancel();
+        }
+    }
+    let secure = !local_authority(&authority) || state.auth.tls;
+    let cookie = format!(
+        "{}=; Path=/api/; HttpOnly; SameSite=Strict; Max-Age=0{}",
+        state.auth.cookie_name,
+        if secure { "; Secure" } else { "" }
+    );
+    (
+        [(header::SET_COOKIE, cookie)],
+        Json(json!({"authenticated":false})),
+    )
+        .into_response()
+}
+
+pub(crate) fn local_authority(authority: &Authority) -> bool {
+    let hostname = authority.host().trim_matches(['[', ']']);
+    hostname.eq_ignore_ascii_case("localhost")
+        || hostname.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+pub(crate) async fn listener_scope(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if state.auth.workspace_root.is_none() {
+        let proxied = [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "via",
+        ]
+        .iter()
+        .any(|name| req.headers().contains_key(*name));
+        if proxied || !request_authority(&req).is_some_and(|a| local_authority(&a)) {
+            return (StatusCode::FORBIDDEN, Json(json!({"error": "Point the HTTPS proxy at the isolated remote container. This listener serves local clients."}))).into_response();
+        }
+    }
+    next.run(req).await
+}
+
 pub async fn require_user_auth(
     State(state): State<AppState>,
     mut req: Request,
     next: Next,
 ) -> Response {
-    if !request_matches_app_origin(&req, state.auth.required, state.auth.tls) {
+    if !request_matches_app_origin(&req, state.auth.workspace_root.is_some(), state.auth.tls) {
         return forbidden_origin();
     }
     let path = req.uri().path();
     if matches!(
         path,
-        "/api/health" | "/api/auth/status" | "/api/auth/session"
+        "/api/health"
+            | "/api/auth/status"
+            | "/api/auth/session"
+            | "/api/auth/passkey/login/start"
+            | "/api/auth/passkey/login/finish"
     ) {
         return next.run(req).await;
     }
@@ -253,7 +343,7 @@ fn request_authority(req: &Request) -> Option<Authority> {
     authority_from(req.uri(), req.headers())
 }
 
-fn authority_from(uri: &Uri, headers: &header::HeaderMap) -> Option<Authority> {
+pub(crate) fn authority_from(uri: &Uri, headers: &header::HeaderMap) -> Option<Authority> {
     let mut hosts = headers.get_all(header::HOST).iter();
     let supplied = match hosts.next() {
         Some(value) => Some(value.to_str().ok()?.parse::<Authority>().ok()?),
@@ -278,11 +368,7 @@ fn request_matches_app_origin(req: &Request, auth_required: bool, tls: bool) -> 
     let Some(host) = request_authority(req) else {
         return false;
     };
-    let hostname = host.host().trim_matches(['[', ']']);
-    if !auth_required
-        && !hostname.eq_ignore_ascii_case("localhost")
-        && !hostname.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-    {
+    if !auth_required && !local_authority(&host) {
         return false;
     }
     if req
@@ -424,25 +510,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sessions_are_expiring_origin_scoped_credentials() {
-        let config = AuthConfig::for_listener(
-            "127.0.0.1:4410".parse().unwrap(),
-            false,
-            Some(generate_random_hex_token()),
-        )
-        .unwrap();
-        let host = "example.test:4410".parse().unwrap();
-        let cookie = config.signed_cookie(&host, 120);
-        assert!(!cookie.contains(&config.token));
-        assert_eq!(config.cookie_expiration(&host, &cookie, 119), Some(120));
-        assert_eq!(config.cookie_expiration(&host, &cookie, 120), None);
-        assert_eq!(
-            config.cookie_expiration(&"example.test:5000".parse().unwrap(), &cookie, 119),
-            None
-        );
-    }
-
     #[tokio::test]
     async fn cookie_authentication_carries_a_deadline_for_upgraded_connections() {
         let config = AuthConfig::for_listener(
@@ -453,7 +520,7 @@ mod tests {
         .unwrap();
         let host: Authority = "127.0.0.1:4410".parse().unwrap();
         let expires = now() + 2;
-        let cookie = config.signed_cookie(&host, expires);
+        let cookie = config.new_session(&host, expires).unwrap();
         let request = Request::builder()
             .uri("/api/ws")
             .header(header::HOST, host.as_str())
@@ -461,7 +528,10 @@ mod tests {
             .body(axum::body::Body::empty())
             .unwrap();
         let access = config.access(&request).unwrap();
-        assert_eq!(access.0, Some(expires));
+        assert_eq!(
+            access.0.as_ref().map(|(deadline, _)| *deadline),
+            Some(expires)
+        );
         tokio::time::timeout(Duration::from_secs(3), access.expires())
             .await
             .unwrap();

@@ -1475,6 +1475,18 @@ async fn start_test_server(
     AuthConfig,
     tokio::task::JoinHandle<()>,
 ) {
+    start_server_with_root(auth_required, None).await
+}
+
+async fn start_server_with_root(
+    auth_required: bool,
+    root: Option<std::path::PathBuf>,
+) -> (
+    String,
+    Arc<SwitchEngine>,
+    AuthConfig,
+    tokio::task::JoinHandle<()>,
+) {
     let cfg = mock_app_config();
     let store = Store::open_in_memory().unwrap();
     let supervisor = AcpSupervisor::new(300);
@@ -1494,13 +1506,14 @@ async fn start_test_server(
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let auth = AuthConfig::for_listener(
+    let mut auth = AuthConfig::for_listener(
         address,
         false,
         auth_required.then(mh_server::auth::generate_random_hex_token),
     )
     .unwrap();
 
+    auth.workspace_root = root;
     let state = AppState {
         switch: Arc::clone(&switch),
         auth: auth.clone(),
@@ -1522,6 +1535,149 @@ async fn start_test_server(
     });
 
     (base_url, switch, auth, handle)
+}
+
+#[tokio::test]
+async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
+    use reqwest::{StatusCode, header};
+    use webauthn_authenticator_rs::{prelude::WebauthnAuthenticator, softpasskey::SoftPasskey};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let (base, _, auth, server) = start_server_with_root(true, Some(root.clone())).await;
+    let origin = "https://workspace.example";
+    let mut headers = header::HeaderMap::new();
+    headers.insert(header::HOST, "workspace.example".parse().unwrap());
+    headers.insert(header::ORIGIN, origin.parse().unwrap());
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let post = |path: &str| client.post(format!("{base}/api/auth/{path}"));
+    let session_cookie = |resp: &reqwest::Response| {
+        resp.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let enroll = "passkey/register/start";
+    assert_eq!(
+        post(enroll).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let paired = post("session")
+        .json(&json!({"token":auth.token}))
+        .send()
+        .await
+        .unwrap();
+    let cookie = session_cookie(&paired);
+    let options: Value = post(enroll)
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut device = SoftPasskey::new(true);
+    let registration = device
+        .do_registration(
+            origin.parse().unwrap(),
+            serde_json::from_value(options["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let finish = json!({"id":options["id"], "credential":registration});
+    post("passkey/register/finish")
+        .header(header::COOKIE, &cookie)
+        .json(&finish)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let challenge: Value = post("passkey/login/start")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let assertion = device
+        .do_authentication(
+            origin.parse().unwrap(),
+            serde_json::from_value(challenge["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let proof = json!({"id":challenge["id"], "credential":assertion});
+    let signed_in = post("passkey/login/finish")
+        .json(&proof)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let new_cookie = session_cookie(&signed_in);
+    assert_ne!(cookie, new_cookie);
+    assert_eq!(
+        post("passkey/login/finish")
+            .json(&proof)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let list = || {
+        client
+            .get(format!("{base}/api/fs/list"))
+            .header(header::COOKIE, &new_cookie)
+    };
+    let folders: Value = list().send().await.unwrap().json().await.unwrap();
+    assert_eq!(folders["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(folders["entries"][0]["path"], json!(root));
+    assert_eq!(
+        list()
+            .query(&[("path", root.parent().unwrap())])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let denied = client
+        .post(format!("{base}/api/projects"))
+        .header(header::COOKIE, &new_cookie)
+        .json(&json!({"root_path":root.parent()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let logout = post("logout")
+        .header(header::COOKIE, &new_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        logout.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    assert_eq!(
+        list().send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    post(enroll)
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    server.abort();
 }
 
 #[tokio::test]

@@ -19,6 +19,10 @@ Release downloads are on the [GitHub Releases page](https://github.com/pan2013e/
 
 Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code configurations use npm ACP adapters, so have Node.js and `npx` available when using those launchers. Antigravity runs `agy acp` with `gemini --acp` as its fallback. [Example adapter configuration](configs/harnesses.example.toml)
 
+## Public web access
+
+Download the deployment bundle from a GitHub release and pull the versioned multi-architecture image from GHCR, or load its release archive with Docker. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. Pair once with the printed access key, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
+
 ## Your first chat
 
 1. Open **Settings → Harnesses & Models** and check that your harness appears. This is also where you can choose a model, check usage, or sign in with a separate profile.

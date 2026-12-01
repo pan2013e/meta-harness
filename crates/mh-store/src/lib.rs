@@ -2,6 +2,7 @@ pub mod error;
 pub mod memory;
 pub mod messages;
 pub mod migrations;
+mod passkeys;
 pub mod projects;
 pub mod sessions;
 pub mod settings;

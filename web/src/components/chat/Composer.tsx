@@ -907,6 +907,8 @@ export const Composer = memo(function Composer({
             onPasteImages={addImages}
             onPasteError={setError}
             onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.ctrlKey && !e.metaKey &&
+                  window.matchMedia?.("(pointer: coarse)").matches) return;
               if (e.key === "Enter" && !e.shiftKey &&
                   slashCommandsMap.get(raw.toLowerCase().slice(1)) === "action" && raw.startsWith("/")) {
                 e.preventDefault();
@@ -1350,14 +1352,14 @@ export const Composer = memo(function Composer({
                 }} />
               <button
                 type="button"
-                title="Send (Enter or Ctrl+Enter)"
+                title="Send message (Ctrl+Enter)"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white transition-colors"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>Send</span>
-                <kbd className="hidden sm:inline-flex items-center gap-0.5 text-[10px] opacity-80 font-mono">
+                <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-[10px] opacity-80 font-mono">
                   <CornerDownLeft className="w-2.5 h-2.5" />
                 </kbd>
               </button>

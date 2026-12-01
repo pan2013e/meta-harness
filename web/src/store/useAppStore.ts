@@ -38,7 +38,7 @@ import type {
 
 export type DrawerTab = "trajectory" | "memory" | "settings";
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "network" | "storage" | "about";
+export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "authentication" | "packages" | "network" | "storage" | "about";
 
 export interface ComposerDraft {
   text: string;
@@ -114,6 +114,7 @@ interface HopPausedBanner {
 }
 
 interface AppState {
+  remoteAccess: boolean;
   authRequired: boolean;
   authenticated: boolean;
   bootstrapping: boolean;
@@ -389,6 +390,7 @@ export const useAppStore = create<AppState>((set, get) => {
   };
 
   return {
+    remoteAccess: false,
     authRequired: false,
     authenticated: true,
     bootstrapping: true,
@@ -610,6 +612,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }
 
         const auth = await api.authStatus();
+        set({ remoteAccess: auth.remote === true });
         if (auth.required && !auth.authenticated) {
           set({
             authRequired: true,
@@ -638,7 +641,7 @@ export const useAppStore = create<AppState>((set, get) => {
           },
           () => {
             set({ authenticated: false, authRequired: true });
-            notifyInApp("Session expired. Enter the access token again.", "warning");
+            notifyInApp("Session ended. Sign in again.", "warning");
           }
         );
         ws.connect(null);
@@ -680,7 +683,7 @@ export const useAppStore = create<AppState>((set, get) => {
           bootstrapping: false,
           startupFailed: !(auth?.required && !auth.authenticated),
           startupTasks: [],
-          ...(auth && { authRequired: auth.required, authenticated: auth.authenticated }),
+          ...(auth && { authRequired: auth.required, authenticated: auth.authenticated, remoteAccess: auth.remote === true }),
         });
         reportInAppError(e);
       } finally {

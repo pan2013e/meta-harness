@@ -123,7 +123,22 @@ export interface ServiceLatencyReport {
   }[];
 }
 
+export function supportsPasskeys() {
+  return window.isSecureContext && typeof PublicKeyCredential !== "undefined" &&
+    typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function" &&
+    typeof PublicKeyCredential.parseCreationOptionsFromJSON === "function" &&
+    typeof PublicKeyCredential.prototype.toJSON === "function";
+}
+
+export interface PackageStatus {
+  packages: Array<{ name: string; executable: string; installed: boolean }>;
+  installing: string | null;
+  error: string | null;
+}
+
 export const api = {
+  packageStatus: (signal?: AbortSignal) => apiFetch<PackageStatus>("/api/settings/packages", { signal }),
+  installPackage: (name: string) => apiFetch("/api/settings/packages/" + encodeURIComponent(name), { method: "POST" }),
   proxyStatus: (signal?: AbortSignal) =>
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { signal }),
   serviceLatency: (signal: AbortSignal) =>
@@ -137,14 +152,37 @@ export const api = {
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
     apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
   authStatus: () =>
-    apiFetch<{ required: boolean; authenticated: boolean }>("/api/auth/status"),
+    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean }>("/api/auth/status"),
   createAuthSession: (token: string) =>
     apiFetch<{ authenticated: boolean }>("/api/auth/session", {
       method: "POST",
       body: JSON.stringify({ token }),
     }),
+  logout: () => apiFetch("/api/auth/logout", { method: "POST" }),
+  registerPasskey: async () => {
+    const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialCreationOptionsJSON } }>(
+      "/api/auth/passkey/register/start", { method: "POST" });
+    const credential = await navigator.credentials.create({
+      publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options.publicKey),
+    });
+    if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey setup was cancelled.");
+    await apiFetch("/api/auth/passkey/register/finish", {
+      method: "POST", body: JSON.stringify({ id, credential: credential.toJSON() }),
+    });
+  },
+  loginWithPasskey: async () => {
+    const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }>(
+      "/api/auth/passkey/login/start", { method: "POST" });
+    const credential = await navigator.credentials.get({
+      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey),
+    });
+    if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey sign-in was cancelled.");
+    await apiFetch("/api/auth/passkey/login/finish", {
+      method: "POST", body: JSON.stringify({ id, credential: credential.toJSON() }),
+    });
+  },
   listFs: (path?: string, signal?: AbortSignal) =>
-    apiFetch<{ current: string; parent: string | null; entries: FsEntry[] }>(
+    apiFetch<{ root?: string | null; current: string; parent: string | null; entries: FsEntry[] }>(
       `/api/fs/list${path ? `?path=${encodeURIComponent(path)}` : ""}`,
       { signal },
     ),

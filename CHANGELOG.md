@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.15.0
+
+- Deploy from the release bundle with a versioned GHCR image or load a Linux ARM64 or AMD64 release archive. The bundle includes checksums and instructions for an existing Mac mini, private tailnet and Linux reverse proxy.
+- Remote Settings has dedicated Authentication and Packages tabs. Install allowlisted conda-forge commands into the persistent container home. Operators can extend the package catalog without rebuilding the image.
+
+- Public endpoints now run in an isolated container. Existing native reverse-proxy deployments need to move their upstream to the container when upgrading. Electron pins its backend to an ephemeral IPv4 loopback port.
+- Pair a remote browser with the server key, enroll a passkey and log out of an individual browser session. Logout also closes its chat and terminal WebSockets.
+- Touch devices get larger controls, native input selection, safe-area spacing and a multiline composer with a dedicated send button.
+
 ## 0.14.4
 
 ### Workspace and chat

@@ -16,9 +16,8 @@ use tokio::process::Command;
 
 use mh_acp::{ProcessTreeGuard, prepare_isolated_command, resolve_command};
 use mh_core::{
-    MAX_SKILL_FILE_BYTES, SkillSource, SkillSummary, ensure_skill_frontmatter, expand_user_path,
-    is_path_within, normalize_path, parse_skill_markdown, resolve_skill_file, sanitize_skill_slug,
-    scan_skill_dir,
+    MAX_SKILL_FILE_BYTES, SkillSource, SkillSummary, ensure_skill_frontmatter, is_path_within,
+    normalize_path, parse_skill_markdown, resolve_skill_file, sanitize_skill_slug, scan_skill_dir,
 };
 use mh_store::SkillStateRow;
 use mh_switch::{
@@ -424,7 +423,7 @@ pub async fn install_skill_from_folder(
     State(state): State<AppState>,
     Json(body): Json<InstallFolderRequest>,
 ) -> ApiResult<Value> {
-    let expanded = expand_user_path(&body.path);
+    let expanded = crate::routes::selected_folder(&state, &body.path)?;
     if !expanded.is_dir() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,

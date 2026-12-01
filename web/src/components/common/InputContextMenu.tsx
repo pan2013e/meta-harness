@@ -11,6 +11,7 @@ export function InputContextMenu() {
 
   useEffect(() => {
     const showMenu = (event: MouseEvent) => {
+      if (window.matchMedia?.("(pointer: coarse)").matches) return;
       const field = event.target;
       if (event.defaultPrevented || !(field instanceof HTMLTextAreaElement ||
           (field instanceof HTMLInputElement && textInputTypes.has(field.type))) ||

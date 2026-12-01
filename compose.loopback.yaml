@@ -1,0 +1,7 @@
+services:
+  app:
+    ports: !reset []
+    environment:
+      MH_REMOTE_TRANSPORT: loopback
+  share:
+    network_mode: service:app

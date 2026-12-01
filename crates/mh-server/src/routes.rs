@@ -78,10 +78,48 @@ pub struct FsEntry {
     pub is_git_repo: bool,
 }
 
-pub async fn list_fs(Query(q): Query<FsListQuery>) -> ApiResult<Value> {
+pub(crate) fn selected_folder(
+    state: &AppState,
+    raw: &str,
+) -> Result<PathBuf, (StatusCode, Json<Value>)> {
+    let Some(root) = &state.auth.workspace_root else {
+        return Ok(expand_user_path(raw));
+    };
+    let raw = raw.trim();
+    let path = if raw == "~" {
+        root.clone()
+    } else if let Some(sub) = raw.strip_prefix("~/") {
+        root.join(sub)
+    } else {
+        PathBuf::from(raw)
+    };
+    let path = normalize_path(&path)
+        .ok()
+        .filter(|p| p.starts_with(root) && p.is_dir())
+        .ok_or_else(|| {
+            err_resp(
+                StatusCode::FORBIDDEN,
+                "Choose a folder in the shared workspace.",
+            )
+        })?;
+    Ok(path)
+}
+
+pub async fn list_fs(
+    State(state): State<AppState>,
+    Query(q): Query<FsListQuery>,
+) -> ApiResult<Value> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let raw = q.path.unwrap_or_default().trim().to_string();
 
+    if raw.is_empty()
+        && let Some(root) = &state.auth.workspace_root
+    {
+        return Ok(Json(
+            json!({"current":"", "parent":null, "entries":[{"name":"Shared workspace", "path":root,
+            "is_dir":true,"is_git_repo":root.join(".git").exists()}]}),
+        ));
+    }
     if raw.is_empty() {
         let mut entries: Vec<FsEntry> = Vec::new();
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -156,7 +194,7 @@ pub async fn list_fs(Query(q): Query<FsListQuery>) -> ApiResult<Value> {
         })));
     }
 
-    let dir = expand_user_path(&raw);
+    let dir = selected_folder(&state, &raw)?;
     if !dir.is_dir() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
@@ -167,6 +205,13 @@ pub async fn list_fs(Query(q): Query<FsListQuery>) -> ApiResult<Value> {
     let norm = normalize_path(&dir).unwrap_or(dir);
     let parent = norm
         .parent()
+        .filter(|p| {
+            state
+                .auth
+                .workspace_root
+                .as_ref()
+                .is_none_or(|r| p.starts_with(r))
+        })
         .map(|p| dunce::simplified(p).to_string_lossy().into_owned());
 
     let mut entries = Vec::new();
@@ -175,7 +220,13 @@ pub async fn list_fs(Query(q): Query<FsListQuery>) -> ApiResult<Value> {
     };
     for entry in rd.flatten().take(400) {
         let p = entry.path();
-        if !p.is_dir() {
+        if !p.is_dir()
+            || state
+                .auth
+                .workspace_root
+                .as_ref()
+                .is_some_and(|r| !is_path_within(&p, r))
+        {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -198,6 +249,7 @@ pub async fn list_fs(Query(q): Query<FsListQuery>) -> ApiResult<Value> {
     entries.sort_by_key(|a| a.name.to_lowercase());
 
     Ok(Json(json!({
+        "root": state.auth.workspace_root,
         "current": dunce::simplified(&norm).to_string_lossy(),
         "parent": parent,
         "entries": entries,
@@ -494,7 +546,7 @@ pub async fn create_project(
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
 ) -> ApiResult<Value> {
-    let raw = expand_user_path(&body.root_path);
+    let raw = selected_folder(&state, &body.root_path)?;
     if !raw.exists() || !raw.is_dir() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,

@@ -1,0 +1,8 @@
+[
+  {"name": "bat", "executable": "bat"},
+  {"name": "fd-find", "executable": "fd"},
+  {"name": "ffmpeg", "executable": "ffmpeg"},
+  {"name": "ruff", "executable": "ruff"},
+  {"name": "shellcheck", "executable": "shellcheck"},
+  {"name": "sqlite", "executable": "sqlite3"}
+]

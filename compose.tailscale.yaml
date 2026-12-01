@@ -1,0 +1,20 @@
+services:
+  app:
+    network_mode: service:tailscale
+    ports: !reset []
+    environment:
+      MH_REMOTE_TRANSPORT: loopback
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: meta-harness
+    restart: unless-stopped
+    environment:
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_AUTH_ONCE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - tailnet:/var/lib/tailscale
+      - ./deploy/tailscale:/config:ro
+volumes:
+  tailnet:

@@ -419,6 +419,25 @@ it("requires confirmation before saving an unreachable desktop proxy", async () 
   expect(saveProxy).toHaveBeenLastCalledWith("proxy.example:8080", true);
 });
 
+it("exposes authentication and persistent package installs to remote browsers", async () => {
+  useAppStore.setState({ settingsSection: "appearance", remoteAccess: false });
+  const pkg = { name: "sqlite", executable: "sqlite3", installed: false };
+  vi.spyOn(api, "packageStatus")
+    .mockResolvedValueOnce({ packages: [pkg], installing: null, error: null })
+    .mockResolvedValue({ packages: [{ ...pkg, installed: true }], installing: null, error: null });
+  const install = vi.spyOn(api, "installPackage").mockResolvedValue({});
+  render(<SettingsDialog onClose={() => {}} />);
+  expect(screen.queryByRole("button", { name: "Authentication" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Packages" })).toBeNull();
+  act(() => useAppStore.setState({ remoteAccess: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Authentication" }));
+  expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Packages" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Install sqlite" }));
+  expect(install).toHaveBeenCalledExactlyOnceWith("sqlite");
+  expect((await screen.findByRole("button", { name: "Installed sqlite" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
 it("shows measured response times, HTTP status, and timeouts in Network settings", async () => {
   vi.spyOn(api, "proxyStatus").mockResolvedValue({ host: null, checked_at: null, proxy_not_used: false, desktop_override: false, generation: 1 });
   const measure = vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [

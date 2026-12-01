@@ -196,15 +196,9 @@ meta-harness serve [OPTIONS]
 | `--data-dir <PATH>` | Override SQLite database & app data directory | OS app-data dir |
 | `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` | Override config, data, and Quick Session directories | OS standard dirs / `~/.meta-harness/workspaces` |
 
-Direct LAN access requires HTTPS. Supply a certificate trusted by your clients and use the hostname or IP address on that certificate when opening the pairing URL. The `#token=…` fragment is exchanged for a browser session that expires after 24 hours. Chat and terminal WebSockets close at expiry, and the browser prompts for pairing again. API clients can send `Authorization: Bearer <TOKEN>` over HTTPS.
+The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire after 24 hours. **Settings → Authentication → Log out** revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
 
-For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures the machine running the server. Browsers opening the web UI use their own network settings. The server keeps its loopback connections direct.
-
-```sh
-meta-harness serve --bind harness.example:4410 --tls-cert fullchain.pem --tls-key key.pem
-```
-
-For an existing HTTPS reverse proxy, keep Meta-Harness on `127.0.0.1`, set a strong `--auth-token`, and forward the original `Host` header and WebSocket upgrades. Open the proxy's HTTPS URL and enter the token at the pairing prompt. Pairing grants access to the workspace and the server user's terminal.
+For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures outbound connections from the machine running the server. Browsers opening the web UI use their own network settings.
 
 ### Configure a harness
 

@@ -1,0 +1,212 @@
+use std::{collections::HashSet, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::{get, post},
+};
+use mh_acp::platform::{ProcessTreeGuard, prepare_isolated_command};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{process::Command, sync::Mutex};
+
+use crate::{
+    AppState,
+    routes::{ApiResult, err_resp},
+};
+
+const CATALOG: &str = "/etc/meta-harness/packages.json";
+const PIXI: &str = "/usr/local/bin/pixi";
+const PIXI_HOME: &str = "/home/node/.pixi";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Package {
+    name: String,
+    executable: String,
+}
+
+impl Package {
+    fn installed(&self) -> bool {
+        PathBuf::from(PIXI_HOME)
+            .join("bin")
+            .join(&self.executable)
+            .is_file()
+    }
+}
+
+#[derive(Default)]
+struct InstallJob {
+    installing: Option<String>,
+    error: Option<String>,
+}
+
+type Jobs = Arc<Mutex<InstallJob>>;
+type ApiError = (StatusCode, Json<Value>);
+
+pub(crate) fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/settings/packages", get(status))
+        .route("/api/settings/packages/{name}", post(install))
+        .layer(Extension(Jobs::default()))
+}
+
+fn valid_id(value: &str) -> bool {
+    value.len() <= 100
+        && value.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && value.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_' | b'.')
+        })
+}
+
+fn parse_catalog(raw: &[u8]) -> Option<Vec<Package>> {
+    let packages: Vec<Package> = serde_json::from_slice(raw).ok()?;
+    let mut names = HashSet::new();
+    let mut commands = HashSet::new();
+    for pkg in &packages {
+        if !valid_id(&pkg.name)
+            || !valid_id(&pkg.executable)
+            || !names.insert(&pkg.name)
+            || !commands.insert(&pkg.executable)
+        {
+            return None;
+        }
+    }
+    Some(packages)
+}
+
+async fn catalog(state: &AppState) -> Result<Vec<Package>, ApiError> {
+    if state.auth.workspace_root.is_none() {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "Package installation requires the remote container.",
+        ));
+    }
+    let raw = tokio::fs::read(CATALOG).await.map_err(|_| {
+        err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cannot read the package allowlist.",
+        )
+    })?;
+    parse_catalog(&raw).ok_or_else(|| {
+        err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Invalid package allowlist. Check package names and executable names.",
+        )
+    })
+}
+
+async fn status(
+    State(state): State<AppState>,
+    Extension(jobs): Extension<Jobs>,
+) -> ApiResult<Value> {
+    let packages = catalog(&state)
+        .await?
+        .into_iter()
+        .map(|p| {
+            json!({
+                "name":p.name,"executable":p.executable,"installed":p.installed()
+            })
+        })
+        .collect::<Vec<_>>();
+    let job = jobs.lock().await;
+    Ok(Json(
+        json!({"packages":packages,"installing":job.installing,"error":job.error}),
+    ))
+}
+
+async fn install(
+    State(state): State<AppState>,
+    Extension(jobs): Extension<Jobs>,
+    Path(name): Path<String>,
+) -> ApiResult<Value> {
+    let pkg = catalog(&state)
+        .await?
+        .into_iter()
+        .find(|p| p.name == name)
+        .ok_or_else(|| {
+            err_resp(
+                StatusCode::NOT_FOUND,
+                "Package is outside the configured allowlist.",
+            )
+        })?;
+    {
+        let mut job = jobs.lock().await;
+        if job.installing.is_some() {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "A package installation is in progress.",
+            ));
+        }
+        job.error = None;
+        if pkg.installed() {
+            return Ok(Json(json!({"installed":true})));
+        }
+        job.installing = Some(name);
+    }
+    tokio::spawn(async move {
+        let result = install_with_pixi(&pkg).await;
+        let mut job = jobs.lock().await;
+        job.error = result
+            .err()
+            .map(|e| format!("Could not install {}. {e}", pkg.name));
+        job.installing = None;
+    });
+    Ok(Json(json!({"started":true})))
+}
+
+async fn install_with_pixi(pkg: &Package) -> Result<(), &'static str> {
+    let binary = which::which(PIXI).map_err(|_| "Pixi is missing from the image.")?;
+    let mut cmd = Command::new(binary);
+    cmd.args([
+        "global",
+        "install",
+        "--channel",
+        "https://conda.anaconda.org/conda-forge",
+        "--expose",
+        &pkg.executable,
+        &pkg.name,
+    ])
+    .current_dir("/home/node")
+    .env("PIXI_HOME", PIXI_HOME)
+    .stdin(Stdio::null())
+    .kill_on_drop(true);
+    prepare_isolated_command(&mut cmd);
+    let mut child = cmd.spawn().map_err(|_| "Could not launch Pixi.")?;
+    let _guard = ProcessTreeGuard::attach(&child);
+    let status = tokio::time::timeout(Duration::from_secs(600), child.wait())
+        .await
+        .map_err(|_| "The install timed out.")?
+        .map_err(|_| "Could not read the installer status.")?;
+    if status.success() && pkg.installed() {
+        Ok(())
+    } else {
+        Err("See the container log for Pixi diagnostics.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn catalog_accepts_only_literal_unique_packages_and_commands() {
+        assert!(parse_catalog(br#"[{"name":"sqlite","executable":"sqlite3"}]"#).is_some());
+        for name in [
+            "-x",
+            "../bin",
+            "a/b",
+            "a b",
+            "a;id",
+            "https://example.test",
+            "",
+            "pkg=5",
+        ] {
+            assert!(!valid_id(name));
+        }
+        assert!(
+            parse_catalog(br#"[{"name":"a","executable":"cli"},{"name":"b","executable":"cli"}]"#)
+                .is_none()
+        );
+    }
+}

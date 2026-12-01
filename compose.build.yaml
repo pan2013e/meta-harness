@@ -1,0 +1,6 @@
+services:
+  app:
+    build:
+      context: .
+      args:
+        EXTRA_APT_PACKAGES: ${EXTRA_APT_PACKAGES:-}

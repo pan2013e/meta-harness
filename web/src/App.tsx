@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { api, supportsPasskeys } from "./api/client";
+import { reportInAppError } from "./inAppNotifications";
 import { KeyRound, Loader2 } from "lucide-react";
 import { ChatPane } from "./components/chat/ChatPane";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
@@ -22,7 +24,7 @@ const DOCKED_SIDEBAR = "(min-width: 1024px)";
 
 export function App() {
   return (
-    <div className="flex h-dvh w-full flex-col overflow-hidden bg-app text-ink">
+    <div className="app-frame flex h-dvh w-full flex-col overflow-hidden bg-app text-ink">
       <DesktopTitleBar />
       <AppContent />
       <InputContextMenu />
@@ -34,6 +36,7 @@ export function App() {
 function AppContent() {
   const {
     authRequired,
+    remoteAccess,
     authenticated,
     bootstrapping,
     startupFailed,
@@ -53,6 +56,7 @@ function AppContent() {
     authenticateWithToken,
   } = useAppStore(useShallow((state) => ({
     authRequired: state.authRequired,
+    remoteAccess: state.remoteAccess,
     authenticated: state.authenticated,
     bootstrapping: state.bootstrapping,
     startupFailed: state.startupFailed,
@@ -72,6 +76,7 @@ function AppContent() {
     authenticateWithToken: state.authenticateWithToken,
   })));
 
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
   const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -143,12 +148,21 @@ function AppContent() {
   if (authRequired && !authenticated) {
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center bg-app p-4">
-        <form onSubmit={(event) => { event.preventDefault(); void authenticateWithToken(tokenInput.trim()); }}
+        <form onSubmit={(event) => { event.preventDefault(); void authenticateWithToken(tokenInput.trim()); setTokenInput(""); }}
           className="w-full max-w-sm rounded-2xl border border-line-strong bg-panel p-6 space-y-4 shadow-2xl">
           <div className="flex items-center gap-2 text-brand-ink">
             <KeyRound className="w-5 h-5" />
-            <h1 className="text-base font-semibold text-ink">Remote Access Token</h1>
+            <h1 className="text-base font-semibold text-ink">Sign in to Meta-Harness</h1>
           </div>
+          {remoteAccess && supportsPasskeys() && (
+            <button type="button" className="settings-button w-full justify-center" disabled={passkeyBusy}
+              onClick={async () => {
+                setPasskeyBusy(true);
+                try { await api.loginWithPasskey(); await init(); }
+                catch (error) { reportInAppError(error); }
+                finally { setPasskeyBusy(false); }
+              }}>{passkeyBusy ? "Waiting for passkey…" : "Sign in with a passkey"}</button>
+          )}
           <p className="text-xs text-ink-muted leading-relaxed">
             Enter the pairing bearer token printed in the Meta-Harness server terminal.
           </p>

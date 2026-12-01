@@ -350,5 +350,18 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
              COMMIT;",
         )?;
     }
+    if current_ver < 12 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE passkeys (
+                origin TEXT NOT NULL,
+                credential_id BLOB NOT NULL,
+                credential TEXT NOT NULL,
+                PRIMARY KEY (origin, credential_id)
+            );
+            INSERT INTO schema_migrations (version) VALUES (12);
+            COMMIT;",
+        )?;
+    }
     Ok(())
 }

@@ -46,6 +46,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 semver = "1"
 self-replace = "1.5.1"
 tempfile = { workspace = true }
+webauthn-rs = { version = "0.6.2", default-features = false }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tao = "0.38"
@@ -62,3 +63,4 @@ winresource = "0.1"
 
 [dev-dependencies]
 rusqlite = { workspace = true }
+webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }

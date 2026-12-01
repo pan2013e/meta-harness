@@ -586,6 +586,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         <div
           ref={editorRef}
           role="textbox"
+          enterKeyHint="enter"
           aria-multiline="true"
           aria-label="Message group chat"
           contentEditable={!disabled}
@@ -595,7 +596,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           onCompositionEnd={() => { composing.current = false; emitCurrent(); }}
           onClick={(event) => { handleClick(event); updateTrigger(); }}
           onBlur={() => { onMentionQuery(null); onSlashQuery?.(null); }}
-          onContextMenu={handleTextMenu}
+          onContextMenu={(event) => { if (!window.matchMedia?.("(pointer: coarse)").matches) handleTextMenu(event); }}
           onKeyDown={handleLocalKeyDown}
           onPaste={handlePaste}
           className="min-h-[46px] w-full bg-transparent text-[13.5px] leading-relaxed text-ink focus:outline-none whitespace-pre-wrap break-words"

@@ -350,9 +350,13 @@ mod tests {
     async fn review_preserves_unix_metadata_paths_in_alternate_object_records() {
         use std::os::unix::ffi::OsStrExt;
         let project = tempfile::tempdir().unwrap();
-        let root = project
-            .path()
-            .join(std::ffi::OsStr::from_bytes(b"repo\n\xff\"\\"));
+        // APFS requires valid UTF-8. Both fixtures exercise Git's line and quote
+        // escaping, while the Linux fixture also exercises non-UTF-8 path bytes.
+        #[cfg(target_os = "linux")]
+        let name = std::ffi::OsStr::from_bytes(b"repo\n\xff\"\\");
+        #[cfg(not(target_os = "linux"))]
+        let name = std::ffi::OsStr::from_bytes("repo\n資料\"\\".as_bytes());
+        let root = project.path().join(name);
         std::fs::create_dir(&root).unwrap();
         git_change(&root, &["init", "-b", "main"]).await.unwrap();
         git_change(

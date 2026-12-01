@@ -1706,6 +1706,61 @@ async fn preview_grants_and_mcp_credentials_are_scoped() {
     srv.abort();
 }
 
+async fn wait_for_curated_executor(
+    switch: &SwitchEngine,
+    project: &str,
+    session: &str,
+    chain: &str,
+    handle: &str,
+) {
+    let runtime = switch.runtime(session).await;
+    let completed = async {
+        loop {
+            let messages = switch.store.list_messages(session, None, 150).unwrap();
+            let turn = messages
+                .iter()
+                .find(|m| {
+                    m.chain_id == chain
+                        && m.sender_id == handle
+                        && m.kind == MessageKind::Text
+                        && m.metadata["turn_complete"] == true
+                })
+                .and_then(|m| m.turn_id.as_deref());
+            if let Some(turn_id) = turn {
+                let trajectory = switch.store.get_trajectory(turn_id).unwrap();
+                assert_eq!(
+                    trajectory.status,
+                    mh_core::TurnStatus::Completed,
+                    "{trajectory:?}"
+                );
+                if switch
+                    .store
+                    .recall_jobs(project, None, 50)
+                    .unwrap()
+                    .iter()
+                    .any(|job| {
+                        job.turn_id.as_deref() == Some(turn_id)
+                            && job.member_handle == handle
+                            && job.curated_by == "antigravity"
+                    })
+                {
+                    // The MCP call records its job before the curator has finished its
+                    // turn. Wait for that turn to release the integration checkout.
+                    drop(runtime.git_merge_lock.lock().await);
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    assert!(
+        tokio::time::timeout(Duration::from_secs(15), completed)
+            .await
+            .is_ok(),
+        "timed out waiting for @{handle}'s completed turn and curated job in chain {chain}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promote() {
     let (base_url, switch, _auth, srv) = start_test_server(false).await;
@@ -1811,55 +1866,35 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         }))
         .send();
     let (ra, rb) = tokio::join!(req_a, req_b);
-    ra.unwrap();
-    rb.unwrap();
-
-    // Wait until both files appear in integration worktree and deterministic/curated memory lands
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let a = std::path::Path::new(&int_wt).join("codex.txt").exists();
-        let b = std::path::Path::new(&int_wt).join("claude.txt").exists();
-        if a && b {
-            break;
-        }
+    for (handle, response) in [("codex", ra), ("claude", rb)] {
+        let request: Value = response
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let chain = request["message"]["chain_id"].as_str().unwrap();
+        wait_for_curated_executor(&switch, &project_id, &session_id, chain, handle).await;
         assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for parallel worktree auto-merge"
+            std::path::Path::new(&int_wt)
+                .join(format!("{handle}.txt"))
+                .exists()
         );
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // Main checkout must still be clean before Promote
     assert!(!repo_root.join("codex.txt").exists());
 
-    // 3. Wait for members to go idle before testing peer_consult & trajectory_read
-    tokio::time::sleep(Duration::from_millis(400)).await;
-
-    // Peer consult over the real MCP bridge protocol in the test subprocess.
-    http.post(format!("{base_url}/api/sessions/{session_id}/messages"))
+    // 3. Peer consult over the real MCP bridge protocol in the test subprocess.
+    let consult: Value = http.post(format!("{base_url}/api/sessions/{session_id}/messages"))
         .json(&json!({
             "content": "@codex [MOCK:MCP tool=\"peer_consult\" args={\"target\":\"claude\",\"question\":\"Verify API shape\"}]"
         }))
         .send()
         .await
-        .unwrap();
-
-    let deadline2 = tokio::time::Instant::now() + Duration::from_secs(12);
-    loop {
-        let msgs = switch.store.list_messages(&session_id, None, 100).unwrap();
-        let has_consult_answer = msgs.iter().any(|m| {
-            m.kind == MessageKind::ConsultThread
-                && m.parent_msg_id.is_some()
-                && m.sender_id == "claude"
-        });
-        if has_consult_answer {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline2,
-            "timed out waiting for peer_consult thread"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+        .unwrap().error_for_status().unwrap().json().await.unwrap();
+    let consult_chain = consult["message"]["chain_id"].as_str().unwrap();
+    wait_for_curated_executor(&switch, &project_id, &session_id, consult_chain, "codex").await;
 
     // 4. Verify WaitForGraph cycle detection prevents deadlocks
     {
@@ -1921,45 +1956,53 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         )
         .await;
 
-    http.post(format!("{base_url}/api/sessions/{session_id}/messages"))
+    let dispatched: Value = http
+        .post(format!("{base_url}/api/sessions/{session_id}/messages"))
         .json(&json!({
             "content": "[MOCK:ORCH_AUTO] Build distributed cache architecture"
         }))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
         .unwrap();
+    let dispatch_chain = dispatched["message"]["chain_id"].as_str().unwrap();
+    wait_for_curated_executor(&switch, &project_id, &session_id, dispatch_chain, "claude").await;
 
-    let deadline3 = tokio::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let msgs = switch.store.list_messages(&session_id, None, 150).unwrap();
-        let dispatched_claude = msgs.iter().any(|m| {
-            m.kind == MessageKind::DispatchCard && m.recipients.contains(&"claude".to_string())
-        });
-        let claude_completed = msgs
-            .iter()
-            .filter(|m| {
-                m.sender_id == "claude"
-                    && m.kind == MessageKind::Text
-                    && m.metadata.get("streaming") == Some(&json!(false))
-            })
-            .count();
-        let jobs = switch
-            .store
-            .recall_jobs(&project_id, Some("claude"), 10)
-            .unwrap();
-        let claude_jobs = jobs
-            .iter()
-            .filter(|job| job.member_handle == "claude")
-            .count();
-        if dispatched_claude && claude_completed >= 2 && claude_jobs >= 2 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline3,
-            "timed out waiting for Orchestrator dispatch + curated memory"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let messages = switch.store.list_messages(&session_id, None, 150).unwrap();
+    let cards: Vec<_> = messages
+        .iter()
+        .filter(|m| m.kind == MessageKind::DispatchCard)
+        .collect();
+    assert_eq!(
+        cards.len(),
+        1,
+        "Unexpected orchestrator dispatches: {cards:?}"
+    );
+    assert_eq!(cards[0].chain_id, dispatch_chain);
+    assert_eq!(cards[0].recipients, ["claude"]);
+    assert_eq!(cards[0].metadata["status"], "dispatched");
+    let consults: Vec<_> = messages
+        .iter()
+        .filter(|m| m.kind == MessageKind::ConsultThread)
+        .collect();
+    assert_eq!(
+        consults.len(),
+        2,
+        "Expected one consult question and one answer: {consults:?}"
+    );
+    let question = consults.iter().find(|m| m.parent_msg_id.is_none()).unwrap();
+    let answer = consults
+        .iter()
+        .find(|m| m.parent_msg_id.as_deref() == Some(question.id.as_str()))
+        .unwrap();
+    assert_eq!(question.chain_id, consult_chain);
+    assert_eq!(question.sender_id, "codex");
+    assert_eq!(answer.chain_id, consult_chain);
+    assert_eq!(answer.sender_id, "claude");
 
     // 7. Serve preview file from worktree & block traversal, then promote via Squash & verify diff resets
     let preview_ok = http
@@ -2027,7 +2070,13 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         .send()
         .await
         .unwrap();
-    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+    let stale_status = stale.status();
+    let stale_body = stale.text().await.unwrap();
+    assert_eq!(stale_status, reqwest::StatusCode::CONFLICT, "{stale_body}");
+    assert!(
+        stale_body.contains("target branch changed after review"),
+        "{stale_body}"
+    );
     assert_eq!(
         mh_acp::get_head_sha(repo_root).await.as_deref(),
         Some(target)
@@ -2043,10 +2092,11 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         || !repo_root.join("codex.txt").exists()
         || !repo_root.join("claude.txt").exists()
     {
+        let promote_body = prom_resp.text().await.unwrap();
         switch.supervisor.shutdown_all().await;
         srv.abort();
         panic!(
-            "promote check failed (status={prom_status}, codex={}, claude={})",
+            "promote check failed (status={prom_status}, codex={}, claude={}); response: {promote_body}; stale request: {stale_body}",
             repo_root.join("codex.txt").exists(),
             repo_root.join("claude.txt").exists()
         );

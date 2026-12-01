@@ -260,7 +260,18 @@ async fn handle_prompt(
         )
     };
 
-    let directive_text = strip_context_blocks(&prompt_text);
+    let task = strip_context_blocks(&prompt_text);
+    let curation = task
+        .trim()
+        .strip_prefix("<memory_curation_request>")
+        .and_then(|body| body.strip_suffix("</memory_curation_request>"));
+    // The completed job's brief and reply are evidence for curation. Both can
+    // contain mock commands that already ran in the original turn.
+    let directive_text = if curation.is_some() {
+        "[MOCK:CURATE]"
+    } else {
+        &task
+    };
 
     if directive_text.contains("[MOCK:CODEX_TRANSPORT]") {
         emit_update(&stdout, &sid, "agent_message_chunk", json!({ "type": "text", "text":
@@ -314,8 +325,8 @@ async fn handle_prompt(
         return;
     }
 
-    let routing = prompt_text.contains("<recipient_routing_request>");
-    if routing || prompt_text.contains("<session_title_request>") {
+    let routing = directive_text.contains("<recipient_routing_request>");
+    if routing || directive_text.contains("<session_title_request>") {
         let reply = if routing {
             let input = prompt_text
                 .lines()
@@ -394,7 +405,7 @@ async fn handle_prompt(
         return;
     }
 
-    if let Some(progress) = extract_tag_attr(&directive_text, "[MOCK:PROGRESS", "text") {
+    if let Some(progress) = extract_tag_attr(directive_text, "[MOCK:PROGRESS", "text") {
         emit_update(
             &stdout,
             &sid,
@@ -411,10 +422,10 @@ async fn handle_prompt(
         .await;
     }
 
-    if let Some(ms_str) = extract_tag_attr(&directive_text, "[MOCK:SLEEP", "ms") {
+    if let Some(ms_str) = extract_tag_attr(directive_text, "[MOCK:SLEEP", "ms") {
         let ms: u64 = ms_str.parse().unwrap_or(2000);
         let gate =
-            extract_tag_attr(&directive_text, "[MOCK:SLEEP", "until").map(|path| cwd.join(path));
+            extract_tag_attr(directive_text, "[MOCK:SLEEP", "until").map(|path| cwd.join(path));
         let steps = (ms / 25).max(1);
         for _ in 0..steps {
             if gate.as_ref().is_some_and(|path| path.is_file()) {
@@ -447,8 +458,8 @@ async fn handle_prompt(
     .await;
 
     if let (Some(path), Some(content)) = (
-        extract_tag_attr(&directive_text, "[MOCK:WRITE", "path"),
-        extract_tag_attr(&directive_text, "[MOCK:WRITE", "content"),
+        extract_tag_attr(directive_text, "[MOCK:WRITE", "path"),
+        extract_tag_attr(directive_text, "[MOCK:WRITE", "content"),
     ) {
         let _ = call_client(
             &stdout,
@@ -464,7 +475,7 @@ async fn handle_prompt(
         .await;
     }
 
-    if let Some(cmd_str) = extract_tag_attr(&directive_text, "[MOCK:SH", "cmd") {
+    if let Some(cmd_str) = extract_tag_attr(directive_text, "[MOCK:SH", "cmd") {
         let create_resp = call_client(
             &stdout,
             &req_seq,
@@ -497,9 +508,9 @@ async fn handle_prompt(
         }
     }
 
-    if let Some(conflict_path) = extract_tag_attr(&directive_text, "[MOCK:RESOLVE_CONFLICT", "path")
+    if let Some(conflict_path) = extract_tag_attr(directive_text, "[MOCK:RESOLVE_CONFLICT", "path")
     {
-        let content = extract_tag_attr(&directive_text, "[MOCK:RESOLVE_CONFLICT", "content")
+        let content = extract_tag_attr(directive_text, "[MOCK:RESOLVE_CONFLICT", "content")
             .unwrap_or_else(|| "resolved content\n".into())
             .replace("\\n", "\n");
         let full = cwd.join(&conflict_path);
@@ -532,10 +543,10 @@ async fn handle_prompt(
         reply = format!("Received user choice: {}", response["result"]);
     }
 
-    if let Some(tool) = extract_tag_attr(&directive_text, "[MOCK:MCP", "tool") {
-        let args_json = extract_tag_json(&directive_text, "[MOCK:MCP", "args").unwrap_or(json!({}));
+    if let Some(tool) = extract_tag_attr(directive_text, "[MOCK:MCP", "tool") {
+        let args_json = extract_tag_json(directive_text, "[MOCK:MCP", "args").unwrap_or(json!({}));
         if let Some(spec) = mcp_spec.as_ref() {
-            let allowed = if extract_tag_attr(&directive_text, "[MOCK:MCP", "permission").as_deref()
+            let allowed = if extract_tag_attr(directive_text, "[MOCK:MCP", "permission").as_deref()
                 == Some("required")
             {
                 let server = spec["name"].as_str().unwrap_or_default();
@@ -588,7 +599,7 @@ async fn handle_prompt(
         } else {
             ("mock-pro", "high")
         };
-        let brief = extract_user_prompt_section(&directive_text);
+        let brief = extract_user_prompt_section(directive_text);
         let _ = invoke_mcp_bridge(
             spec,
             &cwd,
@@ -608,22 +619,26 @@ async fn handle_prompt(
         reply = format!("Dispatched task to @{target} ({m}:{e}).");
     }
 
-    if (prompt_text.contains("<memory_curation_request>")
-        || directive_text.contains("[MOCK:CURATE]"))
+    if directive_text.contains("[MOCK:CURATE]")
         && let Some(spec) = mcp_spec.as_ref()
     {
-        let curated_member = prompt_text
-            .split("A job by @")
-            .nth(1)
+        let header = curation
+            .and_then(|body| body.trim_start().lines().next())
+            .unwrap_or_default();
+        let curated_member = header
+            .strip_prefix("A job by @")
             .and_then(|s| s.split_whitespace().next())
-            .unwrap_or("codex")
-            .to_string();
+            .unwrap_or("codex");
+        let source_turn = header
+            .rsplit_once("turn_id=")
+            .and_then(|(_, rest)| rest.strip_suffix(") completed."));
         let _ = invoke_mcp_bridge(
             spec,
             &cwd,
             "memory_curate_job",
             json!({
                 "member_handle": curated_member,
+                "turn_id": source_turn,
                 "task_brief": "Mock curated job",
                 "curated_summary": format!("@{curated_member} completed module update cleanly"),
                 "touched_modules": ["src/lib.rs"],
@@ -634,7 +649,7 @@ async fn handle_prompt(
         reply = "Curated episodic memory.".into();
     }
 
-    if let Some(custom_reply) = extract_tag_attr(&directive_text, "[MOCK:REPLY", "text") {
+    if let Some(custom_reply) = extract_tag_attr(directive_text, "[MOCK:REPLY", "text") {
         reply = custom_reply;
     }
     if let Some(image) = params["prompt"]

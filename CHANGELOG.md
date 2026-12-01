@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Publish the unsigned macOS ARM64 GUI and the signed Windows x64 GUI through their respective workflows. Distribute Linux ARM64 and AMD64 Docker images through GHCR with the deployment files inside the image. Standalone CLI downloads and offline container archives end with v0.15.0.
+- Clarify remote deployment setup, Mac loopback port selection, and how to update release files while preserving Docker volumes.
 
 ## 0.15.0
 

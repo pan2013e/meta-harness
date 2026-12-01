@@ -4,7 +4,7 @@ Meta-Harness runs the public workspace, harnesses, Git and web shell as the unpr
 
 ## Download a release
 
-Choose a version from GitHub Releases and substitute it for `X.Y.Z`. Docker pulls the matching Linux ARM64 or AMD64 image from GHCR. The image includes the Compose files, package allowlist and optional Mac folder-sharing helper. Copy them to a fresh deployment directory to get started. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases) · [Docker copy reference](https://docs.docker.com/reference/cli/docker/container/cp/)
+Choose a published version from GitHub Releases and substitute it for `X.Y.Z`. Docker pulls the matching Linux ARM64 or AMD64 image from GHCR. For releases newer than v0.15.0, copy the Compose files, package allowlist and optional Mac folder-sharing helper from the image to a fresh deployment directory. If you are deploying v0.15.0, use the release bundle below. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases) · [Docker copy reference](https://docs.docker.com/reference/cli/docker/container/cp/)
 
 ```sh
 mkdir "$HOME/meta-harness-deploy"
@@ -18,45 +18,72 @@ docker rm "$container" >/dev/null
 printf 'MH_IMAGE=%s\n' "$image" > .env
 ```
 
-For v0.15.0, get the Compose files from that release's deployment bundle. [v0.15.0 assets](https://github.com/pan2013e/meta-harness/releases/tag/v0.15.0)
+For v0.15.0, download the bundle and its checksum into the deployment directory, then pull the versioned image selected by the bundled `.env`. [v0.15.0 assets](https://github.com/pan2013e/meta-harness/releases/tag/v0.15.0)
 
-## Mac mini running Meta-Harness, Linux running Caddy
+```sh
+release=https://github.com/pan2013e/meta-harness/releases/download/v0.15.0
+curl -fLO "$release/meta-harness-deploy.tar.gz"
+curl -fLO "$release/SHA256SUMS"
+awk '$2 == "meta-harness-deploy.tar.gz"' SHA256SUMS | shasum -a 256 -c - &&
+  tar -xzf meta-harness-deploy.tar.gz &&
+  docker compose pull app
+```
+
+## Forward a Mac loopback port
+
+Use this setup for local HTTP access on the Mac, or as the upstream for either of the Tailscale examples below. The app listens on port `4410` inside the container. Mutagen listens on the Mac's loopback interface and reaches the app through the `share` helper's Docker connection. Docker publishes zero ports. The helper can forward traffic before you configure any file synchronization.
+
+Run the following from the deployment directory. The example uses Mac port `4411` so a native service can keep listening on `4410` during a migration. Set `mac_port=4410` to use that port once it is free. If you move an existing forward, terminate it with `mutagen forward terminate mh-loopback` before creating it on the new port.
+
+```sh
+brew install mutagen-io/mutagen/mutagen
+mutagen daemon start
+export COMPOSE_FILE=compose.yaml:compose.loopback.yaml
+docker compose --profile share up --no-build -d app share
+container=$(docker inspect --format '{{.Name}}' "$(docker compose --profile share ps -q share)")
+mac_port=4411
+mutagen forward create --name mh-loopback "tcp:127.0.0.1:$mac_port" \
+  "docker://node@${container#/}:tcp:127.0.0.1:4410"
+curl -fsS "http://127.0.0.1:$mac_port/api/auth/status"
+```
+
+Expect `required: true`, `authenticated: false` and `remote: true`. Open the loopback URL and use the pairing token from `docker compose logs app`. The three ports in this guide serve different purposes. The app listens on container port `4410`, Mutagen selects the Mac loopback port, and Tailscale Serve selects the tailnet port. `MH_REMOTE_PORT` applies to the base Compose HTTPS configuration described below.
+
+Keep the same `COMPOSE_FILE` for updates and folder sharing. You can put it in the deployment's `.env` to retain it across shell sessions. To start Mutagen at macOS login, run `mutagen daemon register` and configure Docker to start in the same user session. The forward uses the Compose container name so it can reconnect after replacement.
+
+After a Docker restart, check `docker compose --profile share ps` and `mutagen forward list`. If the helper failed to join the app's network namespace, run `docker compose up -d app` followed by `docker compose --profile share up -d share`. Repeat the loopback check before switching a proxy upstream. [Mutagen installation](https://mutagen.io/documentation/introduction/installation/) · [Docker transport](https://mutagen.io/documentation/transports/docker/)
+
+## Mac host with a Linux Caddy proxy
 
 For a two-device tailnet, keep the existing public DNS record and TLS certificate on Linux.
 
 ```text
 Browser → HTTPS harness.example.com → Caddy on Linux
         → encrypted tailnet → Mac TCP 14410
-        → Mac 127.0.0.1:4411 → container 127.0.0.1:4410
+        → Mac loopback port (4411 in this example)
+        → container 127.0.0.1:4410
 ```
 
-On the Mac, run these commands from the deployment directory. Mutagen provides the loopback forward through Docker. The container publishes zero ports. The forward uses the Compose container name so it reconnects after a rebuild.
+On the Mac, set up and verify the loopback forward above, then expose it over the tailnet. Set `mac_port` to the port you selected for the forward.
 
 ```sh
-brew install mutagen-io/mutagen/mutagen
-export COMPOSE_FILE=compose.yaml:compose.loopback.yaml
-docker compose --profile share up --no-build -d app share
-container=$(docker inspect --format '{{.Name}}' "$(docker compose ps -q share)")
-mutagen forward create --name mh-loopback tcp:127.0.0.1:4411 \
-  "docker://node@${container#/}:tcp:127.0.0.1:4410"
-tailscale serve --bg --tcp=14410 tcp://127.0.0.1:4411
+tailscale serve --bg --tcp=14410 "tcp://127.0.0.1:${mac_port:-4411}"
 tailscale serve status
-docker compose logs --tail=30 app
 ```
 
-Keep `COMPOSE_FILE` set for subsequent Compose and folder-sharing commands. For an unattended Mac, keep Docker and the Mutagen daemon available under the service account after reboot. Check the forward with `mutagen forward list`. Scope your tailnet grants so the Linux Caddy node can reach TCP 14410 on the Mac. Serve listens on the tailnet and the public entry point remains Linux Caddy. [Tailscale TCP forwarding](https://tailscale.com/docs/reference/tailscale-cli/serve)
+Scope your tailnet grants so the Linux Caddy node can reach TCP 14410 on the Mac. Serve listens on the tailnet and the public entry point remains Linux Caddy. [Tailscale TCP forwarding](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
-On Linux, substitute the Mac’s actual MagicDNS name or Tailscale IP for `mac-mini`. Check the new upstream before editing the existing Caddy site.
+On Linux, substitute the Mac’s actual MagicDNS name or Tailscale IP for `mac-host`. Check the new upstream before editing the existing Caddy site.
 
 ```sh
-curl -fsS -H 'Host: harness.example.com' http://mac-mini:14410/api/auth/status
+curl -fsS -H 'Host: harness.example.com' http://mac-host:14410/api/auth/status
 ```
 
 Expect `required: true`, `authenticated: false` and `remote: true`. In the existing site block, set the upstream as shown below. Caddy preserves the public Host header for HTTP upstreams and handles WebSocket upgrades. The inter-machine connection travels over Tailscale.
 
 ```caddyfile
 harness.example.com {
-    reverse_proxy http://mac-mini:14410
+    reverse_proxy http://mac-host:14410
 }
 ```
 
@@ -64,9 +91,14 @@ Validate and reload using the commands for your Caddy installation. For a system
 
 ## Tailnet-only access
 
-With the same Mac loopback forward, use `tailscale serve --bg http://127.0.0.1:4411` to open the HTTPS URL printed by Serve. Access follows the tailnet’s grants. Passkeys enrolled at the public hostname and at the tailnet hostname are separate. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
+With the [Mac loopback forward](#forward-a-mac-loopback-port), point Tailscale Serve at the selected Mac port. For a new route, run the commands below and follow the prompt to enable tailnet HTTPS if needed. If an existing Serve route already targets that port, verify it with `tailscale serve status`. Open the HTTPS URL printed by Serve. Access follows the tailnet’s grants. Passkeys enrolled at the public hostname and at the tailnet hostname are separate. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve)
 
-Alternatively, Docker can run its own Tailscale node. Select the sidecar configuration in a fresh shell.
+```sh
+tailscale serve --bg "http://127.0.0.1:${mac_port:-4411}"
+tailscale serve status
+```
+
+Alternatively, Docker can run its own Tailscale node. Select the sidecar configuration from the deployment directory.
 
 ```sh
 export COMPOSE_FILE=compose.yaml:compose.tailscale.yaml
@@ -79,24 +111,26 @@ Follow the Tailscale login URL from the sidecar log and enable HTTPS for the tai
 
 ## Reverse proxy on the Docker host
 
-With the base `compose.yaml`, run `docker compose up --no-build -d`. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` to change the host port. The image alone defaults to a loopback listener.
+Run `docker compose -f compose.yaml up --no-build -d` to use the base configuration. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` in `.env` to change the host port. The image alone defaults to a loopback listener.
 
-Copy the upstream certificate with `docker compose cp app:/home/node/.local/share/meta-harness/tls/cert.pem ./mh-upstream.pem`. Configure your local HTTPS reverse proxy to trust this certificate, verify the upstream name `localhost`, preserve the browser's Host header and forward WebSockets. The generated certificate is valid for one year. You can supply your own managed certificate using the server’s `--tls-cert` and `--tls-key` flags. For Tailscale already installed on this host, `tailscale serve --bg https+insecure://localhost:4411` also supports the generated loopback certificate. [Tailscale local HTTPS targets](https://tailscale.com/docs/reference/tailscale-cli/serve)
+Copy the upstream certificate with `docker compose -f compose.yaml cp app:/home/node/.local/share/meta-harness/tls/cert.pem ./mh-upstream.pem`. Configure your local HTTPS reverse proxy to trust this certificate, verify the upstream name `localhost`, preserve the browser's Host header and forward WebSockets. The generated certificate is valid for one year. You can supply your own managed certificate using the server’s `--tls-cert` and `--tls-key` flags. For Tailscale already installed on this host, `tailscale serve --bg https+insecure://localhost:4411` also supports the generated loopback certificate. Substitute the configured host port if you changed it. [Tailscale local HTTPS targets](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
 ## Update a deployment
 
-In the existing deployment directory, update the version in `MH_IMAGE` in `.env`. Keep the Compose files and project name you used to start the deployment. Pull images and recreate the active services with the same options and profiles used at startup. Compose reuses the workspace and runtime volumes.
+Copy the new release's deployment files into a separate directory first. Replace unmodified stock Compose files with the versions shipped with the new image, and review any local changes to the Compose files or `deploy/packages.json` before copying them over. Keep the existing deployment directory, project name and local settings in `.env`, then update `MH_IMAGE` to the new version. This preserves the workspace and runtime volumes.
+
+Pull the images and recreate the active services with the same Compose files and profiles used at startup.
 
 ```sh
 docker compose pull
 docker compose up --no-build -d
 ```
 
-For the Mac mini setup, set `COMPOSE_FILE=compose.yaml:compose.loopback.yaml` and include `--profile share` with both commands. To review changes to the supplied Compose files or package allowlist, copy the new image's deployment files into a fresh directory and merge the changes you need.
+For Mac loopback forwarding, set `COMPOSE_FILE=compose.yaml:compose.loopback.yaml` and include `--profile share` with both commands. Verify the loopback URL after the containers are recreated. If you use a reverse proxy, also verify the browser-facing URL and pairing.
 
 ## Pairing, passkeys and logout
 
-Use the token in the latest pairing URL in `docker compose logs app`. The default token changes on server restart. Open your intended HTTPS hostname and enter the token. In **Settings → Authentication**, choose **Add passkey** and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
+Use the token in the latest pairing URL in `docker compose logs app`. The default token changes on server restart. Open the browser-facing HTTPS URL, or the local HTTP URL if you are pairing on the Mac through the loopback forward, and enter the token. Keep the pairing URL private. In **Settings → Authentication**, choose **Add passkey** on your intended hostname and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
 
 **Log out** revokes that browser session on the server and closes its open chat and terminal connections. Other devices keep their sessions. Pairing tokens and enrolled passkeys can sign in again. The database retains registered public keys across restarts. Protect the container's runtime volume as account data.
 

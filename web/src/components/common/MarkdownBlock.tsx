@@ -212,7 +212,16 @@ function markdownComponents(
     if (!href) return children;
     if (/^https?:\/\//i.test(href)) {
       return (
-        <a href={href} target="_blank" rel="noreferrer" className="text-brand-ink underline decoration-brand/40 hover:decoration-brand">
+        <a href={href} target="_blank" rel="noreferrer" className="text-brand-ink underline decoration-brand/40 hover:decoration-brand"
+          onClick={(event) => {
+            if (!sessionId || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            try {
+              useAppStore.getState().openWebTab(href);
+              event.preventDefault();
+            } catch {
+              // Keep normal link navigation for URLs excluded from embedded tabs.
+            }
+          }}>
           {children}
         </a>
       );

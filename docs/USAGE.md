@@ -23,7 +23,9 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 
 Use **Pin** in the same menu to keep a chat above unpinned chats in the project. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Every agent with saved native context must support ACP forking and use the profile that created the conversation. Meta-Harness reports which harness is unavailable or cannot fork.
 
-Chat tabs appear above the workspace. Close a tab to clear it from the tab bar, or select the chat in the sidebar to reopen it. Use **New web tab** to open a web address alongside chats. When a site blocks embedded viewing, use **Open in browser**.
+Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. Web links in chat open web tabs, which offer **Open in browser** for sites that block embedded viewing.
+
+**New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs during the current app session. The chat appears in the sidebar after the first message is sent.
 
 ---
 
@@ -102,11 +104,11 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 ## 4. Built-In Multi-Tab Terminal
 
-Toggle the interactive **WebShell** terminal anytime via **Shell** in the header, `/shell` in the composer, or `Ctrl+\`` (`Cmd+\``):
+Open an interactive **Shell** workspace tab from the header, with `/shell` in the composer, or with `Ctrl+\`` (`Cmd+\``). The shortcut also returns from the shell to its chat.
 
 ![Interactive Multi-Tab Terminal](media/terminal.png)
 
-- **True Interactive PTY:** Runs PowerShell / `$SHELL` with full UTF-8 / CJK support, drag-to-resize height, and persistent scrollback across hide/show toggles.
+- **Interactive PTY:** Runs PowerShell / `$SHELL` with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
 - **Per-Worktree Tabs:** Click `+` in the terminal tab bar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
 
 ---

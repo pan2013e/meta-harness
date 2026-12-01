@@ -190,8 +190,8 @@ function AppContent() {
           </>
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
-          <WorkspaceTabs navigation={docked ? undefined : toggleNavigation}>
-            <ChatPane navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }} />
+          <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }}>
+            <ChatPane />
           </WorkspaceTabs>
         </div>
       </div>

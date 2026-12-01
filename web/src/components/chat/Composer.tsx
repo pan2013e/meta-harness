@@ -202,7 +202,7 @@ export const Composer = memo(function Composer({
     skills,
     pendingPermissionPolicy,
     setPendingPermissionPolicy,
-    createAndSelectSession,
+    startSessionDraft,
     archiveSession,
     compactActiveSession,
     sendMessage,
@@ -210,8 +210,7 @@ export const Composer = memo(function Composer({
     selectSession,
     refreshSessionDiff,
     setDiffModalOpen,
-    shellOpen,
-    setShellOpen,
+    openShellTab,
     setMemoryModalOpen,
     setError,
   } = useAppStore(useShallow((state) => ({
@@ -231,7 +230,7 @@ export const Composer = memo(function Composer({
     skills: state.skills,
     pendingPermissionPolicy: state.pendingPermissionPolicy,
     setPendingPermissionPolicy: state.setPendingPermissionPolicy,
-    createAndSelectSession: state.createAndSelectSession,
+    startSessionDraft: state.startSessionDraft,
     archiveSession: state.archiveSession,
     compactActiveSession: state.compactActiveSession,
     sendMessage: state.sendMessage,
@@ -239,8 +238,7 @@ export const Composer = memo(function Composer({
     selectSession: state.selectSession,
     refreshSessionDiff: state.refreshSessionDiff,
     setDiffModalOpen: state.setDiffModalOpen,
-    shellOpen: state.shellOpen,
-    setShellOpen: state.setShellOpen,
+    openShellTab: state.openShellTab,
     setMemoryModalOpen: state.setMemoryModalOpen,
     setError: state.setError,
   })));
@@ -725,7 +723,7 @@ export const Composer = memo(function Composer({
     if (lowerRaw === "/shell") {
       if (activeSession) {
         setText("");
-        setShellOpen(!shellOpen);
+        openShellTab();
       }
       return;
     }
@@ -736,14 +734,7 @@ export const Composer = memo(function Composer({
     }
     if (lowerRaw === "/new") {
       setText("");
-      setSending(true);
-      try {
-        await createAndSelectSession("New session");
-      } catch (error) {
-        setError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setSending(false);
-      }
+      startSessionDraft();
       return;
     }
     if (lowerRaw === "/archive") {

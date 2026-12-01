@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use one workspace header for tabs and chat controls. Add middle-click tab closing and keep session shells connected in their own tabs.
+- Keep new chat drafts out of the sidebar until the first message is sent.
 - Fix Windows Store startup on machines without MinGW and verify the backend loads with a system-only PATH during release builds.
 - Use the Windows icon for the desktop window and open **Skills → Install Folder…** in the system folder picker.
 - Pin chats in the project sidebar. Fork an idle Git-backed project chat, including its worktrees, transcript, and native conversations when all agents with existing context support ACP forking.

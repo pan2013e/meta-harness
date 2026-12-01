@@ -1,28 +1,20 @@
 import { useShallow } from "zustand/react/shallow";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  Brain,
   ChevronDown,
-  Crown,
   FolderGit2,
   FolderOpen,
   GitBranch,
-  GitMerge,
   Layers,
   Loader2,
   MessageSquare,
-  PanelLeftOpen,
-  Settings2,
-  Terminal,
 } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
 import { MessageRow } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
-
-const WebShellDrawer = lazy(async () => ({ default: (await import("./WebShellDrawer")).WebShellDrawer }));
 
 const NO_CONSULT_REPLIES: ChatMessage[] = [];
 const NO_NOTES: string[] = [];
@@ -72,13 +64,12 @@ function SessionLoadingSkeleton() {
   );
 }
 
-export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; toggle: () => void } } = {}) {
+export function ChatPane() {
   const {
     projects,
     activeProjectId,
     activeSession,
     sessionLoading,
-    sessionTitle,
     messages,
     hasOlderMessages,
     loadingOlderMessages,
@@ -86,31 +77,18 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     hopPaused,
     pendingPermissions,
     resolvePermission,
-    sidebarCollapsed: dockedSidebarCollapsed,
-    toggleSidebar: toggleDockedSidebar,
     continueHopChain,
     stopAll,
     openProjectWithNativeOrModal,
     selectProject,
     gitInitActiveProject,
     probes,
-    setSettingsOpen,
-    setMemoryModalOpen,
-    setDiffModalOpen,
-    shellOpen,
-    setShellOpen,
-    sessionDiff,
-    refreshSessionDiff,
-    memoryJobs,
-    memoryFacts,
     memberStatuses,
   } = useAppStore(useShallow((state) => ({
     projects: state.projects,
     activeProjectId: state.activeProjectId,
     activeSession: state.activeSession,
     sessionLoading: state.sessionLoading,
-    sessionTitle: state.activeSession?.title ??
-      (state.sessionLoading?.sessionId ? state.sessions.find((session) => session.id === state.sessionLoading?.sessionId)?.title : undefined),
     messages: state.messages,
     hasOlderMessages: state.hasOlderMessages,
     loadingOlderMessages: state.loadingOlderMessages,
@@ -118,28 +96,14 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     hopPaused: state.hopPaused,
     pendingPermissions: state.pendingPermissions,
     resolvePermission: state.resolvePermission,
-    sidebarCollapsed: state.sidebarCollapsed,
-    toggleSidebar: state.toggleSidebar,
     continueHopChain: state.continueHopChain,
     stopAll: state.stopAll,
     openProjectWithNativeOrModal: state.openProjectWithNativeOrModal,
     selectProject: state.selectProject,
     gitInitActiveProject: state.gitInitActiveProject,
     probes: state.probes,
-    setSettingsOpen: state.setSettingsOpen,
-    setMemoryModalOpen: state.setMemoryModalOpen,
-    setDiffModalOpen: state.setDiffModalOpen,
-    shellOpen: state.shellOpen,
-    setShellOpen: state.setShellOpen,
-    sessionDiff: state.sessionDiff,
-    refreshSessionDiff: state.refreshSessionDiff,
-    memoryJobs: state.memoryJobs,
-    memoryFacts: state.memoryFacts,
     memberStatuses: state.memberStatuses,
   })));
-  const sidebarCollapsed = navigation?.collapsed ?? dockedSidebarCollapsed;
-  const toggleSidebar = navigation?.toggle ?? toggleDockedSidebar;
-
   const parentRef = useRef<HTMLDivElement | null>(null);
   const [awayFromTail, setAwayFromTail] = useState(false);
   const [projPickerOpen, setProjPickerOpen] = useState(false);
@@ -151,26 +115,11 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     }
   }, []);
 
-  const [shellSession, setShellSession] = useState<string | null>(null);
-  useEffect(() => {
-    if (shellOpen && activeSession) setShellSession(activeSession.id);
-  }, [shellOpen, activeSession?.id]);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
-  const activeOrchestrator = useAppStore((state) =>
-    state.members.find((member) => member.handle === state.activeSession?.orchestrator_member)
-  );
-  const orchestratorAvailable = probes.some(
-    (probe) => probe.installed && probe.adapter_id === activeOrchestrator?.adapter_id
-  );
   const startingMembers = Object.entries(memberStatuses).filter(
     ([, member]) => member.status === "spawning" && !member.turnId
   );
 
-  const stat = sessionDiff?.diff_stat;
-  const hasUnpromotedChanges =
-    activeSession?.isolation_mode === "worktree_per_member" &&
-    ((stat?.files_changed ?? 0) > 0 || (sessionDiff?.ahead_commits ?? 0) > 0);
-  const memoryCount = memoryJobs.length + memoryFacts.length;
   const readyCount = probes.filter((p) => p.installed).length;
 
   const { visibleMessages, repliesByParent, legacySkillsByTurn, turnsWithText } = useMemo(() => {
@@ -228,11 +177,6 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector("dialog[open], [aria-modal=true]") ||
           (e.target instanceof Element && e.target.closest(".xterm"))) return;
-      if ((e.ctrlKey || e.metaKey) && e.key === "`" && activeSession) {
-        e.preventDefault();
-        setShellOpen(!shellOpen);
-        return;
-      }
       if (!activeSession || pendingPermissions.length !== 1) return;
       const top = pendingPermissions[0];
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat ||
@@ -250,115 +194,10 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeSession, pendingPermissions, resolvePermission, shellOpen, setShellOpen]);
+  }, [activeSession, pendingPermissions, resolvePermission]);
 
   return (
     <main className="flex-1 flex flex-col min-w-0 bg-app h-full">
-      {/* Single Clean Top Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-panel/70 px-3 sm:px-5">
-        <div className="flex items-center gap-2.5 min-w-0">
-          {(sidebarCollapsed || navigation) && (
-            <button
-              type="button"
-              title="Expand sidebar (Ctrl+B)"
-              aria-label="Toggle sidebar"
-              aria-expanded={!sidebarCollapsed}
-              onClick={toggleSidebar}
-              className="shrink-0 p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft hover:text-ink transition-colors"
-            >
-              <PanelLeftOpen className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-          {sessionTitle ? (
-            <div className="flex items-center gap-2.5 min-w-0">
-              <h2 className="truncate text-[14.5px] font-semibold tracking-tight text-ink">
-                {sessionTitle}
-              </h2>
-              {activeOrchestrator && orchestratorAvailable && (
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warn-soft border border-warn/30 text-[11px] text-warn font-medium shrink-0">
-                  <Crown className="w-3 h-3" />
-                  <span>@{activeOrchestrator.handle}</span>
-                </span>
-              )}
-            </div>
-          ) : (
-            <div className="text-xs text-ink-muted font-medium">
-              {activeProject ? activeProject.name : "Quick Sessions"}
-            </div>
-          )}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {hasUnpromotedChanges && (
-            <button
-              type="button"
-              aria-label={activeSession?.project_id !== null ? "Review & Promote" : "Review Diff"}
-              onClick={() => {
-                void refreshSessionDiff();
-                setDiffModalOpen(true);
-              }}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/35 text-xs font-medium text-pos transition-colors"
-            >
-              <GitMerge className="w-3.5 h-3.5" />
-              <span className="hidden font-mono text-[11px] sm:inline">
-                +{stat?.insertions ?? 0} -{stat?.deletions ?? 0}
-              </span>
-              <span className="hidden md:inline">
-                {activeSession?.project_id !== null ? "Review & Promote" : "Review Diff"}
-              </span>
-            </button>
-          )}
-
-          {activeSession && (
-            <button
-              type="button"
-              aria-pressed={shellOpen}
-              title="Toggle in-web shell (Ctrl+`)"
-              onClick={() => setShellOpen(!shellOpen)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors ${
-                shellOpen
-                  ? "bg-brand-soft text-brand-ink font-medium"
-                  : "text-ink-soft hover:bg-hover hover:text-ink"
-              }`}
-            >
-              <Terminal className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Shell</span>
-            </button>
-          )}
-
-          {activeProject && (
-            <button
-              type="button"
-              aria-label="Memory"
-              onClick={() => setMemoryModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink transition-colors"
-            >
-              <Brain className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Memory</span>
-              {memoryCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-elevated border border-line font-mono text-[10px] text-ink-muted">
-                  {memoryCount}
-                </span>
-              )}
-            </button>
-          )}
-
-          {/* Only render top-right Settings button when sidebar is collapsed (no duplicate settings buttons) */}
-          {sidebarCollapsed && (
-            <button
-              type="button"
-              aria-label="Settings"
-              title="Settings"
-              onClick={() => setSettingsOpen(true)}
-              className="rounded-lg p-2 text-ink-soft hover:bg-hover hover:text-ink transition-colors"
-            >
-              <Settings2 className="h-4 w-4" />
-            </button>
-          )}
-        </div>
-      </header>
-
       {sessionLoading ? <SessionLoadingSkeleton /> : !activeSession ? (
         <div className="flex-1 flex flex-col justify-between overflow-y-auto">
           <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-8">
@@ -634,21 +473,6 @@ export function ChatPane({ navigation }: { navigation?: { collapsed: boolean; to
             draftPreset={draftPreset?.kind === "quote" && draftPreset.sessionId === activeSession.id ? draftPreset : null}
             onConsumePreset={clearDraftPreset} />
 
-          {(shellOpen || shellSession === activeSession.id) && (
-            <Suspense fallback={shellOpen ? <div role="status" className="border-t border-line p-3 text-xs text-ink-muted">Loading terminal…</div> : null}>
-              <WebShellDrawer
-                key={activeSession.id}
-                sessionId={activeSession.id}
-                shared={activeSession.isolation_mode === "shared_cwd"}
-                visible={shellOpen}
-                defaultCwd={
-                  activeSession.integration_wt_path ??
-                  activeProject?.root_path ??
-                  "."
-                }
-              />
-            </Suspense>
-          )}
         </>
       )}
     </main>

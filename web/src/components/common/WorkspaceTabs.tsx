@@ -1,35 +1,107 @@
-import { useState, type ReactNode } from "react";
-import { ExternalLink, FileCode2, Globe, MessageSquare, PanelLeftOpen, Plus, X } from "lucide-react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
+import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { reportInAppError } from "../../inAppNotifications";
-import { useAppStore } from "../../store/useAppStore";
+import { sessionFileUrl } from "../../api/client";
+import { useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
 
-export function WorkspaceTabs({ children, navigation }: { children: ReactNode; navigation?: () => void }) {
-  const { tabs, activeId, activateTab, closeTab, openWebTab } = useAppStore(useShallow((state) => ({
+const WebShellPane = lazy(async () => ({ default: (await import("../chat/WebShellPane")).WebShellPane }));
+const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, shell: Terminal };
+const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-md p-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink sm:px-2";
+
+function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
+  const state = useAppStore.getState();
+  return state.activeProjectId === tab.projectId
+    ? state.openSessionTab(tab.sessionId)
+    : state.selectProject(tab.projectId, tab.sessionId);
+}
+
+export function WorkspaceTabs({ children, navigation }: {
+  children: ReactNode;
+  navigation?: { collapsed: boolean; toggle: () => void };
+}) {
+  const {
+    tabs, activeId, activateTab, closeTab, openShellTab, activeSession, sessionLoading,
+    pendingTitle, projectName, members, orchestrator, sessionDiff, memoryCount,
+    setSettingsOpen, setMemoryModalOpen, setDiffModalOpen, refreshSessionDiff, dockedCollapsed, toggleSidebar,
+  } = useAppStore(useShallow((state) => ({
     tabs: state.workspaceTabs,
     activeId: state.activeTabId,
     activateTab: state.activateTab,
     closeTab: state.closeTab,
-    openWebTab: state.openWebTab,
+    openShellTab: state.openShellTab,
+    activeSession: state.activeSession,
+    sessionLoading: state.sessionLoading,
+    pendingTitle: state.sessions.find(({ id }) => id === state.sessionLoading?.sessionId)?.title,
+    projectName: state.projects.find(({ id }) => id === state.activeProjectId)?.name,
+    members: state.members,
+    orchestrator: state.members.find((member) =>
+      member.handle === state.activeSession?.orchestrator_member &&
+      state.probes.some((probe) => probe.installed && probe.adapter_id === member.adapter_id)),
+    sessionDiff: state.sessionDiff,
+    memoryCount: state.memoryJobs.length + state.memoryFacts.length,
+    setSettingsOpen: state.setSettingsOpen,
+    setMemoryModalOpen: state.setMemoryModalOpen,
+    setDiffModalOpen: state.setDiffModalOpen,
+    refreshSessionDiff: state.refreshSessionDiff,
+    dockedCollapsed: state.sidebarCollapsed,
+    toggleSidebar: state.toggleSidebar,
   })));
-  const [newPage, setNewPage] = useState(false);
-  const [address, setAddress] = useState("");
   const active = tabs.find(({ id }) => id === activeId);
-  const auxiliary = active?.kind === "file" || active?.kind === "web";
+  const chatVisible = !active || active.kind === "session" || active.kind === "draft";
+  const collapsed = navigation?.collapsed ?? dockedCollapsed;
+  const stat = sessionDiff?.diff_stat;
+  const showDiff = activeSession?.isolation_mode === "worktree_per_member" &&
+    ((stat?.files_changed ?? 0) > 0 || (sessionDiff?.ahead_commits ?? 0) > 0);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
+          event.key !== "`" || event.repeat || event.defaultPrevented ||
+          document.querySelector("dialog[open], [aria-modal=true]")) return;
+      const state = useAppStore.getState();
+      const tab = state.workspaceTabs.find(({ id }) => id === state.activeTabId);
+      if (tab?.kind === "shell") {
+        event.preventDefault();
+        void returnToShellChat(tab);
+      } else if ((!tab || tab.kind === "session") && state.activeSession && !state.sessionLoading) {
+        event.preventDefault();
+        state.openShellTab();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   return <>
-    <div className="flex shrink-0 items-center border-b border-line bg-panel pr-2">
-      {auxiliary && navigation && <button type="button" className="p-2 text-ink-muted hover:text-ink"
-        aria-label="Open sidebar" onClick={navigation}><PanelLeftOpen className="h-4 w-4" /></button>}
-      <nav aria-label="Open tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-1.5 py-1">
+    <header className="flex h-12 shrink-0 items-center gap-1.5 border-b border-line bg-panel px-2">
+      {(collapsed || navigation) && (
+        <button type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
+          title="Toggle sidebar (Ctrl+B)" onClick={navigation?.toggle ?? toggleSidebar}>
+          <PanelLeftOpen className="h-4 w-4" />
+        </button>
+      )}
+      <nav aria-label="Open tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-0.5 py-1">
+        {!active && (
+          <h2 className="shrink-0 truncate px-2 text-xs font-medium text-ink-muted">
+            {pendingTitle ?? activeSession?.title ?? projectName ?? "Quick Sessions"}
+          </h2>
+        )}
         {tabs.map((tab) => {
-          const Icon = tab.kind === "session" ? MessageSquare : tab.kind === "file" ? FileCode2 : Globe;
+          const Icon = TAB_ICONS[tab.kind];
+          const selected = tab.id === activeId;
           return (
             <div key={tab.id}
-              className={`flex max-w-52 shrink-0 items-center rounded-md ${tab.id === activeId ? "bg-brand-soft text-ink" : "text-ink-muted hover:bg-hover"}`}>
-              <button type="button" title={tab.title} aria-current={tab.id === activeId ? "page" : undefined}
-                className="flex min-w-0 items-center gap-1.5 py-1.5 pl-2 pr-1 text-xs" onClick={() => void activateTab(tab.id)}>
+              onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                closeTab(tab.id);
+              }}
+              className={`flex max-w-52 shrink-0 items-center rounded-md ${selected ? "bg-brand-soft text-ink" : "text-ink-muted hover:bg-hover"}`}>
+              <button type="button" title={tab.title} aria-current={selected ? "page" : undefined}
+                className="flex min-w-0 items-center gap-1.5 py-1.5 pl-2 pr-1 text-xs"
+                onClick={() => void activateTab(tab.id)}>
                 <Icon className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">{tab.title}</span>
               </button>
@@ -41,42 +113,75 @@ export function WorkspaceTabs({ children, navigation }: { children: ReactNode; n
           );
         })}
       </nav>
-      <button type="button" aria-label="New web tab" aria-expanded={newPage} onClick={() => setNewPage(!newPage)}
-        className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink">
-        <Plus className="h-4 w-4" />
-      </button>
-    </div>
-    {newPage && <form className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        try {
-          openWebTab(address.trim());
-          setNewPage(false);
-          setAddress("");
-        } catch (error) {
-          reportInAppError(error);
-        }
-      }}>
-      <input autoFocus aria-label="Web address" type="url" required placeholder="https://example.com"
-        className="min-w-0 flex-1 rounded-md border border-line bg-inset px-2.5 py-1.5 text-xs"
-        value={address} onChange={(event) => setAddress(event.currentTarget.value)} />
-      <button type="submit" className="settings-button">Open</button>
-    </form>}
-    <div className={auxiliary ? "hidden" : "flex min-h-0 flex-1"}>{children}</div>
+      <div className="flex shrink-0 items-center gap-1">
+        {chatVisible && <>
+          {orchestrator && !sessionLoading && (
+            <span title={`Orchestrator @${orchestrator.handle}`}
+              className="hidden items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn lg:inline-flex">
+              <Crown className="h-3 w-3" />@{orchestrator.handle}
+            </span>
+          )}
+          {showDiff && (
+            <button type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
+              className={`${actionClass} text-pos`}
+              onClick={() => { void refreshSessionDiff(); setDiffModalOpen(true); }}>
+              <GitMerge className="h-3.5 w-3.5" />
+              <span className="hidden font-mono md:inline">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
+            </button>
+          )}
+          {activeSession && activeSession.archived_at == null && !sessionLoading && (
+            <button type="button" aria-label="Open shell" title="Open shell (Ctrl+`)" className={actionClass} onClick={openShellTab}>
+              <Terminal className="h-3.5 w-3.5" /><span className="hidden md:inline">Shell</span>
+            </button>
+          )}
+          {projectName && (
+            <button type="button" aria-label="Memory" title="Project Memory" className={actionClass} onClick={() => setMemoryModalOpen(true)}>
+              <Brain className="h-3.5 w-3.5" /><span className="hidden md:inline">Memory</span>
+              {memoryCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{memoryCount}</span>}
+            </button>
+          )}
+        </>}
+        {active?.kind === "shell" && (
+          <button type="button" aria-label="Return to chat" title="Return to chat (Ctrl+`)" className={actionClass}
+            onClick={() => void returnToShellChat(active)}>
+            <MessageSquare className="h-3.5 w-3.5" /><span className="hidden md:inline">Chat</span>
+          </button>
+        )}
+        {active?.kind === "file" && (
+          <a href={sessionFileUrl(active.sessionId, active.path)} download={active.title} aria-label="Download file" className={actionClass}>
+            <Download className="h-3.5 w-3.5" /><span className="hidden md:inline">Download</span>
+          </a>
+        )}
+        {active?.kind === "web" && (
+          <a href={active.url} target="_blank" rel="noopener noreferrer" aria-label="Open in browser" title={active.url} className={actionClass}>
+            <ExternalLink className="h-3.5 w-3.5" /><span className="hidden md:inline">Open in browser</span>
+          </a>
+        )}
+        {collapsed && (
+          <button type="button" aria-label="Settings" title="Settings" className={actionClass} onClick={() => setSettingsOpen(true)}>
+            <Settings2 className="h-4 w-4" />
+          </button>
+        )}
+      </div>
+    </header>
+    <div className={chatVisible ? "flex min-h-0 flex-1" : "hidden"}>{children}</div>
     {tabs.map((tab) => {
-      if (tab.kind === "session") return null;
+      if (tab.kind === "session" || tab.kind === "draft") return null;
+      const visible = tab.id === activeId;
       return (
-        <section key={tab.id} className={tab.id === activeId ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-          {tab.kind === "file" ? <FilePreview sessionId={tab.sessionId} path={tab.path} /> : <>
-            <header className="flex items-center gap-3 border-b border-line px-3 py-1.5 text-xs text-ink-muted">
-              <span className="min-w-0 flex-1 truncate" title={tab.url}>{tab.url}</span>
-              <a href={tab.url} target="_blank" rel="noopener noreferrer" className="inline-flex shrink-0 items-center gap-1.5 text-brand-ink">
-                <ExternalLink className="h-3.5 w-3.5" /> Open in browser
-              </a>
-            </header>
+        <section key={tab.id} className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+          {tab.kind === "file" && <FilePreview sessionId={tab.sessionId} path={tab.path} />}
+          {tab.kind === "web" && (
             <iframe title={tab.title} src={tab.url} sandbox="allow-scripts" referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0 bg-white" />
-          </>}
+          )}
+          {tab.kind === "shell" && (
+            <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading terminal…</p>}>
+              <WebShellPane sessionId={tab.sessionId} visible={visible} shared={tab.shared}
+                defaultCwd={tab.defaultCwd} members={activeSession?.id === tab.sessionId ? members : tab.members}
+                onEmpty={() => closeTab(tab.id)} />
+            </Suspense>
+          )}
         </section>
       );
     })}

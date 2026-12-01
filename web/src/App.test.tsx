@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { App } from "./App";
 import { MarkdownBlock } from "./components/common/MarkdownBlock";
 import { NotificationViewport } from "./components/common/NotificationViewport";
+import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 import { formatCreditsDisplay, QuotaMeter, QuotaSnapshotSummary } from "./components/common/Badges";
 import { DiffViewer, parseUnifiedDiff } from "./components/common/DiffViewer";
 import { ChatPane } from "./components/chat/ChatPane";
@@ -454,10 +455,38 @@ it("retries a failed welcome-screen send in the same session", async () => {
   const { sendMessage } = useAppStore.getState();
   await expect(sendMessage("Hello")).rejects.toThrow("Connection lost");
   expect(selectSession).not.toHaveBeenCalled();
+  expect(useAppStore.getState().sessions).toEqual([]);
   await sendMessage("Hello");
   expect(create).toHaveBeenCalledTimes(1);
   expect(post.mock.calls.map(([id]) => id)).toEqual([session.id, session.id]);
   expect(selectSession).toHaveBeenCalledExactlyOnceWith(session.id);
+});
+
+it("keeps a new session draft across tab switches without creating a sidebar entry", async () => {
+  const session: Session = {
+    id: "s_existing", project_id: null, title: "Existing chat", base_branch: null, base_commit_sha: null,
+    integration_branch: null, integration_wt_path: null, isolation_mode: "shared_cwd",
+    orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6,
+    permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
+  };
+  const create = vi.spyOn(api, "createStandaloneSession");
+  useAppStore.setState({
+    activeSession: session,
+    sessions: [session],
+    selectSession: async () => useAppStore.setState({ activeSession: session }),
+  });
+  await useAppStore.getState().openSessionTab(session.id);
+  render(<><Sidebar /><WorkspaceTabs><ChatPane /></WorkspaceTabs></>);
+  fireEvent.click(screen.getByRole("button", { name: "New" }));
+  const editor = () => screen.getByRole("textbox", { name: "Message group chat" });
+  editor().textContent = "Unsent draft";
+  fireEvent.input(editor());
+  const tabs = within(screen.getByRole("navigation", { name: "Open tabs" }));
+  fireEvent.click(tabs.getByRole("button", { name: "Existing chat" }));
+  fireEvent.click(tabs.getByRole("button", { name: "New session" }));
+  expect(editor().textContent).toBe("Unsent draft");
+  expect(create).not.toHaveBeenCalled();
+  expect(useAppStore.getState().sessions).toEqual([session]);
 });
 
 describe("Chat approvals and image inputs", () => {
@@ -656,8 +685,8 @@ describe("Session navigation", () => {
     const selectSession = useAppStore.getState().selectSession;
     await selectSession("previous");
     useAppStore.setState({ sessions: [{ ...useAppStore.getState().activeSession!, id: "first", title: "First session" }] });
-    render(<ChatPane />);
-    expect(screen.getByRole("heading", { name: "previous" })).toBeTruthy();
+    render(<WorkspaceTabs><ChatPane /></WorkspaceTabs>);
+    expect(screen.getByRole("button", { name: "previous" })).toBeTruthy();
     let oldSelection!: Promise<void>;
     act(() => { oldSelection = selectSession("first"); });
     expect(screen.getByRole("status").textContent?.trim()).toBe("Loading session…");
@@ -668,7 +697,7 @@ describe("Session navigation", () => {
     await oldSelection;
 
     expect(useAppStore.getState().activeSession?.id).toBe("second");
-    expect(screen.getByRole("heading", { name: "second" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "second" })).toBeTruthy();
     expect(screen.queryByText("Loading session…")).toBeNull();
     expect(vi.mocked(api.getSessionDiff).mock.calls).toEqual([["previous"], ["second"]]);
   });

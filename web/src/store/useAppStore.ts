@@ -125,7 +125,6 @@ interface AppState {
   diffModalOpen: boolean;
   workspaceTabs: WorkspaceTab[];
   activeTabId: string | null;
-  shellOpen: boolean;
   pickingFolder: boolean;
   quotasRefreshing: boolean;
   pendingPermissionPolicy: PermissionPolicy;
@@ -203,10 +202,10 @@ interface AppState {
   setDiffModalOpen: (open: boolean) => void;
   openFileTab: (sessionId: string, path: string) => void;
   openWebTab: (address: string) => void;
+  openShellTab: () => void;
   openSessionTab: (sessionId: string) => Promise<void>;
   activateTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => void;
-  setShellOpen: (open: boolean) => void;
   setPendingPermissionPolicy: (policy: PermissionPolicy) => void;
   saveNotificationPreferences: (prefs: NotificationPreferences) => Promise<void>;
   resolvePermission: (sessionId: string, requestId: string, optionId: string, pattern?: string) => Promise<void>;
@@ -216,16 +215,12 @@ interface AppState {
   authenticateWithToken: (token: string) => Promise<void>;
   setError: (msg: string) => void;
 
-  selectProject: (projectId: string | null, sessionId?: string) => Promise<void>;
+  selectProject: (projectId: string | null, sessionId?: string | null) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
   selectSession: (sessionId: string) => Promise<void>;
-  createAndSelectSession: (
-    title?: string,
-    orchestrator?: string | null,
-    permissionPolicy?: PermissionPolicy
-  ) => Promise<Session | null>;
+  startSessionDraft: () => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   setSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
   forkSession: (sessionId: string) => Promise<void>;
@@ -319,7 +314,18 @@ function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => 
 export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
   | { kind: "file"; id: string; sessionId: string; path: string; title: string }
-  | { kind: "web"; id: string; url: string; title: string };
+  | { kind: "web"; id: string; url: string; title: string }
+  | { kind: "draft"; id: string; projectId: string | null; title: string }
+  | {
+      kind: "shell";
+      id: string;
+      sessionId: string;
+      projectId: string | null;
+      title: string;
+      defaultCwd: string;
+      shared: boolean;
+      members: SessionMember[];
+    };
 
 const messageSequence = (message: ChatMessage) => message.seq;
 const eventSequence = (event: TrajectoryEvent) => event.id;
@@ -329,7 +335,7 @@ const compareSessions = (a: Session, b: Session) =>
 export const useAppStore = create<AppState>((set, get) => {
   let initializing = false;
   let projectRequest = 0;
-  let pendingWelcomeSession: { id: string; projectRequest: number } | undefined;
+  const pendingDraftSessions = new Map<string | null, Session>();
   let sessionRequest = 0;
   let diffRequest = 0;
   let memoryRequest = 0;
@@ -352,6 +358,11 @@ export const useAppStore = create<AppState>((set, get) => {
   const reportError = (error: unknown) =>
     reportInAppError(error);
 
+  const visibleSessions = (projectId: string | null, sessions: Session[]) => {
+    const pending = pendingDraftSessions.get(projectId);
+    return pending ? sessions.filter(({ id }) => id !== pending.id) : sessions;
+  };
+
   const showTab = (tab: WorkspaceTab, activate = true) => set((state) => ({
     workspaceTabs: state.workspaceTabs.some(({ id }) => id === tab.id)
       ? state.workspaceTabs.map((item) => item.id === tab.id ? tab : item)
@@ -365,7 +376,7 @@ export const useAppStore = create<AppState>((set, get) => {
   }, activate);
 
   const closeSessionTabs = (sessionId: string) => {
-    const tabs = get().workspaceTabs.filter((tab) => tab.kind !== "web" && tab.sessionId === sessionId);
+    const tabs = get().workspaceTabs.filter((tab) => "sessionId" in tab && tab.sessionId === sessionId);
     for (const tab of tabs) get().closeTab(tab.id);
   };
 
@@ -386,7 +397,6 @@ export const useAppStore = create<AppState>((set, get) => {
     diffModalOpen: false,
     workspaceTabs: [],
     activeTabId: null,
-    shellOpen: false,
     pickingFolder: false,
     quotasRefreshing: false,
     pendingPermissionPolicy: "require_approval",
@@ -473,11 +483,28 @@ export const useAppStore = create<AppState>((set, get) => {
         title: path.split(/[\\/]/).pop() || path });
     },
     openWebTab: (address) => {
-      const url = URL.parse(address);
-      if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === window.location.origin) {
+      const url = new URL(address);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === window.location.origin) {
         throw new Error("Enter an external HTTP or HTTPS URL.");
       }
       showTab({ id: `web:${url.href}`, kind: "web", url: url.href, title: url.hostname });
+    },
+    openShellTab: () => {
+      const { activeSession, members, projects, sessionLoading, workspaceTabs } = get();
+      if (!activeSession || sessionLoading || activeSession.archived_at != null) return;
+      const id = `shell:${activeSession.id}`;
+      if (workspaceTabs.some((tab) => tab.id === id)) {
+        set({ activeTabId: id });
+        return;
+      }
+      const project = projects.find((item) => item.id === activeSession.project_id);
+      showTab({
+        kind: "shell", id, sessionId: activeSession.id, projectId: activeSession.project_id,
+        title: `Shell · ${activeSession.title}`,
+        defaultCwd: activeSession.integration_wt_path ?? project?.root_path ?? ".",
+        shared: activeSession.isolation_mode === "shared_cwd",
+        members,
+      });
     },
     openSessionTab: async (sessionId) => {
       const active = get().activeSession;
@@ -494,6 +521,9 @@ export const useAppStore = create<AppState>((set, get) => {
       if (tab.kind === "session") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
         else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);
+      } else if (tab.kind === "draft") {
+        if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, null);
+        else get().startSessionDraft();
       }
     },
     closeTab: (tabId) => {
@@ -510,7 +540,6 @@ export const useAppStore = create<AppState>((set, get) => {
         set({ activeTabId: null });
       }
     },
-    setShellOpen: (open) => set({ shellOpen: open }),
     setPendingPermissionPolicy: (policy) => set({ pendingPermissionPolicy: policy }),
     saveNotificationPreferences: async (prefs) => {
       set({ notificationPreferences: await api.saveNotificationPreferences(prefs) });
@@ -658,7 +687,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    selectProject: async (projectId: string | null, sessionId?: string) => {
+    selectProject: async (projectId, sessionId) => {
       const request = ++projectRequest;
       const memoryAtStart = ++memoryRequest;
       clearSession({ sessionId: null });
@@ -675,16 +704,21 @@ export const useAppStore = create<AppState>((set, get) => {
             : Promise.resolve({ jobs: [], facts: [] }),
         ]);
         if (request !== projectRequest) return;
+        const visible = visibleSessions(projectId, sessions);
         set({
-          sessions,
+          sessions: visible,
           ...(memoryAtStart === memoryRequest && {
             memoryJobs: mem.jobs,
             memoryFacts: mem.facts,
           }),
         });
-        const firstActive = sessions.find((s) => s.archived_at == null && !get().deletingSessionIds.includes(s.id));
-        const target = sessionId ?? firstActive?.id;
-        if (target) await get().selectSession(target);
+        if (sessionId === null) {
+          get().startSessionDraft();
+        } else {
+          const firstActive = visible.find((s) => s.archived_at == null && !get().deletingSessionIds.includes(s.id));
+          const target = sessionId ?? firstActive?.id;
+          if (target) await get().selectSession(target);
+        }
       } catch (error) {
         if (request === projectRequest) reportError(error);
       } finally {
@@ -794,28 +828,11 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    createAndSelectSession: async (
-      title = "New session",
-      orchestrator?: string | null,
-      permissionPolicy?: PermissionPolicy
-    ) => {
-      const pid = get().activeProjectId;
-      const request = projectRequest;
-      const payload = {
-        title,
-        orchestrator_member: orchestrator,
-        permission_policy: permissionPolicy ?? get().pendingPermissionPolicy,
-      };
-      const { session } = pid
-        ? await api.createSession(pid, payload)
-        : await api.createStandaloneSession(payload);
-      const { sessions } = pid
-        ? await api.listSessions(pid, true)
-        : await api.listStandaloneSessions(true);
-      if (request !== projectRequest) return null;
-      set({ sessions });
-      await get().selectSession(session.id);
-      return session;
+    startSessionDraft: () => {
+      const projectId = get().activeProjectId;
+      const id = projectId ? `draft:${projectId}` : "draft:quick";
+      clearSession();
+      showTab({ kind: "draft", id, projectId, title: "New session" });
     },
 
     renameSession: async (sessionId: string, title: string) => {
@@ -869,12 +886,13 @@ export const useAppStore = create<AppState>((set, get) => {
         ? await api.listSessions(pid, true)
         : await api.listStandaloneSessions(true);
       if (request !== projectRequest) return;
-      set({ sessions });
+      const visible = visibleSessions(pid, sessions);
+      set({ sessions: visible });
       if (
         archived &&
         (get().activeSession?.id === sessionId || sessionLoad?.id === sessionId)
       ) {
-        const nextActive = sessions.find((s) => s.archived_at == null);
+        const nextActive = visible.find((s) => s.archived_at == null);
         if (nextActive) {
           await get().selectSession(nextActive.id);
         } else {
@@ -982,7 +1000,10 @@ export const useAppStore = create<AppState>((set, get) => {
         const { sessions } = pid
           ? await api.listSessions(pid, true)
           : await api.listStandaloneSessions(true);
-        set({ storageSummary: storage, sessions });
+        set({
+          storageSummary: storage,
+          ...(get().activeProjectId === pid && { sessions: visibleSessions(pid, sessions) }),
+        });
         return result;
       } finally {
         set({ storageLoading: false });
@@ -1043,33 +1064,49 @@ export const useAppStore = create<AppState>((set, get) => {
     sendMessage: async (content, opts) => {
       if (!content.trim() && !opts?.images?.length) return;
       const current = get();
+      const project = current.activeProjectId;
       const request = projectRequest;
+      const selection = sessionRequest;
+      const draftTab = current.workspaceTabs.find((tab) => tab.id === current.activeTabId && tab.kind === "draft");
       let sid = current.activeSession?.id;
+      let draftSession: Session | undefined;
       if (!sid) {
-        const pending = pendingWelcomeSession;
-        if (pending?.projectRequest === request && current.sessions.some((session) => session.id === pending.id)) {
-          sid = pending.id;
-        } else {
-          const project = current.activeProjectId;
+        draftSession = pendingDraftSessions.get(project);
+        if (!draftSession) {
           const payload = { title: "New session", permission_policy: current.pendingPermissionPolicy };
           const { session } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
-          if (request !== projectRequest || get().activeSession) {
-            throw new Error("The selected workspace changed before the message could be sent.");
-          }
-          pendingWelcomeSession = { id: session.id, projectRequest: request };
-          set((state) => ({ sessions: state.sessions.some((item) => item.id === session.id)
-            ? state.sessions : [session, ...state.sessions] }));
-          sid = session.id;
+          pendingDraftSessions.set(project, session);
+          draftSession = session;
         }
+        if (request !== projectRequest || selection !== sessionRequest || get().activeTabId !== current.activeTabId) {
+          throw new Error("The selected workspace changed before the message could be sent.");
+        }
+        sid = draftSession.id;
       }
       set({ hopPaused: null });
       const { message } = await api.postMessage(sid, content, opts);
-      if (pendingWelcomeSession?.id === sid) pendingWelcomeSession = undefined;
-      if (!current.activeSession && request === projectRequest && !get().activeSession) {
-        await get().selectSession(sid);
-      } else {
-        get().handleWsEvent({ type: "chat.message_created", message });
+      if (draftSession) {
+        pendingDraftSessions.delete(project);
+        const created = draftSession;
+        const canSelect = request === projectRequest && selection === sessionRequest && get().activeTabId === current.activeTabId;
+        if (get().activeProjectId === project) {
+          set((state) => ({
+            sessions: [created, ...state.sessions.filter((item) => item.id !== created.id)].sort(compareSessions),
+          }));
+        }
+        if (draftTab && (canSelect || get().activeTabId !== draftTab.id)) {
+          set((state) => ({
+            workspaceTabs: state.workspaceTabs.map((tab) => tab.id === draftTab.id
+              ? { kind: "session", id: `session:${created.id}`, projectId: project, sessionId: created.id, title: created.title }
+              : tab),
+          }));
+        }
+        if (canSelect) {
+          await get().selectSession(sid);
+          return;
+        }
       }
+      get().handleWsEvent({ type: "chat.message_created", message });
     },
 
     loadOlderMessages: async () => {

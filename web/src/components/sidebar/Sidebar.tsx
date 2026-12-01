@@ -45,7 +45,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     selectProject,
     gitInitActiveProject,
     selectSession,
-    createAndSelectSession,
+    startSessionDraft,
     renameSession,
     setSessionPinned,
     forkSession,
@@ -66,7 +66,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     selectProject: state.selectProject,
     gitInitActiveProject: state.gitInitActiveProject,
     selectSession: state.openSessionTab,
-    createAndSelectSession: state.createAndSelectSession,
+    startSessionDraft: state.startSessionDraft,
     renameSession: state.renameSession,
     setSessionPinned: state.setSessionPinned,
     forkSession: state.forkSession,
@@ -320,9 +320,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           </span>
           <button
             type="button"
-            onClick={() => runSessionAction(createAndSelectSession("New session").then((session) => {
-              if (session) onNavigate?.();
-            }))}
+            onClick={() => { startSessionDraft(); onNavigate?.(); }}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />

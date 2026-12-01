@@ -100,16 +100,16 @@ export function FilePreview({ sessionId, path, onClose }: {
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
   const content = (
       <div className="flex h-full flex-col">
-        <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
+        {onClose && <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
           <h2 id="file-preview-title" className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{filename}</h2>
           <a href={url} download={filename} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover">
             <Download className="h-3.5 w-3.5" /> Download
           </a>
-          {onClose && <button type="button" aria-label="Close file preview" onClick={onClose}
+          <button type="button" aria-label="Close file preview" onClick={onClose}
             className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink">
             <X className="h-4 w-4" />
-          </button>}
-        </header>
+          </button>
+        </header>}
         <div className="min-h-0 flex-1 overflow-auto bg-inset">
           <Suspense fallback={loading}>
             {preview.type === "loading" && loading}

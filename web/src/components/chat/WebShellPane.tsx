@@ -3,12 +3,12 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Clipboard, Copy, Plus, Terminal, X } from "lucide-react";
+import { Clipboard, Copy, Plus, X } from "lucide-react";
 import { ptyWsUrl } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
 import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
-import type { ThemeId } from "../../types/api";
+import type { SessionMember, ThemeId } from "../../types/api";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { terminalDirectory, workspacePathLabel } from "./terminalPaths";
 
@@ -58,7 +58,6 @@ function TerminalTabPane({
   tab,
   active,
   theme,
-  heightPx,
   onStatusChange,
   onCwdChange,
 }: {
@@ -66,7 +65,6 @@ function TerminalTabPane({
   tab: TerminalTab;
   active: boolean;
   theme: ThemeId;
-  heightPx: number;
   onStatusChange: (tabId: string, status: TerminalTab["status"]) => void;
   onCwdChange: (tabId: string, cwd: string) => void;
 }) {
@@ -225,7 +223,7 @@ function TerminalTabPane({
       termRef.current?.focus();
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [active, heightPx]);
+  }, [active]);
 
   if (fallbackMsg) {
     return (
@@ -269,24 +267,25 @@ function TerminalTabPane({
   );
 }
 
-export const WebShellDrawer = memo(function WebShellDrawer({
+export const WebShellPane = memo(function WebShellPane({
   sessionId,
   defaultCwd,
   shared,
   visible,
+  members,
+  onEmpty,
 }: {
   sessionId: string;
   defaultCwd: string;
   shared: boolean;
   visible: boolean;
+  members: SessionMember[];
+  onEmpty: () => void;
 }) {
-  const { members, probes, theme, setShellOpen } = useAppStore(useShallow((state) => ({
-    members: state.members,
+  const { probes, theme } = useAppStore(useShallow((state) => ({
     probes: state.probes,
     theme: state.theme,
-    setShellOpen: state.setShellOpen,
   })));
-  const [heightPx, setHeightPx] = useState(260);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const seqRef = useRef(1);
   const workspaceLabel = shared ? "Workspace" : "Integration";
@@ -294,13 +293,6 @@ export const WebShellDrawer = memo(function WebShellDrawer({
     { id: "tab_1", label: workspaceLabel, target: null, status: "connecting" },
   ]);
   const [activeTabId, setActiveTabId] = useState("tab_1");
-  useEffect(() => {
-    if (visible && tabs.length === 0) {
-      const id = `tab_${++seqRef.current}`;
-      setTabs([{ id, label: workspaceLabel, target: null, status: "connecting" }]);
-      setActiveTabId(id);
-    }
-  }, [visible, tabs.length, workspaceLabel]);
 
   const installedIds = useMemo(
     () => new Set(probes.filter((p) => p.installed).map((p) => p.adapter_id)),
@@ -322,26 +314,10 @@ export const WebShellDrawer = memo(function WebShellDrawer({
     const next = tabs.filter((tab) => tab.id !== id);
     setTabs(next);
     if (next.length === 0) {
-      setShellOpen(false);
+      onEmpty();
       return;
     }
     if (activeTabId === id) setActiveTabId(next[next.length - 1].id);
-  };
-
-  const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const startY = e.clientY;
-    const startH = heightPx;
-    const onMove = (ev: PointerEvent) => {
-      const delta = startY - ev.clientY;
-      setHeightPx(Math.max(180, Math.min(560, startH + delta)));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
   };
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
@@ -351,31 +327,22 @@ export const WebShellDrawer = memo(function WebShellDrawer({
     <section
       aria-label="In-web session shell"
       hidden={!visible}
-      style={{ height: `${heightPx}px` }}
-      className={`relative border-t border-line bg-inset flex-col shrink-0 ${visible ? "flex" : "hidden"}`}
+      className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
-      {/* Top Drag Resize Handle */}
-      <div
-        role="separator"
-        aria-orientation="horizontal"
-        title="Drag to resize terminal"
-        onPointerDown={startResize}
-        className="h-1.5 w-full cursor-row-resize bg-transparent hover:bg-brand/40 transition-colors shrink-0"
-      />
-
       <header className="relative px-3 py-1.5 border-b border-line bg-elevated/70 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
-          <div className="flex items-center gap-1.5 px-1.5 text-xs font-semibold text-ink shrink-0">
-            <Terminal className="w-3.5 h-3.5 text-brand-ink" />
-            <span>Terminal</span>
-          </div>
-
           <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => {
               const isActive = tab.id === activeTab?.id;
               return (
                 <div
                   key={tab.id}
+                  onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
+                  onAuxClick={(event) => {
+                    if (event.button !== 1) return;
+                    event.preventDefault();
+                    closeTab(tab.id);
+                  }}
                   className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                     isActive
                       ? "bg-brand-soft border-brand/35 text-brand-ink font-medium"
@@ -430,7 +397,7 @@ export const WebShellDrawer = memo(function WebShellDrawer({
                   className="fixed inset-0 z-20"
                   onClick={() => setNewMenuOpen(false)}
                 />
-                <div className="absolute left-3 bottom-full mb-1.5 w-52 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 z-30 space-y-0.5 text-xs">
+                <div className="absolute left-3 top-full mt-1.5 w-52 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 z-30 space-y-0.5 text-xs">
                   <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
                     Launch terminal in
                   </div>
@@ -464,14 +431,6 @@ export const WebShellDrawer = memo(function WebShellDrawer({
           >
             {workspacePathLabel(targetLabel)}
           </span>
-          <button
-            type="button"
-            aria-label="Hide terminal"
-            onClick={() => setShellOpen(false)}
-            className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       </header>
 
@@ -483,7 +442,6 @@ export const WebShellDrawer = memo(function WebShellDrawer({
             tab={tab}
             active={visible && tab.id === activeTab?.id}
             theme={theme}
-            heightPx={heightPx}
             onCwdChange={(tabId, cwd) => setTabs((prev) => prev.map(
               (item) => item.id === tabId && item.cwd !== cwd ? { ...item, cwd } : item
             ))}

@@ -66,8 +66,8 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Full access** (`full_access`) runs without routine prompts, subject to provider restrictions. Each persona takes the selected mode on its next turn.
   - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Reject).
 - **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to base branch.
-- **Workspace tabs:** Each chat opens in a tab. Workspace file links open read-only Monaco code, image, PDF.js, or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}` (30-min scoped read-only grants, 24 MiB cap). Open a webpage with **New web tab**.
-- **Multi-Tab Interactive PTY Terminal (`Ctrl+\``):** Launches PowerShell / `$SHELL` with UTF-8/CJK support inside `Integration` or any `@member` worktree (`+` tab).
+- **Workspace tabs:** Chats, web links and file previews open in tabs. Middle-click closes a tab. **New** keeps a draft until the first send. File links open Monaco, image, PDF.js or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}`.
+- **Interactive PTY Terminal (`Ctrl+\``):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
 - **Project Memory:** Shared across all sessions of a project (`episodic_jobs` + `project_facts` in FTS5).
 
 ---

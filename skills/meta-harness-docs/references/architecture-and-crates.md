@@ -73,10 +73,10 @@ Never introduce upward or cyclic crate dependencies.
 - `api/client.ts` & `types/api.ts` — Typed `api.*` wrapper, bearer token attachment, `WsHubClient` auto-reconnect.
 - `store/useAppStore.ts` — Normalized Zustand state (theme, sidebar, projects, sessions, members, deltas, trajectories, quotas, memory, skills, storage, WS dispatch).
 - `components/sidebar/Sidebar.tsx` — Project switcher and session actions, including pinning, forking, renaming, archiving, and deleting.
-- `components/common/WorkspaceTabs.tsx` — Chat, file preview, and sandboxed web tabs.
+- `components/common/WorkspaceTabs.tsx` — Shared workspace header and chat, draft, shell, preview, and web tabs.
 - `components/chat/`:
   - `Composer.tsx` & `MentionEditor.tsx` — ContentEditable pills for `@handles`, workflow/action `/commands`, and `/skills`, model and effort controls, approval-mode selection, quota and context rings.
   - `MessageRow.tsx` & `TurnActivityTimeline.tsx` — Virtualized messages, Dispatch/Permission cards, collapsible `Sync Consult` threads, `Worked · N steps` timelines, skill & trajectory `ActivityPill`s.
-  - `WebShellDrawer.tsx` — Multi-tab xterm.js PTY drawer.
+  - `WebShellPane.tsx` — Session-scoped xterm.js PTY terminals in a Shell tab.
 - `components/modals/` — `SettingsDialog.tsx` (`Appearance`, `Harnesses & Models`, `Skills` -> `SkillsSettings.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Session`, `Storage & Data` -> `SettingsBackup.tsx`, `About`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx`, `MemoryModal.tsx`.
 - `desktop/` — Electron main/preload scripts spawning `meta-harness --desktop-child` with ephemeral `MH_DESKTOP_TOKEN` passed securely via environment (stripped before spawning child agents/shells).

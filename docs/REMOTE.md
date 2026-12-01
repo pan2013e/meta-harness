@@ -130,9 +130,11 @@ For Mac loopback forwarding, set `COMPOSE_FILE=compose.yaml:compose.loopback.yam
 
 ## Pairing, passkeys and logout
 
-Use the token in the latest pairing URL in `docker compose logs app`. The default token changes on server restart. Open the browser-facing HTTPS URL, or the local HTTP URL if you are pairing on the Mac through the loopback forward, and enter the token. Keep the pairing URL private. In **Settings → Authentication**, choose **Add passkey** on your intended hostname and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
+Use the token in the latest pairing URL in `docker compose logs app`. Open the browser-facing HTTPS URL, or the local HTTP URL if you are pairing on the Mac through the loopback forward, and enter the token. Keep the pairing URL private. In **Settings → Authentication**, choose **Add passkey** on your intended hostname and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
 
-**Log out** revokes that browser session on the server and closes its open chat and terminal connections. Other devices keep their sessions. Pairing tokens and enrolled passkeys can sign in again. The database retains registered public keys across restarts. Protect the container's runtime volume as account data.
+The default token changes on server restart. Starting with v0.16.2, set `MH_PERSIST_PAIRING_TOKEN=1` in the deployment's `.env` and recreate the app with the same Compose files and profiles. The remote server generates a token on first startup with this setting and saves it inside the runtime volume. The default path is `/home/node/.local/share/meta-harness/pairing-token`. The token survives restarts and container replacement that reuses the volume. To rotate it, stop the app, remove the token file from the runtime volume, then start the app again. A token supplied explicitly with `--auth-token` takes precedence over the saved token.
+
+**Log out** revokes that browser session on the server and closes its open chat and terminal connections. Other devices keep their sessions. Browser sessions are cleared on server restart. Pair again with the current token or use a passkey. The database retains registered public keys across restarts. Protect the runtime volume and pairing URL as account data.
 
 ## Share a Mac folder, including the home folder
 

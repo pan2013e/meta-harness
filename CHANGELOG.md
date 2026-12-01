@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish the unsigned macOS ARM64 GUI and the signed Windows x64 GUI through their respective workflows. Distribute Linux ARM64 and AMD64 Docker images through GHCR with the deployment files inside the image. Standalone CLI downloads and offline container archives end with v0.15.0.
+
 ## 0.15.0
 
 - Deploy from the release bundle with a versioned GHCR image or load a Linux ARM64 or AMD64 release archive. The bundle includes checksums and instructions for an existing Mac mini, private tailnet and Linux reverse proxy.

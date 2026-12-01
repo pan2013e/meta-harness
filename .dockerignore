@@ -22,3 +22,11 @@ web/.env*
 !desktop/
 !desktop/package*.json
 web/public/third-party-licenses.txt
+!compose.yaml
+!compose.loopback.yaml
+!compose.tailscale.yaml
+!deploy/tailscale/
+!deploy/tailscale/serve.json
+!docs/
+!docs/REMOTE.md
+!scripts/share-workspace.mjs

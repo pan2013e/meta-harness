@@ -28,6 +28,11 @@ RUN case "$(dpkg --print-architecture)" in \
     echo "$sha  /tmp/pixi.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/pixi.tar.gz -C /usr/local/bin pixi && rm /tmp/pixi.tar.gz
 COPY deploy/packages.json /etc/meta-harness/packages.json
+COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml /usr/local/share/meta-harness/deployment/
+COPY deploy/packages.json /usr/local/share/meta-harness/deployment/deploy/
+COPY deploy/tailscale/serve.json /usr/local/share/meta-harness/deployment/deploy/tailscale/
+COPY scripts/share-workspace.mjs /usr/local/share/meta-harness/deployment/scripts/
+COPY docs/REMOTE.md /usr/local/share/meta-harness/deployment/docs/
 ARG UV_VERSION=0.13.10
 RUN python3 -m venv /opt/uv && /opt/uv/bin/pip install --no-cache-dir "uv==$UV_VERSION" && \
     ln -s /opt/uv/bin/uv /usr/local/bin/uv && ln -s /opt/uv/bin/uvx /usr/local/bin/uvx

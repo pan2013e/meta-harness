@@ -224,6 +224,7 @@ Under `[git]`, `isolation_mode = "shared_cwd"` selects shared-folder editing for
 
 - **Windows desktop.** The Microsoft Store manages updates. Remove the app in **Settings → Apps → Installed apps**. To move from an older EXE installation to the Store build, install the Store package.
 - **macOS desktop.** Open **Settings → About → Check for updates**. **Update and quit** downloads and verifies the disk image. Drag its app into Applications to replace the existing copy. To uninstall, quit the app and move it to the Trash.
-- **Standalone release.** Run the downloaded binary with `install` to copy it to a per-user bin directory. Use `meta-harness update --check` to check for a release and `meta-harness update` to install it. Restart running instances afterward. Use `meta-harness uninstall` to remove the installed copy. If you supplied `--bin-dir` during installation, supply the same directory for removal.
+- **Docker deployment.** Update the image tag and recreate the services with Docker Compose. [Container updates](REMOTE.md#update-a-deployment)
+- **Standalone binary built from source.** Build the desired tag and run the new binary with `install`, then restart. Use `meta-harness uninstall` to remove the installed copy. If you supplied `--bin-dir` during installation, supply the same directory for removal.
 
 Removing the application keeps the session database, profiles, and settings. By default, config and data live under `meta-harness` in the OS config and local data directories. On Windows these are `%APPDATA%` and `%LOCALAPPDATA%`. On macOS both use `~/Library/Application Support`. On Linux they follow XDG conventions, normally `~/.config` and `~/.local/share`. Use **Settings → Storage & Data** to inspect workspace usage.

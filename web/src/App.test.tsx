@@ -1210,6 +1210,16 @@ describe("UI primitives", () => {
     expect(check).not.toHaveBeenCalled();
   });
 
+  it("directs remote users to the container update instructions", async () => {
+    useAppStore.setState({ settingsSection: "about", remoteAccess: true });
+    vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.15.0", commit: null, release_build: true });
+    render(<SettingsDialog onClose={() => {}} />);
+    await screen.findByText("Version 0.15.0");
+    expect(screen.getByRole("link", { name: "Update the container image" }).getAttribute("href"))
+      .toMatch(/REMOTE\.md#update-a-deployment$/);
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
+  });
+
   it("opens third-party notices as read-only text within Settings", async () => {
     const previous = HTMLDialogElement.prototype.showModal;
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };

@@ -3,12 +3,8 @@ name: Release build
 on:
   workflow_dispatch:
     inputs:
-      cli_only:
-        description: Build only the native binary
-        type: boolean
-        default: false
       publish:
-        description: Publish a GitHub release after all platform builds pass (run from a version tag)
+        description: Publish the macOS disk image and GHCR container (run from a version tag)
         type: boolean
         default: false
 
@@ -16,16 +12,8 @@ permissions:
   contents: read
 
 jobs:
-  release:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            target: windows-x64
-          - runner: macos-15
-            target: macos-arm64
-    runs-on: ${{ matrix.runner }}
+  macos:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -37,34 +25,17 @@ jobs:
             desktop/package-lock.json
       - run: rustup update stable
       - name: Verify runner architecture
-        env:
-          RELEASE_TARGET: ${{ matrix.target }}
-        run: node -e 'const os = { win32:"windows", darwin:"macos" }[process.platform]; if (`${os}-${process.arch}` !== process.env.RELEASE_TARGET) process.exit(1)'
+        run: test "$(uname -m)" = arm64
       - name: Verify release tag
         if: inputs.publish
-        shell: bash
-        env:
-          CLI_ONLY: ${{ inputs.cli_only }}
-        run: |
-          test "$CLI_ONLY" = false
-          test "$GITHUB_REF_TYPE" = tag
-          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./web/package.json").version')"
-      - run: node scripts/build.mjs ${{ (inputs.cli_only || (inputs.publish && matrix.target == 'windows-x64')) && '--cli-only' || '' }}
+        run: test "$GITHUB_REF_TYPE" = tag && test "$GITHUB_REF_NAME" = "v$(node -p 'require("./web/package.json").version')"
+      - run: node scripts/build.mjs
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
       - uses: actions/upload-artifact@v7
         with:
-          name: meta-harness-${{ matrix.target }}
-          path: |
-            dist/cli
-            dist/desktop/*.exe
-            dist/desktop/*.zip
-            dist/desktop/*.dmg
-      - uses: actions/upload-artifact@v7
-        if: inputs.publish
-        with:
-          name: release-${{ matrix.target }}
-          path: dist/release-assets/*
+          name: macos-arm64
+          path: dist/desktop/meta-harness-desktop-macos-arm64.dmg
           if-no-files-found: error
 
   container:
@@ -95,7 +66,7 @@ jobs:
             -t "$image" .
           test "$(docker inspect -f '{{.Architecture}}' "$image")" = "$ARCH"
           bash scripts/test-container-packages.sh "$image"
-      - name: Push architecture image and export the offline asset
+      - name: Push architecture image
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ARCH: ${{ matrix.arch }}
@@ -104,18 +75,10 @@ jobs:
           echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "$IMAGE" "$IMAGE-$ARCH"
           docker push "$IMAGE-$ARCH"
-          mkdir -p release-assets
-          docker save "$IMAGE" | gzip -1 > "release-assets/meta-harness-container-linux-$ARCH.tar.gz"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-container-${{ matrix.arch }}
-          path: release-assets/*
-          compression-level: 0
-          if-no-files-found: error
 
   publish:
     if: inputs.publish
-    needs: [release, container]
+    needs: [macos, container]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -124,10 +87,9 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
-          pattern: release-*
+          name: macos-arm64
           path: release-assets
-          merge-multiple: true
-      - name: Assemble the multi-architecture image and deployment bundle
+      - name: Publish the multi-architecture GHCR image
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -136,27 +98,17 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
           docker buildx imagetools inspect "$image" --raw | jq -e '[.manifests[].platform | select(.os == "linux").architecture] | sort == ["amd64","arm64"]'
-          bundle=$(mktemp -d)
-          cp --parents compose.yaml compose.loopback.yaml compose.tailscale.yaml deploy/tailscale/serve.json \
-            deploy/packages.json scripts/share-workspace.mjs docs/REMOTE.md "$bundle"
-          echo "MH_IMAGE=$image" > "$bundle/.env"
-          tar -czf release-assets/meta-harness-deploy.tar.gz -C "$bundle" .
-          (cd release-assets && sha256sum meta-harness-*.tar.gz > SHA256SUMS)
-      - name: Publish the release assets
+      - name: Publish the macOS disk image
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          assets=()
-          for asset in meta-harness-cli-windows-x64.exe meta-harness-cli-macos-arm64 \
-            meta-harness-desktop-macos-arm64.dmg meta-harness-container-linux-amd64.tar.gz \
-            meta-harness-container-linux-arm64.tar.gz meta-harness-deploy.tar.gz SHA256SUMS; do
-            test -s "release-assets/$asset"
-            assets+=("release-assets/$asset")
-          done
+          set -euo pipefail
+          asset=release-assets/meta-harness-desktop-macos-arm64.dmg
+          test -s "$asset"
           version="${GITHUB_REF_NAME#v}"
           awk -v header="## $version" '$0 == header { section=1; next } section && /^## / { exit } section { print }' CHANGELOG.md > release-notes.md
           if grep -q '[^[:space:]]' release-notes.md; then
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --notes-file release-notes.md
+            gh release create "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --notes-file release-notes.md
           else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --generate-notes
+            gh release create "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --generate-notes
           fi

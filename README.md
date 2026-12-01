@@ -12,16 +12,15 @@ In the `pulse-api` demo, Codex asks Claude which HTTP status to return when a de
 | --- | --- |
 | Windows x64 | Install the desktop app from the [Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC). You can also install the signed AppX from a GitHub release once it is attached. |
 | Apple Silicon Mac | Download `meta-harness-desktop-macos-arm64.dmg`, open it, and drag Meta-Harness into Applications. The published disk image is unsigned. |
-| Standalone on Windows x64 or Apple Silicon | Download the `meta-harness-cli-*` binary for your platform. On macOS, run `chmod +x ./meta-harness-cli-macos-arm64` first. Launch it to open the workspace in your browser. |
-| Linux or Intel Mac | Build the standalone binary from source using the commands below. |
+| Docker on Linux ARM64 or AMD64 | Pull the versioned image from GHCR and copy its Compose files. [Remote deployment](docs/REMOTE.md) |
 
-Release downloads are on the [GitHub Releases page](https://github.com/pan2013e/meta-harness/releases). Launch Meta-Harness from a standard user account. The standalone server opens at `http://127.0.0.1:4410`. For a foreground server without a browser or tray icon, pass both `--no-open` and `--no-tray`. [Remote access and pairing](docs/USAGE.md#7-cli-flags-environment-overrides--remote-access)
+Launch Meta-Harness from a standard user account. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases)
 
 Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code configurations use npm ACP adapters, so have Node.js and `npx` available when using those launchers. Antigravity runs `agy acp` with `gemini --acp` as its fallback. [Example adapter configuration](configs/harnesses.example.toml)
 
 ## Public web access
 
-Download the deployment bundle from a GitHub release and pull the versioned multi-architecture image from GHCR, or load its release archive with Docker. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. Pair once with the printed access key, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
+Pull the versioned multi-architecture image from GHCR. The image includes the Compose files and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. Pair once with the printed access key, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
 
 ## Your first chat
 

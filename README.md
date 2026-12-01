@@ -20,7 +20,7 @@ Install Git for worktree isolation and sign in to at least one harness on the ma
 
 ## Public web access
 
-Pull the versioned multi-architecture image from GHCR. The image includes the Compose files and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. Pair once with the printed access key, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
+Pull the versioned multi-architecture image from GHCR. The image includes the Compose files and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. Pair once with the printed pairing token, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
 
 ## Your first chat
 

@@ -15,7 +15,7 @@ mh-acp        (ACP JSON-RPC client & stdio supervisor, Git worktree broker, Work
   ▲
 mh-switch     (SwitchEngine router, hop guard, peer_consult RPC, orchestrator telemetry/curation, built-in skills sync, MCP tools)
   ▲
-mh-server     (Axum REST + /api/ws hub, bearer auth, PTY WebShell, sandboxed web_preview, CLI & `mcp-bridge`, RustEmbed SPA, tray)
+mh-server     (Axum REST + /api/ws hub, remote container auth & passkeys, container packages, PTY WebShell, sandboxed web_preview, CLI & `mcp-bridge`, RustEmbed SPA, tray)
 ```
 
 Never introduce upward or cyclic crate dependencies.
@@ -31,6 +31,7 @@ Never introduce upward or cyclic crate dependencies.
 - `dag.rs` — `WaitForGraph` tracking active `caller -> target` consult edges to detect and reject deadlocks.
 - `paths.rs` — `AppPaths::resolve()` (`MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR`, `skills_dir()`), `expand_user_path`, `dunce::canonicalize`-based `normalize_path` / `normalize_for_create` / `is_path_within`.
 - `config.rs` & `tokens.rs` — `harnesses.toml` loader, default context windows, and local GPT/Gemini/Claude token estimates.
+- `chat_image.rs` — `ChatImage`, `ChatImageInput`, `MAX_CHAT_IMAGES`, `MAX_CHAT_REQUEST_BYTES` validation and MIME/size guards.
 - `questions.rs` — Shared task-form fields and validated responses.
 - `outbound_proxy.rs` — Resolves the server and harness proxy at startup and keeps loopback connections direct.
 
@@ -45,26 +46,30 @@ Never introduce upward or cyclic crate dependencies.
   - **v7:** `message_images` and the session-chain message index.
   - **v8:** project fact revisions and notification preferences.
   - **v9:** session pins, guidance mode, and fork origin.
-- `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs` — CRUD & sanitized FTS5 queries.
+  - **v10:** partial index `idx_messages_question_resolution` for tracking `user_question` resolution sequence.
+  - **v11:** `removed_session_members` and `clear_removed_member` trigger.
+  - **v12:** `passkeys` (origin-scoped WebAuthn credentials).
+- `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs`, `passkeys.rs` — CRUD, passkey persistence, & sanitized FTS5 queries.
 
 ### `crates/mh-acp/src/`
 - `protocol.rs` & `client.rs` — ACP stdio JSON-RPC 2.0 client (`initialize`, `session/new`, `session/load`, `session/set_config_option`, `session/prompt`, `session/cancel`, `usage_update`, 25 ms delta coalescing, child-session isolation).
 - `supervisor.rs` — Lazy spawning keyed by `(session_id, member_handle)`, idle hibernation reaper (`idle_process_ttl_secs`), catalog cache, `run_ephemeral_prompt` (for auto-titling & intent classification), and native conversation archive/restore/delete hooks.
-- `broker.rs` — `WorkspaceBroker` handling `fs/read_text_file`, `fs/write_text_file`, `terminal/*`, `session/request_permission` (auto-allowing member worktree edits, project reads, read-only `skill_read_roots`, saved session patterns, and orchestrator/member auto-approved MCP switch tools).
-- `worktree.rs` — Integration & lazy executor worktree lifecycle, auto-commit, fast-forward/merge/conflict detection, peer sync, `merge`/`squash`/`patch` promotion, checkpointing, and pruning.
-- `quota.rs`, `profile.rs`, `maintenance.rs`, `platform.rs`, `mock_agent.rs` — Quota probes, CLI version and sign-in jobs, isolated profiles, process-tree guards, and the deterministic mock ACP agent used in tests.
+- `broker.rs` & `approval.rs` — `WorkspaceBroker` handling `fs/read_text_file`, `fs/write_text_file`, `terminal/*`, `session/request_permission` (auto-allowing member worktree edits, project reads, read-only `skill_read_roots`, saved session patterns, and registered MCP switch tools), plus per-harness native approval-mode mapping.
+- `worktree.rs` (and `worktree/review.rs`) — Integration & lazy executor worktree lifecycle, auto-commit, fast-forward/merge/conflict detection, peer sync, bounded diff review, `merge`/`squash`/`patch` promotion, checkpointing, and pruning.
+- `quota.rs`, `profile.rs`, `antigravity.rs`, `maintenance.rs`, `trajectory.rs`, `platform.rs`, `mock_agent.rs` — Quota probes, Antigravity CLI lifecycle helpers, CLI version and sign-in jobs, isolated profiles, trajectory normalization, process-tree guards, and the deterministic mock ACP agent used in tests.
 
 ### `crates/mh-switch/src/`
 - `router.rs` — `SwitchEngine`, `SessionRuntime`, parallel turn queueing, delta context formatting (`<group_chat_updates>`, `<available_skills>`, `<activated_skills>`, `<orchestrator_telemetry>`, `<slash_commands>`), post-turn Git integration, conflict escalation, memory curation, 429 failover, context usage reporting, `/compact`, auto-title, `<250 ms` `cancel_session`.
-- `skills.rs` — Embedded `meta-harness-docs` hash-checked synchronization (`ensure_builtin_skills`), reset helper, global + `.agents/skills/` discovery, skill read & deduplicated `ActivityPill` emission.
+- `skills.rs` — Embedded `meta-harness-docs` hash-checked synchronization (`ensure_builtin_skills`), reset helper, global + `.agents/skills/` discovery, skill read & turn trajectory skill-event recording.
 - `mcp.rs` & `orchestrator.rs` — MCP tool schemas (`list_switch_tools`) & dispatch (`execute_mcp_tool`), telemetry formatting, and curation prompts.
-- `questions.rs` — Pending decisions, transcript cards, and cancellation scoped to a turn.
+- `fork.rs` & `questions.rs` — Session forking (worktree + native ACP fork support) and pending user questions, transcript cards, and turn-scoped cancellation.
 
 ### `crates/mh-server/src/`
 - `lib.rs` — `WebAssets` (`RustEmbed` of `../../web/dist`) and the Axum API, preview, and SPA router. `/internal/mcp` is on a separate loopback listener.
 - `routes.rs`, `skills.rs`, `settings.rs`, `harness_jobs.rs` — REST handlers, skill Git/local/custom installers, storage breakdown & cleanup.
 - `proxy_health.rs` & `service_latency.rs` — Proxy selection, health checks, and public-site latency measurements through the backend route.
-- `mcp_bridge.rs`, `pty.rs`, `web_preview.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, PTY and chat WebSockets, signed previews, LAN HTTPS and authentication, privilege check, GitHub updates, OS tray, and CLI entrypoint.
+- `packages.rs` & `passkeys.rs` — Remote container Pixi package allowlist/installer (`/api/settings/packages*`) and WebAuthn passkey registration/login (`/api/auth/passkey/*`).
+- `mcp_bridge.rs`, `pty.rs`, `web_preview.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, PTY and chat WebSockets, signed previews, remote container HTTPS and session authentication, privilege check, GitHub updates, OS tray, and CLI entrypoint.
 
 ---
 
@@ -76,7 +81,7 @@ Never introduce upward or cyclic crate dependencies.
 - `components/common/WorkspaceTabs.tsx` — Shared workspace header and chat, draft, shell, preview, and web tabs.
 - `components/chat/`:
   - `Composer.tsx` & `MentionEditor.tsx` — ContentEditable pills for `@handles`, workflow/action `/commands`, and `/skills`, model and effort controls, approval-mode selection, quota and context rings.
-  - `MessageRow.tsx` & `TurnActivityTimeline.tsx` — Virtualized messages, Dispatch/Permission cards, collapsible `Sync Consult` threads, `Worked · N steps` timelines, skill & trajectory `ActivityPill`s.
+  - `MessageRow.tsx`, `TurnActivityTimeline.tsx`, & `UserQuestionCard.tsx` — Virtualized messages, Dispatch/Permission/Question cards, collapsible `Sync Consult` threads, `Worked · N steps` timelines (including skill steps), and trajectory `ActivityPill`s.
   - `WebShellPane.tsx` — Session-scoped xterm.js PTY terminals in a Shell tab.
-- `components/modals/` — `SettingsDialog.tsx` (`Appearance`, `Harnesses & Models`, `Skills` -> `SkillsSettings.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Session`, `Storage & Data` -> `SettingsBackup.tsx`, `About`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx`, `MemoryModal.tsx`.
+- `components/modals/` — `SettingsDialog.tsx` (`Appearance`, `Notifications` -> `NotificationSettings.tsx`, `Harnesses & Models` -> `HarnessMaintenance.tsx`, `Skills` -> `SkillsSettings.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Session` -> `SessionBehaviorSettings.tsx`, remote-only `Authentication` -> `AuthenticationSettings.tsx` & `Packages` -> `PackagesSettings.tsx`, `Network` -> `NetworkSettings.tsx`, `Storage & Data` -> `SettingsBackup.tsx`, `About` -> `AboutUpdates.tsx`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx`, `MemoryModal.tsx`.
 - `desktop/` — Electron main/preload scripts spawning `meta-harness --desktop-child` with ephemeral `MH_DESKTOP_TOKEN` passed securely via environment (stripped before spawning child agents/shells).

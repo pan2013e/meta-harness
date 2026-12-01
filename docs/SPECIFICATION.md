@@ -12,14 +12,14 @@ Meta-Harness combines four architectural layers inside a single low-footprint Ru
 
 ```mermaid
 flowchart TB
-    subgraph Browser["Web Frontend (Loopback by Default / HTTPS on LAN)"]
+    subgraph Browser["Web Frontend (Loopback Locally / Remote Container HTTPS)"]
         ChatUI["Group Chat, Collapsible Consults & @Mention Composer"]
         GitBar["Session Header, Diff Review, Terminal & Promote"]
         Drawer["Turn Activity, Project Memory & Settings"]
     end
 
     subgraph Backend["Rust Backend (`meta-harness` single binary)"]
-        WS["Axum REST + WS Hub (+ Optional Bearer Auth)"]
+        WS["Axum REST + WS Hub (+ Remote Container Auth)"]
         Switch["Switch Router (Parallel Queue, Hop Guard, Wait-For DAG)"]
         Orch["Orchestrator Pipeline, Memory Curator & Quota Engine"]
         GitBroker["Git Worktree Broker (Zero-Token Clean Merge & Sync)"]
@@ -87,8 +87,6 @@ sequenceDiagram
 3. **Promotion.** Merge, squash, and unstaged patch promotion use the recorded base branch and require a clean project checkout. Commit-based promotion updates the session baseline and integration worktree. Promotion holds the same integration lock as automatic merges. Review includes the primary branch, its current commit, and any blocking checkout state. The browser supplies the reviewed target SHA on promotion. Git prepares the result against the current target and guards its update against a changed HEAD, conflicting worktree content, and ignored files in the way. Quick Sessions have their own Git history.
 4. **Archive and restore.** Archiving checkpoints the worktrees and removes their checkouts while retaining session data and branches. Restoring recreates the integration checkout as needed. Deleting a session prunes its worktrees and branches.
 
----
-
 ### Review cost on large projects
 
 Chat requests change totals. Opening the review requests the patch separately. To include untracked files, the broker copies the Git index and marks their paths as intent-to-add in that copy. It stops reading patch output at 256 KiB. Git still inspects file contents to calculate complete insertion and deletion totals.
@@ -101,6 +99,8 @@ In a Windows debug-build comparison against commit `ce1d1f1`, a fixture with 3,0
 | Peak temporary file bytes | 26.4 MiB | 0.38 MiB |
 
 A second fixture had 12,000 tracked files totaling 111.4 MiB. One clean integration checkout used another 111.4 MiB in logical file sizes. A 16 MiB ignored build cache stayed in the original project. The storage scan excluded an external directory junction and archiving removed the managed checkout. Disk allocation and timings depend on the filesystem, Git configuration, and project contents.
+
+---
 
 ## 3. ACP Client Lifecycle & Worktree-Smart Permissions (`mh-acp`)
 
@@ -175,7 +175,7 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | `chat_send_message` | All | Posts a visible message labeled with its peer recipients and triggers their turns asynchronously (consumes 1 hop). |
 | `peer_consult` | All | Synchronous mid-turn question to a peer with DAG deadlock prevention; renders as a compact collapsible thread in Group Chat (consumes 1 hop). |
 | `trajectory_list` | All | Lists recent turns (`turn_id`, `member`, `summary`, `touched_files`, `git_diff_stat`, `status`). |
-| `trajectory_read` | All | Reads a peer's trajectory (`summary` \| `tool_calls` \| `diffs` \| `full`, max 16 KB/page); emits a subtle inline pill in Group Chat (`@claude read @codex's trajectory`). |
+| `trajectory_read` | All | Reads a peer's trajectory (`summary` \| `tool_calls` \| `diffs` \| `full`, max 16 KiB/page); emits a subtle inline pill in Group Chat (`@claude read @codex's trajectory`). |
 | `memory_recall` | All | Searches historical jobs using FTS5 and active project facts by category or summary. |
 | `memory_record_fact` | All | Records a project fact, or revises an agent-authored fact in place using `fact_id` and `expected_updated_at` from recall. User-authored facts are edited in Project Memory. |
 | `quota_get_status` | All / Orch | Returns adapter-level subscription quota headroom snapshots. |
@@ -221,12 +221,13 @@ To keep memory high-signal without low-level clutter:
 
 | Tables | Stored data |
 | :--- | :--- |
-| `projects`, `sessions`, `session_members`, `removed_session_members` | Workspaces, optional project ownership, integration branches, session preferences, archive timestamps, and member state. A null `project_id` identifies a Quick Session. Removed handles prevent automatic provisioning from re-adding a member. |
-| `messages`, `turn_trajectories`, `trajectory_events` | Sequenced chat history, turn metadata, and normalized trajectory events. |
+| `projects`, `sessions`, `session_members`, `removed_session_members`, `session_harness_conversations` | Workspaces, optional project ownership, integration branches, session preferences, archive timestamps, member state, and linked native harness conversation IDs. A null `project_id` identifies a Quick Session. Removed handles prevent automatic provisioning from re-adding a member. |
+| `messages`, `message_images`, `turn_trajectories`, `trajectory_events` | Sequenced chat history, attached chat image blobs, turn metadata, and normalized trajectory events. |
 | `session_permission_rules` | Session-scoped approvals. Brokered command approvals match the exact command and arguments inside the workspace, with no custom environment. |
-| `episodic_jobs`, `episodic_jobs_fts`, `project_facts` | Project job summaries, searchable FTS5 entries, and durable facts. |
-| `adapter_quota_prefs`, `adapter_model_prefs`, `global_personas` | Adapter-level preferences and reusable persona templates. |
+| `episodic_jobs`, `episodic_jobs_fts`, `project_facts` | Project job summaries, searchable FTS5 entries, and durable facts with revision timestamps. |
+| `adapter_quota_prefs`, `adapter_model_prefs`, `global_personas`, `notification_preferences` | Adapter-level preferences, reusable persona templates, and notification toggles. |
 | `skill_states` | Enable/disable flags, install source/origin metadata, and embedded hash tracking for global and repo-local skills. |
+| `passkeys` | Origin-scoped WebAuthn passkey credentials for remote container sign-in. |
 
 ---
 
@@ -252,6 +253,9 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 | Global personas | `GET /api/adapters` includes global templates. `POST /api/personas` saves a template, `DELETE /api/personas/{handle}` removes it, and `POST /api/sessions/{id}/personas/{handle}` adds a copy to a session. |
 | Harnesses and quotas | Adapter listing and probing use `GET /api/adapters` and `GET /api/adapters/probe`. Version, profile, operation, defaults, and quota endpoints are grouped under `/api/adapters/{id}`. `GET /api/quotas` reads snapshots and `POST /api/quotas/refresh` refreshes them. |
 | Settings and storage | `GET/POST /api/settings` exports or merges versioned preferences. `GET/PUT /api/settings/notifications` reads or replaces notification preferences. `GET /api/settings/proxy` reads server proxy status, `POST /api/settings/proxy` checks the configured proxy, and desktop `PUT /api/settings/proxy` validates, checks, and applies a proxy setting. Storage usage and cleanup use `GET /api/storage` and `POST /api/storage/cleanup`. |
+| Authentication and passkeys | `GET /api/auth/status` reports whether authentication and remote mode are active. `POST /api/auth/session` pairs with the access token and `POST /api/auth/logout` revokes the current browser session. Remote HTTPS origins support WebAuthn registration and login under `/api/auth/passkey/{register,login}/{start,finish}`. |
+| Skills | `GET/POST /api/skills` lists enabled/disabled skills or creates a custom inline skill. `POST /api/skills/install-folder` and `POST /api/skills/install-git` install bundles. `/api/skills/{id}`, `PUT /api/skills/{id}/content`, and `POST /api/skills/{id}/reset` inspect, toggle, edit, delete, or reset a skill. |
+| Container packages | In the remote container, `GET /api/settings/packages` lists the read-only allowlist (`/etc/meta-harness/packages.json`) and install state, and `POST /api/settings/packages/{name}` installs an approved conda-forge package via Pixi. |
 | Chat and approvals | `GET/POST /api/sessions/{id}/messages` reads or sends chat. The composer can send `recipient_overrides` keyed by handle. `POST /api/sessions/{id}/cancel` stops activity and cancels pending dispatch confirmations. Use `POST /api/sessions/{id}/dispatches/{dispatch_id}/confirm` or `/cancel` to resolve a specific dispatch. `POST /api/sessions/{id}/messages/{message_id}/resume` resumes a failed or cancelled turn. `POST /api/sessions/{id}/permissions/{req_id}` resolves a request with `option_id` and optional `allow_pattern`. |
 | Chat images | `POST /api/sessions/{id}/messages` accepts up to four `images` containing `mime_type` and base64 `data`. Each image is limited to 5 MiB. `GET /api/sessions/{id}/messages/{message_id}/images/{image_index}` reads the binary image. The message stores image metadata, and the server passes the bytes to harnesses that advertise ACP image support in that message's routing chain. |
 | Git and shells | `GET /api/sessions/{id}/diff` returns the integration diff. `POST /api/sessions/{id}/promote` accepts `merge`, `squash`, or `patch`. The embedded terminal uses the `/api/sessions/{id}/pty` WebSocket. `POST /api/sessions/{id}/run-command` runs a command in the session workspace. Use `GET /api/sessions/{id}/diff?summary=true` for the header totals without patch content or a primary-checkout scan. Full review limits the patch to 256 KiB and computes complete totals independently. Promotion accepts an optional `expected_target_sha` and returns HTTP 409 for a stale or blocked target. The legacy `open-terminal` POST returns HTTP 400 and directs the user to the built-in shell. |
@@ -276,7 +280,7 @@ HTML preview documents can load local styles, scripts, and other relative assets
 - Failed and cancelled turns show their outcome in chat. **Resume** starts a continuation for the same persona with the saved task and attachments. Sending a new message removes Resume from earlier outcomes in that chat. Each explicit resume opens a fresh routing chain and leaves the original turn in the transcript.
 - Meta-Harness retries temporary connection failures during harness startup within the original startup deadline. Codex's WebSocket-to-HTTPS fallback appears in turn steps. If recovery stalls, the turn records a resumable failure and preserves prior work for an explicit continuation.
 - Startup shows connection and harness checks first. Model, quota, and workspace lookups can finish with progress indicators while the main UI is available.
-- Settings contains Appearance, Notifications, Harnesses & Models, Skills, Global Personas, Session, Network, Storage & Data, and About. The browser persists theme selection in local storage. **Skills** manages the preinstalled `meta-harness-docs` skill as well as local folder, Git URL, custom inline, and repo-local (`.agents/skills/`) skills.
+- Settings contains Appearance, Notifications, Harnesses & Models, Skills, Global Personas, Session, Network, Storage & Data, and About (plus Authentication and Packages in remote container deployments). The browser persists theme selection in local storage. **Skills** manages the preinstalled `meta-harness-docs` skill as well as local folder, Git URL, custom inline, and repo-local (`.agents/skills/`) skills.
 
 ### 7.4 Build and versioning
 

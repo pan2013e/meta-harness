@@ -24,7 +24,7 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
 - **Antigravity CLI** keeps the native conversation available across archive and restore. Deleting the chat asks `agy conversations clean` to remove its linked conversation IDs in the profile that created them. Antigravity applies its own rules for subagent conversations and skips active trees. If another app still has a conversation open, Meta-Harness reports the incomplete cleanup. [Antigravity conversation management](https://antigravity.google/docs/cli/conversations/)
 
-Use **Pin** in the same menu to keep a chat above unpinned chats in the project. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. For other participants, including Antigravity CLI versions without ACP fork support, the fork names the affected agents in chat. They start fresh native conversations using the copied transcript on their next turn.
+Use **Pin** in the same menu to keep a chat above unpinned chats in the project, **Export** to download the transcript, trajectories, and images as JSON, or **Copy Session ID** to paste a linked reference in another chat. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. For other participants, including Antigravity CLI versions without ACP fork support, the fork names the affected agents in chat. They start fresh native conversations using the copied transcript on their next turn.
 
 Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. Web links in chat open web tabs, which offer **Open in browser** for sites that block embedded viewing.
 
@@ -78,7 +78,7 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
   - **Approve for me** uses the harness's automatic review where available. Otherwise, the harness and broker approve routine local operations and can still ask for a decision.
   - **Full access** lets the harness edit files and use the network without routine prompts, subject to any provider or administrator restrictions.
   - The mode applies to each persona's next turn. Registered Meta-Harness switch tools get one-time approval in every mode, subject to the switch's own role and dispatch checks.
-  - Use `Alt+A` to allow once or `Alt+R` to reject. The card disappears after the decision.
+  - Use `Alt+A` to allow once or `Alt+R` to deny. The card disappears after the decision.
 - **Live Quota & Context Rings:** Bottom-right rings display current subscription utilization and per-member context composition (reported directly by ACP when supported, or estimated against the model's context window).
 
 ---
@@ -116,7 +116,7 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 ## 4. Built-In Multi-Tab Terminal
 
-Open a **Shell** tab from the chat header or enter `/shell` in the composer. Press Ctrl + backtick (Command + backtick on macOS) to switch between the shell and its chat.
+Open a **Shell** tab from the chat header or enter `/shell` in the composer. Press `Ctrl` + backtick (`Cmd` + backtick on macOS) to switch between the shell and its chat.
 
 ![Interactive Multi-Tab Terminal](media/terminal.png)
 
@@ -152,16 +152,16 @@ Open **Settings** in the bottom-left sidebar.
 - **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
 - **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Agent hop limit** (`2–16`), and prune saved command allow-rules.
-- **Network** shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup.
-  - **Service latency** measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
-- New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
+- **Authentication** *(remote container)*: Enroll or manage WebAuthn passkeys for the current HTTPS origin, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
+- **Packages** *(remote container)*: Install approved conda-forge command-line tools via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
+- **Network:** Shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup.
+  - **Service latency:** Measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
+  - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
 - **Storage & Data:**
   - View itemized disk usage across SQLite DB, active project worktrees, Quick Sessions, archived sessions, and orphan caches.
   - Run **Clear Caches & Orphans** or **Delete Archived Sessions**.
   - **Settings backup:** Export/import versioned JSON containing your theme, harness model defaults, quota preferences, and global personas.
 - **About:** Displays app version, 6-character build commit, and repository link. Open third-party license notices in the read-only viewer.
-
----
 
 ### Session settings
 
@@ -175,6 +175,8 @@ Each active Git session checks out one integration copy of the tracked files. An
 
 Chat loads changed-file and line totals first. Opening diff review requests up to 256 KiB of patch text along with the complete totals. A partial diff notice means there are additional changes to inspect in the integration checkout.
 
+---
+
 ## 7. CLI Flags, Environment Overrides, & Remote Access
 
 Launch Meta-Harness as a standard user. The app refuses Unix root and elevated Windows launches.
@@ -186,9 +188,9 @@ meta-harness serve [OPTIONS]
 
 | Flag / Env Var | Description | Default |
 | :--- | :--- | :--- |
-| `--bind <ADDR:PORT>` | Listen on this address for web and terminal traffic | `127.0.0.1:4410` |
-| `--tls-cert <PATH>`, `--tls-key <PATH>` | PEM certificate chain and private key for HTTPS | Required for a non-loopback bind |
-| `--auth-token <TOKEN>` | Require pairing with a supplied token of at least 24 characters | Random generated token when binding outside loopback |
+| `--bind <ADDR:PORT>` | Listen on this address for web and terminal traffic (non-loopback binds require the isolated Linux remote container with TLS) | `127.0.0.1:4410` |
+| `--tls-cert <PATH>`, `--tls-key <PATH>` | PEM certificate chain and private key for HTTPS | Required for a non-loopback bind inside the remote container |
+| `--auth-token <TOKEN>` | Require pairing with a supplied token (24–256 printable ASCII characters without spaces) | Random generated token in the remote container or when binding outside loopback |
 | `--no-open` | Do not automatically launch a browser tab | Opens on loopback |
 | `--no-tray` | Run in the foreground without system tray / menu bar icon | Tray enabled on Windows/macOS releases |
 | `--config <PATH>` | Path to `harnesses.toml` configuration | Auto-discovered |

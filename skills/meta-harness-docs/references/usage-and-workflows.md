@@ -64,11 +64,11 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Require approval** (`require_approval`, default) permits workspace edits and asks for external access and unapproved shell commands. A direct command and its exact arguments can be approved for the session within the workspace when there is no custom environment.
   - **Approve for me** (`approve_for_me`) uses native automatic review where available and can prompt when needed.
   - **Full access** (`full_access`) runs without routine prompts, subject to provider restrictions. Each persona takes the selected mode on its next turn.
-  - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Reject).
+  - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Deny).
 - **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to the checked-out base branch. Patch mode leaves the changes unstaged. With `git.auto_merge_clean_turns = false`, executor commits stay on their own branches for manual integration.
 - **Working alongside another agent:** Review the session base and current checkout commits. Refresh after a target change. A dirty checkout, an in-progress Git operation, or conflicting changes can block promotion.
 - **Workspace tabs:** Chats, web links and file previews open in tabs. Middle-click closes a tab. **New** keeps a draft until the first send. File links open Monaco, image, PDF.js or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}`.
-- **Interactive PTY Terminal (Ctrl + backtick, or Command + backtick on macOS):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
+- **Interactive PTY Terminal (`Ctrl` + backtick, or `Cmd` + backtick on macOS):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
 - **Project Memory:** Shared across all sessions of a project (`episodic_jobs` + `project_facts` in FTS5).
 
 ---
@@ -77,20 +77,22 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 
 Open **Settings** from the bottom-left sidebar:
 - **Appearance:** `Obsidian Studio` (default), `Tokyo Night`, `Catppuccin Mocha`, `Paper Daylight`.
+- **Notifications:** Opt in to approval and turn completion alerts. Electron uses system notifications and the standalone web app needs browser permission and an open tab.
 - **Harnesses & Models:** Probe CLIs, refresh quotas, choose defaults, and manage separate profiles. Codex offers browser and device-code methods from the sign-in button.
 - **Skills:** View enabled/disabled global & repo-local (`.agents/skills/`) skills, install from **Local Folder** or **Git / GitHub URL**, author custom skills inline, inspect/edit files, reset built-ins, or uninstall.
 - **Global Personas:** Reusable specialist templates (e.g. `@codex-reviewer`) copied into new sessions or added via **Add to session**.
 - **Session:** Reassign orchestrator, tune `max_hops` (`2–16`), edit member models/personas, adjust approval mode, prune session command allow-rules.
+- **Authentication** *(remote container)*: Enroll WebAuthn passkeys for the current HTTPS origin or **Log out** of the current browser session.
+- **Packages** *(remote container)*: Install approved conda-forge command-line tools from `/etc/meta-harness/packages.json` via Pixi into the persistent container volume.
+- **Network:** Desktop proxy changes take effect immediately. A failed explicit proxy check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. Service latency measures response-header timings for ChatGPT, Gemini, and Claude from the server's current route.
 - **Storage & Data:** Itemized disk usage breakdown, **Clear Caches & Orphans**, **Delete Archived Sessions**, and versioned JSON Settings export/import.
 - **About:** App version, six-character build commit, license and third-party notices, and release update checks.
-- **Notifications:** Opt in to approval and turn completion alerts. Electron uses system notifications and the standalone web app needs browser permission and an open tab.
-- **Network:** Desktop proxy changes take effect immediately. A failed explicit proxy check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. Service latency measures response-header timings for ChatGPT, Gemini, and Claude from the server's current route.
 
 ### CLI & Environment Overrides
 - Run as a standard user. Both app entry points refuse Unix root and elevated Windows launches.
 - `meta-harness [serve]` flags include `--bind <ADDR:PORT>` (default `127.0.0.1:4410`), `--tls-cert <PATH>`, `--tls-key <PATH>`, `--auth-token <TOKEN>`, `--no-open`, `--no-tray`, `--config <PATH>`, and `--data-dir <PATH>`.
 - Env overrides: `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` (defaults Quick Sessions to `~/.meta-harness/workspaces`).
 - `--proxy <URL>` configures outbound connections from the standalone server and its harnesses. A browser uses its own network settings. Loopback remains direct.
-- Direct LAN binds require a trusted HTTPS certificate and key. Use `#token=<TOKEN>` pairing in browsers or `Authorization: Bearer <TOKEN>` for API clients. The browser receives a signed `HttpOnly; SameSite=Strict` session cookie that expires after 24 hours and is `Secure` over HTTPS. The chat and terminal sockets also close at expiry.
-- To use an HTTPS reverse proxy, bind Meta-Harness to loopback, configure a strong `--auth-token`, and forward the original `Host` and WebSocket upgrades. Pairing grants workspace and terminal access.
+- Native listeners serve local clients only. Public or reverse-proxied access requires the isolated Linux remote container (`MH_REMOTE_ROOT`, see `docs/REMOTE.md`), HTTPS (directly via `--tls-cert`/`--tls-key` or behind an HTTPS reverse proxy that forwards the original `Host` and WebSocket upgrades), and authentication.
+- Pair in a browser with the printed pairing token (or sign in with an enrolled passkey at the public HTTPS origin); API clients can send `Authorization: Bearer <TOKEN>` over HTTPS. Browser sessions use a random in-memory session ID in an `HttpOnly; SameSite=Strict` cookie (`Secure` over HTTPS) bound to the request authority, expire after 24 hours, and close open chat and terminal sockets on expiry or **Log out**.
 - Microsoft Store manages Windows desktop updates. macOS desktop updates use the disk image from GitHub Releases. Docker deployments update through Docker Compose and GHCR. Local standalone builds provide `install` and `uninstall`. Uninstall keeps sessions and settings.

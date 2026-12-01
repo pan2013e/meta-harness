@@ -4,7 +4,7 @@
 
 [server]
 bind = "127.0.0.1:4410"
-# A non-loopback bind requires HTTPS and authentication. Supply the certificate and key on the CLI.
+# Non-loopback binds require the isolated Linux remote container (see docs/REMOTE.md), HTTPS, and authentication.
 open_browser_on_start = true
 
 [switch]

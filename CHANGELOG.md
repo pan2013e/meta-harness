@@ -2,35 +2,33 @@
 
 ## Unreleased
 
-- Show Antigravity quota diagnostics for the selected profile and provide a separate shared CLI usage check. Preserve native history on archive, clean linked IDs on delete, and allow transcript-based continuation when a harness cannot fork native context.
-- Display the current project checkout in diff review. Guard promotion against a stale reviewed commit, local edits, and conflicts with work committed outside Meta-Harness.
-- Load diff totals separately from patch text, cap previews while reading Git output, and avoid writing untracked file contents into temporary Git objects. Reduce repeated storage scans during cleanup.
-- Align the sidebar and tab-bar dividers. Group Session settings for direct guidance, hop limits, and approval mode with consistent keyboard, touch, and theme behavior.
-- Refresh the README walkthrough and all seven documentation screenshots from the current interface at 2880 × 1800.
+## 0.14.2
 
-- Preserve untracked files during archive, Git exclusion rules containing non-UTF-8 bytes, and Unicode and renamed paths in change reports. Apply patch promotions from older subfolder projects across the full repository.
-- Report Git worktree setup failures before starting a chat. Honor configured isolation and automatic-merge settings, preserve built-in harness settings under partial overrides, and accept server options on either side of `serve`.
-- Preserve terminal output through process exit, including the newest bytes when a harness requests a limit. Recognize PowerShell-only harness launchers on Windows.
-- Keep failed chat loads retryable, preserve drafts across slow sends and navigation, and allow archived chats to be read before restoring them. Scope approval shortcuts to the displayed chat and show when a diff preview is partial.
-- Keep quoted commands out of routing, carry attachments through `/compact`, cancel pending dispatch confirmations with Stop All, and deliver question answers to resumed harness conversations.
-- Show the backend’s startup diagnostic in the desktop error dialog and keep a session’s orchestrator selection when a harness is temporarily unavailable.
-- Roll back new worktrees and member records after a failed session creation. Preserve explicit member removals when reopening a chat, and cancel active sessions during project deletion.
-- Reorganize installation and first-chat instructions, document custom adapters and promotion modes, and serve HTML preview assets through the Vite development proxy.
-- Use one workspace header for tabs and chat controls. Add middle-click tab closing and keep session shells connected in their own tabs.
-- Keep new chat drafts out of the sidebar until the first message is sent.
-- Fix Windows Store startup on machines without MinGW and verify the backend loads with a system-only PATH during release builds.
-- Use the Windows icon for the desktop window and open **Skills → Install Folder…** in the system folder picker.
-- Pin chats in the project sidebar. Fork an idle Git-backed project chat, including its worktrees, transcript, and native conversations when all agents with existing context support ACP forking.
-- Choose whether a message with a leading agent mention queues or interrupts that agent's current turn in **Settings → Session**.
-- Open chats, file previews, and web pages in workspace tabs.
-- Preserve unfinished question answers across session switches and group answered questions with Codex's matching tool calls.
-- Report only the changes introduced by each automatic merge and wait for a fresh diff before enabling promotion.
-- Recognize Codex permission frames for verified embedded switch calls by their current session and tool-call ID.
-- Verify that an orchestrator actually merged the conflicting executor commit before reporting success. Preserve that commit when retrying conflict resolution.
-- Keep composer drafts, quotes, attachments, and model choices when switching sessions. Enable quote-only sends and group resolved questions with their matching tool steps.
-- Share the session menu style across chat, the composer, text fields, and the terminal. Show quoted selections in removable composer cards with speaker attribution.
-- Show a loading state during session switches and move resolved question cards into the turn steps.
-- Publish prebuilt packages for Windows x64 and Apple Silicon only. Intel Mac users can build locally from source.
+### Workspace and chat
+
+- Open chats, file previews, web pages, and session shells in workspace tabs. Middle-click closes a tab. Switching tabs keeps the shell connected. The sidebar and tab bar now share a 48-pixel header.
+- Pin chats in the sidebar, read archived transcripts, and fork an idle Git-backed project chat with its worktrees and transcript. Harnesses that support native forking copy their conversations. Other participants start fresh native conversations using the copied chat.
+- Start a draft without adding a sidebar entry until the first send. Text, quotes, attachments, model choices, and unfinished question answers survive session switches. Failed chat loads offer a retry in place.
+- Session settings group direct guidance, the agent hop limit, and approval mode. Choose whether a leading mention queues or interrupts a busy agent. Approval shortcuts act on the visible chat. Stop All also cancels pending dispatch confirmations.
+- Quoted commands stay out of routing. A leading `/compact` can carry a follow-up task and images. Resumed harnesses receive answers to questions they have already read.
+
+### Git and large projects
+
+- Diff review shows the session’s base commit and the current project checkout. Promotion checks the reviewed target again before applying changes. It reports stale commits, local edits, and conflicts with another agent’s work. Patch promotion leaves the result unstaged.
+- Chat loads change totals separately from the patch. Review reads up to 256 KiB of patch text and identifies partial previews. Untracked file contents stay out of temporary Git objects, and storage cleanup avoids walking active checkouts twice.
+- Failed session creation rolls back the new checkout, branch, and member records. Archiving preserves untracked files hidden by Git status preferences. Change reports retain Unicode filenames and renames. Cleanup reports branches still held by another checkout.
+- Honor the configured isolation and automatic-merge settings. Automatic merge notices report the changes from that merge, and conflict resolution verifies the executor commit reached the integration branch.
+
+### Harnesses and desktop
+
+- Antigravity quota checks use the selected profile and explain sign-in requests and timeouts. A separate profile can check shared CLI usage independently. Archive and restore preserve native Antigravity history. Deletion uses the linked conversation IDs in their recorded profile and reports incomplete cleanup.
+- Partial harness configuration overrides preserve built-in settings. Reopening a chat preserves removed members and the chosen orchestrator when a CLI is temporarily unavailable. Codex permission requests for embedded switch calls are matched to the current session and tool call.
+- Windows supports PowerShell-only harness launchers and Store startup on machines without MinGW. The desktop error dialog includes backend startup diagnostics. Terminal output retains the latest bytes through process exit.
+
+### Downloads and documentation
+
+- Prebuilt packages target Windows x64 and Apple Silicon. Intel Mac and Linux users can build from source. The Windows desktop package is distributed through the Microsoft Store after certification.
+- The README starts with installation and a first chat. The usage guide covers custom adapters, working alongside another agent, and disk use. All seven screenshots and the looping walkthrough were recaptured from the current UI at 2880 × 1800.
 
 ## 0.11.1
 

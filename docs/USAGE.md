@@ -53,7 +53,7 @@ While working concurrently, harnesses connect through Meta-Harness's embedded MC
 
 ### Composer Controls & Slash Commands
 
-Right-click selected chat text to copy it or choose **Quote in composer**. Each quote appears as a removable excerpt with its speaker's name. On send, quotes become blockquotes and their mentions and slash commands stay as reference text. Sessions, selected messages, the composer, text fields, and the terminal use the same themed menu. The Windows title bar follows the selected theme.
+Right-click selected chat text to copy it or choose **Quote in composer**. Each quote appears as a removable excerpt with its speaker's name. On send, quotes become blockquotes and their mentions and slash commands stay as reference text. Sessions, selected messages, the composer, text fields, and the terminal use the same themed menu. Switching sessions keeps each draft, including quotes and image attachments, for as long as the app remains open. The Windows title bar follows the selected theme.
 
 - **Atomic Pills:** `@mentions`, `/commands`, and `/skills` convert into indivisible pills (delete cleanly with a single `Backspace` or click `×`).
   - **Workflow pills** *(passed cleanly as directives)*: `/plan`, `/review`, `/test`, `/fix`

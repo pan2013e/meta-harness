@@ -4,7 +4,7 @@ import { useAppStore } from "../../store/useAppStore";
 import type { TrajectoryEvent } from "../../types/api";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TrajectoryRow } from "../drawer/TrajectoryRow";
-import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel, type ToolEntry, type TrajectoryEntry } from "../drawer/trajectory";
+import { cleanWorktreePath, groupTrajectoryEvents, questionOutcome, switchToolLabel, type ToolEntry, type TrajectoryEntry } from "../drawer/trajectory";
 
 function thoughtPreview(events: readonly TrajectoryEvent[], event: TrajectoryEvent): string {
   let text = "";
@@ -119,7 +119,7 @@ export function TurnActivityTimeline({
       };
     }
     if (recent.type === "question") {
-      return { label: "Question", text: "Asked you a question", tool: false };
+      return { label: "Question", text: questionOutcome(recent.message), tool: false };
     }
     const { event } = recent;
     if (event.event_kind === "thought") {

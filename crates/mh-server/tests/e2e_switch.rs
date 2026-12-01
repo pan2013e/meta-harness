@@ -2234,29 +2234,24 @@ async fn orchestrator_reports_during_work_and_queues_feedback_with_separate_pers
     })
     .await
     .unwrap();
-    let order: Vec<_> = messages
+    let starting = messages
         .iter()
-        .map(|message| message.sender_id.as_str())
-        .collect();
-    assert_eq!(
-        order,
-        [
-            "user",
-            "codex",
-            "user",
-            "antigravity",
-            "user",
-            "antigravity",
-            "antigravity",
-            "codex",
-            "codex"
-        ]
-    );
-    assert_eq!(messages[1].content, "Starting work on the cache");
-    assert_eq!(messages[1].chain_id, kickoff.chain_id);
-    assert_eq!(messages[7].content, "Original complete: blue cache");
-    assert_eq!(messages[7].turn_id, messages[1].turn_id);
-    assert!(messages[7].created_at >= messages[6].created_at);
+        .find(|message| message.content == "Starting work on the cache")
+        .unwrap();
+    let original_reply = messages
+        .iter()
+        .find(|message| message.content == "Original complete: blue cache")
+        .unwrap();
+    let feedback_reply = messages
+        .iter()
+        .find(|message| message.content == "Feedback received: green cache")
+        .unwrap();
+    assert_eq!(starting.chain_id, kickoff.chain_id);
+    assert_eq!(original_reply.turn_id, starting.turn_id);
+    assert!(starting.seq < monitor.seq && report.seq < guidance.seq);
+    assert!(guidance.seq < handoff.seq && handoff.seq < original_reply.seq);
+    // The orchestrator's acknowledgement and the original executor's reply are concurrent.
+    assert!(original_reply.seq < feedback_reply.seq);
     let after_release = switch
         .store
         .list_trajectories(sid, Some("codex"), 10)

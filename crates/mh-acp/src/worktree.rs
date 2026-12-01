@@ -40,6 +40,7 @@ pub enum MergeOutcome {
         conflicting_files: Vec<String>,
         diff_preview: String,
         member_branch: String,
+        member_commit: String,
     },
 }
 
@@ -467,9 +468,6 @@ pub async fn integrate_member_turn(
         return Ok(MergeOutcome::NoChanges);
     }
 
-    let (diff_stat, touched_files) =
-        compute_numstat_between(integration_wt, integration_branch, member_branch).await;
-
     let (status_ok, dirty, error) = run_git(integration_wt, &["status", "--porcelain"]).await?;
     if !status_ok {
         return Err(AcpError::Git(format!(
@@ -481,11 +479,18 @@ pub async fn integrate_member_turn(
             "The integration worktree has unsaved edits. Commit or discard those edits before integrating the member branch.".into(),
         ));
     }
+    let before_merge = get_head_sha(integration_wt).await.ok_or_else(|| {
+        AcpError::Git("Could not read the integration commit before merging.".into())
+    })?;
     let (merge_ok, _, merge_err) =
         run_git_with_author(integration_wt, &["merge", "--no-edit", member_branch]).await?;
 
     if merge_ok {
-        let (_, merged_sha, _) = run_git(integration_wt, &["rev-parse", "HEAD"]).await?;
+        let merged_sha = get_head_sha(integration_wt).await.ok_or_else(|| {
+            AcpError::Git("Could not read the integration commit after merging.".into())
+        })?;
+        let (diff_stat, touched_files) =
+            compute_numstat_between(integration_wt, &before_merge, &merged_sha).await;
         return Ok(MergeOutcome::Clean {
             merged_sha,
             diff_stat,
@@ -510,15 +515,33 @@ pub async fn integrate_member_turn(
     let (_, diff_raw, _) = run_git(integration_wt, &["diff"]).await?;
     let diff_preview: String = diff_raw.chars().take(12_000).collect();
 
+    let merge_head = run_git(integration_wt, &["rev-parse", "--verify", "MERGE_HEAD"]).await;
     if !keep_conflict_for_orchestrator {
-        let _ = run_git(integration_wt, &["merge", "--abort"]).await;
+        abort_worktree_merge(integration_wt).await?;
+    }
+    let (ok, member_commit, error) = merge_head?;
+    if !ok {
+        return Err(AcpError::Git(format!(
+            "Could not identify the conflicting commit: {error}"
+        )));
     }
 
     Ok(MergeOutcome::Conflict {
         conflicting_files,
         diff_preview,
         member_branch: member_branch.to_string(),
+        member_commit,
     })
+}
+
+pub async fn worktree_contains_commit(path: &Path, commit: &str) -> Result<bool, AcpError> {
+    let (ok, _, error) = run_git(path, &["merge-base", "--is-ancestor", commit, "HEAD"]).await?;
+    if !ok && !error.is_empty() {
+        return Err(AcpError::Git(format!(
+            "Could not verify the merged commit: {error}"
+        )));
+    }
+    Ok(ok)
 }
 
 pub async fn get_head_sha(wt_path: &Path) -> Option<String> {
@@ -1288,7 +1311,18 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(matches!(res_b, MergeOutcome::Clean { .. }));
+        let MergeOutcome::Clean {
+            diff_stat,
+            touched_files,
+            ..
+        } = res_b
+        else {
+            panic!("expected the second executor's disjoint change to merge cleanly");
+        };
+        assert_eq!(touched_files, ["b.txt"]);
+        assert_eq!(diff_stat.files_changed, 1);
+        assert_eq!(diff_stat.insertions, 1);
+        assert_eq!(diff_stat.deletions, 0);
         assert!(int.path.join("a.txt").exists());
         assert!(int.path.join("b.txt").exists());
 

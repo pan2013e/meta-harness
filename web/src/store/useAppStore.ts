@@ -13,6 +13,7 @@ import type {
   GlobalPersona,
   MemberStatus,
   MessageOptions,
+  ModelSelection,
   NotificationPreferences,
   PendingPermissionView,
   PermissionPolicy,
@@ -37,6 +38,33 @@ import type {
 export type DrawerTab = "trajectory" | "memory" | "settings";
 export type StartupTask = "workspace" | "models" | "quota";
 export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "network" | "storage" | "about";
+
+export interface ComposerDraft {
+  text: string;
+  quotes: Array<{ id: string; author: string; text: string }>;
+  images: Array<{ file: File; url: string }>;
+  modelOverrides: Record<string, ModelSelection>;
+  sending: boolean;
+}
+
+interface QuestionDraft {
+  sessionId: string;
+  values: Record<string, string>;
+}
+
+function discardResolvedQuestionDrafts(drafts: Record<string, QuestionDraft>, messages: ChatMessage[]) {
+  const resolved = messages.filter((message) =>
+    message.kind === "user_question" && message.metadata.question_state !== "pending" && drafts[message.id]
+  );
+  if (!resolved.length) return drafts;
+  const updated = { ...drafts };
+  for (const message of resolved) delete updated[message.id];
+  return updated;
+}
+
+export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
+  text: "", quotes: [], images: [], modelOverrides: {}, sending: false,
+};
 
 const VALID_THEMES: ThemeId[] = ["obsidian", "tokyo-night", "catppuccin", "daylight"];
 
@@ -115,6 +143,10 @@ interface AppState {
   sessions: Session[];
   deletingSessionIds: string[];
   activeSession: Session | null;
+  composerDrafts: Record<string, ComposerDraft>;
+  questionDrafts: Record<string, QuestionDraft>;
+  setQuestionDraftValue: (sessionId: string, questionId: string, field: string, value: string) => void;
+  updateComposerDraft: (key: string, update: (draft: ComposerDraft) => Partial<ComposerDraft>) => void;
   sessionLoading: { sessionId: string | null } | null;
   members: SessionMember[];
   memberOptions: Record<string, DiscoveredConfigOption[]>;
@@ -122,6 +154,7 @@ interface AppState {
   permissionRules: PermissionRule[];
   pendingPermissions: PendingPermissionView[];
   sessionDiff: SessionDiffReport | null;
+  sessionDiffStatus: "ready" | "loading" | "error";
   sessionContext: SessionContextReport | null;
   hopPaused: HopPausedBanner | null;
 
@@ -249,6 +282,7 @@ const emptySessionState = {
   permissionRules: [],
   pendingPermissions: [],
   sessionDiff: null,
+  sessionDiffStatus: "ready" as const,
   sessionContext: null,
   hopPaused: null,
   messages: [],
@@ -338,6 +372,18 @@ export const useAppStore = create<AppState>((set, get) => {
     sessions: [],
     deletingSessionIds: [],
     activeSession: null,
+    composerDrafts: {},
+    questionDrafts: {},
+    setQuestionDraftValue: (sessionId, questionId, field, value) => set((state) => ({
+      questionDrafts: {
+        ...state.questionDrafts,
+        [questionId]: { sessionId, values: { ...state.questionDrafts[questionId]?.values, [field]: value } },
+      },
+    })),
+    updateComposerDraft: (key, update) => set((state) => {
+      const draft = state.composerDrafts[key] ?? EMPTY_COMPOSER_DRAFT;
+      return { composerDrafts: { ...state.composerDrafts, [key]: { ...draft, ...update(draft) } } };
+    }),
     sessionLoading: null,
     members: [],
     memberOptions: {},
@@ -345,6 +391,7 @@ export const useAppStore = create<AppState>((set, get) => {
     permissionRules: [],
     pendingPermissions: [],
     sessionDiff: null,
+    sessionDiffStatus: "ready",
     sessionContext: null,
     hopPaused: null,
 
@@ -630,6 +677,7 @@ export const useAppStore = create<AppState>((set, get) => {
         set({
           activeSession: detail.session,
           sessionLoading: null,
+          questionDrafts: discardResolvedQuestionDrafts(get().questionDrafts, msgsRes.messages),
           members: detail.members,
           memberOptions: detail.discovered_options ?? {},
           permissionRules: detail.permission_rules,
@@ -736,7 +784,14 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       try {
         const { harness_warnings } = await api.deleteSession(sessionId);
-        set((state) => ({ sessions: state.sessions.filter((session) => session.id !== sessionId) }));
+        for (const image of get().composerDrafts[sessionId]?.images ?? []) URL.revokeObjectURL(image.url);
+        set((state) => {
+          const composerDrafts = { ...state.composerDrafts };
+          delete composerDrafts[sessionId];
+          const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts)
+            .filter(([, draft]) => draft.sessionId !== sessionId));
+          return { composerDrafts, questionDrafts, sessions: state.sessions.filter((session) => session.id !== sessionId) };
+        });
         if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
       } finally {
         set((state) => ({ deletingSessionIds: state.deletingSessionIds.filter((id) => id !== sessionId) }));
@@ -766,14 +821,15 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!sid) return;
       const request = ++diffRequest;
       const selected = sessionRequest;
+      set({ sessionDiffStatus: "loading" });
       try {
         const { diff } = await api.getSessionDiff(sid);
         if (request === diffRequest && selected === sessionRequest) {
-          set({ sessionDiff: diff });
+          set({ sessionDiff: diff, sessionDiffStatus: "ready" });
         }
       } catch {
         if (request === diffRequest && selected === sessionRequest) {
-          set({ sessionDiff: null });
+          set({ sessionDiff: null, sessionDiffStatus: "error" });
         }
       }
     },
@@ -1166,10 +1222,16 @@ export const useAppStore = create<AppState>((set, get) => {
           break;
         }
         case "chat.message_completed": {
-          if (ev.message.session_id !== activeSid) return;
+          const drafts = get().questionDrafts;
+          const questionDrafts = discardResolvedQuestionDrafts(drafts, [ev.message]);
+          if (ev.message.session_id !== activeSid) {
+            if (drafts !== questionDrafts) set({ questionDrafts });
+            return;
+          }
           const questionTurn = ev.message.kind === "user_question" && ev.message.metadata.question_state !== "pending"
             ? ev.message.turn_id : null;
           set((s) => ({
+            questionDrafts,
             messages: s.messages.some((m) => m.id === ev.message.id)
               ? s.messages.map((m) => (m.id === ev.message.id ? ev.message : m))
               : appendInOrder(s.messages, ev.message, messageSequence),

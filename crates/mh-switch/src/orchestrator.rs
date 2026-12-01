@@ -128,6 +128,7 @@ pub async fn build_orchestrator_telemetry_block(
 pub fn build_conflict_escalation_prompt(
     member_handle: &str,
     member_branch: &str,
+    member_commit: &str,
     conflicting_files: &[String],
     diff_preview: &str,
     turn_id: &str,
@@ -137,7 +138,7 @@ pub fn build_conflict_escalation_prompt(
          Executor @{member_handle} (branch `{member_branch}`, turn `{turn_id}`) produced a Git merge conflict \
          in the session integration worktree.\n\
          Conflicting files: {}\n\
-         The broker aborted the conflicting merge. Merge `{member_branch}` into your current worktree, \
+         The broker aborted the conflicting merge. Merge commit `{member_commit}` from `{member_branch}` into your current worktree, \
          inspect peer trajectories if helpful (`trajectory_read`), resolve the conflicts, \
          stage and `git commit --no-edit` to complete the merge, and then call `memory_curate_job` summarizing the job.\n\
          <conflict_diff>\n{}\n</conflict_diff>\n\

@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import { useAppStore } from "../../store/useAppStore";
+import { EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
 import type {
   ChatImageInput,
   MemberContextBreakdown,
@@ -84,6 +84,10 @@ const EFFORT_ORDER = Object.keys(EFFORT_LABELS);
 const COMPACT_COMMAND = /^\/compact(?:\s+([\s\S]+))?$/i;
 
 const DEFAULT_MODEL_SETTINGS: ModelSelection = { model: null, effort: null };
+
+function composerDraftKey(sessionId: string | undefined, projectId: string | null): string {
+  return sessionId ?? "welcome:" + (projectId ?? "");
+}
 
 function recipientKey(member: SessionMember): string {
   return member.adapter_id + "/" + member.handle;
@@ -174,12 +178,6 @@ function quotaUsed(quota?: QuotaSnapshot): number | null {
 
 export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; author: string; sessionId: string };
 
-interface DraftQuote {
-  id: number;
-  author: string;
-  text: string;
-}
-
 export const Composer = memo(function Composer({
   draftPreset,
   onConsumePreset,
@@ -247,12 +245,13 @@ export const Composer = memo(function Composer({
     setError: state.setError,
   })));
 
-  const [text, setText] = useState("");
-  const [quotes, setQuotes] = useState<DraftQuote[]>([]);
-  const quoteId = useRef(0);
-  const [sending, setSending] = useState(false);
-  const [images, setImages] = useState<Array<{ file: File; url: string }>>([]);
-  const imagePreviews = useRef(new Set<string>());
+  const draftKey = useAppStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
+  const { text, quotes, sending, images, modelOverrides } = useAppStore(
+    (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
+  );
+  const updateComposerDraft = useAppStore((state) => state.updateComposerDraft);
+  const setText = useCallback((text: string) => updateComposerDraft(draftKey, () => ({ text })), [draftKey, updateComposerDraft]);
+  const setSending = (sending: boolean) => updateComposerDraft(draftKey, () => ({ sending }));
   const imageInput = useRef<HTMLInputElement>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
@@ -263,7 +262,6 @@ export const Composer = memo(function Composer({
     tab: number;
     edits: Record<string, ModelSelection>;
   } | null>(null);
-  const [modelOverrides, setModelOverrides] = useState<Record<string, ModelSelection>>({});
   const [permOpen, setPermOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [quotaOpen, setQuotaOpen] = useState(false);
@@ -273,17 +271,10 @@ export const Composer = memo(function Composer({
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuId = useId();
 
-  useEffect(() => {
-    const urls = imagePreviews.current;
-    return () => {
-      for (const url of urls) URL.revokeObjectURL(url);
-      urls.clear();
-    };
-  }, []);
-
   const addImages = (files: File[]) => {
-    if (sending || !files.length) return;
-    if (imagePreviews.current.size + files.length > MAX_IMAGES) {
+    const current = useAppStore.getState().composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT;
+    if (current.sending || !files.length) return;
+    if (current.images.length + files.length > MAX_IMAGES) {
       setError("Attach up to four images per message.");
       return;
     }
@@ -295,12 +286,8 @@ export const Composer = memo(function Composer({
       setError("Each image must be between 1 byte and 5 MiB.");
       return;
     }
-    const added = files.map((file) => {
-      const url = URL.createObjectURL(file);
-      imagePreviews.current.add(url);
-      return { file, url };
-    });
-    setImages((current) => [...current, ...added]);
+    const added = files.map((file) => ({ file, url: URL.createObjectURL(file) }));
+    updateComposerDraft(draftKey, (draft) => ({ images: [...draft.images, ...added] }));
   };
 
   useEffect(() => {
@@ -308,8 +295,8 @@ export const Composer = memo(function Composer({
       if (draftPreset.kind === "quote") {
         const excerpt = draftPreset.text.trim().replace(/\r\n?/g, "\n");
         if (excerpt) {
-          const quote = { id: ++quoteId.current, author: draftPreset.author, text: excerpt };
-          setQuotes((draft) => [...draft, quote]);
+          const quote = { id: crypto.randomUUID(), author: draftPreset.author, text: excerpt };
+          updateComposerDraft(draftKey, (draft) => ({ quotes: [...draft.quotes, quote] }));
         }
       } else {
         setText(draftPreset.text);
@@ -317,7 +304,7 @@ export const Composer = memo(function Composer({
       onConsumePreset?.();
       editorRef.current?.focus();
     }
-  }, [draftPreset, onConsumePreset]);
+  }, [draftKey, draftPreset, onConsumePreset, setText, updateComposerDraft]);
 
   const installedProbes = useMemo(
     () => probes.filter((p) => p.installed),
@@ -627,7 +614,7 @@ export const Composer = memo(function Composer({
 
   const applyModelSettings = () => {
     if (!openMenu) return;
-    setModelOverrides((current) => ({ ...current, ...openMenu.edits }));
+    updateComposerDraft(draftKey, (draft) => ({ modelOverrides: { ...draft.modelOverrides, ...openMenu.edits } }));
     setModelMenu(null);
     modelButtonRef.current?.focus();
   };
@@ -713,11 +700,17 @@ export const Composer = memo(function Composer({
       return selection?.model || selection?.effort ? [[member.handle, selection]] : [];
     }));
     const opts = Object.keys(overrides).length ? { recipient_overrides: overrides } : undefined;
+    const checkSendTarget = () => {
+      const { activeSession, activeProjectId, sessionLoading } = useAppStore.getState();
+      if (sessionLoading || composerDraftKey(activeSession?.id, activeProjectId) !== draftKey) {
+        throw new Error("The session changed before the message could be sent. Your draft is still in the original session.");
+      }
+    };
     const clearSentQuotes = () => {
-      if (quotes.length) setQuotes((current) => current.filter((quote) => !quotes.includes(quote)));
+      if (quotes.length) updateComposerDraft(draftKey, (draft) => ({ quotes: draft.quotes.filter((quote) => !quotes.includes(quote)) }));
     };
     const restoreDraft = () => {
-      if (draft) setText((current) => current ? `${draft}\n${current}` : draft);
+      if (draft) updateComposerDraft(draftKey, ({ text }) => ({ text: text ? `${draft}\n${text}` : draft }));
     };
 
     const lowerRaw = raw.toLowerCase();
@@ -775,6 +768,7 @@ export const Composer = memo(function Composer({
       try {
         await compactActiveSession();
         if (routingText) {
+          checkSendTarget();
           await sendMessage(routingText, opts);
         }
         clearSentQuotes();
@@ -792,13 +786,11 @@ export const Composer = memo(function Composer({
     setSending(true);
     try {
       const attachments = images.length ? await Promise.all(images.map(({ file }) => encodeImage(file))) : [];
+      checkSendTarget();
       await sendMessage(raw, attachments.length ? { ...opts, images: attachments } : opts);
       clearSentQuotes();
-      for (const { url } of images) {
-        URL.revokeObjectURL(url);
-        imagePreviews.current.delete(url);
-      }
-      setImages([]);
+      for (const { url } of images) URL.revokeObjectURL(url);
+      updateComposerDraft(draftKey, (draft) => ({ images: draft.images.filter((image) => !images.includes(image)) }));
     } catch (error) {
       restoreDraft();
       setError(error instanceof Error ? error.message : String(error));
@@ -918,7 +910,7 @@ export const Composer = memo(function Composer({
                       disabled={sending}
                       className="shrink-0 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
                       onClick={() => {
-                        setQuotes((current) => current.filter((item) => item.id !== quote.id));
+                        updateComposerDraft(draftKey, (draft) => ({ quotes: draft.quotes.filter((item) => item.id !== quote.id) }));
                         editorRef.current?.focus();
                       }}>
                       <X aria-hidden="true" className="h-3.5 w-3.5" />
@@ -1003,8 +995,7 @@ export const Composer = memo(function Composer({
                     className="absolute right-0.5 top-0.5 rounded bg-app/90 p-1 text-ink hover:bg-hover"
                     onClick={() => {
                       URL.revokeObjectURL(url);
-                      imagePreviews.current.delete(url);
-                      setImages((current) => current.filter((image) => image.url !== url));
+                      updateComposerDraft(draftKey, (draft) => ({ images: draft.images.filter((image) => image.url !== url) }));
                     }}>
                     <X className="h-3 w-3" />
                   </button>
@@ -1389,7 +1380,7 @@ export const Composer = memo(function Composer({
                 type="button"
                 title="Send (Enter or Ctrl+Enter)"
                 disabled={
-                  (!text.trim() && !images.length) ||
+                  (!raw && !images.length) ||
                   sending ||
                   (!availableMembers.length && !/^\/(diff|shell|memory|new|archive|compact)\b/i.test(text.trim()))
                 }

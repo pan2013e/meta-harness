@@ -2,12 +2,12 @@ import { memo } from "react";
 import { ChevronRight, FileCode, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
 import { DiffViewer } from "../common/DiffViewer";
 import { MarkdownBlock } from "../common/MarkdownBlock";
-import { asRecord, groupTrajectoryEvents, switchToolLabel, type TrajectoryEntry } from "./trajectory";
+import { asRecord, groupTrajectoryEvents, questionOutcome, switchToolLabel, type TrajectoryEntry } from "./trajectory";
 import type { ChatMessage, QuestionField } from "../../types/api";
 
 function QuestionStep({ message }: { message: ChatMessage }) {
   const state = message.metadata.question_state;
-  const status = state === "accept" ? "Answered" : state === "decline" ? "Declined" : "Cancelled";
+  const status = questionOutcome(message);
   const fields = Array.isArray(message.metadata.fields) ? message.metadata.fields as QuestionField[] : [];
   const answers = asRecord(message.metadata.answer);
   return (

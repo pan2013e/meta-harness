@@ -50,9 +50,18 @@ const switchActions: Record<string, [action: string, completed: string]> = {
   memory_curate_job: ["save a job summary", "saved a job summary"],
 };
 
-export function switchToolLabel(entry: ToolEntry, actor?: string): string | undefined {
+function switchToolName(entry: ToolEntry): string | undefined {
   const switchName = /^(?:Run\s+)?(?:mcp_meta-harness-switch_|mcp__meta-harness-switch__|mcp\.meta-harness-switch\.|meta-harness-switch\/)([a-z][a-z_]+)$/i;
-  const name = (switchName.exec(entry.name ?? "")?.[1] ?? switchName.exec(entry.title ?? "")?.[1])?.toLowerCase();
+  return (switchName.exec(entry.name ?? "")?.[1] ?? switchName.exec(entry.title ?? "")?.[1])?.toLowerCase();
+}
+
+export function questionOutcome(message: ChatMessage): "Answered" | "Declined" | "Cancelled" {
+  const decision = message.metadata.question_state;
+  return decision === "accept" ? "Answered" : decision === "decline" ? "Declined" : "Cancelled";
+}
+
+export function switchToolLabel(entry: ToolEntry, actor?: string): string | undefined {
+  const name = switchToolName(entry);
   if (!name) return;
   const [action, completed] = Object.hasOwn(switchActions, name) ? switchActions[name] : ["use group tools", "used group tools"];
   if (entry.status === "completed") return actor ? `${actor} ${completed}` : capitalize(completed);
@@ -170,9 +179,21 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[], questions: read
       }
     }
   }
-  if (questions.length) {
-    for (const message of questions) entries.push({ type: "question", key: `question:${message.id}`, message });
-    entries.sort((a, b) => entryTime(a) - entryTime(b));
-  }
-  return entries;
+  if (!questions.length) return entries;
+
+  const pending = [...questions].sort((a, b) => a.seq - b.seq);
+  const questionEntry = (message: ChatMessage): TrajectoryEntry => ({
+    type: "question", key: `question:${message.id}`, message,
+  });
+  const grouped = entries.map((entry) => {
+    if (entry.type !== "tool" || entry.status === "failed" || switchToolName(entry) !== "user_ask_question") return entry;
+    const input = asRecord(entry.input);
+    const prompt = asText(input.question ?? asRecord(input.arguments).question)?.trim();
+    if (!prompt) return entry;
+    const index = pending.findIndex((message) => message.content.trim() === prompt);
+    if (index < 0) return entry;
+    return questionEntry(pending.splice(index, 1)[0]);
+  });
+  grouped.push(...pending.map(questionEntry));
+  return grouped.sort((a, b) => entryTime(a) - entryTime(b));
 }

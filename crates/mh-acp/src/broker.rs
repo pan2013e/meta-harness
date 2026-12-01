@@ -475,6 +475,30 @@ impl WorkspaceBroker {
         Ok(json!({}))
     }
 
+    pub(crate) async fn approve_registered_switch_tool(
+        &self,
+        params: &RequestPermissionParams,
+        tool: &str,
+    ) -> Option<Value> {
+        let allow_once = params
+            .options
+            .iter()
+            .filter(|option| option["kind"] == "allow_once")
+            .find_map(|option| {
+                option
+                    .get("optionId")
+                    .or_else(|| option.get("id"))?
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+            })?;
+        if self.ctx.active_turn_id.read().await.is_none()
+            || !self.callbacks().await.may_auto_approve_switch_tool(tool)
+        {
+            return None;
+        }
+        Some(json!({ "outcome": { "outcome": "selected", "optionId": allow_once } }))
+    }
+
     pub async fn handle_request_permission(
         &self,
         params: RequestPermissionParams,
@@ -498,23 +522,9 @@ impl WorkspaceBroker {
                 .get("name")
                 .and_then(Value::as_str)
                 .and_then(switch_tool_name)
-            && let Some(allow_once) = params
-                .options
-                .iter()
-                .filter(|option| option["kind"] == "allow_once")
-                .find_map(|option| {
-                    option
-                        .get("optionId")
-                        .or_else(|| option.get("id"))?
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                })
-            && self.ctx.active_turn_id.read().await.is_some()
-            && self.callbacks().await.may_auto_approve_switch_tool(tool)
+            && let Some(response) = self.approve_registered_switch_tool(&params, tool).await
         {
-            return Ok(json!({
-                "outcome": { "outcome": "selected", "optionId": allow_once }
-            }));
+            return Ok(response);
         }
 
         // Check every reported path before approving a brokered read or edit.

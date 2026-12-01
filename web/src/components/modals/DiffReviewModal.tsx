@@ -21,11 +21,13 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
   const {
     activeSession,
     sessionDiff,
+    sessionDiffStatus,
     refreshSessionDiff,
     setError,
   } = useAppStore(useShallow((state) => ({
     activeSession: state.activeSession,
     sessionDiff: state.sessionDiff,
+    sessionDiffStatus: state.sessionDiffStatus,
     refreshSessionDiff: state.refreshSessionDiff,
     setError: state.setError,
   })));
@@ -46,7 +48,10 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
   const hasChanges =
     (stat?.files_changed ?? 0) > 0 || (sessionDiff?.ahead_commits ?? 0) > 0;
 
+  const ready = sessionDiffStatus === "ready";
   const handlePromote = async (mode: PromoteMode) => {
+    const current = useAppStore.getState();
+    if (current.activeSession?.id !== activeSession.id || current.sessionDiffStatus !== "ready" || promoting) return;
     setPromoteOpen(false);
     setPromoting(true);
     try {
@@ -84,7 +89,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                 ) : (
                   <span className="text-ink-muted">(standalone workspace)</span>
                 )}
-                {stat && stat.files_changed > 0 && (
+                {ready && stat && stat.files_changed > 0 && (
                   <span>
                     · {stat.files_changed} files (
                     <span className="text-pos">+{stat.insertions}</span> /{" "}
@@ -100,7 +105,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
               <div className="relative">
                 <button
                   type="button"
-                  disabled={promoting}
+                  disabled={promoting || !ready}
                   onClick={() => setPromoteOpen((o) => !o)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white transition-colors"
                 >
@@ -109,7 +114,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                   <ChevronDown className="w-3.5 h-3.5" />
                 </button>
 
-                {promoteOpen && (
+                {promoteOpen && ready && (
                   <>
                     <div
                       className="fixed inset-0 z-20"
@@ -165,7 +170,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
 
         {/* 2-Column Body: File Sidebar + Diff Pane */}
         <div className="flex-1 flex min-h-0">
-          {sections.length > 0 && (
+          {ready && sections.length > 0 && (
             <nav
               aria-label="Changed files"
               className="w-64 shrink-0 border-r border-line bg-inset/60 p-2.5 overflow-y-auto space-y-1 hidden sm:block"
@@ -234,10 +239,19 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
           )}
 
           <div className="flex-1 min-w-0 overflow-auto p-4 bg-app">
-            <DiffViewer
-              diffText={sessionDiff?.unified_diff ?? ""}
-              selectedFile={selectedFile}
-            />
+            {sessionDiffStatus === "loading" ? (
+              <p role="status" className="flex items-center justify-center gap-2 p-6 text-sm text-ink-muted">
+                <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />
+                Loading session changes…
+              </p>
+            ) : sessionDiffStatus === "error" ? (
+              <div role="alert" className="flex flex-col items-center gap-2 p-6 text-sm text-ink-muted">
+                <p>Could not load session changes.</p>
+                <button type="button" className="settings-button" onClick={() => void refreshSessionDiff()}>Retry</button>
+              </div>
+            ) : (
+              <DiffViewer diffText={sessionDiff?.unified_diff ?? ""} selectedFile={selectedFile} />
+            )}
           </div>
         </div>
       </div>

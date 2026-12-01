@@ -27,7 +27,7 @@ import { terminalDirectory } from "./components/chat/terminalPaths";
 import { api, WsHubClient } from "./api/client";
 import { useAppStore } from "./store/useAppStore";
 import { notifyInApp, useInAppNotifications } from "./inAppNotifications";
-import type { ChatMessage, PendingPermissionView, TrajectoryEvent, TurnTrajectory } from "./types/api";
+import type { ChatMessage, PendingPermissionView, Session, TrajectoryEvent, TurnTrajectory } from "./types/api";
 
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -57,7 +57,7 @@ it("offers browser and device-code sign-in from one Codex control", async () => 
   await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
 });
 
-it("removes a question card after accepting it and keeps the answer in the turn steps", async () => {
+it.each(["direct", "codex"])("restores an unsent answer and keeps a %s question in one turn step", async (shape) => {
   const pending: ChatMessage = {
     id: "question", seq: 1, session_id: "session", chain_id: "chain", parent_msg_id: null,
     sender_kind: "member", sender_id: "codex", recipients: [], kind: "user_question",
@@ -72,7 +72,17 @@ it("removes a question card after accepting it and keeps the answer in the turn 
     summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
     started_at: 0, finished_at: 1,
   };
-  vi.spyOn(api, "getTrajectory").mockResolvedValue({ trajectory, events: [], resolved_questions: [resolved] });
+  vi.spyOn(api, "getTrajectory").mockResolvedValue({
+    trajectory, resolved_questions: [resolved], events: [{
+      id: 1, turn_id: "turn", event_kind: "tool_call", created_at: 0,
+      payload: {
+        toolCallId: "question-tool", status: "completed",
+        ...(shape === "codex"
+          ? { title: "mcp.meta-harness-switch.user_ask_question", rawInput: { server: "meta-harness-switch", tool: "user_ask_question", arguments: { question: pending.content } } }
+          : { name: "mcp_meta-harness-switch_user_ask_question", rawInput: { question: pending.content } }),
+      },
+    }],
+  });
   useAppStore.setState({
     activeSession: {
       id: "session", title: "Migration", project_id: null, isolation_mode: "shared_cwd",
@@ -89,16 +99,22 @@ it("removes a question card after accepting it and keeps the answer in the turn 
   const { rerender } = render(<QuestionFixture />);
   expect(screen.getByText("@codex asks")).toBeTruthy();
   fireEvent.change(screen.getByRole("combobox", { name: "Confirm migration" }), { target: { value: "true" } });
+  rerender(<></>);
+  rerender(<QuestionFixture />);
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Confirm migration" }).value).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
   await waitFor(() => expect(answer).toHaveBeenCalledWith("session", "question", { action: "accept", content: { confirm: true } }));
   await waitFor(() => expect(screen.queryByText("@codex asks")).toBeNull());
   expect(useAppStore.getState().turnQuestions.turn).toEqual([resolved]);
+  expect(useAppStore.getState().questionDrafts.question).toBeUndefined();
 
   act(() => useAppStore.setState({ turnQuestions: {} }));
   rerender(<TurnActivityTimeline turnId="turn" sessionId="session" actor="@codex"
     streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
   fireEvent.click(screen.getByRole("button", { name: /^Worked/ }));
   const details = (await screen.findByText("Question for you")).closest("details")!;
+  expect(screen.queryByText(/asked you a question/i)).toBeNull();
+  expect(screen.getByRole("button", { name: /^Worked · 1 step/ })).toBeTruthy();
   expect(details.open).toBe(false);
   expect(within(details).getByText("Answered")).toBeTruthy();
   fireEvent.click(details.querySelector("summary")!);
@@ -857,6 +873,80 @@ describe("UI primitives", () => {
     await waitFor(() => expect(serializeMentionDom(editor)).toBe("My existing draft"));
     expect(within(quotes).getByText("Quoted from @codex")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Quoted excerpts" })).toBeNull());
+  });
+
+  it("restores drafts across session switches and allows a quote-only send", async () => {
+    const first: Session = {
+      id: "first", title: "First", project_id: null, isolation_mode: "shared_cwd",
+      base_branch: null, base_commit_sha: null, integration_branch: null, integration_wt_path: null,
+      orchestrator_member: "codex", confirm_before_dispatch: false, max_hops: 6,
+      permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
+    };
+    const second = { ...first, id: "second", title: "Second" };
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("URL", class extends URL {
+      static createObjectURL() { return "blob:retained-image"; }
+      static revokeObjectURL() {}
+    });
+    useAppStore.setState({
+      activeSession: first,
+      sessions: [first, second],
+      sendMessage,
+      members: [{
+        session_id: first.id, handle: "codex", adapter_id: "codex", display_name: "Codex", role: "both",
+        persona_prompt: "", worktree_branch: null, worktree_path: null, acp_session_id: null,
+        active_model: null, active_effort: null, last_seen_msg_seq: 0,
+      }],
+      probes: [{
+        adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+        resolved_command: "/usr/bin/codex", auth_detected: true, auth_hint: "Ready", strengths: [],
+      }],
+    });
+    const { rerender } = render(<Composer key="first" draftPreset={{ kind: "quote", sessionId: first.id, author: "@codex", text: "Blue" }} />);
+    const messageEditor = () => screen.getByRole("textbox", { name: "Message group chat" });
+    const editor = messageEditor();
+    editor.textContent = "Unsent draft";
+    fireEvent.input(editor);
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "draft.png", { type: "image/png" });
+    fireEvent.paste(editor, { clipboardData: { files: [file] } });
+    rerender(<Composer key="first" />);
+
+    act(() => useAppStore.setState({ activeSession: second }));
+    rerender(<Composer key="second" />);
+    expect(serializeMentionDom(messageEditor())).toBe("");
+    expect(screen.queryByRole("region", { name: "Quoted excerpts" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "draft.png" })).toBeNull();
+
+    act(() => useAppStore.setState({ activeSession: first }));
+    rerender(<Composer key="first" />);
+    expect(serializeMentionDom(messageEditor())).toBe("Unsent draft");
+    expect(screen.getByText("Quoted from @codex")).toBeTruthy();
+    expect(screen.getByRole("img", { name: "draft.png" })).toBeTruthy();
+
+    let finishEncoding!: () => void;
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+      finishEncoding = () => {
+        Object.defineProperty(this, "result", { value: "data:image/png;base64,iVBORw==" });
+        this.dispatchEvent(new Event("load"));
+      };
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    act(() => useAppStore.setState({ activeSession: second }));
+    rerender(<Composer key="second" />);
+    await act(async () => { finishEncoding(); });
+    expect(sendMessage).not.toHaveBeenCalled();
+    act(() => useAppStore.setState({ activeSession: first }));
+    rerender(<Composer key="first" />);
+    expect(serializeMentionDom(messageEditor())).toBe("Unsent draft");
+    expect(screen.getByRole("img", { name: "draft.png" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove image 1" }));
+    messageEditor().textContent = "";
+    fireEvent.input(messageEditor());
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(sendMessage).toHaveBeenCalledExactlyOnceWith("> Blue", undefined));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Quoted excerpts" })).toBeNull());
   });
 
@@ -1876,6 +1966,44 @@ describe("UI primitives", () => {
     });
     render(<DiffReviewModal onClose={() => {}} />);
     expect(screen.queryByRole("button", { name: /Promote to/i })).toBeNull();
+  });
+
+
+  it("withholds the cached diff and blocks promotion until the current diff has loaded", async () => {
+    const stale = {
+      integration_branch: "mh/s_review/integration",
+      base_branch: "main",
+      ahead_commits: 1,
+      diff_stat: { files_changed: 1, insertions: 1, deletions: 1 },
+      unified_diff: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+cached version\n",
+      truncated: false,
+    };
+    useAppStore.setState({
+      activeSession: {
+        id: "s_review", project_id: "project", title: "Review", base_branch: "main", base_commit_sha: null,
+        integration_branch: stale.integration_branch, integration_wt_path: null, isolation_mode: "worktree_per_member",
+        orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6, permission_policy: "require_approval",
+        working_summary: "", created_at: 0, updated_at: 0,
+      },
+      sessionDiff: stale,
+    });
+    let resolveDiff!: (data: { diff: typeof stale }) => void;
+    vi.spyOn(api, "getSessionDiff").mockImplementation(() => new Promise((resolve) => { resolveDiff = resolve; }));
+    const promote = vi.spyOn(api, "promoteSession");
+    const request = useAppStore.getState().refreshSessionDiff();
+    render(<DiffReviewModal onClose={() => {}} />);
+    expect(screen.getByRole("status").textContent).toContain("Loading session changes");
+    expect(screen.queryByText(/cached version/)).toBeNull();
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "Promote to main" });
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(promote).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveDiff({ diff: { ...stale, unified_diff: stale.unified_diff.replace("cached version", "fresh version") } });
+      await request;
+    });
+    expect(screen.getByText(/fresh version/)).toBeTruthy();
+    expect(button.disabled).toBe(false);
   });
 
   it("renders Storage & Data tab in Settings and runs cleanup actions", async () => {

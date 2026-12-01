@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Preserve unfinished question answers across session switches and group answered questions with Codex's matching tool calls.
+- Report only the changes introduced by each automatic merge and wait for a fresh diff before enabling promotion.
+- Recognize Codex permission frames for verified embedded switch calls by their current session and tool-call ID.
+- Verify that an orchestrator actually merged the conflicting executor commit before reporting success. Preserve that commit when retrying conflict resolution.
+- Keep composer drafts, quotes, attachments, and model choices when switching sessions. Enable quote-only sends and group resolved questions with their matching tool steps.
 - Share the session menu style across chat, the composer, text fields, and the terminal. Show quoted selections in removable composer cards with speaker attribution.
 - Show a loading state during session switches and move resolved question cards into the turn steps.
 - Publish prebuilt packages for Windows x64 and Apple Silicon only. Intel Mac users can build locally from source.

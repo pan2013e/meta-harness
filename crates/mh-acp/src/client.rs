@@ -22,8 +22,8 @@ use crate::protocol::{
     ClientCapabilities, ClientInfo, ContentBlock, FsCapabilities, InitializeParams,
     InitializeResult, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, LoadSessionParams,
     McpServerSpec, NewSessionParams, NewSessionResult, PromptParams, PromptResult,
-    SetConfigOptionParams, add_legacy_models, add_legacy_modes, extract_update_text,
-    parse_config_options, parse_new_session_options,
+    RequestPermissionParams, SetConfigOptionParams, add_legacy_models, add_legacy_modes,
+    extract_update_text, parse_config_options, parse_new_session_options,
 };
 use crate::trajectory::{TrajectoryUpdate, parse_tool_update, push_update};
 
@@ -49,8 +49,46 @@ struct TurnStreamAccumulator {
     trajectory_buf: Vec<TrajectoryUpdate>,
     current_segment: String,
     subagent_calls: HashSet<String>,
+    codex_switch_calls: HashMap<String, String>,
     subagent_sessions: HashMap<String, String>,
     network_deadline: watch::Sender<Option<tokio::time::Instant>>,
+}
+
+fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
+    let input = update.get("rawInput")?;
+    let tool = input["tool"].as_str()?;
+    let title_tool = update["title"]
+        .as_str()?
+        .strip_prefix("mcp.meta-harness-switch.")?;
+    if update["kind"] != "execute"
+        || input["server"] != "meta-harness-switch"
+        || !input["arguments"].is_object()
+        || title_tool != tool
+    {
+        return None;
+    }
+    Some((update["toolCallId"].as_str()?, tool))
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+
+    #[test]
+    fn correlates_structured_codex_switch_calls_without_matching_shell_requests() {
+        let mut update = json!({
+            "kind":"execute", "toolCallId":"exec-1", "title":"mcp.meta-harness-switch.peer_consult",
+            "rawInput":{"server":"meta-harness-switch","tool":"peer_consult","arguments":{"target":"antigravity"}}
+        });
+        assert_eq!(codex_switch_call(&update), Some(("exec-1", "peer_consult")));
+        update["rawInput"]["server"] = json!("different-server");
+        assert_eq!(codex_switch_call(&update), None);
+        update["rawInput"] = json!({"command":"git status"});
+        assert_eq!(codex_switch_call(&update), None);
+        update["rawInput"] =
+            json!({"server":"meta-harness-switch","tool":"chat_send_message","arguments":{}});
+        assert_eq!(codex_switch_call(&update), None);
+    }
 }
 
 #[derive(Default)]
@@ -540,6 +578,7 @@ impl AcpClient {
                 trajectory_buf: Vec::new(),
                 current_segment: String::new(),
                 subagent_calls: HashSet::new(),
+                codex_switch_calls: HashMap::new(),
                 subagent_sessions: HashMap::new(),
                 network_deadline,
             });
@@ -841,10 +880,21 @@ impl AcpClient {
                 Ok(p) => self.broker.handle_terminal_release(p).await,
                 Err(e) => Err(AcpError::Json(e)),
             },
-            "session/request_permission" => match serde_json::from_value(params) {
-                Ok(p) => self.broker.handle_request_permission(p).await,
-                Err(e) => Err(AcpError::Json(e)),
-            },
+            "session/request_permission" => {
+                match serde_json::from_value::<RequestPermissionParams>(params) {
+                    Ok(p) => {
+                        if let Some(tool) = self.take_codex_switch_call(&p).await
+                            && let Some(response) =
+                                self.broker.approve_registered_switch_tool(&p, &tool).await
+                        {
+                            Ok(response)
+                        } else {
+                            self.broker.handle_request_permission(p).await
+                        }
+                    }
+                    Err(e) => Err(AcpError::Json(e)),
+                }
+            }
             other => Err(AcpError::Rpc {
                 code: -32601,
                 message: format!("unsupported ACP client method: {other}"),
@@ -853,6 +903,27 @@ impl AcpClient {
         };
 
         self.send_response(id, res).await;
+    }
+
+    // Codex's ACP adapter sometimes sends only the call ID in a permission request.
+    // Trust only a matching notification from this native session and this active turn.
+    async fn take_codex_switch_call(&self, params: &RequestPermissionParams) -> Option<String> {
+        if !self.is_codex
+            || params.tool_call["kind"] != "execute"
+            || ["name", "title", "rawInput"]
+                .iter()
+                .any(|key| !params.tool_call[*key].is_null())
+            || self.acp_session_id.read().await.as_deref() != Some(params.session_id.as_str())
+        {
+            return None;
+        }
+        let call_id = params.tool_call["toolCallId"].as_str()?;
+        self.active_stream
+            .lock()
+            .await
+            .as_mut()?
+            .codex_switch_calls
+            .remove(call_id)
     }
 
     async fn handle_inbound_notification(&self, msg: Value) {
@@ -1016,6 +1087,14 @@ impl AcpClient {
             }
             "tool_call" | "tool_call_update" => {
                 if let Some(acc) = self.active_stream.lock().await.as_mut() {
+                    if self.is_codex
+                        && kind == "tool_call"
+                        && params.get("sessionId").and_then(Value::as_str).is_some()
+                        && let Some((id, tool)) = codex_switch_call(update)
+                    {
+                        acc.codex_switch_calls
+                            .insert(id.to_owned(), tool.to_owned());
+                    }
                     if kind == "tool_call" && acc.network_deadline.borrow().is_some() {
                         acc.network_deadline.send_replace(None);
                     }

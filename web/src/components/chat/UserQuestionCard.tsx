@@ -9,6 +9,7 @@ const controlClass = "w-full rounded-lg border border-line bg-inset px-2.5 py-1.
 
 export function UserQuestionCard({ message }: { message: ChatMessage }) {
   const [sending, setSending] = useState(false);
+  const [savedValues] = useState(() => useAppStore.getState().questionDrafts[message.id]?.values);
   const fields = Array.isArray(message.metadata.fields) ? message.metadata.fields as QuestionField[] : [];
 
   async function respond(response: QuestionResponse) {
@@ -31,7 +32,13 @@ export function UserQuestionCard({ message }: { message: ChatMessage }) {
           @{message.sender_id} asks
         </header>
         <p className="whitespace-pre-wrap break-words text-ink">{message.content}</p>
-        <form onSubmit={(event) => {
+        <form onChange={(event) => {
+          const field = event.target;
+          if ((field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
+              && fields.some((item) => item.key === field.name)) {
+            useAppStore.getState().setQuestionDraftValue(message.session_id, message.id, field.name, field.value);
+          }
+        }} onSubmit={(event) => {
           event.preventDefault();
           const data = new FormData(event.currentTarget);
           const content = Object.fromEntries(fields.flatMap((field) => {
@@ -45,7 +52,7 @@ export function UserQuestionCard({ message }: { message: ChatMessage }) {
           <fieldset disabled={sending} className="space-y-3">
             {fields.map((field, index) => {
               const id = `${message.id}-field-${index}`;
-              const defaultValue = String(field.default ?? "");
+              const defaultValue = savedValues?.[field.key] ?? String(field.default ?? "");
               return <div key={field.key} className="space-y-1">
                 <label htmlFor={id} className="block text-xs font-medium text-ink-soft">{field.label}</label>
                 {field.description && <p className="whitespace-pre-wrap text-xs text-ink-muted">{field.description}</p>}

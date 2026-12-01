@@ -15,6 +15,8 @@ pub enum AcpError {
     InvalidProfile(String),
     #[error("git command failed: {0}")]
     Git(String),
+    #[error("The integration branch does not contain the executor commit {0}.")]
+    UnresolvedMerge(String),
     #[error("git merge conflict in files: {conflicting_files:?}")]
     GitConflict {
         conflicting_files: Vec<String>,

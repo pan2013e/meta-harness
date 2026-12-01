@@ -84,6 +84,7 @@ function readTurnOutcome(message: ChatMessage) {
   }
   if (metadata.error !== true) return null;
   const titles: Record<string, string> = {
+    merge_unresolved: "Merge conflict unresolved",
     model_unavailable: "Model unavailable",
     model_catalog_unavailable: "Antigravity model list unavailable",
     network: "Connection interrupted",

@@ -41,13 +41,7 @@ pub type BoxTurnFuture<'a> = std::pin::Pin<
 pub enum TurnPurpose {
     Normal,
     OrchestratorTriage,
-    ConflictResolution {
-        member_handle: String,
-        member_branch: String,
-        conflicting_files: Vec<String>,
-        diff_preview: String,
-        source_turn_id: String,
-    },
+    ConflictResolution(ConflictResolution),
     MemoryCuration {
         deadline: tokio::time::Instant,
     },
@@ -55,6 +49,29 @@ pub enum TurnPurpose {
         caller: String,
         deadline: tokio::time::Instant,
     },
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ConflictResolution {
+    member_handle: String,
+    member_branch: String,
+    member_commit: String,
+    conflicting_files: Vec<String>,
+    diff_preview: String,
+    source_turn_id: String,
+}
+
+impl ConflictResolution {
+    fn prompt(&self) -> String {
+        build_conflict_escalation_prompt(
+            &self.member_handle,
+            &self.member_branch,
+            &self.member_commit,
+            &self.conflicting_files,
+            &self.diff_preview,
+            &self.source_turn_id,
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -632,6 +649,16 @@ impl SwitchEngine {
                 .chain_user_content(session_id, &original_chain)?
                 .unwrap_or_default(),
         };
+        let purpose = if is_orchestrator {
+            serde_json::from_value::<ConflictResolution>(
+                source.metadata["conflict_resolution"].clone(),
+            )
+            .ok()
+            .map(TurnPurpose::ConflictResolution)
+            .unwrap_or(TurnPurpose::OrchestratorTriage)
+        } else {
+            TurnPurpose::Normal
+        };
         let chain_id = format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let message = self.store.append_message(NewMessageParams {
             id: None,
@@ -670,11 +697,6 @@ impl SwitchEngine {
                 effort: turn.effort,
                 task_brief: brief,
                 mode: "parallel".into(),
-            };
-            let purpose = if is_orchestrator {
-                TurnPurpose::OrchestratorTriage
-            } else {
-                TurnPurpose::Normal
             };
             if let Err(error) = engine
                 .execute_member_turn_with_context(
@@ -1456,7 +1478,7 @@ impl SwitchEngine {
             let is_orchestrator_context = matches!(
                 purpose,
                 TurnPurpose::OrchestratorTriage
-                    | TurnPurpose::ConflictResolution { .. }
+                    | TurnPurpose::ConflictResolution(_)
                     | TurnPurpose::MemoryCuration { .. }
             );
 
@@ -1552,6 +1574,11 @@ impl SwitchEngine {
                 purpose,
                 TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
             );
+            let mut chat_metadata =
+                json!({ "model": traj.model, "effort": traj.effort, "streaming": true });
+            if let TurnPurpose::ConflictResolution(conflict) = &purpose {
+                chat_metadata["conflict_resolution"] = json!(conflict);
+            }
             let mut stream_listener = SwitchStreamListener {
                 engine: Arc::downgrade(self),
                 session_id: session_id.into(),
@@ -1571,14 +1598,13 @@ impl SwitchEngine {
                     kind: MessageKind::Text,
                     content: String::new(),
                     turn_id: Some(turn_id.clone()),
-                    metadata: json!({ "model": traj.model, "effort": traj.effort, "streaming": true }),
+                    metadata: chat_metadata,
                 }),
                 segment: Mutex::new(None),
                 callbacks: Arc::clone(&callbacks),
                 resume_chain: context_chain.to_owned(),
                 resume_brief: match &purpose {
-                    TurnPurpose::ConflictResolution { member_handle, member_branch, conflicting_files, diff_preview, source_turn_id } =>
-                        build_conflict_escalation_prompt(member_handle, member_branch, conflicting_files, diff_preview, source_turn_id),
+                    TurnPurpose::ConflictResolution(conflict) => conflict.prompt(),
                     _ => task.task_brief.clone(),
                 },
             };
@@ -1856,6 +1882,20 @@ impl SwitchEngine {
                 }
             }
 
+            if prompt_res.is_ok()
+                && let TurnPurpose::ConflictResolution(conflict) = &purpose
+            {
+                match mh_acp::worktree::worktree_contains_commit(&work_cwd, &conflict.member_commit)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        prompt_res = Err(AcpError::UnresolvedMerge(conflict.member_commit.clone()))
+                    }
+                    Err(error) => prompt_res = Err(error),
+                }
+            }
+
             match prompt_res {
                 Ok((_, prompt_output)) => {
                     let _ = self.store.advance_member_last_seen(
@@ -2123,20 +2163,8 @@ impl SwitchEngine {
                 buf.push_str(&telemetry);
                 buf.push_str(task_brief);
             }
-            TurnPurpose::ConflictResolution {
-                member_handle,
-                member_branch,
-                conflicting_files,
-                diff_preview,
-                source_turn_id,
-            } => {
-                buf.push_str(&build_conflict_escalation_prompt(
-                    member_handle,
-                    member_branch,
-                    conflicting_files,
-                    diff_preview,
-                    source_turn_id,
-                ));
+            TurnPurpose::ConflictResolution(conflict) => {
+                buf.push_str(&conflict.prompt());
             }
             _ => {
                 buf.push_str(task_brief);
@@ -2176,7 +2204,7 @@ impl SwitchEngine {
         // Orchestrator or conflict resolution edits directly inside `_integration` -> auto-commit & refresh diff
         if matches!(
             purpose,
-            TurnPurpose::OrchestratorTriage | TurnPurpose::ConflictResolution { .. }
+            TurnPurpose::OrchestratorTriage | TurnPurpose::ConflictResolution(_)
         ) && session.isolation_mode == IsolationMode::WorktreePerMember
             && let (Some(int_br), Some(int_wt_str)) = (
                 session.integration_branch.as_deref(),
@@ -2216,7 +2244,7 @@ impl SwitchEngine {
         // Executor turn in isolated worktree -> zero-token clean merge first
         if !matches!(
             purpose,
-            TurnPurpose::OrchestratorTriage | TurnPurpose::ConflictResolution { .. }
+            TurnPurpose::OrchestratorTriage | TurnPurpose::ConflictResolution(_)
         ) && session.isolation_mode == IsolationMode::WorktreePerMember
             && let (Some(int_br), Some(int_wt_str), Some(mem_br)) = (
                 session.integration_branch.as_deref(),
@@ -2321,6 +2349,7 @@ impl SwitchEngine {
                     conflicting_files,
                     diff_preview,
                     member_branch,
+                    member_commit,
                 }) => {
                     conflict_triggered = true;
                     let _ = self.events_tx.send(WsEvent::GitConflictEscalated {
@@ -2346,13 +2375,14 @@ impl SwitchEngine {
                                         task_brief: "Resolve worktree merge conflict".into(),
                                         mode: "parallel".into(),
                                     },
-                                    TurnPurpose::ConflictResolution {
+                                    TurnPurpose::ConflictResolution(ConflictResolution {
                                         member_handle: mh,
                                         member_branch,
+                                        member_commit,
                                         conflicting_files,
                                         diff_preview,
                                         source_turn_id: tid,
-                                    },
+                                    }),
                                 )
                                 .await;
                         });
@@ -2410,7 +2440,7 @@ impl SwitchEngine {
             .await;
         }
 
-        if !skip_mention_routing && !matches!(purpose, TurnPurpose::ConflictResolution { .. }) {
+        if !skip_mention_routing && !matches!(purpose, TurnPurpose::ConflictResolution(_)) {
             let members = self.store.list_members(&session.id).unwrap_or_default();
             let valid_handles: HashSet<String> = members.into_iter().map(|m| m.handle).collect();
             let parsed = parse_mentions(reply_text, &valid_handles);
@@ -2453,8 +2483,11 @@ impl SwitchEngine {
 
         // If this was ConflictResolution, Orchestrator already had `memory_curate_job` in its prompt;
         // ensure a deterministic fallback record lands if `memory_curate_job` was skipped.
-        if let TurnPurpose::ConflictResolution { source_turn_id, .. } = purpose {
-            if !self.store.has_job_for_turn(source_turn_id).unwrap_or(false)
+        if let TurnPurpose::ConflictResolution(conflict) = purpose {
+            if !self
+                .store
+                .has_job_for_turn(&conflict.source_turn_id)
+                .unwrap_or(false)
                 && !self.store.has_job_for_turn(turn_id).unwrap_or(false)
             {
                 self.record_job_with_summary(
@@ -3522,6 +3555,10 @@ impl SwitchStreamListener {
                 AcpError::Cancelled => params.metadata["cancelled"] = json!(true),
                 _ => {
                     let (reason, message) = match error {
+                        AcpError::UnresolvedMerge(_) => (
+                            "merge_unresolved",
+                            "The orchestrator finished without merging the executor’s commit. Resume the resolution or finish the merge in the integration worktree.",
+                        ),
                         AcpError::ModelUnavailable(_) => (
                             "model_unavailable",
                             "Antigravity could not load the selected model. Check the connection, then retry or choose another available model.",

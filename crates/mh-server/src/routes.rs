@@ -472,10 +472,13 @@ pub struct CreateProjectRequest {
 }
 
 async fn require_repository_root(path: &Path) -> Result<(), (StatusCode, Json<Value>)> {
-    let root = mh_acp::worktree::repository_root(path)
+    // Stored project paths can use a symlink or a Windows short name for this checkout.
+    let selected =
+        normalize_path(path).map_err(|e| err_resp(StatusCode::CONFLICT, e.to_string()))?;
+    let root = mh_acp::worktree::repository_root(&selected)
         .await
         .map_err(|e| err_resp(StatusCode::CONFLICT, e.to_string()))?;
-    if root == path {
+    if root == selected {
         return Ok(());
     }
     Err(err_resp(

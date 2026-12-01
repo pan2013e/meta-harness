@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.14.2
+## 0.14.3
 
 ### Workspace and chat
 
@@ -16,7 +16,7 @@
 
 - Diff review shows the session’s base commit and the current project checkout. Promotion checks the reviewed target again before applying changes. It reports stale commits, local edits, and conflicts with another agent’s work. Patch promotion leaves the result unstaged.
 - Chat loads change totals separately from the patch. Review reads up to 256 KiB of patch text and identifies partial previews. Untracked file contents stay out of temporary Git objects, and storage cleanup avoids walking active checkouts twice.
-- Failed session creation rolls back the new checkout, branch, and member records. Archiving preserves untracked files hidden by Git status preferences. Change reports retain Unicode filenames and renames. Cleanup reports branches still held by another checkout.
+- Opening a project recognizes alternate paths to the same Git root, including macOS directory aliases and Windows short paths. Failed session creation rolls back the new checkout, branch, and member records. Archiving preserves untracked files hidden by Git status preferences. Change reports retain Unicode filenames and renames. Cleanup reports branches still held by another checkout.
 - Honor the configured isolation and automatic-merge settings. Automatic merge notices report the changes from that merge, and conflict resolution verifies the executor commit reached the integration branch.
 
 ### Harnesses and desktop

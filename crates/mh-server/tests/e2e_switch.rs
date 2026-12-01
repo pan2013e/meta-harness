@@ -179,6 +179,58 @@ async fn failed_member_insert_rolls_back_the_session_and_its_new_workspace() {
 }
 
 #[tokio::test]
+async fn isolated_sessions_recognize_persisted_root_aliases_and_reject_aliased_subfolders() {
+    let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
+    let repo = tmp.path().join("project");
+    let component = repo.join("component");
+    std::fs::create_dir_all(&component).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    #[cfg(unix)]
+    let alias = {
+        let alias = tmp.path().join("linked-project");
+        std::os::unix::fs::symlink(&repo, &alias).unwrap();
+        alias
+    };
+    #[cfg(windows)]
+    let alias = component.join("..");
+
+    let http = reqwest::Client::new();
+    for (path, expected) in [
+        (alias.clone(), reqwest::StatusCode::OK),
+        (alias.join("component"), reqwest::StatusCode::BAD_REQUEST),
+    ] {
+        let project = engine
+            .store
+            .upsert_project("Saved project", path.to_str().unwrap(), true)
+            .unwrap();
+        let response = http
+            .post(format!("{base}/api/projects/{}/sessions", project.id))
+            .json(&json!({"members":[], "isolation_mode":"worktree_per_member"}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(status, expected, "{body}");
+        if status.is_success() {
+            assert_eq!(body["session"]["isolation_mode"], "worktree_per_member");
+            let checkout =
+                std::path::Path::new(body["session"]["integration_wt_path"].as_str().unwrap());
+            assert!(checkout.starts_with(dunce::canonicalize(&repo).unwrap()));
+            assert!(checkout.join(".git").is_file());
+        } else {
+            assert!(
+                body["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Open its root folder")
+            );
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn failed_worktree_setup_keeps_project_sessions_out_of_the_primary_checkout() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
     let repo = tmp.path().join("project");

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -10,7 +11,7 @@ use tracing_subscriber::EnvFilter;
 
 use mh_acp::{AcpSupervisor, QuotaTracker, open_url_in_browser};
 use mh_core::{AppConfig, AppPaths};
-use mh_server::auth::{AuthConfig, generate_random_hex_token};
+use mh_server::auth::{AuthConfig, generate_random_hex_token, load_or_save_pairing_token};
 use mh_server::mcp_bridge::run_mcp_bridge;
 use mh_server::{AppState, build_bridge_router, build_router};
 use mh_store::Store;
@@ -232,6 +233,7 @@ async fn run(
     let open_browser = !cli.no_open && !cli.desktop_child && cfg.server.open_browser_on_start;
     let listener = TcpListener::bind(&bind).await?;
     let local_addr = listener.local_addr()?;
+    let use_saved_token = cli.auth_token.is_none();
     let mut auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), cli.auth_token)
         .map_err(anyhow::Error::msg)?;
     if !cli.desktop_child {
@@ -247,6 +249,12 @@ async fn run(
                 root.is_dir() && root.parent().is_some(),
                 "Select a directory below the filesystem root for remote workspaces"
             );
+            if use_saved_token
+                && std::env::var("MH_PERSIST_PAIRING_TOKEN").is_ok_and(|value| value == "1")
+            {
+                auth.token = load_or_save_pairing_token(&paths.data_dir, auth.token)
+                    .context("Could not load or save the remote pairing token")?;
+            }
             auth.required = true;
             auth.workspace_root = Some(root);
         }

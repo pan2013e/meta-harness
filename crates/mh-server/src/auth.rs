@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
+    fs,
+    io::{self, Write},
     net::{IpAddr, SocketAddr},
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -78,9 +81,10 @@ impl AuthConfig {
                 "LAN listeners require HTTPS. Set --tls-cert and --tls-key, or use an HTTPS reverse proxy with a loopback bind.",
             );
         }
-        if explicit_token.as_ref().is_some_and(|token| {
-            !(24..=256).contains(&token.len()) || !token.bytes().all(|byte| byte.is_ascii_graphic())
-        }) {
+        if explicit_token
+            .as_deref()
+            .is_some_and(|token| !valid_pairing_token(token))
+        {
             return Err(
                 "Use an access token with 24 to 256 printable ASCII characters without spaces, or let Meta-Harness generate one.",
             );
@@ -169,6 +173,45 @@ pub fn generate_random_hex_token() -> String {
     let mut bytes = [0u8; 24];
     OsRng.fill_bytes(&mut bytes);
     hex::encode(bytes)
+}
+
+fn valid_pairing_token(token: &str) -> bool {
+    (24..=256).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn read_pairing_token(path: &Path) -> io::Result<String> {
+    let stored = fs::read_to_string(path)?;
+    let token = stored.trim_end_matches(['\r', '\n']);
+    if !valid_pairing_token(token) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the saved pairing token must contain 24 to 256 printable ASCII characters without spaces",
+        ));
+    }
+    Ok(token.to_owned())
+}
+
+/// Reuses the remote server's saved pairing token, or saves its generated token on first launch.
+pub fn load_or_save_pairing_token(data_dir: &Path, generated: String) -> io::Result<String> {
+    let path = data_dir.join("pairing-token");
+    match read_pairing_token(&path) {
+        Ok(token) => return Ok(token),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    fs::create_dir_all(data_dir)?;
+    // Write a private, complete token before publishing it to concurrent readers.
+    let mut staged = tempfile::NamedTempFile::new_in(data_dir)?;
+    staged.write_all(generated.as_bytes())?;
+    staged.as_file().sync_all()?;
+    match staged.persist_noclobber(&path) {
+        Ok(_) => Ok(generated),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            read_pairing_token(&path)
+        }
+        Err(error) => Err(error.error),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -435,6 +478,45 @@ pub(crate) async fn browser_response_headers(req: Request, next: Next) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_pairing_token_survives_restart_and_can_be_rotated() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("data");
+        let initial = generate_random_hex_token();
+        let next = generate_random_hex_token();
+        let saved = load_or_save_pairing_token(&data, initial.clone()).unwrap();
+        assert_eq!(saved, initial);
+        assert_eq!(
+            load_or_save_pairing_token(&data, next.clone()).unwrap(),
+            initial
+        );
+
+        let path = data.join("pairing-token");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = path.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+        }
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            load_or_save_pairing_token(&data, next.clone()).unwrap(),
+            next
+        );
+    }
+
+    #[test]
+    fn malformed_pairing_token_is_preserved_and_rejected() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("pairing-token");
+        fs::write(&path, b"too-short").unwrap();
+
+        let error =
+            load_or_save_pairing_token(data.path(), generate_random_hex_token()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(fs::read(&path).unwrap(), b"too-short");
+    }
 
     #[test]
     fn lan_requires_tls_and_explicit_tokens_cannot_be_weak_or_empty() {

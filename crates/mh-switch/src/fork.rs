@@ -1,0 +1,161 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
+use mh_acp::worktree::{clean_worktree_head, reset_worktree_to_sha};
+use mh_acp::{
+    MemberSpawnSpec, ensure_member_worktree, ensure_session_integration_worktree,
+    prune_session_worktrees,
+};
+use mh_core::{IsolationMode, Session};
+use tokio::sync::{Mutex, RwLock};
+use tracing::warn;
+
+use crate::{SwitchEngine, SwitchError};
+
+impl SwitchEngine {
+    pub async fn fork_group_chat(&self, source_id: &str) -> Result<Session, SwitchError> {
+        let runtime = self.runtime(source_id).await;
+        let _lifecycle = runtime.lifecycle_lock.lock().await;
+        let source = self.store.get_session(source_id)?;
+        if source.archived_at.is_some() {
+            return Err(SwitchError::Validation(
+                "Restore the source session before forking it.".into(),
+            ));
+        }
+        if source.isolation_mode != IsolationMode::WorktreePerMember || source.project_id.is_none()
+        {
+            return Err(SwitchError::Validation(
+                "Forking requires a Git-backed project session.".into(),
+            ));
+        }
+        let mut members = self.store.list_members(source_id)?;
+        // Hold every member's turn lock through the snapshot so no native context moves.
+        let _members = {
+            let mut locks = runtime.member_locks.lock().await;
+            members
+                .iter()
+                .map(|member| {
+                    Arc::clone(
+                        locks
+                            .entry(member.handle.clone())
+                            .or_insert_with(|| Arc::new(Mutex::new(()))),
+                    )
+                    .try_lock_owned()
+                    .map_err(|_| {
+                        SwitchError::Validation(
+                            "Wait for the agents to finish before forking the session.".into(),
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let _git = runtime.git_merge_lock.lock().await;
+        let root = self.resolve_session_repo_root(&source)?;
+        let source_path = source
+            .integration_wt_path
+            .as_deref()
+            .map(Path::new)
+            .ok_or_else(|| {
+                SwitchError::Validation("The source has no integration checkout.".into())
+            })?;
+        let integration_head = clean_worktree_head(source_path).await?;
+        let adapters = self.config.read().await.adapters.clone();
+        let id = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let mut created_conversations: HashMap<String, Vec<String>> = HashMap::new();
+        let result = async {
+            let integration = ensure_session_integration_worktree(&root, &id).await?;
+            reset_worktree_to_sha(&integration.path, &integration_head).await?;
+            for member in &mut members {
+                let previous_path = member.worktree_path.as_deref().map(Path::new);
+                let (branch, cwd) = match previous_path {
+                    Some(path) if path != source_path => {
+                        let sha = clean_worktree_head(path).await?;
+                        let worktree =
+                            ensure_member_worktree(&root, &id, &integration.branch, &member.handle)
+                                .await?;
+                        reset_worktree_to_sha(&worktree.path, &sha).await?;
+                        (worktree.branch, worktree.path)
+                    }
+                    _ => (integration.branch.clone(), integration.path.clone()),
+                };
+                if let Some(reference) = &member.acp_session_id {
+                    let _adapter_use = self
+                        .supervisor
+                        .adapter_activity(&member.adapter_id)
+                        .await
+                        .read_owned()
+                        .await;
+                    let adapter = adapters.get(&member.adapter_id).cloned().ok_or_else(|| {
+                        SwitchError::Validation(format!(
+                            "The harness for @{} is unavailable.",
+                            member.handle
+                        ))
+                    })?;
+                    let profile_dir = adapter.profile_dir.clone();
+                    let acp_source =
+                        mh_acp::resume_profile_session(profile_dir.as_deref(), reference)
+                            .ok_or_else(|| {
+                                SwitchError::Validation(format!(
+                                    "Select @{}'s original harness profile before forking.",
+                                    member.handle
+                                ))
+                            })?;
+                    let spec = MemberSpawnSpec {
+                        session_id: id.clone(),
+                        member_handle: member.handle.clone(),
+                        adapter_id: member.adapter_id.clone(),
+                        adapter,
+                        project_root: root.clone(),
+                        member_worktree: cwd.clone(),
+                        skill_read_roots: Vec::new(),
+                        permission_policy: source.permission_policy,
+                        existing_acp_session_id: None,
+                        startup_deadline: None,
+                        startup_cancel: None,
+                        extra_env: Vec::new(),
+                        // The bridge is attached when the committed fork is first opened.
+                        mcp_bridge_spec: None,
+                        rules: Arc::new(RwLock::new(Vec::new())),
+                    };
+                    let forked = self.supervisor.fork_member(spec, &acp_source).await?;
+                    let forked = mh_acp::store_profile_session(profile_dir.as_deref(), &forked);
+                    created_conversations
+                        .entry(member.adapter_id.clone())
+                        .or_default()
+                        .push(forked.clone());
+                    member.acp_session_id = Some(forked);
+                }
+                member.session_id.clone_from(&id);
+                member.worktree_branch = Some(branch);
+                member.worktree_path = Some(dunce::simplified(&cwd).to_string_lossy().into_owned());
+            }
+            Ok(self.store.save_session_fork(
+                source_id,
+                &id,
+                &integration.branch,
+                &integration.path.to_string_lossy(),
+                &members,
+            )?)
+        }
+        .await;
+        if result.is_err() {
+            self.supervisor.reset_session_clients(&id).await;
+            for (adapter_id, references) in created_conversations {
+                if let Some(adapter) = adapters.get(&adapter_id) {
+                    update_harness_conversations(
+                        adapter,
+                        HarnessConversationAction::Delete,
+                        &references,
+                    )
+                    .await;
+                }
+            }
+            if let Err(error) = prune_session_worktrees(&root, &id).await {
+                warn!(%error, "Could not remove the discarded fork's worktrees");
+            }
+        }
+        result
+    }
+}

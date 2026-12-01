@@ -552,6 +552,21 @@ pub async fn get_head_sha(wt_path: &Path) -> Option<String> {
         .map(|(_, s, _)| s)
 }
 
+pub async fn clean_worktree_head(path: &Path) -> Result<String, AcpError> {
+    let (ok, status, detail) = run_git(path, &["status", "--porcelain"]).await?;
+    if !ok {
+        return Err(AcpError::Git(detail));
+    }
+    if !status.is_empty() || worktree_has_merge(path).await? {
+        return Err(AcpError::Git(
+            "Commit workspace changes and finish any merge before forking the session.".into(),
+        ));
+    }
+    get_head_sha(path)
+        .await
+        .ok_or_else(|| AcpError::Git("The workspace has no committed HEAD.".into()))
+}
+
 pub async fn compute_numstat_between(
     repo_dir: &Path,
     from_ref: &str,

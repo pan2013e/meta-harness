@@ -27,14 +27,14 @@ Use this skill whenever the user asks about Meta-Harness workflows, configuratio
 Read the targeted reference guide under this skill's directory (via `skill_read` MCP tool with `skill: "meta-harness-docs"` and `path`, or direct read of the skill path):
 
 1. **[references/usage-and-workflows.md](references/usage-and-workflows.md)** — Day-to-day workflows & UI guide:
-   - Workspaces, Quick Sessions, Archive/Restore/Delete + Codex/Claude conversation sync
+   - Workspaces, Quick Sessions, Pin, Fork chat, Archive/Restore/Delete, and Codex/Claude conversation sync
    - `@mention` & Orchestrator routing, `orchestrator_dispatch`, `peer_consult`, `trajectory_read`, Activity Timelines
    - Composer pills (`@handle`, `/plan` `/review` `/test` `/fix`, `/compact` `/diff` `/shell` `/memory` `/new` `/archive`, `/skill-name`), model/effort overrides, approval modes (Require approval, Approve for me, Full access), and shortcuts (`Alt+A`, `Alt+R`, `Ctrl+B`, `Ctrl+\``)
    - Settings panels, desktop clipboard and quote menus, release updates, and HTTPS LAN pairing
 
 2. **[references/architecture-and-crates.md](references/architecture-and-crates.md)** — Repository layout, crate dependency DAG, and symbol map:
    - Strictly unidirectional Rust crates: `mh-core` -> `mh-store` -> `mh-acp` -> `mh-switch` -> `mh-server`
-   - SQLite schema and migrations (`v1`–`v8`), REST routes and `/api/ws` events
+   - SQLite schema and migrations (`v1`–`v9`), REST routes and `/api/ws` events
    - React 19 + TypeScript + Tailwind v4 + Zustand (`web/src/*`) and Electron launcher (`desktop/`)
 
 3. **[references/protocols-and-invariants.md](references/protocols-and-invariants.md)** — Mandatory architectural contracts (never violate):

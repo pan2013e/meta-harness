@@ -75,14 +75,14 @@ pub async fn run_mock_acp_agent_stdio() {
                             "result": {
                                 "protocolVersion": 1,
                                 "agentInfo": { "name": "mock-acp-agent", "version": "0.1.0" },
-                                "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true } }
+                                "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "fork": {} }, "promptCapabilities": { "image": true } }
                             }
                         }),
                     )
                     .await;
                 }
             }
-            "session/new" | "session/load" => {
+            "session/new" | "session/load" | "session/fork" => {
                 let cwd = params
                     .get("cwd")
                     .and_then(|v| v.as_str())
@@ -112,6 +112,15 @@ pub async fn run_mock_acp_agent_stdio() {
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("mock_{}", uuid::Uuid::new_v4().simple()));
+                let sid = if method == "session/fork" {
+                    format!(
+                        "fork_{}_{}",
+                        &uuid::Uuid::new_v4().simple().to_string()[..8],
+                        sid
+                    )
+                } else {
+                    sid
+                };
                 {
                     let mut st = state.lock().await;
                     st.cwd = cwd;

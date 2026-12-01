@@ -124,6 +124,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const streaming = message.metadata.streaming === true;
   const outcome = readTurnOutcome(message);
   const canResume = useAppStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
+    message.metadata.forked_history !== true &&
     state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
     !state.messages.some((item) => item.session_id === message.session_id && (
       (item.sender_kind === "user" && item.seq > message.seq) || item.metadata.resumed_turn_id === message.turn_id
@@ -219,7 +220,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               </span>
             ))}
           </div>
-          {status === "awaiting_confirmation" && dispatchId && (
+          {status === "awaiting_confirmation" && dispatchId && meta.forked_history !== true && (
             <div className="flex gap-2 pt-1">
               <button
                 type="button"

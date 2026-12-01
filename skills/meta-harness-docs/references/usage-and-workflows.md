@@ -2,6 +2,8 @@
 
 ## 1. Workspaces: Git Projects, Shared Folders, & Quick Sessions
 
+Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. All harnesses with saved conversations must support ACP forking. **Settings → Session → Direct guidance during a turn** selects queueing or targeted interruption for messages with leading mentions.
+
 - **Git-backed projects:** Open a local folder from the sidebar. Desktop uses a native folder picker and the web UI browses folders on the server. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
 - **Non-Git Folders:** Offer an **Initialize Git** button in the sidebar/Welcome screen or run in **Shared Folder** mode with turns serialized on one session lock.
 - **Quick Sessions:** Leave **Quick Sessions** selected in the project dropdown to work outside any repository. Checkouts live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), automatically Git-initialized.
@@ -64,7 +66,7 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Full access** (`full_access`) runs without routine prompts, subject to provider restrictions. Each persona takes the selected mode on its next turn.
   - Pending approval card hotkeys: `Alt+A` (Allow once), `Alt+R` (Reject).
 - **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to base branch.
-- **In-App File Previews:** Clicking workspace file links opens read-only Monaco code view, native image viewer, PDF.js viewer, or sandboxed HTML iframe via `/preview/{session_id}/{grant}/{*path}` (30-min scoped read-only grants, 24 MiB cap).
+- **Workspace tabs:** Each chat opens in a tab. Workspace file links open read-only Monaco code, image, PDF.js, or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}` (30-min scoped read-only grants, 24 MiB cap). Open a webpage with **New web tab**.
 - **Multi-Tab Interactive PTY Terminal (`Ctrl+\``):** Launches PowerShell / `$SHELL` with UTF-8/CJK support inside `Integration` or any `@member` worktree (`+` tab).
 - **Project Memory:** Shared across all sessions of a project (`episodic_jobs` + `project_facts` in FTS5).
 

@@ -79,9 +79,39 @@ pub struct Session {
     pub permission_policy: PermissionPolicy,
     pub working_summary: String,
     #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub guidance_mode: GuidanceMode,
+    #[serde(default)]
+    pub forked_from: Option<String>,
+    #[serde(default)]
     pub archived_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuidanceMode {
+    #[default]
+    Queue,
+    Interrupt,
+}
+
+impl GuidanceMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Interrupt => "interrupt",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "interrupt" => Self::Interrupt,
+            _ => Self::Queue,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

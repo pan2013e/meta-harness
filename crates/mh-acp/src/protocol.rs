@@ -95,6 +95,8 @@ pub struct AgentCapabilities {
     pub load_session: bool,
     #[serde(default)]
     pub prompt_capabilities: Value,
+    #[serde(default)]
+    pub session_capabilities: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

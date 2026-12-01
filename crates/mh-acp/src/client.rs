@@ -376,6 +376,32 @@ impl AcpClient {
         Ok(())
     }
 
+    pub(crate) async fn fork_session(
+        &self,
+        source: &str,
+        cwd: &Path,
+        mcp_servers: Vec<McpServerSpec>,
+    ) -> Result<String, AcpError> {
+        let params = LoadSessionParams {
+            session_id: source.to_owned(),
+            cwd: dunce::simplified(cwd).to_string_lossy().into_owned(),
+            mcp_servers,
+        };
+        let response = self
+            .request("session/fork", serde_json::to_value(params)?)
+            .await?;
+        let result: NewSessionResult = serde_json::from_value(response)?;
+        if result.session_id.is_empty() || result.session_id == source {
+            return Err(AcpError::InvalidSessionFork);
+        }
+        let options = parse_new_session_options(&result);
+        self.ensure_model_catalog(&options)?;
+        *self.session_defaults.write().await = options.clone();
+        *self.config_options.write().await = options;
+        *self.acp_session_id.write().await = Some(result.session_id.clone());
+        Ok(result.session_id)
+    }
+
     fn ensure_model_catalog(&self, options: &[DiscoveredConfigOption]) -> Result<(), AcpError> {
         if self.is_agy
             && find_option_by_category_or_id(options, &["model"], &["model"])

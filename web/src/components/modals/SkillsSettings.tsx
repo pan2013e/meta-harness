@@ -128,6 +128,18 @@ export function SkillsSettings() {
     }
   };
 
+  const openInstallFolder = async () => {
+    const selectFolder = window.metaHarnessDesktop?.selectSkillsFolder;
+    if (!selectFolder) {
+      setFolderPickerOpen(true);
+      return;
+    }
+    await runAction(async () => {
+      const path = await selectFolder();
+      if (path) await handleInstallFolder(path);
+    });
+  };
+
   const handleInstallGit = async () => {
     if (!gitUrl.trim()) return;
     await runAction(async () => {
@@ -232,7 +244,7 @@ export function SkillsSettings() {
         <button
           type="button"
           disabled={busy}
-          onClick={() => setFolderPickerOpen(true)}
+          onClick={() => void openInstallFolder()}
           className={actionClass}
         >
           <FolderOpen className="h-3.5 w-3.5 text-brand-ink" />

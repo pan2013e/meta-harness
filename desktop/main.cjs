@@ -28,9 +28,13 @@ const titleBarHeight = 36;
 const startupWindowColor = "#0e1219";
 const privilegeRefusalCode = 77; // Shared with the native launcher.
 const privilegeRefusal = "Run Meta-Harness as a standard user, without root or administrator privileges.";
+const windowsAppId = "com.pan2013e.meta-harness";
+const missingWindowsDependency = 0xc0000135;
 const resources = app.isPackaged ? process.resourcesPath : __dirname;
 const nativeBinary = join(resources, app.isPackaged ? "bin" : "staging", windows ? "meta-harness.exe" : "meta-harness");
-const icon = nativeImage.createFromPath(app.isPackaged ? join(resources, "icon.png") : join(__dirname, "..", "assets", "icon.png"));
+const assets = app.isPackaged ? resources : join(__dirname, "..", "assets");
+const icon = nativeImage.createFromPath(join(assets, "icon.png"));
+const windowIconPath = join(assets, windows ? "icon.ico" : "icon.png");
 
 function openWindow() {
   if (!window) return;
@@ -70,7 +74,7 @@ function createWindow(url) {
     height: 840,
     minWidth: 420,
     minHeight: 540,
-    icon,
+    icon: windowIconPath,
     show: false,
     autoHideMenuBar: true,
     title: "Meta-Harness",
@@ -87,6 +91,9 @@ function createWindow(url) {
       webviewTag: false,
     },
   });
+  if (windows && !process.windowsStore) {
+    window.setAppDetails({ appId: windowsAppId, appIconPath: windowIconPath, appIconIndex: 0 });
+  }
   window.webContents.setWindowOpenHandler(({ url }) => {
     openExternalHttp(url, origin);
     return { action: "deny" };
@@ -301,7 +308,10 @@ function startBackend() {
     clearTimeout(killTimer);
     clearTimeout(forceExitTimer);
     if (quitting) app.quit();
-    else showStartupError(new Error(code === privilegeRefusalCode ? privilegeRefusal : "The local backend exited (" + code + ")."));
+    else if (code === privilegeRefusalCode) showStartupError(new Error(privilegeRefusal));
+    else if (windows && (code >>> 0) === missingWindowsDependency) {
+      showStartupError(new Error("Windows could not load a runtime library required by the bundled backend (0xC0000135). Update or reinstall Meta-Harness."));
+    } else showStartupError(new Error("The local backend exited (" + code + ")."));
   });
 
   startupTimer = setTimeout(() => showStartupError(new Error("The local backend did not become ready.")), 30000);
@@ -347,10 +357,10 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
     await clipboard.writeText(text);
   });
   ipcMain.handle("meta-harness:title-bar-colors", setTitleBarColors);
-  ipcMain.handle("meta-harness:project-folder", async (event) => {
-    if (!fromMainWindow(event)) return null;
+  ipcMain.handle("meta-harness:select-folder", async (event, purpose) => {
+    if (!fromMainWindow(event) || !["project", "skills"].includes(purpose)) return null;
     const { canceled, filePaths } = await dialog.showOpenDialog(window, {
-      title: "Open Project Folder",
+      title: purpose === "project" ? "Open Project Folder" : "Install Skills from Folder",
       properties: ["openDirectory"],
     });
     return canceled ? null : filePaths[0] ?? null;
@@ -401,7 +411,7 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
     }).finally(() => app.quit());
   });
   void app.whenReady().then(async () => {
-    if (windows && !process.windowsStore) app.setAppUserModelId("com.pan2013e.meta-harness");
+    if (windows && !process.windowsStore) app.setAppUserModelId(windowsAppId);
     await loadProxySettings();
     if (!quitting) startBackend();
   }).catch(showStartupError);

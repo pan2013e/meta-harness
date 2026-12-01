@@ -312,5 +312,17 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
              COMMIT;",
         )?;
     }
+    if current_ver < 9 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE sessions ADD COLUMN guidance_mode TEXT NOT NULL DEFAULT 'queue';
+             ALTER TABLE sessions ADD COLUMN forked_from TEXT;
+             DROP INDEX idx_sessions_project;
+             CREATE INDEX idx_sessions_project ON sessions(project_id, pinned DESC, updated_at DESC);
+             INSERT INTO schema_migrations (version) VALUES (9);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

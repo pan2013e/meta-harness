@@ -13,6 +13,240 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn fork_copies_transcript_and_each_native_context_into_new_worktrees() {
+    let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let repo = tmp.path().join("fork-project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let project: Value = http
+        .post(format!("{base}/api/projects"))
+        .json(&json!({"root_path":repo}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = project["project"]["id"].as_str().unwrap();
+    let sessions_url = format!("{base}/api/projects/{project_id}/sessions");
+    let source: Value = http
+        .post(&sessions_url)
+        .json(&json!({"title":"Source chat","orchestrator_member":"antigravity"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let source_id = source["session"]["id"].as_str().unwrap();
+    for (target, purpose) in [
+        ("codex", TurnPurpose::Normal),
+        ("antigravity", TurnPurpose::OrchestratorTriage),
+    ] {
+        engine
+            .execute_member_turn(
+                source_id,
+                "ch_fixture",
+                DispatchTaskSpec {
+                    target: target.into(),
+                    task_brief: "[MOCK:REPLY text=\"Before the fork\"]".into(),
+                    model: None,
+                    effort: None,
+                    mode: "parallel".into(),
+                },
+                purpose,
+            )
+            .await
+            .unwrap();
+    }
+    http.patch(format!("{base}/api/sessions/{source_id}"))
+        .json(&json!({"pinned":true,"guidance_mode":"interrupt"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let fork: Value = http
+        .post(format!("{base}/api/sessions/{source_id}/fork"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fork_id = fork["session"]["id"].as_str().unwrap();
+    assert_eq!(fork["session"]["forked_from"], source_id);
+    assert_eq!(fork["session"]["pinned"], false);
+    assert_eq!(fork["session"]["guidance_mode"], "interrupt");
+    assert_eq!(
+        engine.store.list_sessions(Some(project_id), false).unwrap()[0].id,
+        source_id
+    );
+    for handle in ["codex", "antigravity"] {
+        let original = engine.store.get_member(source_id, handle).unwrap();
+        let copied = engine.store.get_member(fork_id, handle).unwrap();
+        assert_ne!(original.worktree_path, copied.worktree_path);
+        let original_acp = original.acp_session_id.unwrap();
+        let copied_acp = copied.acp_session_id.unwrap();
+        assert!(copied_acp.starts_with("fork_"));
+        assert!(copied_acp.ends_with(&original_acp));
+    }
+    let original = engine.store.list_messages(source_id, None, 50).unwrap();
+    let copied = engine.store.list_messages(fork_id, None, 50).unwrap();
+    assert!(!original.is_empty());
+    assert_eq!(original.len(), copied.len());
+    for (original, copied) in original.iter().zip(&copied) {
+        assert_eq!(original.content, copied.content);
+        assert_ne!(original.id, copied.id);
+        if let Some(turn_id) = &copied.turn_id {
+            assert_eq!(
+                engine.store.get_trajectory(turn_id).unwrap().session_id,
+                fork_id
+            );
+        }
+    }
+    let forked_member = engine.store.get_member(fork_id, "codex").unwrap();
+    engine
+        .execute_member_turn(
+            fork_id,
+            "ch_fork_followup",
+            DispatchTaskSpec {
+                target: "codex".into(),
+                task_brief: "[MOCK:REPLY text=\"Only in the fork\"]".into(),
+                model: None,
+                effort: None,
+                mode: "parallel".into(),
+            },
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        engine
+            .store
+            .get_member(fork_id, "codex")
+            .unwrap()
+            .acp_session_id,
+        forked_member.acp_session_id
+    );
+    assert_eq!(
+        engine
+            .store
+            .list_messages(source_id, None, 50)
+            .unwrap()
+            .len(),
+        original.len()
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn interrupt_guidance_cancels_only_the_addressed_agent() {
+    let (base, engine, server, _tmp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Guidance fixture","orchestrator_member":"antigravity"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    http.patch(format!("{base}/api/sessions/{sid}"))
+        .json(&json!({"guidance_mode":"interrupt"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let messages = format!("{base}/api/sessions/{sid}/messages");
+    http.post(&messages)
+        .json(&json!({"content":"@codex [MOCK:ASK_USER]"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    http.post(&messages)
+        .json(&json!({"content":"@antigravity [MOCK:ASK_USER]"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let questions = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let questions: Vec<_> = engine
+                .store
+                .list_messages(sid, None, 20)
+                .unwrap()
+                .into_iter()
+                .filter(|message| message.kind == MessageKind::UserQuestion)
+                .collect();
+            if questions.len() == 2 {
+                break questions;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    http.post(&messages)
+        .json(&json!({"content":"@codex [MOCK:REPLY text=\"New guidance received\"]"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if engine
+                .store
+                .list_messages(sid, None, 20)
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message.sender_id == "codex"
+                        && message.content == "New guidance received"
+                        && message.metadata["turn_complete"] == true
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for question in questions {
+        let expected = if question.sender_id == "codex" {
+            "cancel"
+        } else {
+            "pending"
+        };
+        assert_eq!(
+            engine.store.get_message(&question.id).unwrap().metadata["question_state"],
+            expected
+        );
+    }
+    engine.cancel_all_in_session(sid).await;
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn agents_can_wait_for_native_and_mcp_answers_and_stop_cancels_questions() {
     let (base, engine, server, _tmp, _) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();

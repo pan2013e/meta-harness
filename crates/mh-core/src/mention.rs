@@ -17,6 +17,7 @@ pub struct ParsedMentions {
 pub struct UserMentionRouting {
     pub mentions: ParsedMentions,
     pub needs_intent: bool,
+    pub has_leading_recipients: bool,
 }
 
 impl ParsedMentions {
@@ -167,6 +168,7 @@ pub fn parse_user_mentions(markdown: &str, valid_handles: &HashSet<String>) -> U
         return UserMentionRouting {
             mentions: leading,
             needs_intent: false,
+            has_leading_recipients: true,
         };
     }
 
@@ -189,6 +191,7 @@ pub fn parse_user_mentions(markdown: &str, valid_handles: &HashSet<String>) -> U
     UserMentionRouting {
         mentions,
         needs_intent,
+        has_leading_recipients: false,
     }
 }
 

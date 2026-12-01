@@ -96,9 +96,21 @@ npm(["run", "build"], "web");
 
 const target = join(root, "target", "release-build");
 const binary = windows ? "meta-harness.exe" : "meta-harness";
+const buildEnv = { ...process.env, MH_RELEASE_BUILD: store ? "0" : "1" };
+if (windows && rustHost.endsWith("-gnu")) {
+  // The tokenizer's C++ code must run on machines without MinGW installed.
+  buildEnv[`CXXSTDLIB_STATIC_${rustHost.replaceAll("-", "_")}`] = "1";
+}
 run("cargo", ["build", "--locked", "--release", "--bin", "meta-harness", "--target", rustHost, "--target-dir", target], root, false,
-  { ...process.env, MH_RELEASE_BUILD: store ? "0" : "1" });
+  buildEnv);
 const backend = join(target, rustHost, "release", binary);
+if (windows) {
+  const system = process.env.SystemRoot;
+  if (!system) throw new Error("SystemRoot is required to verify the Windows backend.");
+  // Exercise the Windows loader without any developer toolchain DLLs on PATH.
+  const loaderEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== "path"));
+  run(backend, ["--version"], dirname(backend), true, { ...loaderEnv, Path: join(system, "System32") });
+}
 if (storeIdentity) {
   const desktop = prepareDesktop(backend, binary);
   const storeEnv = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: "false" };

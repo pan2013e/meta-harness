@@ -123,7 +123,8 @@ interface AppState {
   settingsSection: SettingsSection;
   memoryModalOpen: boolean;
   diffModalOpen: boolean;
-  filePreview: { sessionId: string; path: string } | null;
+  workspaceTabs: WorkspaceTab[];
+  activeTabId: string | null;
   shellOpen: boolean;
   pickingFolder: boolean;
   quotasRefreshing: boolean;
@@ -200,7 +201,11 @@ interface AppState {
   setSettingsSection: (section: SettingsSection) => void;
   setMemoryModalOpen: (open: boolean) => void;
   setDiffModalOpen: (open: boolean) => void;
-  setFilePreview: (file: { sessionId: string; path: string } | null) => void;
+  openFileTab: (sessionId: string, path: string) => void;
+  openWebTab: (address: string) => void;
+  openSessionTab: (sessionId: string) => Promise<void>;
+  activateTab: (tabId: string) => Promise<void>;
+  closeTab: (tabId: string) => void;
   setShellOpen: (open: boolean) => void;
   setPendingPermissionPolicy: (policy: PermissionPolicy) => void;
   saveNotificationPreferences: (prefs: NotificationPreferences) => Promise<void>;
@@ -222,6 +227,8 @@ interface AppState {
     permissionPolicy?: PermissionPolicy
   ) => Promise<Session | null>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
+  setSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
+  forkSession: (sessionId: string) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean) => Promise<void>;
   deleteSessionById: (sessionId: string) => Promise<void>;
   compactActiveSession: () => Promise<void>;
@@ -309,8 +316,15 @@ function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => 
   return next;
 }
 
+export type WorkspaceTab =
+  | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
+  | { kind: "file"; id: string; sessionId: string; path: string; title: string }
+  | { kind: "web"; id: string; url: string; title: string };
+
 const messageSequence = (message: ChatMessage) => message.seq;
 const eventSequence = (event: TrajectoryEvent) => event.id;
+const compareSessions = (a: Session, b: Session) =>
+  Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updated_at - a.updated_at;
 
 export const useAppStore = create<AppState>((set, get) => {
   let initializing = false;
@@ -325,6 +339,7 @@ export const useAppStore = create<AppState>((set, get) => {
   let startupRequest = 0;
   let sessionLoad: { id: string; events: WsEvent[] } | null = null;
   const turnRequests = new Map<string, Promise<void>>();
+  const pendingForks = new Set<string>();
 
   const clearSession = (sessionLoading: AppState["sessionLoading"] = null) => {
     sessionRequest++;
@@ -336,6 +351,23 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const reportError = (error: unknown) =>
     reportInAppError(error);
+
+  const showTab = (tab: WorkspaceTab, activate = true) => set((state) => ({
+    workspaceTabs: state.workspaceTabs.some(({ id }) => id === tab.id)
+      ? state.workspaceTabs.map((item) => item.id === tab.id ? tab : item)
+      : [...state.workspaceTabs, tab],
+    ...(activate && { activeTabId: tab.id }),
+  }));
+
+  const showSessionTab = (session: Session, activate = true) => showTab({
+    id: `session:${session.id}`, kind: "session", sessionId: session.id,
+    projectId: session.project_id, title: session.title,
+  }, activate);
+
+  const closeSessionTabs = (sessionId: string) => {
+    const tabs = get().workspaceTabs.filter((tab) => tab.kind !== "web" && tab.sessionId === sessionId);
+    for (const tab of tabs) get().closeTab(tab.id);
+  };
 
   return {
     authRequired: false,
@@ -352,7 +384,8 @@ export const useAppStore = create<AppState>((set, get) => {
     settingsSection: "harnesses",
     memoryModalOpen: false,
     diffModalOpen: false,
-    filePreview: null,
+    workspaceTabs: [],
+    activeTabId: null,
     shellOpen: false,
     pickingFolder: false,
     quotasRefreshing: false,
@@ -434,7 +467,49 @@ export const useAppStore = create<AppState>((set, get) => {
     setSettingsSection: (section) => set({ settingsSection: section }),
     setMemoryModalOpen: (open) => set({ memoryModalOpen: open }),
     setDiffModalOpen: (open) => set({ diffModalOpen: open }),
-    setFilePreview: (file) => set({ filePreview: file }),
+    openFileTab: (sessionId, path) => {
+      set({ diffModalOpen: false });
+      showTab({ id: `file:${sessionId}:${path}`, kind: "file", sessionId, path,
+        title: path.split(/[\\/]/).pop() || path });
+    },
+    openWebTab: (address) => {
+      const url = URL.parse(address);
+      if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === window.location.origin) {
+        throw new Error("Enter an external HTTP or HTTPS URL.");
+      }
+      showTab({ id: `web:${url.href}`, kind: "web", url: url.href, title: url.hostname });
+    },
+    openSessionTab: async (sessionId) => {
+      const active = get().activeSession;
+      if (active?.id === sessionId) {
+        showSessionTab(active);
+      } else {
+        await get().selectSession(sessionId);
+      }
+    },
+    activateTab: async (tabId) => {
+      const tab = get().workspaceTabs.find(({ id }) => id === tabId);
+      if (!tab) return;
+      set({ activeTabId: tabId });
+      if (tab.kind === "session") {
+        if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
+        else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);
+      }
+    },
+    closeTab: (tabId) => {
+      const { workspaceTabs, activeTabId } = get();
+      const index = workspaceTabs.findIndex(({ id }) => id === tabId);
+      if (index < 0) return;
+      const remaining = workspaceTabs.filter(({ id }) => id !== tabId);
+      set({ workspaceTabs: remaining });
+      if (activeTabId !== tabId) return;
+      const next = remaining[Math.min(index, remaining.length - 1)];
+      if (next) void get().activateTab(next.id);
+      else {
+        clearSession();
+        set({ activeTabId: null });
+      }
+    },
     setShellOpen: (open) => set({ shellOpen: open }),
     setPendingPermissionPolicy: (policy) => set({ pendingPermissionPolicy: policy }),
     saveNotificationPreferences: async (prefs) => {
@@ -587,7 +662,8 @@ export const useAppStore = create<AppState>((set, get) => {
       const request = ++projectRequest;
       const memoryAtStart = ++memoryRequest;
       clearSession({ sessionId: null });
-      set({ activeProjectId: projectId, sessions: [], memoryJobs: [], memoryFacts: [], skills: [], skillsLoading: true });
+      set({ activeProjectId: projectId, activeTabId: sessionId ? `session:${sessionId}` : null,
+        sessions: [], memoryJobs: [], memoryFacts: [], skills: [], skillsLoading: true });
       void get().refreshSkills().catch(() => undefined);
       try {
         const [{ sessions }, mem] = await Promise.all([
@@ -647,6 +723,7 @@ export const useAppStore = create<AppState>((set, get) => {
     selectSession: async (sessionId: string) => {
       if (get().deletingSessionIds.includes(sessionId)) return;
       const current = get().activeSession?.id === sessionId;
+      if (!current) set({ activeTabId: `session:${sessionId}` });
       if (!current && sessionLoad?.id !== sessionId) clearSession({ sessionId });
       const request = ++sessionRequest;
       if (get().loadingOlderMessages) set({ loadingOlderMessages: false });
@@ -696,6 +773,9 @@ export const useAppStore = create<AppState>((set, get) => {
           turnEventSnapshots: {},
           turnEventErrors: {},
         });
+        if (!current || get().workspaceTabs.some(({ id }) => id === `session:${sessionId}`)) {
+          showSessionTab(detail.session, get().activeTabId === `session:${sessionId}`);
+        }
         sessionLoad = null;
         for (const event of load.events) get().handleWsEvent(event);
         const runningTurns = new Set(trajRes.trajectories.filter((turn) => turn.status === "running").map((turn) => turn.turn_id));
@@ -742,10 +822,43 @@ export const useAppStore = create<AppState>((set, get) => {
       const cleaned = title.trim();
       if (!cleaned) return;
       const { session } = await api.patchSession(sessionId, { title: cleaned });
+      if (get().workspaceTabs.some(({ id }) => id === `session:${sessionId}`)) showSessionTab(session, false);
       set((s) => ({
         sessions: s.sessions.map((item) => (item.id === session.id ? session : item)),
         activeSession: s.activeSession?.id === session.id ? session : s.activeSession,
       }));
+    },
+
+    setSessionPinned: async (sessionId, pinned) => {
+      const { session } = await api.patchSession(sessionId, { pinned });
+      set((state) => ({
+        sessions: state.sessions.map((item) => item.id === sessionId ? session : item)
+          .sort(compareSessions),
+        activeSession: state.activeSession?.id === sessionId ? session : state.activeSession,
+      }));
+    },
+
+    forkSession: async (sessionId) => {
+      if (pendingForks.has(sessionId)) return;
+      const request = projectRequest;
+      pendingForks.add(sessionId);
+      notifyInApp("Forking chat and agent contexts…");
+      try {
+        const { session } = await api.forkSession(sessionId);
+        if (request === projectRequest) {
+          set((state) => ({
+            sessions: [
+              ...state.sessions.filter((item) => item.pinned),
+              session,
+              ...state.sessions.filter((item) => !item.pinned && item.id !== session.id),
+            ],
+          }));
+          await get().selectSession(session.id);
+        }
+        notifyInApp("Chat forked.", "success");
+      } finally {
+        pendingForks.delete(sessionId);
+      }
     },
 
     archiveSession: async (sessionId: string, archived: boolean) => {
@@ -770,6 +883,7 @@ export const useAppStore = create<AppState>((set, get) => {
       } else if (!archived) {
         await get().selectSession(session.id);
       }
+      if (archived) closeSessionTabs(sessionId);
       if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
     },
 
@@ -784,6 +898,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       try {
         const { harness_warnings } = await api.deleteSession(sessionId);
+        closeSessionTabs(sessionId);
         for (const image of get().composerDrafts[sessionId]?.images ?? []) URL.revokeObjectURL(image.url);
         set((state) => {
           const composerDrafts = { ...state.composerDrafts };
@@ -1383,11 +1498,14 @@ export const useAppStore = create<AppState>((set, get) => {
           break;
         }
         case "session.updated": {
+          if (get().workspaceTabs.some(({ id }) => id === `session:${ev.session.id}`)) {
+            showSessionTab(ev.session, false);
+          }
           set((s) => ({
             sessions: s.sessions.some((item) => item.id === ev.session.id)
               ? s.sessions.map((item) =>
                   item.id === ev.session.id ? ev.session : item
-                )
+                ).sort(compareSessions)
               : s.sessions,
             activeSession:
               s.activeSession?.id === ev.session.id

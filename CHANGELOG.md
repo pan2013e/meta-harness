@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix Windows Store startup on machines without MinGW and verify the backend loads with a system-only PATH during release builds.
+- Use the Windows icon for the desktop window and open **Skills → Install Folder…** in the system folder picker.
+- Pin chats in the project sidebar. Fork an idle Git-backed project chat, including its worktrees, transcript, and native conversations when all agents with existing context support ACP forking.
+- Choose whether a message with a leading agent mention queues or interrupts that agent's current turn in **Settings → Session**.
+- Open chats, file previews, and web pages in workspace tabs.
 - Preserve unfinished question answers across session switches and group answered questions with Codex's matching tool calls.
 - Report only the changes introduced by each automatic merge and wait for a fresh diff before enabling promotion.
 - Recognize Codex permission frames for verified embedded switch calls by their current session and tool-call ID.

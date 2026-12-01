@@ -13,6 +13,10 @@ pub enum AcpError {
     CommandNotFound(String),
     #[error("invalid harness profile: {0}")]
     InvalidProfile(String),
+    #[error("The harness did not return a separate conversation for the fork.")]
+    InvalidSessionFork,
+    #[error("{0} does not support forking its ACP conversations.")]
+    SessionForkUnsupported(String),
     #[error("git command failed: {0}")]
     Git(String),
     #[error("The integration branch does not contain the executor commit {0}.")]

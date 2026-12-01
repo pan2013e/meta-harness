@@ -1,7 +1,8 @@
 use rusqlite::{OptionalExtension, params};
 
 use mh_core::{
-    IsolationMode, MemberRole, PermissionPolicy, PermissionRule, Session, SessionMember,
+    GuidanceMode, IsolationMode, MemberRole, PermissionPolicy, PermissionRule, Session,
+    SessionMember,
 };
 
 use crate::{Store, StoreError, now_millis};
@@ -31,6 +32,8 @@ pub struct PatchSessionParams {
     pub permission_policy: Option<PermissionPolicy>,
     pub working_summary: Option<String>,
     pub archived_at: Option<Option<i64>>,
+    pub pinned: Option<bool>,
+    pub guidance_mode: Option<GuidanceMode>,
 }
 
 #[derive(Debug, Clone)]
@@ -101,8 +104,9 @@ impl Store {
                 "SELECT id, project_id, title, base_branch, base_commit_sha,
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
-                        permission_policy, working_summary, archived_at, created_at, updated_at
-                 FROM sessions WHERE project_id = ?1{arch_filter} ORDER BY updated_at DESC"
+                        permission_policy, working_summary, archived_at, created_at, updated_at,
+                        pinned, guidance_mode, forked_from
+                 FROM sessions WHERE project_id = ?1{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![pid], map_session_row)?;
@@ -112,8 +116,9 @@ impl Store {
                 "SELECT id, project_id, title, base_branch, base_commit_sha,
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
-                        permission_policy, working_summary, archived_at, created_at, updated_at
-                 FROM sessions WHERE project_id IS NULL{arch_filter} ORDER BY updated_at DESC"
+                        permission_policy, working_summary, archived_at, created_at, updated_at,
+                        pinned, guidance_mode, forked_from
+                 FROM sessions WHERE project_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_session_row)?;
@@ -132,7 +137,8 @@ impl Store {
             "SELECT id, project_id, title, base_branch, base_commit_sha,
                     integration_branch, integration_wt_path, isolation_mode,
                     orchestrator_member, confirm_before_dispatch, max_hops,
-                    permission_policy, working_summary, archived_at, created_at, updated_at
+                    permission_policy, working_summary, archived_at, created_at, updated_at,
+                    pinned, guidance_mode, forked_from
              FROM sessions{where_clause} ORDER BY updated_at DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -169,13 +175,20 @@ impl Store {
         if let Some(arch) = patch.archived_at {
             current.archived_at = arch;
         }
+        if let Some(pinned) = patch.pinned {
+            current.pinned = pinned;
+        }
+        if let Some(mode) = patch.guidance_mode {
+            current.guidance_mode = mode;
+        }
         current.updated_at = now_millis();
 
         tx.execute(
             "UPDATE sessions
              SET title = ?1, orchestrator_member = ?2, confirm_before_dispatch = ?3,
-                 max_hops = ?4, permission_policy = ?5, working_summary = ?6, archived_at = ?7, updated_at = ?8
-             WHERE id = ?9",
+                 max_hops = ?4, permission_policy = ?5, working_summary = ?6, archived_at = ?7,
+                 updated_at = ?8, pinned = ?9, guidance_mode = ?10
+             WHERE id = ?11",
             params![
                 current.title,
                 current.orchestrator_member,
@@ -185,11 +198,97 @@ impl Store {
                 current.working_summary,
                 current.archived_at,
                 current.updated_at,
+                current.pinned,
+                current.guidance_mode.as_str(),
                 id,
             ],
         )?;
         tx.commit()?;
         Ok(current)
+    }
+
+    pub fn save_session_fork(
+        &self,
+        source: &str,
+        id: &str,
+        integration_branch: &str,
+        integration_path: &str,
+        members: &[SessionMember],
+    ) -> Result<Session, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO sessions (
+                id, project_id, title, base_branch, base_commit_sha, integration_branch,
+                integration_wt_path, isolation_mode, orchestrator_member, confirm_before_dispatch,
+                max_hops, permission_policy, working_summary, created_at, updated_at, guidance_mode, forked_from
+             )
+             SELECT ?2, project_id, title || ' (fork)', base_branch, base_commit_sha, ?3, ?4,
+                    isolation_mode, orchestrator_member, confirm_before_dispatch, max_hops,
+                    permission_policy, working_summary, ?5, ?5, guidance_mode, id
+             FROM sessions WHERE id = ?1",
+            params![source, id, integration_branch, integration_path, now_millis()],
+        )?;
+        tx.execute(
+            "INSERT INTO turn_trajectories (
+                turn_id, session_id, member_handle, adapter_id, model, effort, worktree_branch,
+                head_commit_sha, status, summary, touched_files, diff_stat_json, started_at, finished_at
+             )
+             SELECT ?2 || '_' || turn_id, ?2, member_handle, adapter_id, model, effort, NULL,
+                    head_commit_sha, status, summary, touched_files, diff_stat_json, started_at, finished_at
+             FROM turn_trajectories WHERE session_id = ?1",
+            params![source, id],
+        )?;
+        tx.execute(
+            "INSERT INTO trajectory_events (turn_id, event_kind, payload_json, created_at)
+             SELECT ?2 || '_' || e.turn_id, e.event_kind, e.payload_json, e.created_at
+             FROM turn_trajectories t JOIN trajectory_events e USING (turn_id)
+             WHERE t.session_id = ?1 ORDER BY e.id",
+            params![source, id],
+        )?;
+        tx.execute(
+            "INSERT INTO messages (
+                id, session_id, chain_id, parent_msg_id, sender_kind, sender_id, recipients_json,
+                kind, content, turn_id, metadata_json, created_at
+             )
+             SELECT ?2 || '_' || id, ?2, ?2 || '_' || chain_id, ?2 || '_' || parent_msg_id,
+                    sender_kind, sender_id, recipients_json, kind, content, ?2 || '_' || turn_id,
+                    json_set(metadata_json, '$.forked_history', json('true')), created_at
+             FROM messages WHERE session_id = ?1 ORDER BY seq",
+            params![source, id],
+        )?;
+        tx.execute(
+            "INSERT INTO message_images (message_id, image_index, mime_type, bytes)
+             SELECT ?2 || '_' || i.message_id, i.image_index, i.mime_type, i.bytes
+             FROM messages m JOIN message_images i ON m.id = i.message_id WHERE m.session_id = ?1",
+            params![source, id],
+        )?;
+        for member in members {
+            tx.execute(
+                "INSERT INTO session_members (
+                    session_id, handle, adapter_id, display_name, role, persona_prompt, worktree_branch,
+                    worktree_path, acp_session_id, active_model, active_effort, last_seen_msg_seq
+                 )
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(
+                    (SELECT dst.seq FROM messages src JOIN messages dst ON dst.id = ?1 || '_' || src.id
+                     WHERE src.session_id = ?12 AND src.seq <= ?13 ORDER BY src.seq DESC LIMIT 1), 0))",
+                params![
+                    id, member.handle, member.adapter_id, member.display_name, member.role.as_str(),
+                    member.persona_prompt, member.worktree_branch, member.worktree_path,
+                    member.acp_session_id, member.active_model, member.active_effort, source,
+                    member.last_seen_msg_seq,
+                ],
+            )?;
+            if let Some(acp_id) = &member.acp_session_id {
+                tx.execute(
+                    "INSERT INTO session_harness_conversations VALUES (?1, ?2, ?3)",
+                    params![id, member.adapter_id, acp_id],
+                )?;
+            }
+        }
+        let session = read_session(&tx, id)?;
+        tx.commit()?;
+        Ok(session)
     }
 
     pub fn delete_archived_sessions(&self) -> Result<Vec<Session>, StoreError> {
@@ -487,7 +586,8 @@ fn read_session(conn: &rusqlite::Connection, id: &str) -> Result<Session, StoreE
         "SELECT id, project_id, title, base_branch, base_commit_sha,
                 integration_branch, integration_wt_path, isolation_mode,
                 orchestrator_member, confirm_before_dispatch, max_hops,
-                permission_policy, working_summary, archived_at, created_at, updated_at
+                permission_policy, working_summary, archived_at, created_at, updated_at,
+                pinned, guidance_mode, forked_from
          FROM sessions WHERE id = ?1",
         [id],
         map_session_row,
@@ -514,6 +614,9 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         archived_at: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        pinned: row.get(16)?,
+        guidance_mode: GuidanceMode::parse(&row.get::<_, String>(17)?),
+        forked_from: row.get(18)?,
     })
 }
 

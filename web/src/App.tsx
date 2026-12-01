@@ -6,12 +6,12 @@ import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
 import { InputContextMenu } from "./components/common/InputContextMenu";
 import { NotificationViewport } from "./components/common/NotificationViewport";
 import { DiffReviewModal } from "./components/modals/DiffReviewModal";
-import { FilePreviewModal } from "./components/modals/FilePreviewModal";
 import { FolderPickerModal } from "./components/modals/FolderPickerModal";
 import { MemoryModal } from "./components/modals/MemoryModal";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { useAppStore, type StartupTask } from "./store/useAppStore";
+import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const STARTUP_LABELS: Record<StartupTask, string> = {
   workspace: "Opening workspace",
@@ -43,12 +43,10 @@ function AppContent() {
     settingsOpen,
     memoryModalOpen,
     diffModalOpen,
-    filePreview,
     setSettingsOpen,
     setFolderModalOpen,
     setMemoryModalOpen,
     setDiffModalOpen,
-    setFilePreview,
     createAndSelectProject,
     toggleSidebar,
     init,
@@ -64,12 +62,10 @@ function AppContent() {
     settingsOpen: state.settingsOpen,
     memoryModalOpen: state.memoryModalOpen,
     diffModalOpen: state.diffModalOpen,
-    filePreview: state.filePreview,
     setSettingsOpen: state.setSettingsOpen,
     setFolderModalOpen: state.setFolderModalOpen,
     setMemoryModalOpen: state.setMemoryModalOpen,
     setDiffModalOpen: state.setDiffModalOpen,
-    setFilePreview: state.setFilePreview,
     createAndSelectProject: state.createAndSelectProject,
     toggleSidebar: state.toggleSidebar,
     init: state.init,
@@ -193,8 +189,10 @@ function AppContent() {
             <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} />
           </>
         )}
-        <div className="flex min-h-0 min-w-0 flex-1" inert={!docked && drawerOpen}>
-          <ChatPane navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }} />
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
+          <WorkspaceTabs navigation={docked ? undefined : toggleNavigation}>
+            <ChatPane navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }} />
+          </WorkspaceTabs>
         </div>
       </div>
 
@@ -207,9 +205,6 @@ function AppContent() {
       {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       {memoryModalOpen && <MemoryModal onClose={() => setMemoryModalOpen(false)} />}
       {diffModalOpen && <DiffReviewModal onClose={() => setDiffModalOpen(false)} />}
-      {filePreview && (
-        <FilePreviewModal key={JSON.stringify(filePreview)} {...filePreview} onClose={() => setFilePreview(null)} />
-      )}
     </div>
   );
 }

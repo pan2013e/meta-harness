@@ -66,6 +66,8 @@ export interface Project {
   last_opened_at: number;
 }
 
+export type GuidanceMode = "queue" | "interrupt";
+
 export interface Session {
   id: string;
   project_id: string | null;
@@ -81,6 +83,9 @@ export interface Session {
   permission_policy: PermissionPolicy;
   working_summary: string;
   archived_at?: number | null;
+  pinned?: boolean;
+  guidance_mode?: GuidanceMode;
+  forked_from?: string | null;
   created_at: number;
   updated_at: number;
 }

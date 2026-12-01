@@ -896,6 +896,20 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
                     {/* Permission Policy & Hops */}
                     <section className="space-y-2.5 pt-3 border-t border-line">
+                      <label className="block space-y-1.5">
+                        <span className="font-medium text-ink">Direct guidance during a turn</span>
+                        <select
+                          className="w-full rounded-lg border border-line bg-inset px-3 py-2 text-xs text-ink"
+                          value={activeSession.guidance_mode ?? "queue"}
+                          onChange={(event) => {
+                            const mode = event.currentTarget.value === "interrupt" ? "interrupt" : "queue";
+                            void updateSession((id) => api.patchSession(id, { guidance_mode: mode }));
+                          }}
+                        >
+                          <option value="queue">Queue after the current turn</option>
+                          <option value="interrupt">Interrupt the addressed agent</option>
+                        </select>
+                      </label>
                       <h2 className="settings-heading">
                         Permissions &amp; Loop Guard
                       </h2>

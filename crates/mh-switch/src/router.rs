@@ -17,11 +17,11 @@ use mh_acp::{
 };
 use mh_core::{
     ActivityNotificationKind, AppConfig, AppPaths, ChatImage, ChatMessage, DiffStat,
-    DiscoveredConfigOption, DispatchTaskSpec, IsolationMode, MemberContextBreakdown, MemberRole,
-    MemberStatus, MessageKind, PendingPermissionView, SenderKind, Session, SessionContextReport,
-    SessionMember, SkillSummary, TokenizerFamily, TrajectoryEventKind, TurnModelSelection,
-    TurnStatus, WaitForGraph, WsEvent, context_window_for_model, parse_mentions,
-    parse_slash_tokens, parse_user_mentions,
+    DiscoveredConfigOption, DispatchTaskSpec, GuidanceMode, IsolationMode, MemberContextBreakdown,
+    MemberRole, MemberStatus, MessageKind, PendingPermissionView, SenderKind, Session,
+    SessionContextReport, SessionMember, SkillSummary, TokenizerFamily, TrajectoryEventKind,
+    TurnModelSelection, TurnStatus, WaitForGraph, WsEvent, context_window_for_model,
+    parse_mentions, parse_slash_tokens, parse_user_mentions,
 };
 use mh_store::{
     NewMessageParams, PatchSessionParams, RecordEpisodicJobParams, StartTrajectoryParams, Store,
@@ -115,6 +115,7 @@ pub struct SessionRuntime {
     pub curation_recorded_turns: Mutex<HashSet<String>>,
     pub cancel_epoch: RwLock<u64>,
     cancel_signal: watch::Sender<u64>,
+    active_turn_cancellations: Mutex<HashMap<String, watch::Sender<u64>>>,
 }
 
 impl Default for SessionRuntime {
@@ -135,6 +136,7 @@ impl Default for SessionRuntime {
             curation_recorded_turns: Mutex::new(HashSet::new()),
             cancel_epoch: RwLock::new(0),
             cancel_signal: watch::channel(0).0,
+            active_turn_cancellations: Mutex::default(),
         }
     }
 }
@@ -474,6 +476,18 @@ impl SwitchEngine {
             },
         );
 
+        if session.guidance_mode == GuidanceMode::Interrupt
+            && routing.has_leading_recipients
+            && !parsed.has_all
+        {
+            let active = rt.active_turn_cancellations.lock().await;
+            for recipient in &recipients {
+                if let Some(signal) = active.get(recipient) {
+                    signal.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+                }
+            }
+        }
+
         let tasks: Vec<(DispatchTaskSpec, TurnPurpose)> =
             if parsed.has_orchestrator || parsed.is_unmentioned() {
                 let TurnModelSelection { model, effort } = selection(&recipients[0]);
@@ -589,6 +603,11 @@ impl SwitchEngine {
             ));
         }
         let source = self.store.get_message(message_id)?;
+        if source.metadata["forked_history"] == true {
+            return Err(SwitchError::Validation(
+                "Send a new message to continue work in this fork.".into(),
+            ));
+        }
         let Some(turn_id) = source
             .turn_id
             .as_deref()
@@ -1335,6 +1354,9 @@ impl SwitchEngine {
             let mut epoch = rt.cancel_epoch.write().await;
             *epoch += 1;
             rt.cancel_signal.send_replace(*epoch);
+            for signal in rt.active_turn_cancellations.lock().await.values() {
+                signal.send_replace(*epoch);
+            }
         }
         {
             let mut chains = rt.chains.lock().await;
@@ -1469,6 +1491,21 @@ impl SwitchEngine {
                 .get(&member.adapter_id)
                 .cloned()
                 .ok_or_else(|| SwitchError::NotFound(format!("adapter {}", member.adapter_id)))?;
+
+            // Queued turns watch the session signal. Once this turn owns its member,
+            // give it a private signal so direct guidance can leave other turns alone.
+            let mut cancellation = {
+                let epoch = rt.cancel_epoch.read().await;
+                if *epoch != epoch_at_start {
+                    return Err(SwitchError::Cancelled);
+                }
+                let (signal, receiver) = watch::channel(*epoch);
+                rt.active_turn_cancellations
+                    .lock()
+                    .await
+                    .insert(member.handle.clone(), signal);
+                receiver
+            };
 
             rt.active_member_chain
                 .write()
@@ -1610,6 +1647,7 @@ impl SwitchEngine {
             };
 
             let profile_dir = adapter_cfg.profile_dir.clone();
+            let preserve_fork = session.forked_from.is_some() && member.acp_session_id.is_some();
             let startup_limit = tokio::time::Instant::now() + Duration::from_secs(60);
             let startup_deadline = deadline.map_or(startup_limit, |end| end.min(startup_limit));
             let spawn_spec = MemberSpawnSpec {
@@ -1625,7 +1663,9 @@ impl SwitchEngine {
                     .acp_session_id
                     .as_deref()
                     .filter(|_| {
-                        previous_cwd.as_deref().map(Path::new) == Some(dunce::simplified(&work_cwd))
+                        preserve_fork
+                            || previous_cwd.as_deref().map(Path::new)
+                                == Some(dunce::simplified(&work_cwd))
                     })
                     .and_then(|id| mh_acp::resume_profile_session(profile_dir.as_deref(), id)),
                 startup_deadline: Some(startup_deadline),
@@ -1635,10 +1675,18 @@ impl SwitchEngine {
                 rules,
             };
 
-            let mut launched = self
-                .supervisor
-                .get_or_spawn(spawn_spec.clone(), callbacks.clone())
-                .await;
+            let launch = || async {
+                if preserve_fork {
+                    self.supervisor
+                        .resume_forked_member(spawn_spec.clone(), callbacks.clone())
+                        .await
+                } else {
+                    self.supervisor
+                        .get_or_spawn(spawn_spec.clone(), callbacks.clone())
+                        .await
+                }
+            };
+            let mut launched = launch().await;
             for delay in [Duration::from_secs(1), Duration::from_secs(3)] {
                 let Err(error) = &launched else {
                     break;
@@ -1663,10 +1711,7 @@ impl SwitchEngine {
                     _ = cancellation.changed() => { launched = Err(AcpError::Cancelled); break; }
                     () = tokio::time::sleep(delay) => {}
                 }
-                launched = self
-                    .supervisor
-                    .get_or_spawn(spawn_spec.clone(), callbacks.clone())
-                    .await;
+                launched = launch().await;
             }
             let managed = match launched {
                 Ok(m) => m,

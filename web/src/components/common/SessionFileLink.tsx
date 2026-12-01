@@ -17,7 +17,7 @@ export function SessionFileLink({ sessionId, path, title, className, children }:
       onClick={(event) => {
         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
         event.preventDefault();
-        useAppStore.getState().setFilePreview({ sessionId, path });
+        useAppStore.getState().openFileTab(sessionId, path);
       }}
     >
       {children}

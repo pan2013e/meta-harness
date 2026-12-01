@@ -145,6 +145,45 @@ impl AcpSupervisor {
         spec: MemberSpawnSpec,
         callbacks: Arc<dyn BrokerCallbacks>,
     ) -> Result<Arc<ManagedMemberClient>, AcpError> {
+        self.setup_member(spec, callbacks, None, false).await
+    }
+
+    pub async fn fork_member(
+        &self,
+        spec: MemberSpawnSpec,
+        source: &str,
+    ) -> Result<String, AcpError> {
+        let session_id = spec.session_id.clone();
+        let member_handle = spec.member_handle.clone();
+        let managed = self
+            .setup_member(spec, Arc::new(EphemeralCallbacks), Some(source), false)
+            .await?;
+        let forked = managed
+            .client
+            .acp_session_id
+            .read()
+            .await
+            .clone()
+            .ok_or(AcpError::InvalidSessionFork);
+        self.retire_member(&session_id, &member_handle).await;
+        forked
+    }
+
+    pub async fn resume_forked_member(
+        &self,
+        spec: MemberSpawnSpec,
+        callbacks: Arc<dyn BrokerCallbacks>,
+    ) -> Result<Arc<ManagedMemberClient>, AcpError> {
+        self.setup_member(spec, callbacks, None, true).await
+    }
+
+    async fn setup_member(
+        &self,
+        spec: MemberSpawnSpec,
+        callbacks: Arc<dyn BrokerCallbacks>,
+        fork_source: Option<&str>,
+        require_resume: bool,
+    ) -> Result<Arc<ManagedMemberClient>, AcpError> {
         if self.closed_sessions.read().await.contains(&spec.session_id) {
             return Err(AcpError::Cancelled);
         }
@@ -213,7 +252,19 @@ impl AcpSupervisor {
         let setup = async {
             let init = client.initialize().await?;
             let initialize_ms = started.elapsed().as_millis();
-            let resumed = if init.agent_capabilities.load_session
+            let resumed = if let Some(source) = fork_source {
+                if !init.agent_capabilities.load_session
+                    || !init.agent_capabilities.session_capabilities["fork"].is_object()
+                {
+                    return Err(AcpError::SessionForkUnsupported(
+                        spec.adapter.display_name.clone(),
+                    ));
+                }
+                client
+                    .fork_session(source, &spec.member_worktree, mcp_servers.clone())
+                    .await?;
+                true
+            } else if init.agent_capabilities.load_session
                 && let Some(prev_sid) = spec.existing_acp_session_id.as_deref()
             {
                 match client
@@ -222,7 +273,8 @@ impl AcpSupervisor {
                 {
                     Ok(_) => true,
                     Err(error)
-                        if error.can_retry_startup()
+                        if require_resume
+                            || error.can_retry_startup()
                             || matches!(error, AcpError::AuthenticationRequired) =>
                     {
                         return Err(error);
@@ -233,6 +285,9 @@ impl AcpSupervisor {
                 false
             };
             if !resumed {
+                if require_resume {
+                    return Err(AcpError::InvalidSessionFork);
+                }
                 client
                     .new_session(&spec.member_worktree, mcp_servers)
                     .await?;

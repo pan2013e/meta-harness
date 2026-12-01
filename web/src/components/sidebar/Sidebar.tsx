@@ -11,11 +11,14 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  GitFork,
   MessageSquare,
   MessageSquarePlus,
   MoreHorizontal,
   PanelLeftClose,
   Pencil,
+  Pin,
+  PinOff,
   Settings2,
   Sparkles,
   Trash2,
@@ -44,6 +47,8 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     selectSession,
     createAndSelectSession,
     renameSession,
+    setSessionPinned,
+    forkSession,
     archiveSession,
     deleteSessionById,
     setSettingsOpen,
@@ -60,9 +65,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     deletingSessionIds: state.deletingSessionIds,
     selectProject: state.selectProject,
     gitInitActiveProject: state.gitInitActiveProject,
-    selectSession: state.selectSession,
+    selectSession: state.openSessionTab,
     createAndSelectSession: state.createAndSelectSession,
     renameSession: state.renameSession,
+    setSessionPinned: state.setSessionPinned,
+    forkSession: state.forkSession,
     archiveSession: state.archiveSession,
     deleteSessionById: state.deleteSessionById,
     setSettingsOpen: state.setSettingsOpen,
@@ -167,7 +174,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       }}
       className="w-full rounded bg-inset border border-brand px-1.5 py-0.5 text-xs text-ink focus:outline-none"
     />
-  ) : <span className="truncate">{session.title}</span>;
+  ) : <>
+    <span className="truncate">{session.title}</span>
+    {session.pinned && <Pin className="h-3 w-3 shrink-0 text-brand-ink" aria-label="Pinned" />}
+  </>;
 
   return (
     <aside aria-label="Workspace navigation" className={`flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
@@ -471,6 +481,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
             },
             { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
+            ...(contextTarget.archived_at == null && contextTarget.project_id && contextTarget.isolation_mode === "worktree_per_member" ? [{
+              label: "Fork chat",
+              icon: GitFork,
+              action: () => runSessionAction(forkSession(contextTarget.id)),
+            }] : []),
+            ...(contextTarget.archived_at == null ? [{
+              label: contextTarget.pinned ? "Unpin" : "Pin",
+              icon: contextTarget.pinned ? PinOff : Pin,
+              action: () => runSessionAction(setSessionPinned(contextTarget.id, !contextTarget.pinned)),
+            }] : []),
             contextTarget.archived_at != null
               ? { label: "Restore", icon: ArchiveRestore, action: () => runSessionAction(archiveSession(contextTarget.id, false)) }
               : { label: "Archive", icon: Archive, tone: "muted", action: () => runSessionAction(archiveSession(contextTarget.id, true)) },

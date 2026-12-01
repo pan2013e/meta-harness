@@ -12,6 +12,7 @@ declare global {
       windowsStore: boolean;
       setTitleBarColors: (color: string, symbolColor: string) => Promise<void>;
       selectProjectFolder: () => Promise<string | null>;
+      selectSkillsFolder: () => Promise<string | null>;
       notify: (body: string) => Promise<boolean>;
       checkProxy: () => Promise<OutboundProxyStatus>;
       saveProxy: (value: string | null, allowUnreachable?: boolean) => Promise<{ saved: boolean; status: OutboundProxyStatus }>;

@@ -22,9 +22,9 @@ use mh_acp::{
     sync_member_worktree,
 };
 use mh_core::{
-    ChatImage, ChatImageInput, DiffStat, IsolationMode, MemberRole, MemberStatus, PermissionPolicy,
-    PromoteMode, Session, StorageSummary, TurnModelSelection, WsEvent, expand_user_path,
-    is_path_within, normalize_path,
+    ChatImage, ChatImageInput, DiffStat, GuidanceMode, IsolationMode, MemberRole, MemberStatus,
+    PermissionPolicy, PromoteMode, Session, StorageSummary, TurnModelSelection, WsEvent,
+    expand_user_path, is_path_within, normalize_path,
 };
 use mh_store::{CreateSessionParams, PatchSessionParams, UpsertMemberParams};
 use mh_switch::{SwitchError, execute_mcp_tool, list_switch_tools};
@@ -806,6 +806,18 @@ async fn create_session_internal(
     Ok(Json(json!({ "session": sess, "members": members })))
 }
 
+pub async fn fork_session(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+) -> ApiResult<Value> {
+    // Keep the snapshot and its cleanup running if the requesting tab disconnects.
+    let session = tokio::spawn(async move { state.switch.fork_group_chat(&session_id).await })
+        .await
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({ "session": session })))
+}
+
 pub async fn get_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -826,7 +838,8 @@ pub async fn get_session(
     // Auto-provision default member for any newly installed adapter missing in older sessions
     for (id, a) in &cfg.adapters {
         let is_installed = a.enabled && probes.iter().any(|p| p.adapter_id == *id && p.installed);
-        if is_installed
+        if sess.forked_from.is_none()
+            && is_installed
             && !all_members.iter().any(|m| m.handle == *id)
             && let Ok(created) = state.switch.store.upsert_member(UpsertMemberParams {
                 session_id: session_id.clone(),
@@ -920,6 +933,8 @@ pub struct PatchSessionRequest {
     pub max_hops: Option<u32>,
     pub permission_policy: Option<PermissionPolicy>,
     pub archived: Option<bool>,
+    pub pinned: Option<bool>,
+    pub guidance_mode: Option<GuidanceMode>,
 }
 
 fn deserialize_orchestrator_patch<'de, D>(value: D) -> Result<Option<Option<String>>, D::Error>
@@ -1040,6 +1055,8 @@ pub async fn patch_session(
             permission_policy: body.permission_policy,
             working_summary: None,
             archived_at: archived_at_patch,
+            pinned: body.pinned,
+            guidance_mode: body.guidance_mode,
         },
     );
     if matches!(archived_at_patch, Some(Some(_))) && patched.is_err() {

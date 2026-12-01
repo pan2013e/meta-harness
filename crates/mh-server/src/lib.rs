@@ -166,6 +166,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/compact",
             post(routes::compact_session_handler),
         )
+        .route("/api/sessions/{id}/fork", post(routes::fork_session))
         .route("/api/sessions/{id}/export", get(routes::export_session))
         .route(
             "/api/sessions/{id}/reference",

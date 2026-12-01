@@ -44,6 +44,7 @@ Never introduce upward or cyclic crate dependencies.
   - **v6:** `skill_states` (`state_key`, `source`, `origin`, `enabled`, `builtin_hash`, `updated_at`).
   - **v7:** `message_images` and the session-chain message index.
   - **v8:** project fact revisions and notification preferences.
+  - **v9:** session pins, guidance mode, and fork origin.
 - `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs` — CRUD & sanitized FTS5 queries.
 
 ### `crates/mh-acp/src/`
@@ -71,7 +72,8 @@ Never introduce upward or cyclic crate dependencies.
 
 - `api/client.ts` & `types/api.ts` — Typed `api.*` wrapper, bearer token attachment, `WsHubClient` auto-reconnect.
 - `store/useAppStore.ts` — Normalized Zustand state (theme, sidebar, projects, sessions, members, deltas, trajectories, quotas, memory, skills, storage, WS dispatch).
-- `components/sidebar/Sidebar.tsx` — Project switcher (plus Quick Sessions), active/archived sessions, right-click Rename/Archive/Delete, Initialize Git.
+- `components/sidebar/Sidebar.tsx` — Project switcher and session actions, including pinning, forking, renaming, archiving, and deleting.
+- `components/common/WorkspaceTabs.tsx` — Chat, file preview, and sandboxed web tabs.
 - `components/chat/`:
   - `Composer.tsx` & `MentionEditor.tsx` — ContentEditable pills for `@handles`, workflow/action `/commands`, and `/skills`, model and effort controls, approval-mode selection, quota and context rings.
   - `MessageRow.tsx` & `TurnActivityTimeline.tsx` — Virtualized messages, Dispatch/Permission cards, collapsible `Sync Consult` threads, `Worked · N steps` timelines, skill & trajectory `ActivityPill`s.

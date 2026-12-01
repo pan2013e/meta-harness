@@ -21,11 +21,17 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 - **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed.
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
 
+Use **Pin** in the same menu to keep a chat above unpinned chats in the project. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Every agent with saved native context must support ACP forking and use the profile that created the conversation. Meta-Harness reports which harness is unavailable or cannot fork.
+
+Chat tabs appear above the workspace. Close a tab to clear it from the tab bar, or select the chat in the sidebar to reopen it. Use **New web tab** to open a web address alongside chats. When a site blocks embedded viewing, use **Open in browser**.
+
 ---
 
 ## 2. Multi-Agent Group Chat & Routing
 
 ### Addressing Harnesses
+
+In **Settings → Session**, set **Direct guidance during a turn** to **Queue after the current turn** or **Interrupt the addressed agent**. This applies to direct messages that start with an agent mention. Peer messages keep their existing queue behavior.
 
 | Prompt pattern | How Meta-Harness routes it |
 | :--- | :--- |
@@ -85,7 +91,7 @@ Once an executor turn modifies files on the integration branch, the top header s
 
 ### Sandboxed HTML, Code, Image, & PDF Previews
 
-Clicking any workspace file link in a harness message opens the in-app **File Preview** modal:
+Click a workspace file link in a harness message to open it in a preview tab.
 
 ![In-App HTML File Preview](media/file-preview.png)
 
@@ -129,7 +135,7 @@ Open **Settings** in the bottom-left sidebar.
   - Set adapter-level **Default Model** and **Default Reasoning Effort**.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. Windows can share credentials through its credential store even when conversation history uses a separate directory.
-- **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. Repo-local `.agents/skills/` bundles are also discovered automatically.
+- **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
 - **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Max Agent Hops** (`2–16`), and prune saved command allow-rules.
 - **Network** shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup.

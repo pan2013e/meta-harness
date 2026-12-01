@@ -356,11 +356,18 @@ export const api = {
       max_hops?: number;
       permission_policy?: PermissionPolicy;
       archived?: boolean;
+      pinned?: boolean;
+      guidance_mode?: Session["guidance_mode"];
     }
   ) =>
     apiFetch<{ session: Session; harness_warnings?: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+  forkSession: (sessionId: string) =>
+    apiFetch<{ session: Session }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
+      { method: "POST" }
     ),
   compactSession: (sessionId: string) =>
     apiFetch<{ message: ChatMessage }>(

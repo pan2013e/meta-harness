@@ -71,6 +71,10 @@ export function composerDraftKey(sessionId: string | undefined, projectId: strin
   return sessionId ?? "welcome:" + (projectId ?? "");
 }
 
+export function chatAdapterAvailable(probe: AdapterProbeStatus, remote: boolean): boolean {
+  return probe.installed && (!remote || probe.auth_detected);
+}
+
 const VALID_THEMES: ThemeId[] = ["obsidian", "tokyo-night", "catppuccin", "daylight"];
 
 function getInitialTheme(): ThemeId {
@@ -1388,12 +1392,19 @@ export const useAppStore = create<AppState>((set, get) => {
           api.listAdapters(true).then(async (catalog) => {
             const probes = catalog.probes ?? (await api.probeAdapters()).probes;
             if (request !== catalogRequest) return;
+            const previous = get();
+            const readyIds = (items: typeof probes) => items
+              .filter((probe) => chatAdapterAvailable(probe, previous.remoteAccess))
+              .map((probe) => probe.adapter_id).sort().join("\n");
             set({
               probes,
               adapters: catalog.adapters,
               adapterCatalogs: catalog.catalogs ?? get().adapterCatalogs,
               savedProfiles: catalog.saved_profiles ?? get().savedProfiles,
             });
+            if (previous.activeSession && !previous.sessionLoading && readyIds(previous.probes) !== readyIds(probes)) {
+              void get().selectSession(previous.activeSession.id);
+            }
           }),
         ]);
       } catch (e) {

@@ -22,7 +22,7 @@ Install Git for worktree isolation and sign in to at least one harness on the ma
 
 The web security audit describes the native and container trust boundaries, the fixes in 0.18.2 and the verification evidence. [Web security audit](docs/SECURITY-AUDIT.md)
 
-Pull the versioned multi-architecture image from GHCR. The image includes the Compose files and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. The Docker host or VM needs Landlock signal scoping (ABI 6, introduced in Linux 6.12). Pair once with the printed pairing token, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Codex, Claude Code, Antigravity, their ACP launchers, Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
+Pull the versioned multi-architecture image from GHCR. The image includes the Compose files and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. The Docker host or VM needs Landlock signal scoping (ABI 6, introduced in Linux 6.12). Pair once with the printed pairing token, then add a passkey in **Settings → Authentication**. The same panel has **Log out**. The image includes Codex, Claude Code, Antigravity, their ACP launchers, Bubblewrap, Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
 
 ## Your first chat
 

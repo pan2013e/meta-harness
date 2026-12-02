@@ -13,6 +13,194 @@ use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
 #[tokio::test]
+async fn terminal_reconnect_replays_output_and_preserves_the_owned_shell() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite};
+    use tungstenite::{Message, client::IntoClientRequest, http::header};
+
+    type TerminalSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+    async fn frame(socket: &mut TerminalSocket) -> Value {
+        while let Some(message) = socket.next().await {
+            if let Message::Text(text) = message.unwrap() {
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["data"]
+                    .as_str()
+                    .is_some_and(|data| data.contains("\x1b[6n"))
+                {
+                    input(socket, "\x1b[1;1R").await;
+                }
+                return frame;
+            }
+        }
+        panic!("terminal socket closed before the expected frame");
+    }
+
+    async fn input(socket: &mut TerminalSocket, data: &str) {
+        socket
+            .send(Message::Text(
+                json!({"type":"input", "data":data}).to_string().into(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    let (base, switch, auth, server) = start_test_server(true).await;
+    let tmp = tempfile::tempdir().unwrap();
+    let project = switch
+        .store
+        .upsert_project("Shell reconnect", tmp.path().to_str().unwrap(), false)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let session: Value = http
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .bearer_auth(&auth.token)
+        .json(&json!({"members":[], "isolation_mode":"shared_cwd"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let path = format!(
+        "/api/sessions/{}/pty",
+        session["session"]["id"].as_str().unwrap()
+    );
+    let mut cookies = Vec::new();
+    for _ in 0..2 {
+        let response = http
+            .post(format!("{base}/api/auth/session"))
+            .json(&json!({"token":auth.token}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        cookies.push(
+            response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    let ws_base = base.replacen("http://", "ws://", 1);
+    let request = |query: &str, cookie: &str| {
+        let mut request = format!("{ws_base}{path}?{query}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        request
+            .headers_mut()
+            .insert(header::ORIGIN, base.parse().unwrap());
+        request
+    };
+
+    let mut stage = "opening the original terminal";
+    let result = tokio::time::timeout(Duration::from_secs(25), async {
+        let (mut original, _) = connect_async(request("resumable=true", &cookies[0]))
+            .await
+            .unwrap();
+        let ready = frame(&mut original).await;
+        assert_eq!(ready["type"], "ready");
+        let id = ready["terminal"].as_str().unwrap();
+        assert_eq!(frame(&mut original).await["type"], "cwd");
+        stage = "waiting for the shell prompt";
+        let mut prompt = String::new();
+        let prompt_markers: &[&str] = if cfg!(windows) {
+            &["\x1b]9;9;"]
+        } else {
+            &["$ ", "# ", "% ", "> "]
+        };
+        while !prompt_markers.iter().any(|marker| prompt.contains(marker)) {
+            prompt.push_str(
+                frame(&mut original).await["data"]
+                    .as_str()
+                    .unwrap_or_default(),
+            );
+        }
+        let (set_state, detached_output, read_state) = if cfg!(windows) {
+            (
+                "$mhResume = 'shell-' + 'survived'; Write-Output ('before-' + 'drop')\r",
+                "Start-Sleep -Milliseconds 500; Write-Output ('during-' + 'drop')\r",
+                "Write-Output $mhResume\r",
+            )
+        } else {
+            (
+                "mh_resume=shell-; mh_resume=${mh_resume}survived; printf '%s%s\\n' before- drop\r",
+                "sleep 0.5; printf '%s%s\\n' during- drop\r",
+                "printf '%s\\n' \"$mh_resume\"\r",
+            )
+        };
+        stage = "waiting for the shell to set a variable";
+        input(&mut original, set_state).await;
+        let mut output = String::new();
+        let after = loop {
+            let message = frame(&mut original).await;
+            output.push_str(message["data"].as_str().unwrap_or_default());
+            if output.contains("before-drop") {
+                break message["seq"].as_u64().unwrap();
+            }
+        };
+        input(&mut original, detached_output).await;
+        drop(original);
+
+        let query = format!("terminal={id}&after={after}");
+        stage = "checking ownership and reconnecting";
+        let (mut other_login, _) = connect_async(request(&query, &cookies[1])).await.unwrap();
+        assert_eq!(frame(&mut other_login).await["type"], "gone");
+        tokio::time::sleep(Duration::from_millis(850)).await;
+        let (mut resumed, _) = connect_async(request(&query, &cookies[0])).await.unwrap();
+        let mut output = String::new();
+        loop {
+            let message = frame(&mut resumed).await;
+            if message["type"] == "ready" {
+                assert_eq!(message["terminal"], id);
+                break;
+            }
+            assert!(message["seq"].as_u64().unwrap() > after);
+            output.push_str(message["data"].as_str().unwrap());
+        }
+        assert!(output.contains("during-drop"));
+        stage = "reading the original shell variable";
+        input(&mut resumed, read_state).await;
+        output.clear();
+        while !output.contains("shell-survived") {
+            output.push_str(
+                frame(&mut resumed).await["data"]
+                    .as_str()
+                    .unwrap_or_default(),
+            );
+        }
+
+        stage = "closing the registered terminal";
+        let closed = http
+            .delete(format!("{base}{path}?terminal={id}"))
+            .header(header::COOKIE, &cookies[0])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(closed.status(), reqwest::StatusCode::NO_CONTENT);
+        while let Some(Ok(message)) = resumed.next().await {
+            if message.is_close() {
+                break;
+            }
+        }
+        let (mut closed_shell, _) = connect_async(request(&query, &cookies[0])).await.unwrap();
+        assert_eq!(frame(&mut closed_shell).await["type"], "gone");
+    })
+    .await;
+    assert!(result.is_ok(), "timed out while {stage}");
+    server.abort();
+}
+
+#[tokio::test]
 async fn project_deletion_cleans_up_a_concurrent_fork_and_reports_preserved_files() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
     let repo = tmp.path().join("delete-project");

@@ -1,22 +1,22 @@
 import { useShallow } from "zustand/react/shallow";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PromptEcho } from "./promptEcho";
 import { LoadingRows } from "../common/LoadingRows";
 import type { Terminal as XTerm } from "@xterm/xterm";
-import { Clipboard, Copy, Plus, X } from "lucide-react";
-import { ptyWsUrl } from "../../api/client";
+import { Clipboard, Copy, Loader2, Plus, RotateCw, X } from "lucide-react";
+import { closePty, ptyWsUrl } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
-import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
 import type { SessionMember, ThemeId } from "../../types/api";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { ModalDialog } from "../modals/ModalDialog";
 import { terminalDirectory, workspacePathLabel } from "./terminalPaths";
 
 interface TerminalTab {
   id: string;
   label: string;
   target: string | null;
-  status: "connecting" | "open" | "closed";
+  status: "connecting" | "open" | "reconnecting" | "closed";
   cwd?: string;
 }
 
@@ -55,6 +55,9 @@ function getXtermTheme(theme: ThemeId) {
 
 export const preloadTerminal = () => import("./terminalRenderer");
 
+const HEARTBEAT_TIMEOUT_MS = 45_000;
+const RECONNECT_WINDOW_MS = 120_000;
+
 function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange, onCwdChange }: {
   sessionId: string; tab: TerminalTab; active: boolean; theme: ThemeId; remote: boolean;
   onStatusChange: (id: string, status: TerminalTab["status"]) => void;
@@ -63,64 +66,169 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const resizeRef = useRef<(() => void) | null>(null);
+  const retryRef = useRef<(() => void) | null>(null);
+  const interactiveSocket = useRef<WebSocket | null>(null);
   const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
   const [rendered, setRendered] = useState(false);
+  const [hasSelection, setHasSelection] = useState(false);
+  const [clipboard, setClipboard] = useState<{ kind: "copy"; text: string } | { kind: "paste"; text: string; socket: WebSocket } | null>(null);
   const { openMenu, contextMenu } = useContextMenu("Terminal actions");
   const latest = useRef({ theme, active, onStatusChange, onCwdChange });
   latest.current = { theme, active, onStatusChange, onCwdChange };
   useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(theme); }, [theme]);
 
+  const copy = useCallback(async (selection: string) => {
+    if (!selection) return;
+    try { await copyPlainText(selection); }
+    catch { setClipboard({ kind: "copy", text: selection }); }
+  }, []);
+
+  const paste = useCallback((text: string, socket: WebSocket) => {
+    const terminal = termRef.current;
+    if (!text || !terminal || interactiveSocket.current !== socket) return;
+    terminal.focus();
+    terminal.paste(text);
+  }, []);
+
+  const pasteClipboard = useCallback(async () => {
+    const socket = interactiveSocket.current;
+    if (!socket) return;
+    try { paste(await readClipboard(), socket); }
+    catch {
+      if (interactiveSocket.current === socket) setClipboard({ kind: "paste", text: "", socket });
+    }
+  }, [paste]);
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
-    let disposed = false, exited = false, opened = false, receivedOutput = false;
+    let disposed = false, reconnectStarted: number | null = null, attempts = 0;
     let term: XTerm | undefined, echo: PromptEcho | undefined, observer: ResizeObserver | undefined;
     let socket: WebSocket | undefined;
+    let terminalId: string | undefined, lastSeq = 0, openedPreviously = false;
+    let retryTimer: number | undefined, heartbeatTimer: number | undefined;
     let cols = Math.max(20, Math.min(400, Math.floor(host.clientWidth / 8) || 80));
     let rows = Math.max(6, Math.min(200, Math.floor(host.clientHeight / 17) || 24));
+    let sentCols = cols, sentRows = rows;
     const output: string[] = [];
     let queued = 0;
+    const status = (phase: TerminalTab["status"], message = "") => {
+      setNotice(message);
+      latest.current.onStatusChange(tab.id, phase);
+    };
+    const setInteractive = (connection: WebSocket | null) => {
+      interactiveSocket.current = connection;
+      if (term) term.options.disableStdin = connection === null;
+      if (!connection) {
+        echo?.reset();
+        if (!disposed) setClipboard(current => current?.kind === "paste" ? null : current);
+      }
+    };
+    const abandonSocket = () => {
+      const previous = socket;
+      socket = undefined;
+      window.clearTimeout(heartbeatTimer);
+      setInteractive(null);
+      previous?.close();
+    };
     const write = (data: string) => {
       if (term) { const rendered = echo?.receive(data); term.write(data, rendered); }
       else if (queued + data.length <= 1024 * 1024) { queued += data.length; output.push(data); }
-      else { setFailure("Terminal output exceeded the startup buffer. Open a new shell to reconnect."); socket?.close(); }
+      else {
+        if (terminalId) void closePty(sessionId, terminalId).catch(() => undefined);
+        terminalId = undefined;
+        abandonSocket();
+        status("closed", "Terminal output exceeded the startup buffer.");
+      }
     };
+
+    const disconnected = (code?: number) => {
+      abandonSocket();
+      if (code === 1008) { status("closed", "Sign in again to reconnect the terminal."); return; }
+      if (!terminalId) { status("closed", openedPreviously ? "Terminal disconnected." : "Could not open the worktree terminal."); return; }
+      reconnectStarted ??= Date.now();
+      if (Date.now() - reconnectStarted >= RECONNECT_WINDOW_MS) {
+        status("closed", "Could not reconnect to the terminal.");
+        return;
+      }
+      status("reconnecting", "Reconnecting terminal…");
+      const delay = Math.min(1000 * 2 ** Math.min(attempts++, 4), 10_000);
+      retryTimer = window.setTimeout(connect, delay);
+    };
+    const watchConnection = () => {
+      window.clearTimeout(heartbeatTimer);
+      heartbeatTimer = window.setTimeout(() => disconnected(), HEARTBEAT_TIMEOUT_MS);
+    };
+    const retry = () => {
+      reconnectStarted = null;
+      attempts = 0;
+      connect();
+    };
+    function connect() {
+      if (disposed || socket) return;
+      window.clearTimeout(retryTimer);
+      status(terminalId ? "reconnecting" : "connecting", terminalId ? "Reconnecting terminal…" : "");
+      const resuming = terminalId !== undefined;
+      if (!resuming) {
+        lastSeq = 0;
+        if (openedPreviously) write("\r\n\x1b[90m[New shell started]\x1b[0m\r\n");
+      }
+      sentCols = cols; sentRows = rows;
+      let connection: WebSocket;
+      try {
+        connection = new WebSocket(ptyWsUrl(sessionId, cols, rows, tab.target, terminalId ? { terminal: terminalId, after: lastSeq } : undefined));
+      } catch { disconnected(); return; }
+      socket = connection;
+      watchConnection();
+      const current = () => !disposed && socket === connection;
+      connection.onopen = () => {
+        if (!current() || resuming) return;
+        window.clearTimeout(heartbeatTimer);
+        openedPreviously = true;
+        setInteractive(connection);
+        status("open");
+        resizeRef.current?.();
+      };
+      connection.onmessage = ev => {
+        if (!current()) return;
+        let frame: { type?: string; data?: string; path?: string; terminal?: string; message?: string; seq?: number };
+        try { frame = JSON.parse(String(ev.data)); } catch { return; }
+        if (terminalId || frame?.type === "heartbeat" || frame?.type === "ready") watchConnection();
+        if (frame?.type === "ready" && typeof frame.terminal === "string") {
+          terminalId = frame.terminal;
+          reconnectStarted = null; attempts = 0;
+          setInteractive(connection);
+          status("open");
+          resizeRef.current?.();
+        } else if (frame?.type === "output" && typeof frame.data === "string") {
+          if (typeof frame.seq === "number") {
+            if (frame.seq <= lastSeq) return;
+            lastSeq = frame.seq;
+          }
+          write(frame.data);
+        } else if (frame?.type === "cwd" && typeof frame.path === "string") {
+          latest.current.onCwdChange(tab.id, frame.path);
+        } else if (frame?.type === "output_skipped") {
+          write("\x18\r\n\x1b[90m[Earlier output exceeded the reconnect buffer]\x1b[0m\r\n");
+        } else if (frame?.type === "exit" || frame?.type === "gone" || frame?.type === "error") {
+          terminalId = undefined;
+          abandonSocket();
+          status("closed", frame.type === "exit" ? "Shell exited." : frame.type === "gone" ? "The previous shell is unavailable." : frame.message ?? "Could not open the terminal.");
+        }
+      };
+      connection.onclose = event => { if (current()) disconnected(event?.code); };
+    }
+    retryRef.current = retry;
+
     const start = async () => {
       if (disposed) return;
+      connect();
       try {
-        // Start the handshake and shell before fetching or initializing the renderer.
-        socket = new WebSocket(ptyWsUrl(sessionId, cols, rows, tab.target));
-        socket.onopen = () => {
-          if (disposed) return;
-          opened = true;
-          if (term) term.options.disableStdin = false;
-          resizeRef.current?.();
-        };
-        socket.onmessage = ev => {
-          if (disposed) return;
-          let frame: { type?: string; data?: string; path?: string };
-          try { frame = JSON.parse(String(ev.data)); } catch { return; }
-          if (frame?.type === "output" && typeof frame.data === "string") {
-            if (!receivedOutput) { receivedOutput = true; latest.current.onStatusChange(tab.id, "open"); }
-            write(frame.data);
-          }
-          else if (frame?.type === "cwd" && typeof frame.path === "string") latest.current.onCwdChange(tab.id, frame.path);
-          else if (frame?.type === "exit") {
-            exited = true; echo?.reset();
-            latest.current.onStatusChange(tab.id, "closed"); write("\r\n\x1b[90m[shell process exited]\x1b[0m");
-          }
-        };
-        socket.onclose = () => {
-          if (disposed) return;
-          if (term) term.options.disableStdin = true;
-          echo?.reset(); latest.current.onStatusChange(tab.id, "closed");
-          if (!exited) write(opened ? "\r\n[Terminal disconnected. Open a new terminal to reconnect.]"
-            : "\r\n[Could not open this worktree terminal. Check that the session and worktree are available.]");
-        };
         const { Terminal, FitAddon } = await preloadTerminal();
         if (disposed) return;
         const terminal = new Terminal({
-          cursorBlink: true, disableStdin: socket.readyState !== WebSocket.OPEN,
+          cursorBlink: true, disableStdin: interactiveSocket.current === null,
           fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
           lineHeight: 1.32, scrollback: 5000, convertEol: false,
           fontFamily: '"JetBrains Mono Variable", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
@@ -128,6 +236,22 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
         });
         termRef.current = term = terminal;
         const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host);
+        terminal.onSelectionChange(() => setHasSelection(terminal.hasSelection()));
+        terminal.attachCustomKeyEventHandler(event => {
+          if (event.type !== "keydown" || event.altKey || !(event.ctrlKey || event.metaKey)) return true;
+          const key = event.key.toLowerCase();
+          if (key === "c" && (event.shiftKey || terminal.hasSelection())) {
+            event.preventDefault();
+            void copy(terminal.getSelection());
+            return false;
+          }
+          if (key === "v") {
+            // Let the browser deliver ordinary paste events directly to xterm.
+            if (event.shiftKey) { event.preventDefault(); void pasteClipboard(); }
+            return false;
+          }
+          return true;
+        });
         const screen = host.querySelector<HTMLElement>(".xterm-screen");
         if (remote && screen) {
           echo = new PromptEcho(terminal, screen);
@@ -145,16 +269,19 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
           });
         }
         terminal.onData(data => {
-          if (socket?.readyState !== WebSocket.OPEN) return;
-          echo?.input(data); socket.send(JSON.stringify({ type: "input", data }));
+          const connection = interactiveSocket.current;
+          if (connection?.readyState !== WebSocket.OPEN) return;
+          echo?.input(data); connection.send(JSON.stringify({ type: "input", data }));
         });
         const resize = () => {
           if (!host.clientWidth || !host.clientHeight || disposed) return;
           fit.fit();
-          const nextCols = Math.max(20, terminal.cols), nextRows = Math.max(6, terminal.rows);
-          if (socket?.readyState === WebSocket.OPEN && (nextCols !== cols || nextRows !== rows)) {
-            echo?.reset(); cols = nextCols; rows = nextRows;
-            socket.send(JSON.stringify({ type: "resize", cols, rows }));
+          cols = Math.max(20, Math.min(400, terminal.cols));
+          rows = Math.max(6, Math.min(200, terminal.rows));
+          const connection = interactiveSocket.current;
+          if (connection?.readyState === WebSocket.OPEN && (cols !== sentCols || rows !== sentRows)) {
+            echo?.reset(); sentCols = cols; sentRows = rows;
+            connection.send(JSON.stringify({ type: "resize", cols, rows }));
           }
         };
         resizeRef.current = resize; resize();
@@ -165,18 +292,25 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
         if (latest.current.active && !window.matchMedia?.("(pointer: coarse)").matches) terminal.focus();
       } catch {
         if (!disposed) {
-          setFailure("Could not initialize the terminal. Open a new shell to retry.");
-          latest.current.onStatusChange(tab.id, "closed"); socket?.close();
+          setFailure("Could not initialize the terminal renderer. Reload the page to retry.");
+          if (terminalId) void closePty(sessionId, terminalId).catch(() => undefined);
+          terminalId = undefined;
+          abandonSocket();
+          status("closed");
         }
       }
     };
     // Avoid opening a disposable PTY during React's development mount check.
     queueMicrotask(() => void start());
     return () => {
-      disposed = true; observer?.disconnect(); echo?.dispose(); socket?.close(); term?.dispose();
-      termRef.current = null; resizeRef.current = null;
+      disposed = true;
+      window.clearTimeout(retryTimer);
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "terminate" }));
+      if (terminalId) void closePty(sessionId, terminalId).catch(() => undefined);
+      abandonSocket(); observer?.disconnect(); echo?.dispose(); term?.dispose();
+      termRef.current = null; resizeRef.current = null; retryRef.current = null;
     };
-  }, [sessionId, tab.id, tab.target, remote]);
+  }, [sessionId, tab.id, tab.target, remote, copy, pasteClipboard]);
 
   useEffect(() => {
     if (!active) return;
@@ -188,21 +322,63 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
   }, [active]);
 
   return <div className={active ? "relative flex h-full min-h-0 flex-col" : "hidden"}>
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-2 py-0.5 text-xs text-ink-muted">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {notice && <span role="status" className="truncate">{notice}</span>}
+        {tab.status === "reconnecting" && <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 motion-safe:animate-spin" />}
+        {tab.status === "closed" && !failure && <button type="button" onClick={() => retryRef.current?.()}
+          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-brand-ink hover:bg-hover">
+          <RotateCw aria-hidden="true" className="h-3 w-3" /> Reconnect
+        </button>}
+      </div>
+      <div className="ml-auto flex shrink-0 items-center gap-1">
+        <button type="button" aria-label="Copy terminal selection" title="Copy selection (Ctrl or ⌘+C)"
+          disabled={!hasSelection} onClick={() => void copy(termRef.current?.getSelection() ?? "")}
+          className="rounded p-1.5 hover:bg-hover hover:text-ink disabled:opacity-40">
+          <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+        </button>
+        <button type="button" aria-label="Paste into terminal" title="Paste (Ctrl or ⌘+V)"
+          disabled={tab.status !== "open" || !rendered} onClick={() => void pasteClipboard()}
+          className="rounded p-1.5 hover:bg-hover hover:text-ink disabled:opacity-40">
+          <Clipboard aria-hidden="true" className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
     {failure && <p role="alert" className="p-3 text-sm text-ink-muted">{failure}</p>}
-    {(!rendered || tab.status === "connecting") && !failure && <div className="pointer-events-none absolute inset-x-3 top-2 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
-    <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="min-h-0 w-full flex-1 px-2 py-1.5"
+    <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="relative min-h-0 w-full flex-1 px-2 py-1.5"
       onContextMenuCapture={e => {
         const terminal = termRef.current; if (!terminal) return;
+        if (window.matchMedia?.("(pointer: coarse)").matches && e.target instanceof HTMLTextAreaElement) return;
         e.preventDefault(); e.stopPropagation();
         const selection = terminal.getSelection();
         openMenu(contextMenuLocation(e, e.currentTarget), [
-          { label: "Copy", icon: Copy, disabled: !selection, action: () => void copyPlainText(selection).catch(reportInAppError) },
-          { label: "Paste", icon: Clipboard, disabled: terminal.options.disableStdin, action: () => void readClipboard().then(text => {
-            if (text && terminal === termRef.current && !terminal.options.disableStdin) { terminal.focus(); terminal.paste(text); }
-          }).catch(reportInAppError) },
+          { label: "Copy", icon: Copy, disabled: !selection, action: () => void copy(selection) },
+          { label: "Paste", icon: Clipboard, disabled: terminal.options.disableStdin, action: () => void pasteClipboard() },
         ]);
       }} />
+    {(!rendered || tab.status === "connecting") && tab.status !== "closed" && !failure && <div className="pointer-events-none absolute inset-x-3 top-10 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
     {active && contextMenu}
+    {active && clipboard && <ModalDialog label={clipboard.kind === "copy" ? "Copy terminal text" : "Paste terminal text"}
+      className="max-w-md rounded-xl border border-line-strong bg-panel" onClose={() => setClipboard(null)}>
+      <form className="space-y-3 p-4" method="dialog" onSubmit={() => {
+        if (clipboard.kind === "paste") paste(clipboard.text, clipboard.socket);
+        setClipboard(null);
+      }}>
+        <label className="block space-y-2 text-sm">
+          <span>{clipboard.kind === "copy" ? "Copy the selected text" : "Paste text here"}</span>
+          <textarea autoFocus rows={4} className="w-full rounded-md border border-line-strong bg-inset p-2 text-base"
+            value={clipboard.text} readOnly={clipboard.kind === "copy"}
+            onFocus={event => { if (clipboard.kind === "copy") event.currentTarget.select(); }}
+            onChange={event => setClipboard({ ...clipboard, text: event.target.value })} />
+        </label>
+        <div className="flex justify-end gap-2">
+          {clipboard.kind === "paste" && <button type="button" className="settings-button" onClick={() => setClipboard(null)}>Cancel</button>}
+          <button className="settings-button" disabled={clipboard.kind === "paste" && !clipboard.text}>
+            {clipboard.kind === "copy" ? "Done" : "Paste into terminal"}
+          </button>
+        </div>
+      </form>
+    </ModalDialog>}
   </div>;
 }
 

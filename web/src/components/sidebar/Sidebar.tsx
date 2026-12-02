@@ -12,6 +12,7 @@ import {
   FolderOpen,
   GitBranch,
   GitFork,
+  Loader2,
   MessageSquare,
   MessageSquarePlus,
   MoreHorizontal,
@@ -38,6 +39,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     activeProjectId,
     sessions,
     selectedSessionId,
+    loadingSessionId,
     sidebarCollapsed,
     toggleSidebar,
     openProjectWithNativeOrModal,
@@ -59,6 +61,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     activeProjectId: state.activeProjectId,
     sessions: state.sessions,
     selectedSessionId: state.sessionLoading?.sessionId ?? state.activeSession?.id,
+    loadingSessionId: state.sessionLoading?.sessionId,
     sidebarCollapsed: state.sidebarCollapsed,
     toggleSidebar: state.toggleSidebar,
     openProjectWithNativeOrModal: state.openProjectWithNativeOrModal,
@@ -212,10 +215,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           <button
             type="button"
             disabled={pickingFolder}
+            aria-busy={pickingFolder || undefined}
             onClick={() => void openProjectWithNativeOrModal()}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
           >
-            <FolderOpen className="w-3.5 h-3.5" />
+            {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />}
             <span>Open</span>
           </button>
         </div>
@@ -362,13 +366,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 }`}
               >
                 {isEditing ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
-                <button type="button" aria-current={active ? "page" : undefined}
+                <button type="button" aria-current={active ? "page" : undefined} aria-busy={loadingSessionId === s.id || undefined}
                   className="flex items-center gap-2 min-w-0 flex-1 text-left">
-                  <MessageSquare
+                  {loadingSessionId === s.id ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink motion-safe:animate-spin" /> : <MessageSquare
                     className={`w-3.5 h-3.5 shrink-0 ${
                       active ? "text-brand-ink" : "text-ink-muted"
                     }`}
-                  />
+                  />}
                   {sessionTitle(s)}
                 </button>}
 

@@ -229,7 +229,8 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/pty",
             get(pty::session_pty_ws_handler)
-                .layer(axum::Extension(Arc::new(tokio::sync::Semaphore::new(32)))),
+                .delete(pty::close_terminal)
+                .layer(axum::Extension(Arc::new(pty::PtySessions::new()))),
         )
         .route("/api/storage", get(routes::get_storage_handler))
         .route(

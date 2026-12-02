@@ -2,16 +2,27 @@ import { isIOS } from "./FileDownload";
 
 export function trackWorkspaceViewport() {
   const viewport = window.visualViewport;
-  if (!viewport || !window.matchMedia?.("(pointer: coarse)").matches) return;
+  const ios = isIOS();
+  if (!viewport || (!ios && !window.matchMedia?.("(pointer: coarse)").matches)) return;
   const root = document.documentElement;
   const resize = () => {
-    if (viewport.scale !== 1) return;
+    if (Math.abs(viewport.scale - 1) > 0.02 || viewport.height <= 0) return;
     root.style.setProperty("--workspace-height", viewport.height + "px");
-    root.style.setProperty("--workspace-top", viewport.offsetTop + "px");
+    root.style.setProperty("--workspace-top", Math.max(0, viewport.offsetTop) + "px");
+  };
+  // Safari sometimes reports the pre-keyboard geometry during focus changes.
+  let keyboardAnimation: number | undefined;
+  const focusChanged = (event: FocusEvent) => {
+    if (!(event.target instanceof HTMLElement) ||
+        !event.target.closest("[contenteditable], input, textarea")) return;
+    window.clearTimeout(keyboardAnimation);
+    keyboardAnimation = window.setTimeout(resize, 350);
   };
   resize();
   viewport.addEventListener("resize", resize);
   viewport.addEventListener("scroll", resize);
+  window.addEventListener("resize", resize);
+  window.addEventListener("pageshow", resize);
   // iOS can pan the visual viewport at a scroll boundary when the keyboard is open.
   // Allow inner scroll areas, text selection, horizontal gestures and pinch zoom.
   let last: { x: number; y: number } | null = null;
@@ -33,13 +44,20 @@ export function trackWorkspaceViewport() {
     }
     e.preventDefault();
   };
-  if (isIOS()) {
+  if (ios) {
+    document.addEventListener("focusin", focusChanged);
+    document.addEventListener("focusout", focusChanged);
     document.addEventListener("touchstart", start, { passive: true });
     document.addEventListener("touchmove", move, { passive: false });
   }
   return () => {
     viewport.removeEventListener("resize", resize);
     viewport.removeEventListener("scroll", resize);
+    window.removeEventListener("resize", resize);
+    window.removeEventListener("pageshow", resize);
+    window.clearTimeout(keyboardAnimation);
+    document.removeEventListener("focusin", focusChanged);
+    document.removeEventListener("focusout", focusChanged);
     document.removeEventListener("touchstart", start);
     document.removeEventListener("touchmove", move);
     root.style.removeProperty("--workspace-height");

@@ -7,8 +7,10 @@ import { useAppStore } from "../../store/useAppStore";
 const terminalClipboard = vi.hoisted(() => ({
   registerOsc: vi.fn(),
   registerData: vi.fn(),
+  registerKey: vi.fn(),
   write: vi.fn((_data: string, rendered?: () => void) => rendered?.()),
   getSelection: vi.fn(() => "selected terminal output"),
+  hasSelection: vi.fn(() => true),
   paste: vi.fn(),
 }));
 
@@ -19,10 +21,13 @@ vi.mock("@xterm/xterm", () => ({
     parser = { registerOscHandler: terminalClipboard.registerOsc };
     buffer = { active: { type: "normal", baseY: 0, viewportY: 0, cursorX: 4, cursorY: 2 } };
     getSelection = terminalClipboard.getSelection;
+    hasSelection = terminalClipboard.hasSelection;
     paste = terminalClipboard.paste;
     loadAddon = vi.fn();
     open(host: HTMLElement) { const screen = document.createElement("div"); screen.className = "xterm-screen"; host.append(screen); }
     onScroll = vi.fn();
+    onSelectionChange = vi.fn();
+    attachCustomKeyEventHandler = terminalClipboard.registerKey;
     focus = vi.fn();
     write = terminalClipboard.write;
     dispose = vi.fn();
@@ -34,11 +39,105 @@ vi.mock("@xterm/xterm", () => ({
 
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
+class TestTerminalSocket {
+  static OPEN = 1;
+  static instances: TestTerminalSocket[] = [];
+  readyState = TestTerminalSocket.OPEN;
+  onopen?: () => void;
+  onmessage?: (event: { data: string }) => void;
+  onclose?: (event: { code: number }) => void;
+  send = vi.fn();
+  close = vi.fn();
+
+  constructor(readonly url: string) { TestTerminalSocket.instances.push(this); }
+
+  emit(frame: Record<string, unknown>) {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+}
+
+function renderShell() {
+  vi.stubGlobal("WebSocket", TestTerminalSocket);
+  return render(<WebShellPane sessionId="s_terminal" shared visible defaultCwd="/workspace" members={[]} onEmpty={vi.fn()} />);
+}
+
 afterEach(() => {
   cleanup();
+  TestTerminalSocket.instances = [];
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   useAppStore.setState(useAppStore.getInitialState(), true);
+});
+
+it("reattaches the same terminal and starts a fresh shell in the same tab after expiry", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetch);
+  const { unmount } = renderShell();
+  await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalledOnce());
+  const pane = screen.getByTestId("xterm-pane-tab_1");
+  const [initial] = TestTerminalSocket.instances;
+  act(() => {
+    initial.onopen?.();
+    initial.emit({ type: "ready", terminal: "shell-1" });
+    initial.emit({ type: "output", seq: 1, data: "first" });
+    initial.onclose?.({ code: 1006 });
+  });
+  expect(screen.getByText("Reconnecting terminal…")).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Paste into terminal" }).disabled).toBe(true);
+  await waitFor(() => expect(TestTerminalSocket.instances).toHaveLength(2), { timeout: 2000 });
+  const resumed = TestTerminalSocket.instances[1];
+  expect(new URL(resumed.url).searchParams.get("terminal")).toBe("shell-1");
+  expect(new URL(resumed.url).searchParams.get("after")).toBe("1");
+  act(() => {
+    resumed.onopen?.();
+    resumed.emit({ type: "output", seq: 1, data: "first" });
+    resumed.emit({ type: "output", seq: 2, data: "missed output" });
+    resumed.emit({ type: "ready", terminal: "shell-1" });
+  });
+  expect(terminalClipboard.write.mock.calls.map(([text]) => text)).toEqual(["first", "missed output"]);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Paste into terminal" }).disabled).toBe(false);
+  act(() => resumed.emit({ type: "gone" }));
+  fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+  const fresh = TestTerminalSocket.instances[2];
+  expect(new URL(fresh.url).searchParams.has("terminal")).toBe(false);
+  expect(screen.getByTestId("xterm-pane-tab_1")).toBe(pane);
+  expect(terminalClipboard.registerData).toHaveBeenCalledOnce();
+  act(() => fresh.emit({ type: "ready", terminal: "shell-2" }));
+  unmount();
+  expect(fresh.send).toHaveBeenCalledWith(JSON.stringify({ type: "terminate" }));
+  expect(fetch).toHaveBeenCalledWith("/api/sessions/s_terminal/pty?terminal=shell-2", expect.objectContaining({ method: "DELETE" }));
+});
+
+it("copies terminal selection with Ctrl+C and preserves interrupt without a selection", async () => {
+  const copyText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("metaHarnessDesktop", { copyText });
+  renderShell();
+  await waitFor(() => expect(terminalClipboard.registerKey).toHaveBeenCalledOnce());
+  const keyHandler = terminalClipboard.registerKey.mock.calls[0][0];
+  const event = () => new KeyboardEvent("keydown", { key: "c", ctrlKey: true, cancelable: true });
+  expect(keyHandler(event())).toBe(false);
+  expect(copyText).toHaveBeenCalledWith("selected terminal output");
+  terminalClipboard.hasSelection.mockReturnValueOnce(false);
+  const interrupt = event();
+  expect(keyHandler(interrupt)).toBe(true);
+  expect(interrupt.defaultPrevented).toBe(false);
+});
+
+it("offers a native paste field when clipboard permission is denied", async () => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    Object.defineProperty(HTMLDialogElement.prototype, "showModal", { configurable: true, value(this: HTMLDialogElement) { this.open = true; } });
+  }
+  const readClipboard = vi.fn().mockRejectedValue(new Error("Permission denied"));
+  vi.stubGlobal("metaHarnessDesktop", { readClipboard });
+  renderShell();
+  await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalledOnce());
+  act(() => TestTerminalSocket.instances[0].onopen?.());
+  fireEvent.click(screen.getByRole("button", { name: "Paste into terminal" }));
+  const field = await screen.findByRole("textbox", { name: "Paste text here" });
+  fireEvent.change(field, { target: { value: "first line\nsecond line" } });
+  fireEvent.submit(field.closest("form")!);
+  expect(terminalClipboard.paste).toHaveBeenCalledWith("first line\nsecond line");
 });
 
 it("keeps the shell connection across tab switches and closes it on middle-click", async () => {

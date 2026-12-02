@@ -7,6 +7,7 @@ import {
   CornerDownLeft,
   Cpu,
   Gauge,
+  Loader2,
   Paperclip,
   Quote,
   Send,
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import { useContextMenu } from "../common/ContextMenu";
 import { api } from "../../api/client";
-import { composerDraftKey, EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
+import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
 import type {
   ChatImageInput,
   MemberContextBreakdown,
@@ -192,6 +193,7 @@ export const Composer = memo(function Composer({
     globalPersonas,
     memberOptions,
     probes,
+    remoteAccess,
     quotas,
     memberStatuses,
     sessionContext,
@@ -218,6 +220,7 @@ export const Composer = memo(function Composer({
     globalPersonas: state.globalPersonas,
     memberOptions: state.memberOptions,
     probes: state.probes,
+    remoteAccess: state.remoteAccess,
     quotas: state.quotas,
     memberStatuses: state.memberStatuses,
     sessionContext: state.sessionContext,
@@ -299,19 +302,18 @@ export const Composer = memo(function Composer({
     }
   }, [draftKey, draftPreset, onConsumePreset, setText, updateComposerDraft]);
 
-  const installedProbes = useMemo(
-    () => probes.filter((p) => p.installed),
-    [probes]
+  const readyProbes = useMemo(
+    () => probes.filter((p) => chatAdapterAvailable(p, remoteAccess)),
+    [probes, remoteAccess]
   );
 
-  // Use installed session members when in a session, otherwise synthesize virtual installed targets for the Welcome composer.
   const availableMembers = useMemo<SessionMember[]>(() => {
     if (activeSession) {
       return members.filter((member) =>
-        installedProbes.some((probe) => probe.adapter_id === member.adapter_id)
+        readyProbes.some((probe) => probe.adapter_id === member.adapter_id)
       );
     }
-    const defaults: SessionMember[] = installedProbes.map((p) => ({
+    const defaults: SessionMember[] = readyProbes.map((p) => ({
       session_id: "pending",
       handle: p.adapter_id,
       adapter_id: p.adapter_id,
@@ -326,7 +328,7 @@ export const Composer = memo(function Composer({
       last_seen_msg_seq: 0,
     }));
     for (const persona of globalPersonas) {
-      if (!installedProbes.some((probe) => probe.adapter_id === persona.adapter_id) ||
+      if (!readyProbes.some((probe) => probe.adapter_id === persona.adapter_id) ||
           defaults.some((member) => member.handle.toLowerCase() === persona.handle.toLowerCase())) continue;
       defaults.push({
         session_id: "pending",
@@ -339,7 +341,7 @@ export const Composer = memo(function Composer({
       });
     }
     return defaults;
-  }, [activeSession, members, installedProbes, adapterDefaults, globalPersonas]);
+  }, [activeSession, members, readyProbes, adapterDefaults, globalPersonas]);
 
   const orchestrator = useMemo(() => {
     if (activeSession) {
@@ -796,7 +798,7 @@ export const Composer = memo(function Composer({
     slashCandidates.length > 0 ? slashCandidates.length : candidates.length;
 
   return (
-    <div className="chat-composer relative px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
+    <div className="chat-composer relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
       {options.contextMenu}
       <div className="relative mx-auto max-w-[52rem] @container">
         {/* Autocomplete Dropdown (@mentions or /slash commands) */}
@@ -1369,13 +1371,14 @@ export const Composer = memo(function Composer({
               <button
                 type="button"
                 aria-label="Send"
+                aria-busy={sending || undefined}
                 title="Send message (Ctrl+Enter)"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white transition-colors"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span className="max-sm:sr-only">Send</span>
+                {sending ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <Send aria-hidden="true" className="h-3.5 w-3.5" />}
+                <span className="max-sm:sr-only">{sending ? "Sending…" : "Send"}</span>
                 <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-[10px] opacity-80 font-mono">
                   <CornerDownLeft className="w-2.5 h-2.5" />
                 </kbd>

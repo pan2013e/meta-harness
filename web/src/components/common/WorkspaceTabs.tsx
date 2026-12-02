@@ -1,9 +1,9 @@
 import { DownloadLink } from "./FileDownload";
 import { useEffect, useRef, type ReactNode } from "react";
-import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
+import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, Loader2, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { sessionFileUrl } from "../../api/client";
-import { useAppStore, type WorkspaceTab } from "../../store/useAppStore";
+import { chatAdapterAvailable, useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
 import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
 
@@ -39,7 +39,7 @@ export function WorkspaceTabs({ children, navigation }: {
     members: state.members,
     orchestrator: state.members.find((member) =>
       member.handle === state.activeSession?.orchestrator_member &&
-      state.probes.some((probe) => probe.installed && probe.adapter_id === member.adapter_id)),
+      state.probes.some((probe) => probe.adapter_id === member.adapter_id && chatAdapterAvailable(probe, state.remoteAccess))),
     sessionDiff: state.sessionDiffSummary,
     memoryCount: state.memoryJobs.length + state.memoryFacts.length,
     setSettingsOpen: state.setSettingsOpen,
@@ -103,8 +103,9 @@ export function WorkspaceTabs({ children, navigation }: {
           </h2>
         )}
         {tabs.map((tab) => {
-          const Icon = TAB_ICONS[tab.kind];
           const selected = tab.id === activeId;
+          const loading = tab.kind === "session" && sessionLoading?.sessionId === tab.sessionId;
+          const Icon = loading ? Loader2 : TAB_ICONS[tab.kind];
           return (
             <div key={tab.id}
               onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
@@ -115,9 +116,10 @@ export function WorkspaceTabs({ children, navigation }: {
               }}
               className={`flex max-w-52 shrink-0 items-center rounded-md ${selected ? "bg-brand-soft text-ink" : "text-ink-muted hover:bg-hover"}`}>
               <button type="button" ref={selected ? selectedTab : undefined} title={tab.title} aria-current={selected ? "page" : undefined}
+                aria-busy={loading || undefined}
                 className="flex min-w-0 items-center gap-1.5 py-1.5 pl-2 pr-1 text-xs"
                 onClick={() => void activateTab(tab.id)}>
-                <Icon className="h-3.5 w-3.5 shrink-0" />
+                <Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${loading ? "motion-safe:animate-spin" : ""}`} />
                 <span className="truncate">{tab.title}</span>
               </button>
               <button type="button" aria-label={`Close ${tab.title} tab`} onClick={() => closeTab(tab.id)}

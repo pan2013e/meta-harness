@@ -1,4 +1,6 @@
-use mh_acp::{AdapterProbeStatus, QuotaTracker, probe_installed_adapters};
+use std::collections::HashSet;
+
+use mh_acp::QuotaTracker;
 use mh_core::{AppConfig, DiscoveredConfigOption, SessionMember};
 use mh_store::Store;
 
@@ -14,7 +16,6 @@ pub async fn build_orchestrator_telemetry_block(
     user_query: &str,
 ) -> String {
     let snapshots = quota.cached_snapshots(config).await;
-    let probes = probe_installed_adapters(config);
     let jobs = project_id
         .and_then(|pid| store.recall_jobs(pid, Some(user_query), 5).ok())
         .unwrap_or_default();
@@ -26,12 +27,6 @@ pub async fn build_orchestrator_telemetry_block(
 
     out.push_str("  <members>\n");
     for m in members {
-        if !probes
-            .iter()
-            .any(|p| p.adapter_id == m.adapter_id && p.installed)
-        {
-            continue;
-        }
         out.push_str(&format!(
             "    - handle=@{} adapter={} available=true role={:?} model={} effort={}\n",
             m.handle,
@@ -69,7 +64,7 @@ pub async fn build_orchestrator_telemetry_block(
 
     out.push_str("  <adapter_profiles>\n");
     for (id, cfg) in &config.adapters {
-        if !probes.iter().any(|p| p.adapter_id == *id && p.installed) {
+        if !members.iter().any(|member| member.adapter_id == *id) {
             continue;
         }
         let live_models = discovered_options
@@ -191,7 +186,7 @@ pub fn build_memory_curation_prompt(input: MemoryCurationPromptInput<'_>) -> Str
 pub fn pick_fallback_executor(
     members: &[SessionMember],
     quotas: &[mh_core::QuotaSnapshot],
-    probes: &[AdapterProbeStatus],
+    ready_adapters: &HashSet<String>,
     exclude_adapter: Option<&str>,
 ) -> Option<SessionMember> {
     let mut best: Option<(f32, SessionMember)> = None;
@@ -199,10 +194,7 @@ pub fn pick_fallback_executor(
         if exclude_adapter.is_some_and(|ex| ex == m.adapter_id) {
             continue;
         }
-        let installed = probes
-            .iter()
-            .any(|p| p.adapter_id == m.adapter_id && p.installed);
-        if !installed {
+        if !ready_adapters.contains(&m.adapter_id) {
             continue;
         }
         let q = quotas.iter().find(|q| q.adapter_id == m.adapter_id);

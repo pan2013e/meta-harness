@@ -111,6 +111,12 @@ docker compose exec tailscale tailscale serve status
 
 Follow the Tailscale login URL from the sidecar log and enable HTTPS for the tailnet. Use the printed `https://…ts.net` URL. The app binds `127.0.0.1:4410` inside the shared network namespace. The sidecar holds its device identity in a separate volume and provides HTTPS. This setup publishes zero Docker ports. [Tailscale container settings](https://tailscale.com/docs/features/containers/docker/docker-params)
 
+## Provider access from the container
+
+Harness sign-in and inference use different provider endpoints. If Codex sign-in succeeds but a turn or quota check times out, test `https://chatgpt.com` and `https://api.openai.com` from inside the `app` container. Compare the results with **Settings → Network**.
+
+If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the deployment’s `.env` to a proxy URL reachable from the container, such as `http://host.docker.internal:7890` on Docker Desktop when that host already serves a proxy on port 7890. Recreate `app` using the same Compose files you used to deploy it. Meta-Harness applies the proxy to provider checks and harness subprocesses. Confirm the proxy status in **Settings → Network**, then send a test turn to Codex.
+
 ## Reverse proxy on the Docker host
 
 Run `docker compose -f compose.yaml up --no-build -d` to use the base configuration. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` in `.env` to change the host port. The image alone defaults to a loopback listener.

@@ -579,9 +579,10 @@ async fn probe_codex_live(
     now: i64,
     profile: Option<&Path>,
 ) -> (LiveProbeOutcome, i64) {
+    let codex_bin = find_cli_binary("codex");
     // 1. Native `codex app-server --stdio` RPC (`account/rateLimits/read`)
-    if let Some(codex_bin) = find_cli_binary("codex")
-        && let Some(outcome) = probe_codex_app_server(&codex_bin, now, profile).await
+    if let Some(codex_bin) = codex_bin.as_deref()
+        && let Some(outcome) = probe_codex_app_server(codex_bin, now, profile).await
     {
         return (outcome, LIVE_QUOTA_CACHE_TTL_MS);
     }
@@ -615,7 +616,7 @@ async fn probe_codex_live(
         }
     }
 
-    if std::env::var_os("OPENAI_API_KEY").is_some_and(|v| !v.is_empty()) {
+    if codex_api_key_present() {
         return (
             LiveProbeOutcome {
                 plan_label: Some("OpenAI API Key".into()),
@@ -627,7 +628,9 @@ async fn probe_codex_live(
         );
     }
 
-    let note = if find_cli_binary("codex").is_some() {
+    let note = if codex_credentials_present(profile) {
+        "Could not load Codex subscription usage for this profile"
+    } else if codex_bin.is_some() {
         "Run `codex login` to load subscription quota"
     } else {
         "Codex CLI not installed"
@@ -884,7 +887,9 @@ async fn probe_claude_live(
     _now: i64,
     profile: Option<&Path>,
 ) -> (LiveProbeOutcome, i64) {
-    if let Some((token, sub_type)) = read_claude_oauth_credentials(profile).await {
+    let credentials = read_claude_oauth_credentials(profile).await;
+    let has_subscription_credentials = credentials.is_some();
+    if let Some((token, sub_type)) = credentials {
         let resp = http
             .get("https://api.anthropic.com/api/oauth/usage")
             .bearer_auth(&token)
@@ -942,8 +947,12 @@ async fn probe_claude_live(
         );
     }
 
-    let note = if find_cli_binary("claude").is_some() {
-        "Run `claude login` to load subscription quota"
+    let note = if has_subscription_credentials
+        || std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_some_and(|value| !value.is_empty())
+    {
+        "Could not load Claude Code subscription usage for this profile"
+    } else if find_cli_binary("claude").is_some() {
+        "Run `claude auth login` to load subscription quota"
     } else {
         "Claude Code CLI not installed"
     };
@@ -1224,6 +1233,16 @@ pub(crate) fn has_google_cli_auth(profile: Option<&Path>, agy: bool) -> bool {
     home.is_some_and(|root| root.join(".gemini/oauth_creds.json").is_file())
 }
 
+fn codex_api_key_present() -> bool {
+    ["CODEX_API_KEY", "OPENAI_API_KEY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+}
+
+fn codex_credentials_present(profile: Option<&Path>) -> bool {
+    profile_home(profile, "CODEX_HOME", ".codex").is_some_and(|dir| dir.join("auth.json").is_file())
+}
+
 pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
     let mut results = Vec::new();
 
@@ -1233,11 +1252,8 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
         let profile = cfg.profile_dir.as_deref();
         let (auth_detected, auth_hint) = match cfg.quota_provider.as_str() {
             "codex_local" => {
-                let codex_dir = profile_home(profile, "CODEX_HOME", ".codex");
-                let has_oauth = codex_dir
-                    .as_ref()
-                    .is_some_and(|d| d.join("auth.json").is_file());
-                let has_key = std::env::var_os("OPENAI_API_KEY").is_some_and(|v| !v.is_empty());
+                let has_oauth = codex_credentials_present(profile);
+                let has_key = codex_api_key_present();
                 (
                     has_oauth || has_key,
                     if has_oauth || has_key {
@@ -1252,7 +1268,9 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
                 let has_creds = dir
                     .as_ref()
                     .is_some_and(|d| d.join(".credentials.json").is_file());
-                let has_key = std::env::var_os("ANTHROPIC_API_KEY").is_some_and(|v| !v.is_empty());
+                let has_key = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+                    .iter()
+                    .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
                 (
                     has_creds || has_key,
                     if has_creds || has_key {

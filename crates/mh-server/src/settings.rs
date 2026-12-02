@@ -127,10 +127,30 @@ pub async fn add_persona_to_session(
     State(state): State<AppState>,
     Path((id, handle)): Path<(String, String)>,
 ) -> ApiResult<Value> {
+    let handle = handle.to_ascii_lowercase();
+    let persona = state
+        .switch
+        .store
+        .list_global_personas()
+        .map_err(store_error)?
+        .into_iter()
+        .find(|persona| persona.handle == handle)
+        .ok_or_else(|| err_resp(StatusCode::CONFLICT, "The persona is unavailable."))?;
+    let cfg = state.switch.config.read().await.clone();
+    if !state
+        .switch
+        .chat_adapter_ids(&cfg)
+        .await
+        .contains(&persona.adapter_id)
+    {
+        return Err(crate::routes::unavailable_member_adapter(
+            &persona.adapter_id,
+        ));
+    }
     let member = state
         .switch
         .store
-        .add_global_persona_to_session(&id, &handle.to_ascii_lowercase())
+        .add_global_persona_to_session(&id, &handle, &persona.adapter_id)
         .map_err(|error| match error {
             StoreError::Conflict(message) => err_resp(StatusCode::CONFLICT, message),
             error => store_error(error),

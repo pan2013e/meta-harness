@@ -66,6 +66,48 @@ it("offers browser and device-code sign-in from one Codex control", async () => 
   await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
 });
 
+it("requires a detected sign-in in the Docker composer", () => {
+  const probe = {
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "/usr/bin/codex", auth_detected: false, auth_hint: "Sign in", strengths: [],
+  };
+  useAppStore.setState({ remoteAccess: true, probes: [probe] });
+  render(<Composer draftPreset={{ kind: "starter", text: "Keep this draft" }} />);
+  const editor = screen.getByRole("textbox", { name: "Message group chat" });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  expect(send.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Model and reasoning effort" })).toBeNull();
+  act(() => useAppStore.setState({ remoteAccess: false }));
+  expect(send.disabled).toBe(false);
+
+  act(() => useAppStore.setState({ remoteAccess: true, probes: [{ ...probe, auth_detected: true }] }));
+  expect(send.disabled).toBe(false);
+  expect(screen.getByRole("button", { name: "Model and reasoning effort" })).toBeTruthy();
+  expect(serializeMentionDom(editor)).toBe("Keep this draft");
+});
+
+it("fits the workspace to the iOS keyboard even when resize follows focus late", () => {
+  vi.useFakeTimers();
+  vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("iPhone");
+  const viewport = Object.assign(new EventTarget(), { height: 810, offsetTop: 0, scale: 1 });
+  vi.stubGlobal("visualViewport", viewport);
+  vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: false })));
+  useAppStore.setState({ bootstrapping: false, init: vi.fn().mockResolvedValue(undefined) });
+  render(<App />);
+  const style = document.documentElement.style;
+  expect(style.getPropertyValue("--workspace-height")).toBe("810px");
+
+  fireEvent.focus(screen.getByRole("textbox", { name: "Message group chat" }));
+  Object.assign(viewport, { height: 386, offsetTop: 26, scale: 1.001 });
+  act(() => vi.advanceTimersByTime(350));
+  expect(style.getPropertyValue("--workspace-height")).toBe("386px");
+  expect(style.getPropertyValue("--workspace-top")).toBe("26px");
+
+  Object.assign(viewport, { height: 810, offsetTop: 0, scale: 1 });
+  viewport.dispatchEvent(new Event("resize"));
+  expect(style.getPropertyValue("--workspace-height")).toBe("810px");
+});
+
 it.each(["direct", "codex"])("restores an unsent answer and keeps a %s question in one turn step", async (shape) => {
   const pending: ChatMessage = {
     id: "question", seq: 1, session_id: "session", chain_id: "chain", parent_msg_id: null,

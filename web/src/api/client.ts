@@ -93,19 +93,30 @@ export function ptyWsUrl(
   sessionId: string,
   cols: number,
   rows: number,
-  target?: string | null
+  target?: string | null,
+  resume?: { terminal: string; after: number },
 ): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const params = new URLSearchParams({
     cols: String(cols),
     rows: String(rows),
+    resumable: "true",
   });
   if (target && target !== "integration") {
     params.set("target", target);
   }
+  if (resume) {
+    params.set("terminal", resume.terminal);
+    params.set("after", String(resume.after));
+  }
   return `${proto}//${window.location.host}/api/sessions/${encodeURIComponent(
     sessionId
   )}/pty?${params.toString()}`;
+}
+
+export function closePty(sessionId: string, terminal: string): Promise<Response> {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/pty?terminal=${encodeURIComponent(terminal)}`;
+  return fetch(path, { method: "DELETE", credentials: "same-origin", keepalive: true });
 }
 
 export interface OutboundProxyStatus {

@@ -10,7 +10,7 @@ import {
   Loader2,
   MessageSquare,
 } from "lucide-react";
-import { useAppStore } from "../../store/useAppStore";
+import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
@@ -86,6 +86,7 @@ export function ChatPane() {
     selectProject,
     gitInitActiveProject,
     probes,
+    remoteAccess,
     memberStatuses,
   } = useAppStore(useShallow((state) => ({
     projects: state.projects,
@@ -107,6 +108,7 @@ export function ChatPane() {
     selectProject: state.selectProject,
     gitInitActiveProject: state.gitInitActiveProject,
     probes: state.probes,
+    remoteAccess: state.remoteAccess,
     memberStatuses: state.memberStatuses,
   })));
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -127,7 +129,7 @@ export function ChatPane() {
     ([, member]) => member.status === "spawning" && !member.turnId
   );
 
-  const readyCount = probes.filter((p) => p.installed).length;
+  const readyCount = probes.filter((p) => chatAdapterAvailable(p, remoteAccess)).length;
 
   const { visibleMessages, repliesByParent, legacySkillsByTurn, turnsWithText } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
@@ -204,16 +206,16 @@ export function ChatPane() {
   }, [activeSession, pendingPermissions, resolvePermission]);
 
   return (
-    <main ref={paneRef} className="flex-1 flex flex-col min-w-0 bg-app h-full">
+    <main ref={paneRef} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
       {sessionLoading ? <SessionLoadingSkeleton /> : workspaceLoadError ? (
         <div role="alert" className="m-auto space-y-3 px-4 text-center">
           <p className="text-sm text-ink-soft">{workspaceLoadError.message}</p>
           <button type="button" className="settings-button" onClick={() => void workspaceLoadError.retry()}>Retry</button>
         </div>
       ) : !activeSession ? (
-        <div className="flex-1 flex flex-col justify-between overflow-y-auto">
-          <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-8">
-            <div className="w-full max-w-[44rem] space-y-6 text-center">
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-8 sm:px-6">
+            <div className="my-auto w-full max-w-[44rem] shrink-0 space-y-6 text-center">
               <div className="mx-auto w-11 h-11 rounded-2xl bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink shadow-sm">
                 <Layers className="w-5 h-5" />
               </div>
@@ -224,7 +226,7 @@ export function ChatPane() {
                 </h2>
                 {readyCount === 0 && (
                   <p className="text-xs text-ink-muted max-w-md mx-auto">
-                    Configure an ACP CLI harness in Settings to start.
+                    {remoteAccess ? "Sign in to an installed harness in Settings to start." : "Configure an ACP CLI harness in Settings to start."}
                   </p>
                 )}
               </div>
@@ -464,7 +466,7 @@ export function ChatPane() {
           )}
 
           {liveTurns.length > 0 && (
-            <section aria-label="Live agent activity" className="mx-auto max-h-[40dvh] w-full max-w-[52rem] shrink-0 overflow-y-auto px-4 sm:px-6">
+            <section aria-label="Live agent activity" className="mx-auto max-h-[calc(var(--workspace-height,100dvh)*0.4)] w-full max-w-[52rem] shrink-0 overflow-y-auto px-4 sm:px-6">
               {liveTurns.map(({ handle, status, turnId, label }) => (
                 <TurnActivityTimeline
                   key={turnId}

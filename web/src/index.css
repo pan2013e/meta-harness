@@ -277,7 +277,6 @@ details[open] > summary .details-chevron {
 
 @media (pointer: coarse) {
   .app-frame {
-    height: var(--workspace-height, 100dvh);
     padding: env(safe-area-inset-top) env(safe-area-inset-right)
       env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
@@ -313,6 +312,7 @@ details[open] > summary .details-chevron {
   .composer-field { padding: 10px; }
   .composer-field [contenteditable], .composer-field .editor-placeholder { font-size: 16px; line-height: 1.45; }
   .composer-field [contenteditable], .composer-field .mention-editor { min-height: 36px; }
+  .composer-field .mention-editor { max-height: min(180px, max(36px, calc(var(--workspace-height, 100dvh) * .35))); }
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
   .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; }
   .composer-routing > div:first-child { min-width: 0; }
@@ -367,7 +367,11 @@ details[open] > summary .details-chevron {
 html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
 html { background: var(--mh-panel); }
 body { margin: 0; }
-.app-frame { position: fixed; inset: 0; }
+.app-frame {
+  position: fixed;
+  inset: var(--workspace-top, 0px) 0 auto;
+  height: var(--workspace-height, 100dvh);
+}
 .workspace-menu { max-height: min(65dvh, 32rem); }
 .terminal-prediction { position: absolute; z-index: 3; pointer-events: none; white-space: pre; color: var(--mh-ink-soft); background: var(--mh-inset); border-right: 1px solid var(--mh-ink); }
 .workspace-menu-action { display: flex; flex-shrink: 0; align-items: center; gap: .65rem; width: 100%; padding: .6rem .7rem; border-radius: .5rem; font-size: .875rem; }
@@ -375,7 +379,6 @@ body { margin: 0; }
 .package-list { max-height: min(43dvh, 24rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 
 @media (pointer: coarse) {
-  .app-frame { top: var(--workspace-top, 0px); bottom: auto; }
   /* Give the status area an opaque surface in Home Screen and browser modes. */
   .app-frame::before {
     content: ""; pointer-events: none; position: absolute; inset: 0 0 auto;
@@ -392,6 +395,7 @@ body { margin: 0; }
   .notification-toast { gap: 9px; padding: 10px 12px; border-radius: 12px; }
 }
 @media (prefers-reduced-motion: no-preference) {
+  :where(.app-frame, .mh-modal) button:enabled:active { scale: .97; }
   .workspace-menu, .action-menu, .notification-toast { animation: mh-appear 140ms ease-out; }
   .workspace-sidebar.absolute { animation: mh-drawer 150ms ease-out; }
   .loading-rows { animation: mh-loading 1.8s ease-in-out infinite alternate; }

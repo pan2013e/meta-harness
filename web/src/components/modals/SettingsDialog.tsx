@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import { useAppStore, type SettingsSection } from "../../store/useAppStore";
+import { chatAdapterAvailable, useAppStore, type SettingsSection } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
@@ -163,9 +163,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const installedProbes = probes.filter((p) => p.installed);
   const uninstalledProbes = probes.filter((p) => !p.installed);
-  const installedAdapters = installedProbes.map((p) => p.adapter_id);
+  const readyAdapters = probes.filter((p) => chatAdapterAvailable(p, remote)).map((p) => p.adapter_id);
   const visibleMembers = members.filter((m) =>
-    installedAdapters.includes(m.adapter_id)
+    readyAdapters.includes(m.adapter_id)
   );
 
 
@@ -200,10 +200,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   }, [section, buildInfo]);
 
   useEffect(() => {
-    if (installedAdapters.length > 0 && !installedAdapters.includes(personaAdapter)) {
-      setPersonaAdapter(installedAdapters[0]);
+    if (readyAdapters.length > 0 && !readyAdapters.includes(personaAdapter)) {
+      setPersonaAdapter(readyAdapters[0]);
     }
-  }, [installedAdapters, personaAdapter]);
+  }, [readyAdapters, personaAdapter]);
 
   const handleDefaultChange = async (
     adapterId: string,
@@ -569,12 +569,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   <button
                     type="button"
                     disabled={quotasRefreshing || saving !== null}
+                    aria-busy={quotasRefreshing || undefined}
                     onClick={() => void refreshQuotasLive()}
                     className="settings-button"
                   >
                     <RefreshCw
                       size={13}
-                      className={quotasRefreshing ? "animate-spin" : ""}
+                      className={quotasRefreshing ? "motion-safe:animate-spin" : ""}
                     />
                     {quotasRefreshing ? "Refreshing…" : "Refresh Models & Quotas"}
                   </button>
@@ -806,8 +807,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         window.clearTimeout(hopTimer.current);
                         hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
                       }} />
-                    {/* Orchestrator & Session Members (installed only) */}
-                    {installedAdapters.length > 0 && <section className="space-y-2.5">
+                    {readyAdapters.length > 0 && <section className="space-y-2.5">
                       <h2 className="settings-heading">
                         Session members
                       </h2>
@@ -866,7 +866,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       </div>
 
                       {/* Add Persona */}
-                      {installedAdapters.length > 0 && (
+                      {readyAdapters.length > 0 && (
                         <div className="settings-card space-y-2.5">
                           <div className="flex items-center gap-1.5 font-medium text-ink">
                             <UserPlus className="w-3.5 h-3.5 text-brand-ink" />
@@ -889,7 +889,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               }}
                               className="rounded-lg bg-inset border border-line px-2.5 py-1.5 text-ink"
                             >
-                              {installedAdapters.map((a) => (
+                              {readyAdapters.map((a) => (
                                 <option key={a} value={a}>
                                   {a}
                                 </option>

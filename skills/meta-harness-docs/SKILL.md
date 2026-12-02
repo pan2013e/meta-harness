@@ -34,13 +34,13 @@ Read the targeted reference guide under this skill's directory (via `skill_read`
 
 2. **[references/architecture-and-crates.md](references/architecture-and-crates.md)** — Repository layout, crate dependency DAG, and symbol map:
    - Strictly unidirectional Rust crates: `mh-core` -> `mh-store` -> `mh-acp` -> `mh-switch` -> `mh-server`
-   - SQLite schema and migrations (`v1`–`v12`), REST routes and `/api/ws` events
+   - SQLite schema and migrations (`v1`–`v14`), REST routes and `/api/ws` events
    - React 19 + TypeScript + Tailwind v4 + Zustand (`web/src/*`) and Electron launcher (`desktop/`)
 
 3. **[references/protocols-and-invariants.md](references/protocols-and-invariants.md)** — Mandatory architectural contracts (never violate):
    - ACP stdio JSON-RPC lifecycle, 25 ms stream coalescing, child-session isolation
    - Wait-For Graph deadlock detection, hop guard (`max_hops`), `<250 ms` `Stop All` cancellation
-   - Mention code-block masking, cross-platform process tree cleanup (Win32 Job Objects / POSIX process groups / Linux `PR_SET_PDEATHSIG`), `dunce` path normalization, workspace and skill-root containment under Require approval, and signed iframe preview grants
+   - Mention code-block masking, cross-platform process tree cleanup (Win32 Job Objects / POSIX process groups / Linux `PR_SET_PDEATHSIG` + container Landlock ABI 6 signal scopes), `dunce` path normalization, directory-handle-scoped file opens, workspace and skill-root containment under Require approval, and login-bound signed iframe preview grants
 
 4. **[references/dev-testing-and-release.md](references/dev-testing-and-release.md)** — Bootstrapping Meta-Harness development inside Meta-Harness:
    - Windows (MSVC/WinLibs), macOS, and Linux toolchain setup

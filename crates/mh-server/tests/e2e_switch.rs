@@ -187,11 +187,13 @@ async fn terminal_reconnect_replays_output_and_preserves_the_owned_shell() {
             .await
             .unwrap();
         assert_eq!(closed.status(), reqwest::StatusCode::NO_CONTENT);
+        stage = "waiting for the terminal socket to close";
         while let Some(Ok(message)) = resumed.next().await {
             if message.is_close() {
                 break;
             }
         }
+        stage = "checking that the closed terminal cannot be reattached";
         let (mut closed_shell, _) = connect_async(request(&query, &cookies[0])).await.unwrap();
         assert_eq!(frame(&mut closed_shell).await["type"], "gone");
     })

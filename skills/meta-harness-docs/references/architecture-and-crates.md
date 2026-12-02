@@ -29,7 +29,7 @@ Never introduce upward or cyclic crate dependencies.
 - `skills.rs` — `SkillSource`, `SkillSummary`, `SkillDetail`, `parse_skill_markdown`, `sanitize_skill_slug`, `RESERVED_SLASH_COMMANDS`, `scan_skill_dir`, `compute_skill_tree_hash`.
 - `mention.rs` — `mask_code_regions`, `parse_mentions`, `parse_user_mentions` (skips leading workflow/skill `/tokens` before resolving leading `@recipients` + `@all`/`@orchestrator` and `[model:effort]` qualifiers).
 - `dag.rs` — `WaitForGraph` tracking active `caller -> target` consult edges to detect and reject deadlocks.
-- `paths.rs` — `AppPaths::resolve()` (`MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR`, `skills_dir()`), `expand_user_path`, `dunce::canonicalize`-based `normalize_path` / `normalize_for_create` / `is_path_within`.
+- `paths.rs` & `scoped_file.rs` — `AppPaths::resolve()` (`MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR`, `skills_dir()`), `expand_user_path`, `dunce::canonicalize`-based `normalize_path` / `normalize_for_create` / `is_path_within`, and directory-handle-scoped file/folder opens that reject substituted links.
 - `config.rs` & `tokens.rs` — `harnesses.toml` loader, default context windows, and local GPT/Gemini/Claude token estimates.
 - `chat_image.rs` — `ChatImage`, `ChatImageInput`, `MAX_CHAT_IMAGES`, `MAX_CHAT_REQUEST_BYTES` validation and MIME/size guards.
 - `questions.rs` — Shared task-form fields and validated responses.
@@ -49,7 +49,9 @@ Never introduce upward or cyclic crate dependencies.
   - **v10:** partial index `idx_messages_question_resolution` for tracking `user_question` resolution sequence.
   - **v11:** `removed_session_members` and `clear_removed_member` trigger.
   - **v12:** `passkeys` (origin-scoped WebAuthn credentials).
-- `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs`, `passkeys.rs` — CRUD, passkey persistence, & sanitized FTS5 queries.
+  - **v13:** `passkey_metadata` (labels, `created_at`, `last_used_at` referencing `passkeys`).
+  - **v14:** `projects.in_recents` and `remembered_devices` (30-day persisted remote login token hashes and device metadata).
+- `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs`, `passkeys.rs`, `devices.rs` — CRUD, passkey & remembered-device persistence, & sanitized FTS5 queries.
 
 ### `crates/mh-acp/src/`
 - `protocol.rs` & `client.rs` — ACP stdio JSON-RPC 2.0 client (`initialize`, `session/new`, `session/load`, `session/set_config_option`, `session/prompt`, `session/cancel`, `usage_update`, 25 ms delta coalescing, child-session isolation).
@@ -68,8 +70,8 @@ Never introduce upward or cyclic crate dependencies.
 - `lib.rs` — `WebAssets` (`RustEmbed` of `../../web/dist`) and the Axum API, preview, and SPA router. `/internal/mcp` is on a separate loopback listener.
 - `routes.rs`, `skills.rs`, `settings.rs`, `harness_jobs.rs` — REST handlers, skill Git/local/custom installers, storage breakdown & cleanup.
 - `proxy_health.rs` & `service_latency.rs` — Proxy selection, health checks, and public-site latency measurements through the backend route.
-- `packages.rs` & `passkeys.rs` — Remote container Pixi package allowlist/installer (`/api/settings/packages*`) and WebAuthn passkey registration/login (`/api/auth/passkey/*`).
-- `mcp_bridge.rs`, `pty.rs`, `web_preview.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, PTY and chat WebSockets, signed previews, remote container HTTPS and session authentication, privilege check, GitHub updates, OS tray, and CLI entrypoint.
+- `packages.rs`, `passkeys.rs`, & `notices.rs` — Remote container Pixi package allowlist/installer (`/api/settings/packages*`), WebAuthn passkey management (`/api/auth/passkey*`, `/api/auth/verify*`), and paged third-party license notices (`/api/licenses`).
+- `mcp_bridge.rs`, `pty.rs`, `web_preview.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, reconnectable PTY and chat WebSockets, login-bound signed previews, remote container HTTPS and session/device authentication, privilege check, GitHub updates, OS tray, and CLI entrypoint.
 
 ---
 
@@ -77,11 +79,12 @@ Never introduce upward or cyclic crate dependencies.
 
 - `api/client.ts` & `types/api.ts` — Typed `api.*` wrapper, bearer token attachment, `WsHubClient` auto-reconnect.
 - `store/useAppStore.ts` — Normalized Zustand state (theme, sidebar, projects, sessions, members, deltas, trajectories, quotas, memory, skills, storage, WS dispatch).
-- `components/sidebar/Sidebar.tsx` — Project switcher and session actions, including pinning, forking, renaming, archiving, and deleting.
-- `components/common/WorkspaceTabs.tsx` — Shared workspace header and chat, draft, shell, preview, and web tabs.
+- `components/SignIn.tsx` — Remote pairing-token and passkey sign-in screen with optional 30-day remembered device login.
+- `components/sidebar/Sidebar.tsx` & `WorkspaceMenu.tsx` — Project switcher, session actions (pinning, forking, renaming, archiving, deleting), and bottom-left **Workspace** menu (subscription usage preview, Settings, remote Log out).
+- `components/common/` — `WorkspaceTabs.tsx` (shared header and chat, draft, shell, preview, and web tabs), `FileDownload.tsx` (iOS share-sheet exports/downloads), `workspaceViewport.ts` (mobile visual-viewport handling).
 - `components/chat/`:
   - `Composer.tsx` & `MentionEditor.tsx` — ContentEditable pills for `@handles`, workflow/action `/commands`, and `/skills`, model and effort controls, approval-mode selection, quota and context rings.
   - `MessageRow.tsx`, `TurnActivityTimeline.tsx`, & `UserQuestionCard.tsx` — Virtualized messages, Dispatch/Permission/Question cards, collapsible `Sync Consult` threads, `Worked · N steps` timelines (including skill steps), and trajectory `ActivityPill`s.
-  - `WebShellPane.tsx` — Session-scoped xterm.js PTY terminals in a Shell tab.
-- `components/modals/` — `SettingsDialog.tsx` (`Appearance`, `Notifications` -> `NotificationSettings.tsx`, `Harnesses & Models` -> `HarnessMaintenance.tsx`, `Skills` -> `SkillsSettings.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Session` -> `SessionBehaviorSettings.tsx`, remote-only `Authentication` -> `AuthenticationSettings.tsx` & `Packages` -> `PackagesSettings.tsx`, `Network` -> `NetworkSettings.tsx`, `Storage & Data` -> `SettingsBackup.tsx`, `About` -> `AboutUpdates.tsx`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx`, `MemoryModal.tsx`.
+  - `WebShellPane.tsx`, `promptEcho.ts`, & `terminalRenderer.ts` — Session-scoped xterm.js PTY terminals with 2-minute reconnection, clipboard controls, and Docker Bash local prompt echo.
+- `components/modals/` — `SettingsDialog.tsx` (`Appearance`, `Notifications` -> `NotificationSettings.tsx`, `Harnesses & Models` -> `HarnessMaintenance.tsx`, `Skills` -> `SkillsSettings.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Session` -> `SessionBehaviorSettings.tsx`, remote-only `Authentication` -> `AuthenticationSettings.tsx` + `DeviceSessions.tsx` & `Packages` -> `PackagesSettings.tsx`, `Network` -> `NetworkSettings.tsx`, `Storage & Data` -> `SettingsBackup.tsx`, `About` -> `AboutUpdates.tsx`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx`, `MemoryModal.tsx`.
 - `desktop/` — Electron main/preload scripts spawning `meta-harness --desktop-child` with ephemeral `MH_DESKTOP_TOKEN` passed securely via environment (stripped before spawning child agents/shells).

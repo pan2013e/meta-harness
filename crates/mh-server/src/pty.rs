@@ -643,17 +643,21 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     };
 
     drop(registration);
+    drop(attachments);
+    if expired && let Some(ws) = socket.as_mut() {
+        close_expired_socket(ws).await;
+    }
+    // Release the browser connection before waiting on the platform PTY teardown.
+    drop(socket);
     drop(in_tx);
     drop(out_rx);
     process_tree.kill_tree();
     let _ = tokio::task::spawn_blocking(move || {
         let _ = child.kill();
+        drop(master);
         let _ = child.wait();
     })
     .await;
-    if expired && let Some(mut ws) = socket {
-        close_expired_socket(&mut ws).await;
-    }
 }
 
 #[derive(Default)]

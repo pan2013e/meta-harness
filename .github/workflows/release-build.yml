@@ -166,9 +166,12 @@ jobs:
           amd=$(cat image-digests/digest-amd64)
           arm=$(cat image-digests/digest-arm64)
           [[ "$amd" =~ ^sha256:[0-9a-f]{64}$ && "$arm" =~ ^sha256:[0-9a-f]{64}$ ]]
+          repo="${image%:*}"
+          amd_manifest=$(docker buildx imagetools inspect "$repo@$amd" --raw | node scripts/image-platform-digest.mjs amd64 "$amd")
+          arm_manifest=$(docker buildx imagetools inspect "$repo@$arm" --raw | node scripts/image-platform-digest.mjs arm64 "$arm")
           docker buildx imagetools create -t "$image" "${image%:*}@$amd" "${image%:*}@$arm"
-          docker buildx imagetools inspect "$image" --raw | jq -e --arg amd "$amd" --arg arm "$arm" \
-            '([.manifests[] | select(.platform.os == "linux") | {key:.platform.architecture,value:.digest}] | from_entries) == {"amd64":$amd,"arm64":$arm}'
+          docker buildx imagetools inspect "$image" --raw | jq -e --arg amd "$amd_manifest" --arg arm "$arm_manifest" \
+            '[.manifests[] | select(.platform.os == "linux") | {key:.platform.architecture,value:.digest}] | length == 2 and (from_entries == {"amd64":$amd,"arm64":$arm})'
       - name: Publish the macOS disk image
         env:
           GH_TOKEN: ${{ github.token }}

@@ -140,7 +140,7 @@ docker compose up --no-build -d
 
 For Mac loopback forwarding, set `COMPOSE_FILE=compose.yaml:compose.loopback.yaml` and include `--profile share` with both commands. Verify the loopback URL after the containers are recreated. If you use a reverse proxy, also verify the browser-facing URL and pairing.
 
-Version 0.18.1 uses Debian 13 and its system Python. Recreate project virtual environments that reference the previous image’s system interpreter. The host update continues to reuse the workspace and runtime volumes.
+Version 0.18.2 uses Debian 13 and its system Python. Recreate project virtual environments that reference the previous image’s system interpreter. The host update continues to reuse the workspace and runtime volumes.
 
 ## Pairing, passkeys and logout
 

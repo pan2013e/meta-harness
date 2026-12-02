@@ -1,4 +1,4 @@
-# Web security audit · 0.18.1
+# Web security audit · 0.18.2
 
 Reviewed December 2, 2026. The scope is the native CLI's browser interface and the Linux container's remote browser interface, including their shared Rust service, embedded frontend, ACP broker, WebSockets and release inputs.
 
@@ -33,7 +33,7 @@ The SQLite advisory matters here because Meta-Harness uses WAL mode. The advisor
 
 ## Container findings reviewed before publication
 
-Both native container builds passed the non-publishing release workflow. Their inventories agreed on the counts below. The reviewed candidate was `a312668`. The follow-up patch normalized the Windows test fixture’s temporary workspace in the same way as production. The tagged build repeats the scans and smoke tests. [Release candidate evidence](https://github.com/pan2013e/meta-harness/actions/runs/46876635335)
+Both native container builds passed the non-publishing release workflow. Their inventories agreed on the counts below. The reviewed candidate was `a312668`. The follow-up patch normalized the Windows test fixture’s temporary workspace in the same way as production. Publication preserves each builder’s provenance and compares the selected native manifest digests. The tagged build repeats the scans and smoke tests. [Release candidate evidence](https://github.com/pan2013e/meta-harness/actions/runs/46876635335)
 
 | Ecosystem | Distinct package versions per architecture | Matched versions | Distinct OSV advisory IDs | IDs scored at least 9.0 |
 | --- | ---: | ---: | ---: | ---: |

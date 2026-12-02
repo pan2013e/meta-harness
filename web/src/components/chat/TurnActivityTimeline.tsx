@@ -159,7 +159,7 @@ export function TurnActivityTimeline({
           setTurnStepsExpanded(expansionKey, !expanded);
         }}
         aria-expanded={expanded}
-        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-ink-muted hover:text-ink hover:bg-hover/60 transition-colors"
+        className="w-full px-3 py-1.5 max-sm:min-h-8 max-sm:text-[13px] flex items-center justify-between gap-2 text-left text-ink-muted hover:text-ink hover:bg-hover/60 transition-colors"
       >
         <span className="flex items-center gap-2 min-w-0">
           {waitingForApproval && streaming ? (

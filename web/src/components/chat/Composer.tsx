@@ -10,9 +10,11 @@ import {
   Paperclip,
   Quote,
   Send,
+  SlidersHorizontal,
   Square,
   X,
 } from "lucide-react";
+import { useContextMenu } from "../common/ContextMenu";
 import { api } from "../../api/client";
 import { composerDraftKey, EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
 import type {
@@ -260,6 +262,7 @@ export const Composer = memo(function Composer({
   const editorRef = useRef<MentionEditorHandle | null>(null);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuId = useId();
+  const options = useContextMenu("Composer options");
 
   const addImages = (files: File[]) => {
     const current = useAppStore.getState().composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT;
@@ -793,13 +796,14 @@ export const Composer = memo(function Composer({
     slashCandidates.length > 0 ? slashCandidates.length : candidates.length;
 
   return (
-    <div className="relative px-4 pb-4 pt-2 sm:px-6">
+    <div className="chat-composer relative px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
+      {options.contextMenu}
       <div className="relative mx-auto max-w-[52rem] @container">
         {/* Autocomplete Dropdown (@mentions or /slash commands) */}
         {candidates.length > 0 && (
           <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-xl border border-line-strong bg-panel p-1 shadow-2xl">
             <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
-              Route target (Tab / Enter)
+              Route target<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
             {candidates.map((c, idx) => (
               <button
@@ -836,7 +840,7 @@ export const Composer = memo(function Composer({
         {slashCandidates.length > 0 && (
           <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 max-w-full overflow-y-auto rounded-xl border border-line-strong bg-panel p-1 shadow-2xl">
             <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
-              Commands &amp; Skills (Tab / Enter)
+              Commands &amp; Skills<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
             {slashCandidates.map((item, idx) => (
               <button
@@ -868,7 +872,7 @@ export const Composer = memo(function Composer({
           </div>
         )}
 
-        <div className="space-y-2 rounded-2xl border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand">
+        <div className="composer-field space-y-2 rounded-2xl border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand">
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
               {quotes.map((quote, index) => (
@@ -898,7 +902,7 @@ export const Composer = memo(function Composer({
             slashCommands={slashCommandsMap}
             placeholder={
               availableMembers.length
-                ? "Message the group… Use @ to mention or / for commands & skills"
+                ? "Message the group…"
                 : "No agent harnesses available. Type / for local commands."
             }
             onChange={setText}
@@ -976,8 +980,8 @@ export const Composer = memo(function Composer({
             </div>
           )}
 
-          <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
-            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-[11px]">
+          <div className="composer-toolbar relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
+            <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-[11px]">
               {availableMembers.length > 0 && (
                 <div className="@min-[48rem]:relative">
                   <button
@@ -1158,8 +1162,20 @@ export const Composer = memo(function Composer({
                 </div>
               )}
 
+              <button type="button" className="composer-options hidden" aria-label="Composer options" aria-haspopup="menu"
+                onClick={event => {
+                  closeAllMenus();
+                  const anchor = event.currentTarget;
+                  const rect = anchor.getBoundingClientRect();
+                  options.openMenu({ anchor, x: rect.left, y: rect.top }, [
+                    { label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) },
+                    ...(quotaIds.length ? [{ label: "Subscription usage", icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
+                    ...(activeContextBreakdown ? [{ label: "Context · " + formatPercent(contextPct), icon: Gauge, action: () => setContextOpen(true) }] : []),
+                  ]);
+                }}><SlidersHorizontal size={17} /></button>
+
               {/* Permissions Selector Pill */}
-              <div className="@min-[48rem]:relative">
+              <div className="composer-secondary @min-[48rem]:relative">
                 <button
                   type="button"
                   aria-label="Permission policy"
@@ -1217,9 +1233,9 @@ export const Composer = memo(function Composer({
 
             </div>
 
-            <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 whitespace-nowrap">
+            <div className="composer-actions ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 whitespace-nowrap">
               {quotaIds.length > 0 && (
-                <div className="@min-[48rem]:relative">
+                <div className="composer-secondary @min-[48rem]:relative">
                   <button
                     type="button"
                     aria-label="Subscription usage"
@@ -1257,7 +1273,7 @@ export const Composer = memo(function Composer({
               )}
               {/* Context Usage Ring & Composition Popover (anchored inward right-0) */}
               {activeContextBreakdown && (
-                <div className="@min-[48rem]:relative">
+                <div className="composer-secondary @min-[48rem]:relative">
                   <button
                     type="button"
                     aria-label="Context usage"
@@ -1332,7 +1348,7 @@ export const Composer = memo(function Composer({
                   className="inline-flex items-center gap-1.5 rounded-lg bg-neg-soft px-3 py-1.5 text-xs font-medium text-neg transition-colors hover:bg-neg/20"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  <span>Stop</span>
+                  <span className="max-sm:sr-only">Stop</span>
                 </button>
               )}
               <button
@@ -1352,13 +1368,14 @@ export const Composer = memo(function Composer({
                 }} />
               <button
                 type="button"
+                aria-label="Send"
                 title="Send message (Ctrl+Enter)"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white transition-colors"
               >
                 <Send className="w-3.5 h-3.5" />
-                <span>Send</span>
+                <span className="max-sm:sr-only">Send</span>
                 <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-[10px] opacity-80 font-mono">
                   <CornerDownLeft className="w-2.5 h-2.5" />
                 </kbd>

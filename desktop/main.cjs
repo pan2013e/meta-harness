@@ -356,6 +356,10 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
 } else if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  ipcMain.handle("meta-harness:reconnect", async (event) => {
+    if (!fromMainWindow(event)) throw new Error("Desktop reconnection requires the local workspace.");
+    await window.loadURL(backendUrl);
+  });
   ipcMain.handle("meta-harness:install-update", prepareDesktopUpdate);
   ipcMain.handle("meta-harness:read-clipboard", (event, withImages) => {
     if (!fromMainWindow(event) || typeof withImages !== "boolean") throw new Error("Clipboard access is unavailable.");

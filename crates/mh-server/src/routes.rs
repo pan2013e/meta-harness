@@ -59,6 +59,7 @@ pub async fn health(State(state): State<AppState>, request: axum::extract::Reque
         "version": env!("CARGO_PKG_VERSION"),
         "commit": option_env!("MH_BUILD_COMMIT"),
         "release_build": crate::release::is_release_build(),
+        "deployment": state.auth.deployment(),
         "active_subprocesses": active_procs,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -987,9 +988,15 @@ pub async fn fork_session(
     Ok(Json(json!({ "session": session })))
 }
 
+#[derive(Deserialize)]
+pub struct SessionDetailQuery {
+    pub view: Option<String>,
+}
+
 pub async fn get_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<SessionDetailQuery>,
 ) -> ApiResult<Value> {
     let sess = state
         .switch
@@ -997,7 +1004,13 @@ pub async fn get_session(
         .get_session(&session_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
     let cfg = state.switch.config.read().await.clone();
-    let probes = probe_installed_adapters(&cfg);
+    // Session membership needs only executable availability. Credential probes run in Settings.
+    let installed: std::collections::BTreeSet<_> = cfg
+        .adapters
+        .iter()
+        .filter(|(_, adapter)| mh_acp::supervisor::resolve_adapter_command(adapter).is_ok())
+        .map(|(id, _)| id.as_str())
+        .collect();
     let mut all_members = state
         .switch
         .store
@@ -1006,7 +1019,7 @@ pub async fn get_session(
 
     // Auto-provision default member for any newly installed adapter missing in older sessions
     for (id, a) in &cfg.adapters {
-        let is_installed = a.enabled && probes.iter().any(|p| p.adapter_id == *id && p.installed);
+        let is_installed = installed.contains(id.as_str());
         if sess.forked_from.is_none()
             && is_installed
             && !all_members.iter().any(|m| m.handle == *id)
@@ -1022,11 +1035,7 @@ pub async fn get_session(
 
     let members: Vec<_> = all_members
         .into_iter()
-        .filter(|m| {
-            probes
-                .iter()
-                .any(|p| p.adapter_id == m.adapter_id && p.installed)
-        })
+        .filter(|m| installed.contains(m.adapter_id.as_str()))
         .collect();
 
     let rules = state
@@ -1057,8 +1066,7 @@ pub async fn get_session(
             "max_hops": chain.max_hops,
             "pending_targets": chain.paused_targets.iter().map(|task| &task.target).collect::<Vec<_>>()
         }));
-    let context = state.switch.compute_session_context(&session_id).await.ok();
-    Ok(Json(json!({
+    let mut detail = json!({
         "session": sess,
         "members": members,
         "permission_rules": rules,
@@ -1066,8 +1074,13 @@ pub async fn get_session(
         "pending_permissions": pending_perms,
         "hop_paused": hop_paused,
         "discovered_options": discovered_options,
-        "context": context,
-    })))
+    });
+    if query.view.as_deref() == Some("chat") {
+        detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
+    } else {
+        detail["context"] = json!(state.switch.compute_session_context(&session_id).await.ok());
+    }
+    Ok(Json(detail))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1616,16 +1629,27 @@ pub async fn list_messages(
     AxumPath(session_id): AxumPath<String>,
     Query(q): Query<MessagesQuery>,
 ) -> ApiResult<Value> {
-    let mut msgs = state
+    Ok(Json(
+        json!({"messages": chat_page(&state, &session_id, q.before_seq, q.limit.unwrap_or(150)).await?}),
+    ))
+}
+
+async fn chat_page(
+    state: &AppState,
+    session_id: &str,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<Vec<mh_core::ChatMessage>, (StatusCode, Json<Value>)> {
+    let mut messages = state
         .switch
         .store
-        .list_messages(&session_id, q.before_seq, q.limit.unwrap_or(150))
+        .list_messages(session_id, before, limit)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state
         .switch
-        .mark_inactive_questions(&session_id, &mut msgs)
+        .mark_inactive_questions(session_id, &mut messages)
         .await;
-    Ok(Json(json!({ "messages": msgs })))
+    Ok(messages)
 }
 
 pub async fn answer_question(

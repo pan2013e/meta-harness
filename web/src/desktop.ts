@@ -5,6 +5,7 @@ type ClipboardData = { type: "paste"; text: string } | { type: "paste_image"; da
 declare global {
   interface Window {
     metaHarnessDesktop?: {
+      reconnect: () => Promise<void>;
       installUpdate: (version: string) => Promise<void>;
       readClipboard: (withImages: boolean) => Promise<ClipboardData>;
       copyText: (text: string) => Promise<void>;

@@ -805,6 +805,29 @@ describe("Session navigation", () => {
     expect(useAppStore.getState().skills.map((skill) => skill.id)).toEqual(["second"]);
     expect(useAppStore.getState().skillsLoading).toBe(false);
   });
+  it("opens the message snapshot while context and trajectories are still pending", async () => {
+    let finishHistory!: (v: { trajectories: TurnTrajectory[] }) => void;
+    const history = new Promise<{ trajectories: TurnTrajectory[] }>(resolve => { finishHistory = resolve; });
+    vi.spyOn(api, "getSession").mockImplementation(async (id) => ({
+      session: { ...testSession, id }, members: [], statuses: {}, permission_rules: [], pending_permissions: [],
+      messages: [{ id, session_id: id, seq: 1, chain_id: "chain", parent_msg_id: null, sender_kind: "user",
+        sender_id: "user", recipients: [], kind: "text", content: "Ready", turn_id: null, metadata: {}, created_at: 1 }],
+    }));
+    const separateMessages = vi.spyOn(api, "listMessages");
+    vi.spyOn(api, "listTrajectories").mockReturnValueOnce(history).mockResolvedValue({ trajectories: [] });
+    vi.spyOn(api, "getSessionContext").mockReturnValue(new Promise(() => {}));
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
+    const select = useAppStore.getState().selectSession;
+    await select("one");
+    expect(useAppStore.getState().messages[0].content).toBe("Ready");
+    expect(useAppStore.getState().sessionLoading).toBeNull();
+    expect(separateMessages).not.toHaveBeenCalled();
+    await select("two");
+    finishHistory({ trajectories: [{ turn_id: "from-one" } as TurnTrajectory] });
+    await Promise.resolve();
+    expect(useAppStore.getState().trajectories).toEqual([]);
+  });
+
   it("shows loading instead of welcome when switching sessions and ignores stale selections", async () => {
     let releaseFirst!: () => void;
     const first = new Promise<void>((resolve) => {
@@ -1210,14 +1233,20 @@ describe("UI primitives", () => {
     expect(check).not.toHaveBeenCalled();
   });
 
-  it("directs remote users to the container update instructions", async () => {
+  it("checks the container image and offers the Docker host command", async () => {
+    const check = vi.spyOn(api, "checkForUpdate").mockResolvedValue({
+      status: "available", latest_version: "1.2.3", release_url: "https://example.test/release",
+    });
     useAppStore.setState({ settingsSection: "about", remoteAccess: true });
     vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.15.0", commit: null, release_build: true });
     render(<SettingsDialog onClose={() => {}} />);
     await screen.findByText("Version 0.15.0");
     expect(screen.getByRole("link", { name: "Update the container image" }).getAttribute("href"))
       .toMatch(/REMOTE\.md#update-a-deployment$/);
-    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Check for image update" }));
+    await screen.findByText("node scripts/update-container.mjs 1.2.3");
+    expect(check).toHaveBeenCalledWith("container");
+    expect(screen.queryByRole("button", { name: "Update and quit" })).toBeNull();
   });
 
   it("opens third-party notices as read-only text within Settings", async () => {

@@ -4,14 +4,22 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use axum::{Json, extract::Query, http::StatusCode};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+};
 use reqwest::{Client, Url};
 use ring::digest::{self, SHA256};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 
-use crate::routes::{ApiResult, err_resp};
+use crate::{
+    AppState,
+    auth::Deployment,
+    routes::{ApiResult, err_resp},
+};
 
 const REPOSITORY: &str = "pan2013e/meta-harness";
 const RELEASES_URL: &str = "https://github.com/pan2013e/meta-harness/releases";
@@ -24,6 +32,7 @@ const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 pub enum ArtifactKind {
     Cli,
     Desktop,
+    Container,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -75,7 +84,23 @@ pub fn is_release_build() -> bool {
     option_env!("MH_RELEASE_BUILD") == Some("1") && !cfg!(debug_assertions)
 }
 
-pub async fn check_handler(Query(query): Query<UpdateQuery>) -> ApiResult<UpdateCheck> {
+pub async fn check_handler(
+    State(state): State<AppState>,
+    Query(query): Query<UpdateQuery>,
+) -> ApiResult<UpdateCheck> {
+    match (state.auth.deployment(), query.kind) {
+        (Deployment::Container, ArtifactKind::Container) => {
+            return Ok(Json(check_container().await.map_err(update_api_error)?));
+        }
+        (Deployment::Desktop, ArtifactKind::Desktop)
+        | (Deployment::NativeCli, ArtifactKind::Cli) => {}
+        _ => {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "This update method belongs to another deployment mode.",
+            ));
+        }
+    }
     let report = if is_release_build() {
         check(&github_client().map_err(update_api_error)?, query.kind)
             .await
@@ -143,6 +168,14 @@ async fn check(http: &Client, kind: ArtifactKind) -> Result<(UpdateCheck, Option
     let Some(filename) = artifact_name(kind, std::env::consts::OS, std::env::consts::ARCH) else {
         return Ok((unsupported_update(), None));
     };
+    inspect_release(
+        latest_release(http).await?,
+        &Version::parse(VERSION)?,
+        &filename,
+    )
+}
+
+async fn latest_release(http: &Client) -> Result<Option<GithubRelease>> {
     let response = http
         .get(LATEST_URL)
         .header("Accept", "application/vnd.github+json")
@@ -162,7 +195,81 @@ async fn check(http: &Client, kind: ArtifactKind) -> Result<(UpdateCheck, Option
                 .context("Could not read the GitHub release")?,
         )
     };
-    inspect_release(release, &Version::parse(VERSION)?, &filename)
+    Ok(release)
+}
+
+fn stable_version(tag: &str) -> Result<Version> {
+    tag.strip_prefix('v')
+        .and_then(|v| Version::parse(v).ok())
+        .filter(|v| v.pre.is_empty() && v.build.is_empty())
+        .context("Expected a stable release tag")
+}
+
+async fn image_published(version: &Version) -> Result<bool> {
+    // Only the fixed GHCR registry receives this anonymous, repository-scoped pull token.
+    let http = mh_acp::outbound_http_builder()
+        .https_only(true)
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    #[derive(Deserialize)]
+    struct PullToken {
+        token: String,
+    }
+    let token: PullToken = http
+        .get("https://ghcr.io/token")
+        .query(&[
+            ("service", "ghcr.io"),
+            ("scope", &format!("repository:{REPOSITORY}:pull")),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let response = http.get(format!("https://ghcr.io/v2/{REPOSITORY}/manifests/{version}"))
+        .bearer_auth(token.token)
+        .header("Accept", "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json")
+        .send().await?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(false);
+    }
+    let index: serde_json::Value = response.error_for_status()?.json().await?;
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "amd64",
+        _ => return Ok(false),
+    };
+    Ok(index["manifests"].as_array().is_some_and(|manifests| {
+        manifests
+            .iter()
+            .any(|m| m["platform"]["os"] == "linux" && m["platform"]["architecture"] == arch)
+    }))
+}
+
+async fn check_container() -> Result<UpdateCheck> {
+    let Some(release) = latest_release(&github_client()?)
+        .await?
+        .filter(|r| !r.draft && !r.prerelease)
+    else {
+        return Ok(UpdateCheck {
+            status: UpdateStatus::NoRelease,
+            ..unsupported_update()
+        });
+    };
+    let latest = stable_version(&release.tag_name)?;
+    let status = if latest <= Version::parse(VERSION)? {
+        UpdateStatus::Current
+    } else if image_published(&latest).await? {
+        UpdateStatus::Available
+    } else {
+        UpdateStatus::MissingAsset
+    };
+    Ok(UpdateCheck {
+        status,
+        latest_version: Some(latest.to_string()),
+        release_url: format!("{RELEASES_URL}/tag/{}", release.tag_name),
+    })
 }
 
 fn inspect_release(
@@ -179,12 +286,7 @@ fn inspect_release(
             None,
         ));
     };
-    let version = release
-        .tag_name
-        .strip_prefix('v')
-        .and_then(|tag| Version::parse(tag).ok())
-        .filter(|version| version.pre.is_empty() && version.build.is_empty())
-        .context("GitHub published a release without a stable version tag")?;
+    let version = stable_version(&release.tag_name)?;
     let release_url = format!("{RELEASES_URL}/tag/{}", release.tag_name);
     let asset = if &version > current {
         let bundle = filename

@@ -85,8 +85,10 @@ pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
             candidates.push(home.join(format!(".npm-global/bin/{name}")));
             candidates.push(home.join(format!(".claude/local/{name}")));
         }
+        #[cfg(target_os = "macos")]
         candidates.push(PathBuf::from(format!("/opt/homebrew/bin/{name}")));
         candidates.push(PathBuf::from(format!("/usr/local/bin/{name}")));
+        #[cfg(target_os = "macos")]
         if name == "agy" {
             candidates.push(PathBuf::from(
                 "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
@@ -353,6 +355,12 @@ pub fn open_terminal_in_dir(dir: &Path) -> Result<(), AcpError> {
 
 /// Configures OS-specific process-group isolation on a `Command` prior to spawning.
 pub fn prepare_isolated_command(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    crate::signal_scope::guard_command(cmd);
+    prepare_process_tree(cmd);
+}
+
+pub(crate) fn prepare_process_tree(cmd: &mut Command) {
     cmd.envs(mh_core::outbound_proxy::environment());
     #[cfg(unix)]
     {
@@ -377,6 +385,8 @@ pub fn prepare_isolated_command(cmd: &mut Command) {
 
 pub(crate) fn background_command(program: &str) -> Command {
     let mut command = Command::new(program);
+    #[cfg(target_os = "linux")]
+    crate::signal_scope::guard_command(&mut command);
     command.envs(mh_core::outbound_proxy::environment());
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);

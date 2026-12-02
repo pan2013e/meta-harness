@@ -145,7 +145,7 @@ Open **Settings** in the bottom-left sidebar.
 - **Appearance:** Switch between **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, and **Paper Daylight**.
 - **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
 - **Harnesses & Models:**
-  - Inspect CLI availability, live subscription usage windows, **Check CLI version**, and **Upgrade CLI** where supported.
+  - Inspect CLI availability and live subscription usage windows. **Check CLI version** works in all deployments. **Upgrade CLI** is available for supported native launchers. Docker updates its bundled programs when the host replaces the image.
   - Set adapter-level **Default Model** and **Default Reasoning Effort**.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
@@ -221,6 +221,12 @@ args = ["--stdio"]
 Relative profile directories are resolved under the app data directory. Open **Settings → Harnesses & Models** to check discovery. To create a specialist that uses an existing harness and shares its quota, use **Settings → Global Personas**. [Full configuration example](../configs/harnesses.example.toml)
 
 Under `[git]`, `isolation_mode = "shared_cwd"` selects shared-folder editing for new sessions. The default is `"worktree_per_member"` for Git projects. In isolated sessions, `auto_merge_clean_turns = false` keeps executor commits on their own branches for manual integration. The turn reports the branch to review.
+
+### Shell and file actions on phones
+
+The composer keeps the model, attachments and Send on its main row. Open **Composer options** for approval mode, subscription and context. Enter inserts a newline on a touch keyboard. In an installed iOS web app, **Export** and **Download** prepare a file inside the workspace. Tap **Share file** and choose **Save to Files**. Closing either sheet returns to the same chat.
+
+In Docker web shells, the Bash prompt shows `Integration`, `@member` or `Workspace` followed by the current subdirectory. `pwd` and shell-tab directory reporting retain the full path. On a slow connection, turn on **Local input** and type in the command field at a Bash prompt. **Run** sends the completed line once. Use the terminal surface for Tab completion, arrow-key history, passwords and interactive programs.
 
 ### Updates and removal
 

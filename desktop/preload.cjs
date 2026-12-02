@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 if (process.isMainFrame) {
   contextBridge.exposeInMainWorld("metaHarnessDesktop", {
+    reconnect: () => ipcRenderer.invoke("meta-harness:reconnect"),
     installUpdate: (version) => ipcRenderer.invoke("meta-harness:install-update", version),
     readClipboard: (withImages) => {
       if (!navigator.userActivation.isActive) return Promise.reject(new Error("Choose Paste to read the clipboard."));

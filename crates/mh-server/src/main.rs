@@ -63,6 +63,8 @@ enum Commands {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     PtyChild {
+        #[arg(long)]
+        guard_signals: bool,
         parent_pid: u32,
         #[arg(last = true, required = true)]
         arguments: Vec<std::ffi::OsString>,
@@ -142,10 +144,14 @@ fn main() -> anyhow::Result<()> {
     }
     #[cfg(target_os = "linux")]
     if let Some(Commands::PtyChild {
+        guard_signals,
         parent_pid,
         arguments,
     }) = &cli.command
     {
+        if *guard_signals {
+            mh_acp::signal_scope::guard_pty_child()?;
+        }
         return mh_server::pty::exec_pty_shell(*parent_pid, arguments).map_err(Into::into);
     }
     let mut desktop_network_settings = None;
@@ -230,38 +236,54 @@ async fn run(
     } else {
         cli.bind.unwrap_or_else(|| cfg.server.bind.clone())
     };
-    let open_browser = !cli.no_open && !cli.desktop_child && cfg.server.open_browser_on_start;
-    let listener = TcpListener::bind(&bind).await?;
+    let mut remote_root = None;
+    if !cli.desktop_child
+        && let Some(root) = std::env::var_os("MH_REMOTE_ROOT")
+    {
+        anyhow::ensure!(
+            cfg!(target_os = "linux")
+                && (std::path::Path::new("/.dockerenv").exists()
+                    || std::path::Path::new("/run/.containerenv").exists()),
+            "MH_REMOTE_ROOT requires an isolated Docker or Podman container"
+        );
+        let root = dunce::canonicalize(root)?;
+        anyhow::ensure!(
+            root.is_dir() && root.parent().is_some(),
+            "Select a directory below the filesystem root for remote workspaces"
+        );
+        #[cfg(target_os = "linux")]
+        mh_acp::signal_scope::enable_for_workers().context(
+            "Remote worker signal isolation requires Linux Landlock ABI 6+ (Linux 6.12+), enabled and permitted by the container runtime"
+        )?;
+        remote_root = Some(root);
+    }
+    let open_browser = remote_root.is_none()
+        && !cli.no_open
+        && !cli.desktop_child
+        && cfg.server.open_browser_on_start;
+    let mut addresses = tokio::net::lookup_host(&bind).await?.collect::<Vec<_>>();
+    if remote_root.is_none() {
+        addresses.retain(|addr| addr.ip().is_loopback());
+        anyhow::ensure!(
+            !addresses.is_empty(),
+            "Public listeners require an isolated remote container. See docs/REMOTE.md."
+        );
+    }
+    let listener = TcpListener::bind(addresses.as_slice()).await?;
     let local_addr = listener.local_addr()?;
     let use_saved_token = cli.auth_token.is_none();
     let mut auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), cli.auth_token)
         .map_err(anyhow::Error::msg)?;
-    if !cli.desktop_child {
-        if let Some(root) = std::env::var_os("MH_REMOTE_ROOT") {
-            let root = dunce::canonicalize(root)?;
-            anyhow::ensure!(
-                cfg!(target_os = "linux")
-                    && (std::path::Path::new("/.dockerenv").exists()
-                        || std::path::Path::new("/run/.containerenv").exists()),
-                "MH_REMOTE_ROOT requires an isolated Docker or Podman container"
-            );
-            anyhow::ensure!(
-                root.is_dir() && root.parent().is_some(),
-                "Select a directory below the filesystem root for remote workspaces"
-            );
-            if use_saved_token
-                && std::env::var("MH_PERSIST_PAIRING_TOKEN").is_ok_and(|value| value == "1")
-            {
-                auth.token = load_or_save_pairing_token(&paths.data_dir, auth.token)
-                    .context("Could not load or save the remote pairing token")?;
-            }
-            auth.required = true;
-            auth.workspace_root = Some(root);
+    auth.desktop_child = cli.desktop_child;
+    if let Some(root) = remote_root {
+        if use_saved_token
+            && std::env::var("MH_PERSIST_PAIRING_TOKEN").is_ok_and(|value| value == "1")
+        {
+            auth.token = load_or_save_pairing_token(&paths.data_dir, auth.token)
+                .context("Could not load or save the remote pairing token")?;
         }
-        anyhow::ensure!(
-            local_addr.ip().is_loopback() || auth.workspace_root.is_some(),
-            "Public listeners require an isolated remote container. See docs/REMOTE.md."
-        );
+        auth.required = true;
+        auth.workspace_root = Some(root);
     }
     let tls = match (cli.tls_cert, cli.tls_key) {
         (Some(cert), Some(key)) => {
@@ -390,7 +412,18 @@ async fn run(
 async fn shutdown_signal(tray: Option<oneshot::Receiver<()>>, desktop_child: bool) {
     use tokio::io::AsyncReadExt;
 
+    let terminate = async {
+        #[cfg(unix)]
+        if let Ok(mut signal) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            signal.recv().await;
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
     tokio::select! {
+        _ = terminate => {}
         _ = async {
             if tokio::signal::ctrl_c().await.is_err() {
                 std::future::pending::<()>().await;

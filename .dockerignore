@@ -14,6 +14,7 @@ web/*.tsbuildinfo
 web/.env*
 !deploy/
 !deploy/remote-entrypoint.sh
+!deploy/web-shell.bash
 !deploy/packages.json
 !LICENSE
 !scripts/
@@ -30,3 +31,4 @@ web/public/third-party-licenses.txt
 !docs/
 !docs/REMOTE.md
 !scripts/share-workspace.mjs
+!scripts/update-container.mjs

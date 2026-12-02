@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { api, supportsPasskeys } from "./api/client";
-import { reportInAppError } from "./inAppNotifications";
-import { KeyRound, Loader2 } from "lucide-react";
+import { SignIn } from "./components/SignIn";
+import { Loader2 } from "lucide-react";
 import { ChatPane } from "./components/chat/ChatPane";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
 import { InputContextMenu } from "./components/common/InputContextMenu";
@@ -13,6 +12,7 @@ import { MemoryModal } from "./components/modals/MemoryModal";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { useAppStore, type StartupTask } from "./store/useAppStore";
+import { FileDownloadDialog } from "./components/common/FileDownload";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const STARTUP_LABELS: Record<StartupTask, string> = {
@@ -34,6 +34,19 @@ export function App() {
 }
 
 function AppContent() {
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport || !window.matchMedia?.("(pointer: coarse)").matches) return;
+    const resize = () => {
+      if (viewport.scale === 1) document.documentElement.style.setProperty("--workspace-height", viewport.height + "px");
+    };
+    resize();
+    viewport.addEventListener("resize", resize);
+    return () => {
+      viewport.removeEventListener("resize", resize);
+      document.documentElement.style.removeProperty("--workspace-height");
+    };
+  }, []);
   const {
     authRequired,
     remoteAccess,
@@ -53,7 +66,6 @@ function AppContent() {
     createAndSelectProject,
     toggleSidebar,
     init,
-    authenticateWithToken,
   } = useAppStore(useShallow((state) => ({
     authRequired: state.authRequired,
     remoteAccess: state.remoteAccess,
@@ -73,11 +85,8 @@ function AppContent() {
     createAndSelectProject: state.createAndSelectProject,
     toggleSidebar: state.toggleSidebar,
     init: state.init,
-    authenticateWithToken: state.authenticateWithToken,
   })));
 
-  const [passkeyBusy, setPasskeyBusy] = useState(false);
-  const [tokenInput, setTokenInput] = useState("");
   const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
@@ -145,46 +154,7 @@ function AppContent() {
     );
   }
 
-  if (authRequired && !authenticated) {
-    return (
-      <div className="flex min-h-0 flex-1 items-center justify-center bg-app p-4">
-        <form onSubmit={(event) => { event.preventDefault(); void authenticateWithToken(tokenInput.trim()); setTokenInput(""); }}
-          className="w-full max-w-sm rounded-2xl border border-line-strong bg-panel p-6 space-y-4 shadow-2xl">
-          <div className="flex items-center gap-2 text-brand-ink">
-            <KeyRound className="w-5 h-5" />
-            <h1 className="text-base font-semibold text-ink">Sign in to Meta-Harness</h1>
-          </div>
-          {remoteAccess && supportsPasskeys() && (
-            <button type="button" className="settings-button w-full justify-center" disabled={passkeyBusy}
-              onClick={async () => {
-                setPasskeyBusy(true);
-                try { await api.loginWithPasskey(); await init(); }
-                catch (error) { reportInAppError(error); }
-                finally { setPasskeyBusy(false); }
-              }}>{passkeyBusy ? "Waiting for passkey…" : "Sign in with a passkey"}</button>
-          )}
-          <p className="text-xs text-ink-muted leading-relaxed">
-            Enter the pairing bearer token printed in the Meta-Harness server terminal.
-          </p>
-          <input
-            type="password"
-            aria-label="Remote access token"
-            value={tokenInput}
-            onChange={(e) => setTokenInput(e.target.value)}
-            placeholder="Paste access token..."
-            className="w-full rounded-xl bg-inset border border-line focus:border-brand px-3 py-2 text-sm text-ink font-mono focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={!tokenInput.trim()}
-            className="w-full py-2.5 rounded-xl bg-brand hover:bg-brand-hover text-sm font-medium text-white transition-colors"
-          >
-            Connect
-          </button>
-        </form>
-      </div>
-    );
-  }
+  if (authRequired && !authenticated) return <SignIn remote={remoteAccess} onConnected={init} />;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -211,6 +181,7 @@ function AppContent() {
         </div>
       </div>
 
+      <FileDownloadDialog />
       {folderModalOpen && (
         <FolderPickerModal
           onClose={() => setFolderModalOpen(false)}

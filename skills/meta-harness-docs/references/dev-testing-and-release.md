@@ -83,5 +83,6 @@ cargo test --locked --workspace
   - `node scripts/build.mjs` -> Electron desktop installer/archive (`dist/desktop`) + standalone binary (`dist/cli`).
   - `node scripts/build.mjs --cli-only` -> Standalone binary (`dist/cli`).
   - Pass `--unpacked` during local packaging verification.
+  - Publishing checks that Unreleased has been moved into a nonempty changelog section for the tag. Docker builds share one set of exact vendor CLI versions, verify their installed versions, and test the web shell's signal scope on Linux.
   - Run **Release build** from the matching version tag with publishing enabled. It publishes an unsigned Apple Silicon disk image and a versioned GHCR image for Linux AMD64 and ARM64. Copy the Compose files from the container image to deploy it.
   - On Windows, build the matching package with `node scripts/build.mjs --store` and the app's Partner Center identity values. Submit `dist/store/meta-harness-store-windows-x64.appx` to the Store. The Store package workflow verifies and attaches the published, signed AppX to its matching GitHub release.

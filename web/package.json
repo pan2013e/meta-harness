@@ -1,7 +1,7 @@
 {
   "name": "meta-harness-web",
   "private": true,
-  "version": "0.16.2",
+  "version": "0.17.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,6 +15,7 @@
     "@tanstack/react-virtual": "^3.13.12",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "fflate": "^0.8.2",
     "lucide-react": "^0.554.0",
     "monaco-editor": "^0.58.0",
     "pdfjs-dist": "^6.5.438",

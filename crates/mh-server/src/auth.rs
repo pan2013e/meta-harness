@@ -58,8 +58,17 @@ struct BrowserSession {
     revoked: CancellationToken,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Deployment {
+    NativeCli,
+    Desktop,
+    Container,
+}
+
 #[derive(Clone)]
 pub struct AuthConfig {
+    pub desktop_child: bool,
     pub required: bool,
     pub token: String,
     tls: bool,
@@ -90,6 +99,7 @@ impl AuthConfig {
             );
         }
         Ok(Self {
+            desktop_child: false,
             required: !is_loopback || explicit_token.is_some(),
             token: explicit_token.unwrap_or_else(generate_random_hex_token),
             tls,
@@ -98,6 +108,16 @@ impl AuthConfig {
             ceremonies: Default::default(),
             workspace_root: None,
         })
+    }
+
+    pub fn deployment(&self) -> Deployment {
+        if self.workspace_root.is_some() {
+            Deployment::Container
+        } else if self.desktop_child {
+            Deployment::Desktop
+        } else {
+            Deployment::NativeCli
+        }
     }
 
     pub(crate) fn authenticated(&self, req: &Request) -> bool {
@@ -435,7 +455,7 @@ fn request_matches_app_origin(req: &Request, auth_required: bool, tls: bool) -> 
     origin.is_some_and(|origin| {
         let default_port = match origin.scheme_str() {
             Some("https") => 443,
-            Some("http") if !tls => 80,
+            Some("http") if !tls && local_authority(&host) => 80,
             _ => return false,
         };
         origin

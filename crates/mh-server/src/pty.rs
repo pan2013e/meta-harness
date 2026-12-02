@@ -49,6 +49,7 @@ pub(crate) async fn session_pty_ws_handler(
         Ok(cwd) => cwd,
         Err(error) => return error.into_response(),
     };
+    let container = state.auth.workspace_root.is_some();
     let cols = q.cols.unwrap_or(80).clamp(20, 400);
     let rows = q.rows.unwrap_or(24).clamp(6, 200);
     #[cfg(target_os = "linux")]
@@ -59,8 +60,8 @@ pub(crate) async fn session_pty_ws_handler(
             handle_pty_socket(
                 socket,
                 cwd,
-                cols,
-                rows,
+                (cols, rows),
+                container,
                 access,
                 #[cfg(target_os = "linux")]
                 executable,
@@ -130,7 +131,7 @@ async fn resolve_pty_cwd(
     Ok(session_root)
 }
 
-fn build_utf8_shell_command(cwd: &std::path::Path) -> CommandBuilder {
+fn build_utf8_shell_command(cwd: &std::path::Path, _container: bool) -> CommandBuilder {
     #[cfg(windows)]
     let (prog, args): (String, Vec<String>) = if let Ok(ps) =
         which::which("pwsh.exe").or_else(|_| which::which("powershell.exe"))
@@ -170,7 +171,12 @@ Clear-Host"#
 
     #[cfg(not(windows))]
     let (prog, args): (String, Vec<String>) = (
-        std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
+        std::env::var_os("SHELL")
+            .and_then(|shell| which::which(shell).ok())
+            .map_or_else(
+                || "/bin/sh".into(),
+                |path| path.to_string_lossy().into_owned(),
+            ),
         Vec::new(),
     );
 
@@ -184,6 +190,10 @@ Clear-Host"#
         .file_name()
         .and_then(|name| name.to_str())
     {
+        Some("bash") if _container => {
+            cmd.args(["--rcfile", "/usr/local/share/meta-harness/web-shell.bash"]);
+            cmd.env("MH_SHELL_ROOT", cwd);
+        }
         Some("bash") => {
             let previous = std::env::var("PROMPT_COMMAND").unwrap_or_default();
             cmd.env(
@@ -202,8 +212,16 @@ Clear-Host"#
     cmd.cwd(dunce::simplified(cwd));
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
-    cmd.env("LANG", "en_US.UTF-8");
-    cmd.env("LC_ALL", "en_US.UTF-8");
+    if cmd.get_env("LANG").is_none() {
+        cmd.env(
+            "LANG",
+            if cfg!(target_os = "linux") {
+                "C.UTF-8"
+            } else {
+                "en_US.UTF-8"
+            },
+        );
+    }
     cmd.env("PYTHONUTF8", "1");
     cmd.env("PYTHONIOENCODING", "utf-8");
     cmd
@@ -233,11 +251,12 @@ pub fn exec_pty_shell(parent_pid: u32, arguments: &[std::ffi::OsString]) -> std:
 async fn handle_pty_socket(
     mut socket: WebSocket,
     cwd: PathBuf,
-    cols: u16,
-    rows: u16,
+    size: (u16, u16),
+    container: bool,
     access: SessionAccess,
     #[cfg(target_os = "linux")] executable: PathBuf,
 ) {
+    let (cols, rows) = size;
     let pty_system = native_pty_system();
     let Ok(pair) = pty_system.openpty(PtySize {
         rows,
@@ -255,19 +274,16 @@ async fn handle_pty_socket(
         return;
     };
 
-    let cmd = build_utf8_shell_command(&cwd);
+    let cmd = build_utf8_shell_command(&cwd, container);
     #[cfg(target_os = "linux")]
     let cmd = {
         let mut cmd = cmd;
-        cmd.get_argv_mut().splice(
-            0..0,
-            [
-                executable.into_os_string(),
-                "pty-child".into(),
-                std::process::id().to_string().into(),
-                "--".into(),
-            ],
-        );
+        let mut prefix = vec![executable.into_os_string(), "pty-child".into()];
+        if container {
+            prefix.push("--guard-signals".into());
+        }
+        prefix.extend([std::process::id().to_string().into(), "--".into()]);
+        cmd.get_argv_mut().splice(0..0, prefix);
         cmd
     };
     let Ok(mut child) = pair.slave.spawn_command(cmd) else {
@@ -536,7 +552,7 @@ mod tests {
                 pixel_height: 0,
             })
             .unwrap();
-        let cmd = build_utf8_shell_command(tmp.path());
+        let cmd = build_utf8_shell_command(tmp.path(), false);
         let cmd_prog = format!("{cmd:?}");
         let mut child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);

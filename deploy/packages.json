@@ -1,8 +1,26 @@
 [
   {"name": "bat", "executable": "bat"},
+  {"name": "black", "executable": "black"},
   {"name": "fd-find", "executable": "fd"},
   {"name": "ffmpeg", "executable": "ffmpeg"},
+  {"name": "fzf", "executable": "fzf"},
+  {"name": "git-delta", "executable": "delta"},
+  {"name": "git-lfs", "executable": "git-lfs"},
+  {"name": "go-yq", "executable": "yq"},
+  {"name": "graphviz", "executable": "dot"},
+  {"name": "htop", "executable": "htop"},
+  {"name": "hyperfine", "executable": "hyperfine"},
+  {"name": "just", "executable": "just"},
+  {"name": "ninja", "executable": "ninja"},
+  {"name": "pandoc", "executable": "pandoc"},
+  {"name": "pre-commit", "executable": "pre-commit"},
+  {"name": "rclone", "executable": "rclone"},
+  {"name": "rsync", "executable": "rsync"},
   {"name": "ruff", "executable": "ruff"},
   {"name": "shellcheck", "executable": "shellcheck"},
-  {"name": "sqlite", "executable": "sqlite3"}
+  {"name": "sqlite", "executable": "sqlite3"},
+  {"name": "tmux", "executable": "tmux"},
+  {"name": "tree", "executable": "tree"},
+  {"name": "wget", "executable": "wget"},
+  {"name": "zstd", "executable": "zstd"}
 ]

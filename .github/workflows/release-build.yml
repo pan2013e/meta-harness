@@ -8,6 +8,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -28,7 +32,7 @@ jobs:
         run: test "$(uname -m)" = arm64
       - name: Verify release tag
         if: inputs.publish
-        run: test "$GITHUB_REF_TYPE" = tag && test "$GITHUB_REF_NAME" = "v$(node -p 'require("./web/package.json").version')"
+        run: test "$GITHUB_REF_TYPE" = tag && node scripts/release-notes.mjs "$GITHUB_REF_NAME"
       - run: node scripts/build.mjs
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -38,7 +42,32 @@ jobs:
           path: dist/desktop/meta-harness-desktop-macos-arm64.dmg
           if-no-files-found: error
 
+  agent-versions:
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    outputs:
+      pins: ${{ steps.resolve.outputs.pins }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Verify release and resolve current CLI versions
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_TYPE" = tag
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME")
+          if [ "$status" != 404 ]; then echo "Expected an unpublished release tag (HTTP $status)."; exit 1; fi
+          pins=$(node scripts/resolve-agent-versions.mjs)
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
+
   container:
+    needs: agent-versions
     if: inputs.publish
     strategy:
       fail-fast: false
@@ -55,13 +84,15 @@ jobs:
       - name: Build and test the remote image
         env:
           ARCH: ${{ matrix.arch }}
+          AGENT_PINS: ${{ needs.agent-versions.outputs.pins }}
         run: |
           set -euo pipefail
           version=$(node -p 'require("./web/package.json").version')
-          test "$GITHUB_REF_TYPE" = tag && test "$GITHUB_REF_NAME" = "v$version"
+          test "$GITHUB_REF_TYPE" = tag && node scripts/release-notes.mjs "$GITHUB_REF_NAME"
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
-          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          mapfile -t pin_args < <(jq -r 'to_entries[] | "--build-arg", "\(.key)=\(.value)"' <<< "$AGENT_PINS")
+          docker build "${pin_args[@]}" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$version" \
             -t "$image" .
           test "$(docker inspect -f '{{.Architecture}}' "$image")" = "$ARCH"
@@ -106,9 +137,5 @@ jobs:
           asset=release-assets/meta-harness-desktop-macos-arm64.dmg
           test -s "$asset"
           version="${GITHUB_REF_NAME#v}"
-          awk -v header="## $version" '$0 == header { section=1; next } section && /^## / { exit } section { print }' CHANGELOG.md > release-notes.md
-          if grep -q '[^[:space:]]' release-notes.md; then
-            gh release create "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --notes-file release-notes.md
-          else
-            gh release create "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --generate-notes
-          fi
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+          gh release create "$GITHUB_REF_NAME" "$asset" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Meta-Harness $version" --notes-file release-notes.md

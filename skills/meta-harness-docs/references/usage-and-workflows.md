@@ -82,7 +82,7 @@ Open **Settings** from the bottom-left sidebar:
 - **Skills:** View enabled/disabled global & repo-local (`.agents/skills/`) skills, install from **Local Folder** or **Git / GitHub URL**, author custom skills inline, inspect/edit files, reset built-ins, or uninstall.
 - **Global Personas:** Reusable specialist templates (e.g. `@codex-reviewer`) copied into new sessions or added via **Add to session**.
 - **Session:** Reassign orchestrator, tune `max_hops` (`2–16`), edit member models/personas, adjust approval mode, prune session command allow-rules.
-- **Authentication** *(remote container)*: Enroll WebAuthn passkeys for the current HTTPS origin or **Log out** of the current browser session.
+- **Authentication** *(remote container)*: Name and list passkeys for the current HTTPS origin, verify with a passkey or pairing token to remove one, or **Log out** of the current browser session.
 - **Packages** *(remote container)*: Install approved conda-forge command-line tools from `/etc/meta-harness/packages.json` via Pixi into the persistent container volume.
 - **Network:** Desktop proxy changes take effect immediately. A failed explicit proxy check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. Service latency measures response-header timings for ChatGPT, Gemini, and Claude from the server's current route.
 - **Storage & Data:** Itemized disk usage breakdown, **Clear Caches & Orphans**, **Delete Archived Sessions**, and versioned JSON Settings export/import.

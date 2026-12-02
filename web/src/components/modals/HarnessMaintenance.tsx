@@ -28,6 +28,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
   offersSignIn: boolean;
   offersDeviceCode: boolean;
 }) {
+  const imageManaged = useAppStore(s => s.remoteAccess);
   const [version, setVersion] = useState<HarnessCliVersion | null>(null);
   const [operation, setOperation] = useState<HarnessOperation | null>(null);
   const [working, setWorking] = useState(false);
@@ -106,14 +107,14 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
       <div className="flex flex-wrap items-center gap-2">
         {version && (
           <span className="text-ink-muted">
-            Installed {version.installed ?? "unknown"}{version.published && ` · Published ${version.published}`}
+            Installed {version.installed ?? "unknown"}{version.published && ` · Published ${version.published}`}{imageManaged && " · Updated with the Docker image"}
           </span>
         )}
         <button type="button" className={actionClass} disabled={working || running}
           onClick={() => void run(async () => { setVersion((await api.checkHarnessVersion(adapterId)).version); })}>
           Check CLI version
         </button>
-        {version?.can_upgrade && (
+        {!imageManaged && version?.can_upgrade && (
           <button type="button" className={actionClass} disabled={working || running} onClick={() => void start("upgrade")}>
             Upgrade CLI
           </button>

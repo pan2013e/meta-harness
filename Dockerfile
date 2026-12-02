@@ -18,7 +18,7 @@ FROM node AS runtime
 ARG EXTRA_APT_PACKAGES=""
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash build-essential ca-certificates cmake curl git jq less openssh-client openssl \
-    pipx pkg-config python3 python3-venv ripgrep tar unzip \
+    libsecret-1-0 pipx pkg-config python3 python3-venv ripgrep tar unzip \
     ${EXTRA_APT_PACKAGES} && rm -rf /var/lib/apt/lists/*
 RUN case "$(dpkg --print-architecture)" in \
         arm64) arch=aarch64; sha=053b714663e5721d1362290279d66df98d3389f07cc4bb2782a9afa5a94d7ab3 ;; \
@@ -31,20 +31,41 @@ COPY deploy/packages.json /etc/meta-harness/packages.json
 COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml /usr/local/share/meta-harness/deployment/
 COPY deploy/packages.json /usr/local/share/meta-harness/deployment/deploy/
 COPY deploy/tailscale/serve.json /usr/local/share/meta-harness/deployment/deploy/tailscale/
-COPY scripts/share-workspace.mjs /usr/local/share/meta-harness/deployment/scripts/
+COPY scripts/share-workspace.mjs scripts/update-container.mjs /usr/local/share/meta-harness/deployment/scripts/
 COPY docs/REMOTE.md /usr/local/share/meta-harness/deployment/docs/
 ARG UV_VERSION=0.13.10
 RUN python3 -m venv /opt/uv && /opt/uv/bin/pip install --no-cache-dir "uv==$UV_VERSION" && \
     ln -s /opt/uv/bin/uv /usr/local/bin/uv && ln -s /opt/uv/bin/uvx /usr/local/bin/uvx
-ARG CODEX_VERSION=0.172.0
+# Defaults for source builds. Release builds supply a single vendor snapshot for both architectures.
+ARG AGY_VERSION=1.5.22
+ARG AGY_AMD64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/linux-x64/cli_linux_x64.tar.gz
+ARG AGY_AMD64_SHA512=eeaee801572073a8fa8c1b9faaac62fd2d7e9b76e8b9bd27d5f14707cfa5c64ee8661e08e57ebba8a25efe0714c5fe9d029a29e0412c352eb6714c9699d1fb35
+ARG AGY_ARM64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/linux-arm/cli_linux_arm64.tar.gz
+ARG AGY_ARM64_SHA512=c42f8dbf045f4041634155bcc42ad8297cbe34bf6c3e08da87cb31d9b857556496dc6bb06c57ada81e6010457c750008bacd7a4d6d599b3c951870681a857f2b
+RUN case "$(dpkg --print-architecture)" in \
+        amd64) url="$AGY_AMD64_URL"; sha="$AGY_AMD64_SHA512" ;; \
+        arm64) url="$AGY_ARM64_URL"; sha="$AGY_ARM64_SHA512" ;; \
+        *) exit 1 ;; esac && \
+    curl -fsSL --retry 3 "$url" -o /tmp/agy.tar.gz && \
+    echo "$sha  /tmp/agy.tar.gz" | sha512sum -c - && \
+    tar -xzf /tmp/agy.tar.gz -C /tmp antigravity && install -m 755 /tmp/antigravity /usr/local/bin/agy && \
+    rm /tmp/antigravity /tmp/agy.tar.gz
+ARG CLAUDE_VERSION=2.1.334
+ARG CLAUDE_ACP_VERSION=0.114.0
+ARG CODEX_VERSION=0.173.0
 ARG CODEX_ACP_VERSION=2.12.1
 RUN npm install --global --no-audit --no-fund \
+    "@anthropic-ai/claude-code@$CLAUDE_VERSION" "@agentclientprotocol/claude-agent-acp@$CLAUDE_ACP_VERSION" \
     "@openai/codex@$CODEX_VERSION" "@agentclientprotocol/codex-acp@$CODEX_ACP_VERSION" && \
     npm cache clean --force
+LABEL io.meta-harness.agy="$AGY_VERSION" io.meta-harness.codex="$CODEX_VERSION" io.meta-harness.claude="$CLAUDE_VERSION" \
+    io.meta-harness.codex-acp="$CODEX_ACP_VERSION" io.meta-harness.claude-agent-acp="$CLAUDE_ACP_VERSION"
 COPY --from=backend /build/dist/cli/meta-harness /usr/local/bin/meta-harness
+COPY deploy/web-shell.bash /usr/local/share/meta-harness/web-shell.bash
 COPY deploy/remote-entrypoint.sh /usr/local/bin/mh-remote
 RUN chmod 755 /usr/local/bin/mh-remote && install -d -o node -g node /workspace
-ENV SHELL=/bin/bash \
+ENV LANG=C.UTF-8 \
+    SHELL=/bin/bash \
     HOME=/home/node \
     NPM_CONFIG_PREFIX=/home/node/.local \
     PATH=/home/node/.pixi/bin:/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

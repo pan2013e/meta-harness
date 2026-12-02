@@ -574,11 +574,11 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const isEmpty = value.length === 0;
 
     return (
-      <div className="relative min-h-[46px] max-h-[180px] overflow-y-auto">
+      <div className="mention-editor relative min-h-[46px] max-h-[180px] overflow-y-auto">
         {isEmpty && placeholder && (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 text-[13.5px] leading-relaxed text-ink-muted select-none"
+            className="editor-placeholder pointer-events-none absolute inset-0 text-[13.5px] leading-relaxed text-ink-muted select-none"
           >
             {placeholder}
           </div>

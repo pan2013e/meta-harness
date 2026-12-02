@@ -7,6 +7,8 @@ pub mod maintenance;
 pub mod mock_agent;
 pub mod platform;
 mod profile;
+#[cfg(target_os = "linux")]
+pub mod signal_scope;
 pub use profile::{resume_profile_session, store_profile_session};
 pub mod protocol;
 pub mod quota;

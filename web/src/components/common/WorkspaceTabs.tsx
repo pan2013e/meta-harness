@@ -1,3 +1,4 @@
+import { DownloadLink } from "./FileDownload";
 import { lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
 import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -151,9 +152,9 @@ export function WorkspaceTabs({ children, navigation }: {
           </button>
         )}
         {active?.kind === "file" && (
-          <a href={sessionFileUrl(active.sessionId, active.path)} download={active.title} aria-label="Download file" className={actionClass}>
+          <DownloadLink href={sessionFileUrl(active.sessionId, active.path)} download={active.title} aria-label="Download file" className={actionClass}>
             <Download className="h-3.5 w-3.5" /><span className="hidden md:inline">Download</span>
-          </a>
+          </DownloadLink>
         )}
         {active?.kind === "web" && (
           <a href={active.url} target="_blank" rel="noopener noreferrer" aria-label="Open in browser" title={active.url} className={actionClass}>

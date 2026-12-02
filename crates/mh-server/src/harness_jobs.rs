@@ -221,7 +221,11 @@ pub async fn version(
                 "This harness is undergoing maintenance.",
             )
         })?;
-    Ok(Json(json!({ "version": cli_version(&adapter).await })))
+    let mut version = cli_version(&adapter).await;
+    if state.auth.workspace_root.is_some() {
+        version.can_upgrade = false;
+    }
+    Ok(Json(json!({ "version": version })))
 }
 
 pub async fn status(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Json<Value> {
@@ -234,6 +238,12 @@ pub async fn start(
     AxumPath(id): AxumPath<String>,
     Json(request): Json<StartOperation>,
 ) -> ApiResult<Value> {
+    if state.auth.workspace_root.is_some() && request.kind == Operation::Upgrade {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "Upgrade this harness by replacing the Docker image on the host.",
+        ));
+    }
     let activity = state
         .switch
         .supervisor

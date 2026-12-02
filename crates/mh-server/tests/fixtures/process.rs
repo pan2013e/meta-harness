@@ -11,6 +11,8 @@ enum Commands {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     PtyChild {
+        #[arg(long)]
+        guard_signals: bool,
         parent_pid: u32,
         #[arg(last = true, required = true)]
         arguments: Vec<std::ffi::OsString>,
@@ -79,9 +81,15 @@ async fn main() -> anyhow::Result<()> {
     match Fixture::parse().command {
         #[cfg(target_os = "linux")]
         Commands::PtyChild {
+            guard_signals,
             parent_pid,
             arguments,
-        } => mh_server::pty::exec_pty_shell(parent_pid, &arguments).map_err(Into::into),
+        } => {
+            if guard_signals {
+                mh_acp::signal_scope::guard_pty_child()?;
+            }
+            mh_server::pty::exec_pty_shell(parent_pid, &arguments).map_err(Into::into)
+        }
         Commands::MockAgent { no_fork } => {
             mh_acp::mock_agent::run_mock_acp_agent_stdio(!no_fork).await;
             Ok(())

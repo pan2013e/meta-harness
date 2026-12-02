@@ -19,6 +19,7 @@ container=""
 test -s "$deployment/deploy/packages.json"
 test -s "$deployment/deploy/tailscale/serve.json"
 test -s "$deployment/scripts/share-workspace.mjs"
+test -s "$deployment/scripts/update-container.mjs"
 test -s "$deployment/docs/REMOTE.md"
 (
   cd "$deployment"
@@ -37,9 +38,23 @@ start() {
   test -n "$token"
 }
 start
+for binary in codex claude agy codex-acp claude-agent-acp; do
+  pinned=$(docker image inspect --format "{{index .Config.Labels \"io.meta-harness.$binary\"}}" "$image")
+  if [[ "$binary" == *-acp ]]; then
+    actual=$(docker exec "$container" node -p "require('/usr/local/lib/node_modules/@agentclientprotocol/$binary/package.json').version")
+  else
+    output=$(docker exec "$container" "$binary" --version)
+    actual=$(grep -Eom1 '[0-9]+\.[0-9]+\.[0-9]+' <<< "$output" | head -1)
+  fi
+  test "$actual" = "$pinned" || { echo "Expected $binary $pinned; got $actual"; exit 1; }
+done
+docker exec "$container" sh -ec 'command -v codex-acp; command -v claude-agent-acp'
 test "$(curl -ksS -o /dev/null -w '%{http_code}' "$base/api/settings/packages")" = 401
 api() { curl -kfSs -H "Authorization: Bearer $token" "$@"; }
 test "$(curl -ksS -H "Authorization: Bearer $token" -X POST -o /dev/null -w '%{http_code}' "$base/api/settings/packages/unlisted-probe")" = 404
+MH_TEST_TOKEN="$token" docker exec -i -e MH_TEST_TOKEN \
+  -e NODE_EXTRA_CA_CERTS=/home/node/.local/share/meta-harness/tls/cert.pem \
+  "$container" node --input-type=module - < scripts/test-container-shell.mjs
 api -X POST "$base/api/settings/packages/ruff" | jq -e '.started'
 for ((i=0; i<150; i++)); do
   status=$(api "$base/api/settings/packages")

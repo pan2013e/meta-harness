@@ -28,6 +28,15 @@ struct Package {
 }
 
 impl Package {
+    fn bundled_binary(&self) -> bool {
+        [&self.name, &self.executable].iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "meta-harness" | "codex" | "agy" | "claude" | "codex-acp" | "claude-agent-acp"
+            )
+        })
+    }
+
     fn installed(&self) -> bool {
         PathBuf::from(PIXI_HOME)
             .join("bin")
@@ -104,6 +113,7 @@ async fn status(
     let packages = catalog(&state)
         .await?
         .into_iter()
+        .filter(|p| !p.bundled_binary())
         .map(|p| {
             json!({
                 "name":p.name,"executable":p.executable,"installed":p.installed()
@@ -131,6 +141,12 @@ async fn install(
                 "Package is outside the configured allowlist.",
             )
         })?;
+    if pkg.bundled_binary() {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "This program is updated with the Docker image.",
+        ));
+    }
     {
         let mut job = jobs.lock().await;
         if job.installing.is_some() {
@@ -191,6 +207,20 @@ mod tests {
     use super::*;
     #[test]
     fn catalog_accepts_only_literal_unique_packages_and_commands() {
+        assert!(
+            Package {
+                name: "example".into(),
+                executable: "agy".into()
+            }
+            .bundled_binary()
+        );
+        assert!(
+            !Package {
+                name: "fzf".into(),
+                executable: "fzf".into()
+            }
+            .bundled_binary()
+        );
         assert!(parse_catalog(br#"[{"name":"sqlite","executable":"sqlite3"}]"#).is_some());
         for name in [
             "-x",

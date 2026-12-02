@@ -14,8 +14,8 @@ function statusText(result: AppUpdateCheck) {
   }
 }
 
-export function AboutUpdates() {
-  const desktop = window.metaHarnessDesktop;
+export function AboutUpdates({ container = false }: { container?: boolean }) {
+  const desktop = container ? undefined : window.metaHarnessDesktop;
   const [result, setResult] = useState<AppUpdateCheck | null>(null);
   const [busy, setBusy] = useState<"checking" | "updating" | null>(null);
 
@@ -23,9 +23,9 @@ export function AboutUpdates() {
     setResult(null);
     setBusy("checking");
     try {
-      const update = await api.checkForUpdate(desktop ? "desktop" : "cli");
+      const update = await api.checkForUpdate(container ? "container" : desktop ? "desktop" : "cli");
       setResult(update);
-      notifyInApp(statusText(update), update.status === "missing_asset" ? "warning" : "info");
+      notifyInApp(container && update.status === "missing_asset" ? "The release image is unavailable for this architecture." : statusText(update), update.status === "missing_asset" ? "warning" : "info");
     } catch (cause) {
       reportInAppError(cause, "Could not check for updates.");
     } finally {
@@ -62,7 +62,7 @@ export function AboutUpdates() {
         <button type="button" disabled={busy !== null} onClick={() => void check()}
           className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50">
           <RefreshCw className={`h-3.5 w-3.5 ${busy === "checking" ? "animate-spin" : ""}`} />
-          {busy === "checking" ? "Checking…" : "Check for updates"}
+          {busy === "checking" ? "Checking…" : container ? "Check for image update" : "Check for updates"}
         </button>
         {desktop && available && (
           <button type="button" disabled={busy !== null} onClick={() => void install(available)}
@@ -72,7 +72,13 @@ export function AboutUpdates() {
           </button>
         )}
       </div>
-      {available && !desktop && <p className="text-xs text-ink-muted">Run <code>meta-harness update</code> on the machine hosting this app.</p>}
+      {container && <div className="space-y-1 text-xs text-ink-soft">
+        {available && <p>Image {available} is available. Run this command in the deployment directory on the Docker host:</p>}
+        {available && <code className="block select-all break-all">node scripts/update-container.mjs {available}</code>}
+        <a href="https://github.com/pan2013e/meta-harness/blob/main/docs/REMOTE.md#update-a-deployment"
+          target="_blank" rel="noreferrer" className="text-brand-ink underline">Update the container image</a>
+      </div>}
+      {available && !container && !desktop && <p className="text-xs text-ink-muted">Run <code>meta-harness update</code> on the machine hosting this app.</p>}
       {available && desktop && <p className="text-xs text-ink-muted">Meta-Harness will close before opening the installer.</p>}
       {result && result.status !== "current" && (
         <a href={result.release_url} target="_blank" rel="noreferrer" className="text-xs text-brand-ink underline">View GitHub releases</a>

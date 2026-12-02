@@ -1,3 +1,4 @@
+import { saveGeneratedFile } from "../common/FileDownload";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useState } from "react";
 import { api } from "../../api/client";
@@ -22,17 +23,10 @@ export function SettingsBackup() {
     }
   };
 
-  const download = () => run(async () => {
+  const download = () => run(() => saveGeneratedFile("meta-harness-settings.json", async () => {
     const settings = { ...(await api.exportSettings()), theme };
-    const blob = new Blob([JSON.stringify(settings, null, 2) + "\n"], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "meta-harness-settings.json";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notifyInApp("Settings exported.", "success");
-  });
+    return new Blob([JSON.stringify(settings, null, 2) + "\n"], { type: "application/json" });
+  }));
 
   const upload = () => run(async () => {
     if (!file) return;

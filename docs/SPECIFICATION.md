@@ -233,6 +233,22 @@ To keep memory high-signal without low-level clutter:
 
 ## 7. Server, Authentication, and Frontend
 
+### Deployment behavior
+
+| Path | Native CLI browser | Docker web app | Electron GUI |
+| --- | --- | --- | --- |
+| Chat, history, routing, ACP, worktrees, PTY and previews | Session workspace | Container workspace and runtime volume | Session workspace |
+| Login and pairing | Local, optional token | Token or origin-scoped HTTPS passkey, per-browser logout | Owned loopback token with desktop reconnect |
+| File selection | Server-side folder picker | Picker scoped to the shared root | Native OS picker through main-frame IPC |
+| App updates | Native release check when available | Image check in About, replacement through host Compose | Verified macOS installer or Windows Store |
+| Harness maintenance | Version checks, sign-in and supported upgrades | Version checks and sign-in, image-managed CLIs | Version checks, sign-in and supported upgrades |
+| Package install | System/user shell | Container package catalog and user shell | System/user shell |
+| Clipboard, notifications, file export | Browser APIs | Browser APIs including installed iOS share sheets | Desktop clipboard/notifications and Chromium downloads |
+
+The server derives the update target from its startup mode. A client cannot select another mode's installer. Container workers enter kernel-enforced signal domains before user code runs. The trusted backend supervises and cancels them from outside those domains.
+
+The web client opens `GET /api/sessions/{id}?view=chat` for session metadata and the latest 150 messages. It subscribes before the fetch and replays buffered WebSocket events after painting the snapshot. Trajectories, context estimates and diff statistics hydrate separately. The default session detail and paginated message endpoints remain available to other clients.
+
 ### 7.1 Launch and pairing
 
 - The CLI and Electron use standard user privileges. Unix root and elevated Windows processes are refused before the server starts.
@@ -253,7 +269,7 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 | Global personas | `GET /api/adapters` includes global templates. `POST /api/personas` saves a template, `DELETE /api/personas/{handle}` removes it, and `POST /api/sessions/{id}/personas/{handle}` adds a copy to a session. |
 | Harnesses and quotas | Adapter listing and probing use `GET /api/adapters` and `GET /api/adapters/probe`. Version, profile, operation, defaults, and quota endpoints are grouped under `/api/adapters/{id}`. `GET /api/quotas` reads snapshots and `POST /api/quotas/refresh` refreshes them. |
 | Settings and storage | `GET/POST /api/settings` exports or merges versioned preferences. `GET/PUT /api/settings/notifications` reads or replaces notification preferences. `GET /api/settings/proxy` reads server proxy status, `POST /api/settings/proxy` checks the configured proxy, and desktop `PUT /api/settings/proxy` validates, checks, and applies a proxy setting. Storage usage and cleanup use `GET /api/storage` and `POST /api/storage/cleanup`. |
-| Authentication and passkeys | `GET /api/auth/status` reports whether authentication and remote mode are active. `POST /api/auth/session` pairs with the access token and `POST /api/auth/logout` revokes the current browser session. Remote HTTPS origins support WebAuthn registration and login under `/api/auth/passkey/{register,login}/{start,finish}`. |
+| Authentication and passkeys | `GET /api/auth/status` reports whether authentication and remote mode are active. `POST /api/auth/session` pairs with the access token and `POST /api/auth/logout` revokes the current browser session. Authenticated clients list credential metadata with `GET /api/auth/passkeys`. Deletion at `DELETE /api/auth/passkeys/{id}` requires a fresh purpose-bound assertion or the pairing token. Remote HTTPS origins support WebAuthn registration and login under `/api/auth/passkey/{register,login}/{start,finish}`. |
 | Skills | `GET/POST /api/skills` lists enabled/disabled skills or creates a custom inline skill. `POST /api/skills/install-folder` and `POST /api/skills/install-git` install bundles. `/api/skills/{id}`, `PUT /api/skills/{id}/content`, and `POST /api/skills/{id}/reset` inspect, toggle, edit, delete, or reset a skill. |
 | Container packages | In the remote container, `GET /api/settings/packages` lists the read-only allowlist (`/etc/meta-harness/packages.json`) and install state, and `POST /api/settings/packages/{name}` installs an approved conda-forge package via Pixi. |
 | Chat and approvals | `GET/POST /api/sessions/{id}/messages` reads or sends chat. The composer can send `recipient_overrides` keyed by handle. `POST /api/sessions/{id}/cancel` stops activity and cancels pending dispatch confirmations. Use `POST /api/sessions/{id}/dispatches/{dispatch_id}/confirm` or `/cancel` to resolve a specific dispatch. `POST /api/sessions/{id}/messages/{message_id}/resume` resumes a failed or cancelled turn. `POST /api/sessions/{id}/permissions/{req_id}` resolves a request with `option_id` and optional `allow_pattern`. |
@@ -312,6 +328,6 @@ The build writes `dist/store/meta-harness-store-windows-x64.appx` on x64. Micros
 
 #### Publishing a release
 
-Run **Release build** from the `vMAJOR.MINOR.PATCH` tag with publishing enabled. It attaches the unsigned Apple Silicon disk image to the GitHub release and publishes a versioned Docker image for Linux ARM64 and AMD64 to GHCR. The image contains the Compose files and deployment guide. [Release build workflow](https://github.com/pan2013e/meta-harness/actions/workflows/release-build.yml) · [Remote deployment](REMOTE.md)
+Run **Release build** from the `vMAJOR.MINOR.PATCH` tag with publishing enabled. It attaches the unsigned Apple Silicon disk image to the GitHub release and publishes a versioned Docker image for Linux ARM64 and AMD64 to GHCR. The image contains the Compose files, host update helper and deployment guide. A release resolves exact CLI and ACP driver versions from npm and Google’s Linux manifests once for both architectures. Publication requires a matching, nonempty versioned changelog section and an empty Unreleased section. [Release build workflow](https://github.com/pan2013e/meta-harness/actions/workflows/release-build.yml) · [Remote deployment](REMOTE.md)
 
 Submit the matching Windows AppX version to Partner Center. Once the Store listing is public, set the repository Actions variable `MH_STORE_PRODUCT_ID` to the 12-character public listing ID and make the listing available in the US market for catalog discovery. The [Store package workflow](https://github.com/pan2013e/meta-harness/actions/workflows/store-release-asset.yml) checks every six hours and can run manually. Its download job uses the public catalog client from the [Store package upload action](https://github.com/JasonWei512/Upload-Microsoft-Store-MSIX-Package-to-GitHub-Release). A separate Windows job checks the package identity, architecture, version, and signature before attaching it to the matching GitHub release.

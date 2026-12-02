@@ -363,5 +363,21 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
             COMMIT;",
         )?;
     }
+    if current_ver < 13 {
+        conn.execute_batch(
+            "BEGIN;
+            CREATE TABLE passkey_metadata (
+                origin TEXT NOT NULL,
+                credential_id BLOB NOT NULL,
+                label TEXT,
+                created_at INTEGER,
+                last_used_at INTEGER,
+                PRIMARY KEY (origin, credential_id),
+                FOREIGN KEY (origin, credential_id) REFERENCES passkeys(origin, credential_id) ON DELETE CASCADE
+            );
+            INSERT INTO schema_migrations (version) VALUES (13);
+            COMMIT;",
+        )?;
+    }
     Ok(())
 }

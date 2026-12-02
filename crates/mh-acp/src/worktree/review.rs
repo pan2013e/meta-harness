@@ -263,7 +263,8 @@ pub(super) async fn git_prefix(cmd: Command, limit: usize) -> Result<(String, bo
 
 async fn git_prefix_bytes(mut cmd: Command, limit: usize) -> Result<(Vec<u8>, bool), AcpError> {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::platform::prepare_isolated_command(&mut cmd);
+    // workspace_git already configured the worker signal scope.
+    crate::platform::prepare_process_tree(&mut cmd);
     let mut child = cmd.spawn()?;
     let mut tree = crate::platform::ProcessTreeGuard::attach(&child);
     let stdout = child

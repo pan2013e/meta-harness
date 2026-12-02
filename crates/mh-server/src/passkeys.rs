@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::State,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri, header},
     response::Response,
 };
@@ -15,13 +15,25 @@ use webauthn_rs::prelude::*;
 
 use crate::{
     AppState,
-    auth::{authority_from, generate_random_hex_token, issue_session, local_authority},
+    auth::{
+        authority_from, generate_random_hex_token, issue_session, local_authority, tokens_equal,
+    },
     routes::{ApiResult, err_resp},
 };
 
 enum Ceremony {
     Register(PasskeyRegistration),
-    Login(PasskeyAuthentication, Vec<(String, Passkey)>),
+    Verify {
+        auth: PasskeyAuthentication,
+        keys: Vec<(String, Passkey)>,
+        purpose: Purpose,
+    },
+}
+
+#[derive(PartialEq)]
+enum Purpose {
+    SignIn,
+    Remove(String),
 }
 
 struct Pending {
@@ -153,6 +165,8 @@ pub(crate) async fn register_start(
 pub(crate) struct Finish<T> {
     id: String,
     credential: T,
+    #[serde(default)]
+    label: Option<String>,
 }
 
 pub(crate) async fn register_finish(
@@ -168,11 +182,22 @@ pub(crate) async fn register_finish(
     let key = rp
         .finish_passkey_registration(&body.credential, &ceremony)
         .map_err(|_| invalid())?;
+    let label = body
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    if label.is_some_and(|name| name.chars().count() > 64 || name.chars().any(char::is_control)) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Use up to 64 characters for the passkey name.",
+        ));
+    }
     let raw = serde_json::to_string(&key).map_err(|_| unavailable())?;
     state
         .switch
         .store
-        .register_passkey(&origin, key.cred_id().as_ref(), &raw)
+        .register_passkey(&origin, key.cred_id().as_ref(), &raw, label)
         .map_err(|_| unavailable())?;
     Ok(Json(json!({"registered":true})))
 }
@@ -182,8 +207,17 @@ pub(crate) async fn login_start(
     headers: HeaderMap,
     uri: Uri,
 ) -> ApiResult<Value> {
-    let (origin, rp) = relying_party(&state, &headers, &uri)?;
-    let existing = credentials(&state, &origin)?;
+    verification_start(&state, &headers, &uri, Purpose::SignIn)
+}
+
+fn verification_start(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    purpose: Purpose,
+) -> ApiResult<Value> {
+    let (origin, rp) = relying_party(state, headers, uri)?;
+    let existing = credentials(state, &origin)?;
     if existing.is_empty() {
         return Err(err_resp(
             StatusCode::UNAUTHORIZED,
@@ -194,10 +228,14 @@ pub(crate) async fn login_start(
     let (options, ceremony) = rp
         .start_passkey_authentication(&keys)
         .map_err(|_| invalid())?;
-    let id = state
-        .auth
-        .ceremonies
-        .insert(origin, Ceremony::Login(ceremony, existing))?;
+    let id = state.auth.ceremonies.insert(
+        origin,
+        Ceremony::Verify {
+            auth: ceremony,
+            keys: existing,
+            purpose,
+        },
+    )?;
     Ok(Json(json!({ "id":id, "options":options })))
 }
 
@@ -207,10 +245,33 @@ pub(crate) async fn login_finish(
     uri: Uri,
     Json(body): Json<Finish<PublicKeyCredential>>,
 ) -> Result<Response, Error> {
-    let (origin, rp) = relying_party(&state, &headers, &uri)?;
-    let Ceremony::Login(ceremony, existing) = state.auth.ceremonies.take(&body.id, &origin)? else {
+    verify_assertion(&state, &headers, &uri, body, Purpose::SignIn)?;
+    Ok(issue_session(
+        &state.auth,
+        &authority_from(&uri, &headers).ok_or_else(invalid)?,
+        &headers,
+    ))
+}
+
+fn verify_assertion(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    body: Finish<PublicKeyCredential>,
+    expected: Purpose,
+) -> Result<String, Error> {
+    let (origin, rp) = relying_party(state, headers, uri)?;
+    let Ceremony::Verify {
+        auth: ceremony,
+        keys: existing,
+        purpose,
+    } = state.auth.ceremonies.take(&body.id, &origin)?
+    else {
         return Err(invalid());
     };
+    if purpose != expected {
+        return Err(invalid());
+    }
     let result = rp
         .finish_passkey_authentication(&body.credential, &ceremony)
         .map_err(|_| invalid())?;
@@ -228,9 +289,78 @@ pub(crate) async fn login_finish(
     {
         return Err(invalid());
     }
-    Ok(issue_session(
-        &state.auth,
-        &authority_from(&uri, &headers).ok_or_else(invalid)?,
-        &headers,
-    ))
+    Ok(origin)
+}
+
+pub(crate) async fn list(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> ApiResult<Value> {
+    // Same-origin GET requests can omit Origin. Browser sessions are already bound to this authority.
+    let authority = authority_from(&uri, &headers).ok_or_else(invalid)?;
+    if state.auth.workspace_root.is_none() || local_authority(&authority) {
+        return Err(err_resp(
+            StatusCode::FORBIDDEN,
+            "Passkey management requires a remote hostname.",
+        ));
+    }
+    let url = Url::parse(&format!("https://{authority}")).map_err(|_| invalid())?;
+    let keys = state
+        .switch
+        .store
+        .passkey_summaries(&url.origin().ascii_serialization())
+        .map_err(|_| unavailable())?;
+    Ok(Json(json!({"passkeys": keys})))
+}
+
+pub(crate) async fn remove_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+) -> ApiResult<Value> {
+    verification_start(&state, &headers, &uri, Purpose::Remove(id))
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum RemovalProof {
+    Pairing { token: String },
+    Passkey(Box<Finish<PublicKeyCredential>>),
+}
+
+pub(crate) async fn remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(id): Path<String>,
+    Json(proof): Json<RemovalProof>,
+) -> ApiResult<Value> {
+    let origin = match proof {
+        RemovalProof::Pairing { token } => {
+            let (origin, _) = relying_party(&state, &headers, &uri)?;
+            if !tokens_equal(&token, &state.auth.token) {
+                return Err(invalid());
+            }
+            origin
+        }
+        RemovalProof::Passkey(proof) => {
+            verify_assertion(&state, &headers, &uri, *proof, Purpose::Remove(id.clone()))?
+        }
+    };
+    let bytes =
+        hex::decode(id).map_err(|_| err_resp(StatusCode::BAD_REQUEST, "Invalid passkey ID."))?;
+    if !state
+        .switch
+        .store
+        .remove_passkey(&origin, &bytes)
+        .map_err(|_| unavailable())?
+    {
+        return Err(err_resp(
+            StatusCode::NOT_FOUND,
+            "Passkey was already removed.",
+        ));
+    }
+    Ok(Json(json!({"removed":true})))
 }

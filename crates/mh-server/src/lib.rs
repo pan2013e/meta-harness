@@ -56,6 +56,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/session", post(create_auth_session))
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/passkeys", get(passkeys::list))
+        .route(
+            "/api/auth/passkeys/{id}/remove/start",
+            post(passkeys::remove_start),
+        )
+        .route("/api/auth/passkeys/{id}", delete(passkeys::remove))
         .route(
             "/api/auth/passkey/register/start",
             post(passkeys::register_start),

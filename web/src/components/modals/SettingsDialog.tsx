@@ -370,15 +370,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     <a className="underline" href="https://github.com/pan2013e/meta-harness/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a>
                   </div>
                 </div>
-                {remote ? (
-                  <div className="space-y-2 border-t border-line pt-4">
-                    <h3 className="font-medium">Updates</h3>
-                    <a href="https://github.com/pan2013e/meta-harness/blob/main/docs/REMOTE.md#update-a-deployment"
-                      target="_blank" rel="noreferrer" className="text-xs text-brand-ink underline">
-                      Update the container image
-                    </a>
-                  </div>
-                ) : (buildInfo?.release_build || window.metaHarnessDesktop?.windowsStore) && <AboutUpdates />}
+                {remote ? <AboutUpdates container /> : (window.metaHarnessDesktop?.windowsStore ||
+                  (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || window.metaHarnessDesktop))) && <AboutUpdates />}
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Licenses</h3>
                   <button type="button" className="settings-button" onClick={() => setShowLicenses(true)}>Third-party license notices</button>

@@ -180,7 +180,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   </>;
 
   return (
-    <aside aria-label="Workspace navigation" className={`flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
+    <aside aria-label="Workspace navigation" className={`workspace-sidebar flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
       <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -477,7 +477,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           label="Session actions"
           onClose={closeContextMenu}
           items={[
-            { label: "Export", icon: Download, href: `/api/sessions/${encodeURIComponent(contextTarget.id)}/export`, download: true },
+            { label: "Export", icon: Download, href: `/api/sessions/${encodeURIComponent(contextTarget.id)}/export`, download: "meta-harness-session.json" },
             {
               label: "Copy Session ID", icon: Copy,
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),

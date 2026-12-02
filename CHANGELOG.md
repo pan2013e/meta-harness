@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.17.0
+
+- Refine phone navigation, chat typography and the composer. Installed iOS web apps can save exports and downloads through the system share sheet.
+- Refresh the remote sign-in screen and manage enrolled passkeys in Authentication settings with identity verification for removal.
+- Ship version-pinned Codex, Claude Code and Antigravity CLIs and ACP launchers. Each release resolves current vendor versions once for both image architectures. Docker Settings supports version checks and the host replaces the container to upgrade it.
+- Open a chat with one bounded session-and-message snapshot. Load token counts, trajectory history and Git statistics in the background.
+- Protect the container service from worker signals using Landlock ABI 6 (Linux 6.12+). Use the image’s UTF-8 locale and shorten Bash prompts. Optional local command entry reduces typing latency.
+- Expand the optional container package catalog to 24 developer tools. Publishing now verifies that release notes are filed under the matching tag.
+
+## 0.16.2
+
 - Publish the unsigned macOS ARM64 GUI and the signed Windows x64 GUI through their respective workflows. Distribute Linux ARM64 and AMD64 Docker images through GHCR with the deployment files inside the image. Standalone CLI downloads and offline container archives end with v0.15.0.
 - Clarify remote deployment setup, Mac loopback port selection, and how to update release files while preserving Docker volumes.
 - Let remote deployments save the generated pairing token in the Docker runtime volume across restarts.

@@ -75,7 +75,7 @@ export function MarkdownBlock({
   );
 
   return (
-    <div className="space-y-2.5 text-[13.5px] leading-relaxed text-ink break-words">
+    <div className="chat-prose space-y-2.5 text-[13.5px] leading-relaxed text-ink break-words">
       {sections.map((section, idx) =>
         section.kind === "details" ? (
           <details

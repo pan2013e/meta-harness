@@ -123,11 +123,33 @@ export interface ServiceLatencyReport {
   }[];
 }
 
+export function passkeyOrigin() {
+  const { protocol, hostname } = window.location;
+  return protocol === "https:" && hostname !== "localhost" && !/^[\d.]+$/.test(hostname) && !hostname.includes(":");
+}
+
 export function supportsPasskeys() {
-  return window.isSecureContext && typeof PublicKeyCredential !== "undefined" &&
+  return passkeyOrigin() && window.isSecureContext && typeof PublicKeyCredential !== "undefined" &&
     typeof PublicKeyCredential.parseRequestOptionsFromJSON === "function" &&
     typeof PublicKeyCredential.parseCreationOptionsFromJSON === "function" &&
     typeof PublicKeyCredential.prototype.toJSON === "function";
+}
+
+export interface PasskeySummary {
+  id: string;
+  label: string | null;
+  created_at: number | null;
+  last_used_at: number | null;
+}
+
+async function passkeyProof(startPath: string) {
+  const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }>(
+    startPath, { method: "POST" });
+  const credential = await navigator.credentials.get({
+    publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey),
+  });
+  if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey verification was cancelled.");
+  return { id, credential: credential.toJSON() };
 }
 
 export interface PackageStatus {
@@ -146,8 +168,8 @@ export const api = {
   checkProxy: () =>
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { method: "POST" }),
   buildInfo: (signal?: AbortSignal) =>
-    apiFetch<{ version: string; commit: string | null; release_build: boolean }>("/api/health", { signal }),
-  checkForUpdate: (kind: "cli" | "desktop") =>
+    apiFetch<{ version: string; commit: string | null; release_build: boolean; deployment?: "native_cli" | "desktop" | "container" }>("/api/health", { signal }),
+  checkForUpdate: (kind: "cli" | "desktop" | "container") =>
     apiFetch<AppUpdateCheck>(`/api/update?kind=${kind}`),
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
     apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
@@ -159,7 +181,13 @@ export const api = {
       body: JSON.stringify({ token }),
     }),
   logout: () => apiFetch("/api/auth/logout", { method: "POST" }),
-  registerPasskey: async () => {
+  passkeys: (signal?: AbortSignal) => apiFetch<{ passkeys: PasskeySummary[] }>("/api/auth/passkeys", { signal }),
+  removePasskey: async (keyId: string, token?: string) => {
+    const path = "/api/auth/passkeys/" + encodeURIComponent(keyId);
+    const proof = token === undefined ? await passkeyProof(path + "/remove/start") : { token };
+    return apiFetch(path, { method: "DELETE", body: JSON.stringify(proof) });
+  },
+  registerPasskey: async (label?: string) => {
     const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialCreationOptionsJSON } }>(
       "/api/auth/passkey/register/start", { method: "POST" });
     const credential = await navigator.credentials.create({
@@ -167,18 +195,13 @@ export const api = {
     });
     if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey setup was cancelled.");
     await apiFetch("/api/auth/passkey/register/finish", {
-      method: "POST", body: JSON.stringify({ id, credential: credential.toJSON() }),
+      method: "POST", body: JSON.stringify({ id, label, credential: credential.toJSON() }),
     });
   },
   loginWithPasskey: async () => {
-    const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }>(
-      "/api/auth/passkey/login/start", { method: "POST" });
-    const credential = await navigator.credentials.get({
-      publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options.publicKey),
-    });
-    if (!(credential instanceof PublicKeyCredential)) throw new Error("Passkey sign-in was cancelled.");
+    const proof = await passkeyProof("/api/auth/passkey/login/start");
     await apiFetch("/api/auth/passkey/login/finish", {
-      method: "POST", body: JSON.stringify({ id, credential: credential.toJSON() }),
+      method: "POST", body: JSON.stringify(proof),
     });
   },
   listFs: (path?: string, signal?: AbortSignal) =>
@@ -376,17 +399,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getSession: (sessionId: string) =>
+  getSession: (sessionId: string, signal?: AbortSignal) =>
     apiFetch<{
       session: Session;
       members: SessionMember[];
+      messages?: ChatMessage[];
       permission_rules: PermissionRule[];
       statuses: Record<string, [MemberStatus, string | null]>;
       pending_permissions: PendingPermissionView[];
       hop_paused?: { chain_id: string; hops_used: number; max_hops: number; pending_targets: string[] } | null;
       discovered_options?: Record<string, DiscoveredConfigOption[]>;
       context?: SessionContextReport | null;
-    }>(`/api/sessions/${encodeURIComponent(sessionId)}`),
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat`, { signal }),
   sessionReference: (sessionId: string) =>
     apiFetch<Pick<Session, "id" | "title" | "project_id">>(`/api/sessions/${encodeURIComponent(sessionId)}/reference`),
   patchSession: (
@@ -458,9 +482,9 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/members/${encodeURIComponent(handle)}/config`,
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
-  getSessionContext: (sessionId: string) =>
+  getSessionContext: (sessionId: string, signal?: AbortSignal) =>
     apiFetch<{ context: SessionContextReport }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/context`
+      `/api/sessions/${encodeURIComponent(sessionId)}/context`, { signal }
     ),
 
   listMessages: (sessionId: string, beforeSeq?: number) =>
@@ -555,9 +579,9 @@ export const api = {
       body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha }),
     }),
 
-  listTrajectories: (sessionId: string) =>
+  listTrajectories: (sessionId: string, signal?: AbortSignal) =>
     apiFetch<{ trajectories: TurnTrajectory[] }>(
-      `/api/trajectories?session_id=${encodeURIComponent(sessionId)}`
+      `/api/trajectories?session_id=${encodeURIComponent(sessionId)}`, { signal }
     ),
   getTrajectory: (turnId: string) =>
     apiFetch<{ trajectory: TurnTrajectory; events: TrajectoryEvent[]; resolved_questions?: ChatMessage[] }>(

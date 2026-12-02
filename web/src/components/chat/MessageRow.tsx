@@ -54,7 +54,7 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
     );
   }
   return (
-    <div className="rounded-xl border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
+    <div className="turn-outcome rounded-xl border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
       <div className="flex items-start gap-2">
         <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
         <div className="min-w-0 flex-1 space-y-1">
@@ -348,11 +348,11 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         <div className="flex-1 min-w-0 space-y-2">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[13px] font-semibold text-ink">
+              <span className="text-sm sm:text-[13px] font-semibold text-ink">
                 @{message.sender_id}
               </span>
               {message.sender_kind === "orchestrator" && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
+                <span className="inline-flex items-center gap-1 text-[11.5px] sm:text-[10px] px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
                   <Sparkles className="w-2.5 h-2.5" />
                   <span>Orchestrator</span>
                 </span>
@@ -370,7 +370,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 </span>
               )}
             </div>
-            <span className="shrink-0 text-[11px] text-ink-muted ml-auto">{time}</span>
+            <span className="shrink-0 text-xs sm:text-[11px] text-ink-muted ml-auto">{time}</span>
           </div>
 
           {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}

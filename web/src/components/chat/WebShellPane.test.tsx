@@ -5,6 +5,7 @@ import { WorkspaceTabs } from "../common/WorkspaceTabs";
 import { useAppStore } from "../../store/useAppStore";
 
 const terminalClipboard = vi.hoisted(() => ({
+  registerOsc: vi.fn(),
   getSelection: vi.fn(() => "selected terminal output"),
   paste: vi.fn(),
 }));
@@ -13,7 +14,8 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
-    parser = { registerOscHandler: vi.fn() };
+    parser = { registerOscHandler: terminalClipboard.registerOsc };
+    buffer = { active: { type: "normal" } };
     getSelection = terminalClipboard.getSelection;
     paste = terminalClipboard.paste;
     loadAddon = vi.fn();
@@ -94,4 +96,30 @@ it("uses the terminal selection and xterm's paste handling for the desktop menu"
   await waitFor(() => expect(terminalClipboard.paste).toHaveBeenCalledWith("pasted terminal text"));
   expect(terminalClipboard.getSelection).toHaveBeenCalledOnce();
   expect(readClipboard).toHaveBeenCalledWith(false);
+});
+
+it("edits locally only at a Docker Bash prompt and sends a single PTY input frame", async () => {
+  const send = vi.fn();
+  let socket: { onopen?: () => void } | undefined;
+  vi.stubGlobal("WebSocket", class {
+    static OPEN = 1;
+    readyState = 1;
+    onopen?: () => void;
+    send = send;
+    close = vi.fn();
+    constructor() { socket = this; }
+  });
+  useAppStore.setState({ remoteAccess: true });
+  render(<WebShellPane sessionId="local" shared visible defaultCwd="/workspace" members={[]} onEmpty={vi.fn()} />);
+  act(() => socket?.onopen?.());
+  expect(screen.queryByRole("button", { name: "Local input" })).toBeNull();
+  const marker = terminalClipboard.registerOsc.mock.calls.find(([code]) => code === 133)?.[1];
+  act(() => { marker("A"); });
+  fireEvent.click(screen.getByRole("button", { name: "Local input" }));
+  const input = screen.getByRole("textbox", { name: "Local command line" });
+  fireEvent.change(input, { target: { value: "pwd" } });
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Run" }));
+  expect(send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "input", data: "pwd\r" }));
+  expect(screen.queryByRole("textbox", { name: "Local command line" })).toBeNull();
 });

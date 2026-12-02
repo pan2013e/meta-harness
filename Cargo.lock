@@ -2650,7 +2650,7 @@ dependencies = [
 
 [[package]]
 name = "mh-acp"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2658,6 +2658,7 @@ dependencies = [
  "dunce",
  "junction",
  "libc",
+ "linux-raw-sys",
  "mh-core",
  "reqwest",
  "serde",
@@ -2675,7 +2676,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "base64 0.22.1",
  "claude-tokenizer",
@@ -2695,7 +2696,7 @@ dependencies = [
 
 [[package]]
 name = "mh-server"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2738,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "mh-core",
@@ -2752,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "mh-switch"
-version = "0.16.2"
+version = "0.17.0"
 dependencies = [
  "async-trait",
  "chrono",

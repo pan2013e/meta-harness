@@ -1487,6 +1487,19 @@ async fn start_server_with_root(
     AuthConfig,
     tokio::task::JoinHandle<()>,
 ) {
+    start_server_for_mode(auth_required, root, false).await
+}
+
+async fn start_server_for_mode(
+    auth_required: bool,
+    root: Option<std::path::PathBuf>,
+    desktop: bool,
+) -> (
+    String,
+    Arc<SwitchEngine>,
+    AuthConfig,
+    tokio::task::JoinHandle<()>,
+) {
     let cfg = mock_app_config();
     let store = Store::open_in_memory().unwrap();
     let supervisor = AcpSupervisor::new(300);
@@ -1514,6 +1527,7 @@ async fn start_server_with_root(
     .unwrap();
 
     auth.workspace_root = root;
+    auth.desktop_child = desktop;
     let state = AppState {
         switch: Arc::clone(&switch),
         auth: auth.clone(),
@@ -1535,6 +1549,75 @@ async fn start_server_with_root(
     });
 
     (base_url, switch, auth, handle)
+}
+
+#[tokio::test]
+async fn shared_routes_and_mode_specific_routes_follow_server_deployment() {
+    use reqwest::StatusCode;
+    let tmp = tempfile::tempdir().unwrap();
+    for (mode, root, desktop, paired) in [
+        ("native_cli", None, false, false),
+        ("native_cli", None, false, true),
+        ("desktop", None, true, true),
+        (
+            "container",
+            Some(dunce::canonicalize(tmp.path()).unwrap()),
+            false,
+            true,
+        ),
+    ] {
+        let (base, _, auth, server) = start_server_for_mode(paired, root, desktop).await;
+        let client = reqwest::Client::new();
+        let get = |path: &str| {
+            client
+                .get(format!("{base}/api/{path}"))
+                .bearer_auth(&auth.token)
+        };
+        let health: Value = get("health").send().await.unwrap().json().await.unwrap();
+        assert_eq!(health["deployment"], mode);
+        for path in ["projects", "sessions", "fs/list", "adapters?summary=true"] {
+            assert_eq!(
+                get(path).send().await.unwrap().status(),
+                StatusCode::OK,
+                "{mode} {path}"
+            );
+        }
+        if mode != "container" {
+            for path in [
+                "auth/passkeys",
+                "settings/packages",
+                "update?kind=container",
+            ] {
+                assert_eq!(
+                    get(path).send().await.unwrap().status(),
+                    StatusCode::FORBIDDEN,
+                    "{mode} {path}"
+                );
+            }
+        } else {
+            let result = client
+                .post(format!("{base}/api/adapters/codex/operation"))
+                .bearer_auth(&auth.token)
+                .json(&json!({"kind":"upgrade"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(result.status(), StatusCode::FORBIDDEN);
+        }
+        if mode != "desktop" {
+            assert_eq!(
+                get("update?kind=desktop").send().await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        if mode != "native_cli" {
+            assert_eq!(
+                get("update?kind=cli").send().await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        server.abort();
+    }
 }
 
 #[tokio::test]
@@ -1589,7 +1672,7 @@ async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
             serde_json::from_value(options["options"].clone()).unwrap(),
         )
         .unwrap();
-    let finish = json!({"id":options["id"], "credential":registration});
+    let finish = json!({"id":options["id"], "credential":registration, "label":"Phone"});
     post("passkey/register/finish")
         .header(header::COOKIE, &cookie)
         .json(&finish)
@@ -1677,6 +1760,104 @@ async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    let keys_url = format!("{base}/api/auth/passkeys");
+    assert_eq!(
+        client.get(&keys_url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    // WebKit omits Origin on ordinary same-origin GETs.
+    let listed: Value = reqwest::Client::new()
+        .get(&keys_url)
+        .header(header::HOST, "workspace.example")
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let key = &listed["passkeys"][0];
+    assert_eq!(key["label"], "Phone");
+    assert!(key["created_at"].is_number() && key["last_used_at"].is_number());
+    assert!(key.get("credential").is_none());
+    let id = key["id"].as_str().unwrap();
+    let delete = || {
+        client
+            .delete(format!("{keys_url}/{id}"))
+            .header(header::COOKIE, &cookie)
+    };
+    assert_eq!(
+        delete()
+            .json(&json!({"token":"incorrect"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .delete(format!("{keys_url}/{id}"))
+            .bearer_auth(&auth.token)
+            .header(header::HOST, "other.example")
+            .header(header::ORIGIN, "https://other.example")
+            .json(&json!({"token":auth.token}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let outstanding: Value = post("passkey/login/start")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pending_assertion = device
+        .do_authentication(
+            origin.parse().unwrap(),
+            serde_json::from_value(outstanding["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    let removal: Value = post(&format!("passkeys/{id}/remove/start"))
+        .header(header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let assertion = device
+        .do_authentication(
+            origin.parse().unwrap(),
+            serde_json::from_value(removal["options"].clone()).unwrap(),
+        )
+        .unwrap();
+    delete()
+        .json(&json!({"id":removal["id"],"credential":assertion}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        post("passkey/login/finish")
+            .json(&json!({"id":outstanding["id"],"credential":pending_assertion}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        post("passkey/login/start").send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
     server.abort();
 }
 

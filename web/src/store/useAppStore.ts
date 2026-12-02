@@ -220,7 +220,6 @@ interface AppState {
   openProjectWithNativeOrModal: () => Promise<void>;
 
   init: () => Promise<void>;
-  authenticateWithToken: (token: string) => Promise<void>;
   setError: (msg: string) => void;
 
   selectProject: (projectId: string | null, sessionId?: string | null) => Promise<void>;
@@ -346,6 +345,8 @@ export const useAppStore = create<AppState>((set, get) => {
   let projectRequest = 0;
   const pendingDraftSessions = new Map<string | null, Session>();
   let sessionRequest = 0;
+  let sessionFetch: AbortController | undefined;
+  let contextRequest = 0;
   let diffRequest = 0;
   let memoryRequest = 0;
   let skillsRequest = 0;
@@ -358,6 +359,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const clearSession = (sessionLoading: AppState["sessionLoading"] = null) => {
     sessionRequest++;
+    sessionFetch?.abort();
     sessionLoad = null;
     get().wsClient?.subscribeTrajectory(null);
     get().wsClient?.setSession(null);
@@ -691,18 +693,6 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    authenticateWithToken: async (token: string) => {
-      if (get().bootstrapping || !token) return;
-      set({ bootstrapping: true, startupPhase: "connecting" });
-      try {
-        await api.createAuthSession(token);
-        await get().init();
-      } catch (error) {
-        set({ bootstrapping: false });
-        reportError(error);
-      }
-    },
-
     selectProject: async (projectId, sessionId) => {
       const request = ++projectRequest;
       clearSession({ sessionId: null });
@@ -777,6 +767,9 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!current) set({ activeTabId: `session:${sessionId}` });
       if (!current && sessionLoad?.id !== sessionId) clearSession({ sessionId });
       const request = ++sessionRequest;
+      sessionFetch?.abort();
+      sessionFetch = new AbortController();
+      const { signal } = sessionFetch;
       if (get().loadingOlderMessages) set({ loadingOlderMessages: false });
       const load =
         sessionLoad?.id === sessionId
@@ -785,14 +778,12 @@ export const useAppStore = create<AppState>((set, get) => {
       sessionLoad = load;
       get().wsClient?.setSession(sessionId);
       try {
-        const [detail, msgsRes, trajRes] = await Promise.all([
-          api.getSession(sessionId),
-          api.listMessages(sessionId),
-          api.listTrajectories(sessionId),
-        ]);
+        const detail = await api.getSession(sessionId, signal);
+        if (request !== sessionRequest) return;
+        const messages = detail.messages ?? (await api.listMessages(sessionId)).messages;
         if (request !== sessionRequest) return;
         const existing = new Map(get().messages.map((message) => [message.id, message]));
-        const firstSeq = msgsRes.messages[0]?.seq;
+        const firstSeq = messages[0]?.seq;
         const earlier = current && firstSeq !== undefined
           ? get().messages.filter((message) => message.seq < firstSeq)
           : [];
@@ -805,22 +796,21 @@ export const useAppStore = create<AppState>((set, get) => {
         set({
           activeSession: detail.session,
           sessionLoading: null,
-          questionDrafts: discardResolvedQuestionDrafts(get().questionDrafts, msgsRes.messages),
+          questionDrafts: discardResolvedQuestionDrafts(get().questionDrafts, messages),
           members: detail.members,
           memberOptions: detail.discovered_options ?? {},
           permissionRules: detail.permission_rules,
           pendingPermissions: detail.pending_permissions,
           hopPaused: detail.hop_paused ?? null,
           memberStatuses: statusMap,
-          sessionContext: detail.context ?? null,
-          hasOlderMessages: earlier.length ? get().hasOlderMessages : msgsRes.messages.length >= 150,
-          messages: [...earlier, ...msgsRes.messages.map((message) => {
+          sessionContext: detail.context ?? (current ? get().sessionContext : null),
+          hasOlderMessages: earlier.length ? get().hasOlderMessages : messages.length >= 150,
+          messages: [...earlier, ...messages.map((message) => {
             const local = existing.get(message.id);
             return local && message.metadata.streaming === true &&
               (streamRevision(local) > streamRevision(message) ||
                 (streamRevision(message) === 0 && !message.content)) ? local : message;
           })],
-          trajectories: trajRes.trajectories,
           turnEventSnapshots: {},
           turnEventErrors: {},
         });
@@ -828,13 +818,20 @@ export const useAppStore = create<AppState>((set, get) => {
           showSessionTab(detail.session, get().activeTabId === `session:${sessionId}`);
         }
         sessionLoad = null;
+        const trajectory = ++trajectoryRequest;
+        void api.listTrajectories(sessionId, signal).then(({ trajectories }) => {
+          if (request !== sessionRequest || trajectory !== trajectoryRequest) return;
+          set({ trajectories });
+          for (const turn of trajectories) {
+            if (turn.status === "running") void get().loadTurnEvents(turn.turn_id);
+          }
+        }).catch(() => undefined);
+        if (!detail.context) void get().refreshSessionContext();
+        void get().refreshSessionDiff(!get().diffModalOpen);
         for (const event of load.events) get().handleWsEvent(event);
-        const runningTurns = new Set(trajRes.trajectories.filter((turn) => turn.status === "running").map((turn) => turn.turn_id));
         for (const message of get().messages) {
-          if (message.turn_id && message.metadata.streaming === true) runningTurns.add(message.turn_id);
+          if (message.turn_id && message.metadata.streaming === true) void get().loadTurnEvents(message.turn_id);
         }
-        for (const turnId of runningTurns) void get().loadTurnEvents(turnId);
-        await get().refreshSessionDiff(!get().diffModalOpen);
       } catch (error) {
         if (request === sessionRequest) {
           sessionLoad = null;
@@ -982,8 +979,10 @@ export const useAppStore = create<AppState>((set, get) => {
       const sid = get().activeSession?.id;
       if (!sid) return;
       try {
-        const { context } = await api.getSessionContext(sid);
-        if (get().activeSession?.id === sid) {
+        const request = ++contextRequest;
+        const selected = sessionRequest;
+        const { context } = await api.getSessionContext(sid, sessionFetch?.signal);
+        if (selected === sessionRequest && request === contextRequest && get().activeSession?.id === sid) {
           set({ sessionContext: context });
         }
       } catch {
@@ -1579,6 +1578,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         case "context.updated": {
           if (ev.session_id === activeSid) {
+            contextRequest++;
             set({ sessionContext: ev.report });
           }
           break;

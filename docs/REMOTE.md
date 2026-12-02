@@ -2,6 +2,8 @@
 
 Meta-Harness runs the public workspace, harnesses, Git and web shell as the unprivileged `node` user inside a Linux container. The native Mac app and its database stay separate. Start the container alongside the native service and switch the proxy upstream after verifying pairing and a test chat. Use a current Docker Engine and Compose with support for the `!reset` override.
 
+The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, Linux 6.12 or newer) enabled in the Docker VM or host. On startup the server checks the kernel and container runtime before accepting connections. Each app-launched shell, agent, package installer and Git process tree can signal its descendants. The kernel rejects signals from those jobs to the backend, container init, forwarding helpers and sibling jobs. The backend can still cancel turns, and the Docker operator can stop or replace containers. Run Mutagen in the supplied `share` helper, which has a separate PID namespace. [Linux Landlock signal scopes](https://docs.kernel.org/userspace-api/landlock.html)
+
 ## Download a release
 
 Choose a published version from GitHub Releases and substitute it for `X.Y.Z`. Docker pulls the matching Linux ARM64 or AMD64 image from GHCR. For releases newer than v0.15.0, copy the Compose files, package allowlist and optional Mac folder-sharing helper from the image to a fresh deployment directory. If you are deploying v0.15.0, use the release bundle below. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases) · [Docker copy reference](https://docs.docker.com/reference/cli/docker/container/cp/)
@@ -117,6 +119,16 @@ Copy the upstream certificate with `docker compose -f compose.yaml cp app:/home/
 
 ## Update a deployment
 
+Use **Settings → About → Check for image update** to compare the running Meta-Harness version with the latest stable release and its GHCR image for the running architecture. **Check CLI version** in Harnesses & Models reports installed and published agent versions. The web UI offers version checks for image-supplied binaries. Replace the container on the Docker host to install the new versions.
+
+Finish active work, back up your deployment settings, and run the following on the host from the deployment directory. Substitute the version reported in Settings. The helper requires Node.js, pulls and verifies the selected image, reuses the running project's Compose files and named volumes, recreates the app and any active share helper, and checks startup before updating `MH_IMAGE` in `.env`. If startup fails, it attempts to restore the previously running image. Existing PTY connections end during replacement.
+
+```sh
+node scripts/update-container.mjs X.Y.Z
+```
+
+For a deployment created before this helper shipped, or to apply custom Compose changes, use the manual procedure below.
+
 Copy the new release's deployment files into a separate directory first. Replace unmodified stock Compose files with the versions shipped with the new image, and review any local changes to the Compose files or `deploy/packages.json` before copying them over. Keep the existing deployment directory, project name and local settings in `.env`, then update `MH_IMAGE` to the new version. This preserves the workspace and runtime volumes.
 
 Pull the images and recreate the active services with the same Compose files and profiles used at startup.
@@ -131,6 +143,8 @@ For Mac loopback forwarding, set `COMPOSE_FILE=compose.yaml:compose.loopback.yam
 ## Pairing, passkeys and logout
 
 Use the token in the latest pairing URL in `docker compose logs app`. Open the browser-facing HTTPS URL, or the local HTTP URL if you are pairing on the Mac through the loopback forward, and enter the token. Keep the pairing URL private. In **Settings → Authentication**, choose **Add passkey** on your intended hostname and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
+
+On the public HTTPS hostname, Authentication lists the registered passkeys, their names and their last use when known. Remove a key by verifying with a passkey or entering the current pairing token. Removing the last key leaves token pairing available.
 
 The default token changes on server restart. Starting with v0.16.2, set `MH_PERSIST_PAIRING_TOKEN=1` in the deployment's `.env` and recreate the app with the same Compose files and profiles. The remote server generates a token on first startup with this setting and saves it inside the runtime volume. The default path is `/home/node/.local/share/meta-harness/pairing-token`. The token survives restarts and container replacement that reuses the volume. To rotate it, stop the app, remove the token file from the runtime volume, then start the app again. A token supplied explicitly with `--auth-token` takes precedence over the saved token.
 
@@ -156,9 +170,9 @@ In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`.
 
 ## Install development tools
 
-The image includes Node.js 24, npm, Codex and its ACP driver, Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx and ripgrep. In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. SQLite, FFmpeg, Ruff, ShellCheck, bat and fd are included in the default catalog. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.
+The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx and ripgrep. In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rsync, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.
 
-To extend the Settings catalog, edit `deploy/packages.json` on the Docker host. Each entry specifies a conda-forge package name and one command it provides, for example `{"name":"fzf","executable":"fzf"}`. Use packages published for the deployment architecture. Compose mounts the catalog read-only. Recreate the app after replacing the file so the bind mount points to the new file, then reopen Settings.
+To extend the Settings catalog, edit `deploy/packages.json` on the Docker host. Each entry specifies a conda-forge package name and one command it provides, for example `{"name":"zoxide","executable":"zoxide"}`. Use packages published for the deployment architecture. Compose mounts the catalog read-only. Recreate the app after replacing the file so the bind mount points to the new file, then reopen Settings.
 
 The web shell also supports ordinary user installs with `uv tool install ruff` and `npm install -g typescript`. For project libraries, use `uv add` or `npm install` in the project directory. These commands run with the paired user's container permissions.
 

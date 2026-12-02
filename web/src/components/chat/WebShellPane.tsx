@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Clipboard, Copy, Plus, X } from "lucide-react";
+import { Clipboard, Copy, CornerDownLeft, Keyboard, Plus, X } from "lucide-react";
 import { ptyWsUrl } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
 import { reportInAppError } from "../../inAppNotifications";
@@ -18,6 +18,7 @@ interface TerminalTab {
   target: string | null;
   status: "connecting" | "open" | "closed";
   cwd?: string;
+  promptAware?: boolean;
 }
 
 function getXtermTheme(theme: ThemeId) {
@@ -58,6 +59,8 @@ function TerminalTabPane({
   tab,
   active,
   theme,
+  localInput,
+  onPromptDetected,
   onStatusChange,
   onCwdChange,
 }: {
@@ -65,11 +68,17 @@ function TerminalTabPane({
   tab: TerminalTab;
   active: boolean;
   theme: ThemeId;
+  localInput: boolean;
+  onPromptDetected: (id: string) => void;
   onStatusChange: (tabId: string, status: TerminalTab["status"]) => void;
   onCwdChange: (tabId: string, cwd: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
+  const socketRef = useRef<WebSocket | null>(null);
+  const [atPrompt, setAtPrompt] = useState(false);
+  const [draft, setDraft] = useState("");
+  const draftInput = useRef<HTMLInputElement>(null);
   const resizeRef = useRef<(() => void) | null>(null);
   const [fallbackMsg, setFallbackMsg] = useState<string | null>(null);
   const { openMenu, contextMenu } = useContextMenu("Terminal actions");
@@ -96,7 +105,7 @@ function TerminalTabPane({
       term = new XTerm({
         cursorBlink: true,
         disableStdin: true,
-        fontSize: 12.5,
+        fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
         lineHeight: 1.32,
         scrollback: 5000,
         convertEol: false,
@@ -107,6 +116,13 @@ function TerminalTabPane({
       fitAddon = new FitAddon();
       term.loadAddon(fitAddon);
       term.open(host);
+      let promptReported = false;
+      term.parser.registerOscHandler(133, data => {
+        if (data !== "A") return false;
+        if (!promptReported) { promptReported = true; onPromptDetected(tab.id); }
+        setAtPrompt(true);
+        return true;
+      });
       for (const osc of [7, 9] as const) {
         term.parser.registerOscHandler(osc, (data) => {
           const path = terminalDirectory(data, osc);
@@ -148,6 +164,7 @@ function TerminalTabPane({
       if (typeof WebSocket !== "undefined") {
         ws = new WebSocket(ptyWsUrl(sessionId, cols, rows, tab.target));
 
+        socketRef.current = ws;
         ws.onopen = () => {
           if (disposed || !term) return;
           connected = true;
@@ -170,6 +187,7 @@ function TerminalTabPane({
               onCwdChange(tab.id, frame.path);
             } else if (frame.type === "exit") {
               exited = true;
+              setAtPrompt(false);
               onStatusChange(tab.id, "closed");
               term.writeln("\r\n\x1b[90m[shell process exited]\x1b[0m");
             }
@@ -181,6 +199,8 @@ function TerminalTabPane({
         ws.onclose = () => {
           if (disposed || !term) return;
           term.options.disableStdin = true;
+          setAtPrompt(false);
+          setDraft("");
           onStatusChange(tab.id, "closed");
           if (!exited) {
             term.writeln(connected
@@ -192,6 +212,7 @@ function TerminalTabPane({
 
       const dataSub = term.onData((data) => {
         if (ws?.readyState === WebSocket.OPEN) {
+          setAtPrompt(false);
           ws.send(JSON.stringify({ type: "input", data }));
         }
       });
@@ -205,12 +226,17 @@ function TerminalTabPane({
         disposed = true;
         observer?.disconnect();
         dataSub.dispose();
+        socketRef.current = null;
         ws?.close();
         term?.dispose();
         termRef.current = null;
         resizeRef.current = null;
       };
     } catch {
+      observer?.disconnect();
+      ws?.close();
+      term?.dispose();
+      socketRef.current = null;
       setFallbackMsg("Interactive WebShell requires canvas support in a live browser.");
       return undefined;
     }
@@ -220,10 +246,17 @@ function TerminalTabPane({
     if (!active) return;
     const raf = window.requestAnimationFrame(() => {
       resizeRef.current?.();
-      termRef.current?.focus();
+      if (!window.matchMedia?.("(pointer: coarse)").matches) {
+        if (draftInput.current) draftInput.current.focus(); else termRef.current?.focus();
+      }
     });
     return () => window.cancelAnimationFrame(raf);
   }, [active]);
+
+  // Focus locally only when the user explicitly opens the editor at an idle prompt.
+  useEffect(() => {
+    if (active && localInput && draftInput.current) draftInput.current.focus({ preventScroll: true });
+  }, [localInput, active]);
 
   if (fallbackMsg) {
     return (
@@ -238,7 +271,7 @@ function TerminalTabPane({
   }
 
   return (
-    <>
+    <div className={active ? "flex h-full min-h-0 flex-col" : "hidden"}>
       <div
         ref={hostRef}
         data-testid={`xterm-pane-${tab.id}`}
@@ -260,10 +293,26 @@ function TerminalTabPane({
             },
           ]);
         }}
-        className={`${active ? "block" : "hidden"} h-full w-full px-2 py-1.5`}
+        className="min-h-0 w-full flex-1 px-2 py-1.5"
       />
+      {active && localInput && atPrompt && tab.status === "open" && <form className="flex shrink-0 items-center gap-2 border-t border-line bg-panel px-3 py-2"
+        onSubmit={event => {
+          event.preventDefault();
+          const socket = socketRef.current;
+          if (!draft || !atPrompt || socket?.readyState !== WebSocket.OPEN || termRef.current?.buffer.active.type === "alternate") return;
+          if (/[\u0000-\u001f\u007f]/.test(draft)) { reportInAppError(new Error("Enter one command line.")); return; }
+          socket.send(JSON.stringify({ type: "input", data: draft + "\r" }));
+          setDraft(""); setAtPrompt(false); termRef.current?.focus();
+        }}>
+        <span className="font-mono text-brand-ink" aria-hidden="true">$</span>
+        <input ref={draftInput} type="text" aria-label="Local command line" value={draft}
+          placeholder="Type locally, then run…" className="min-w-0 flex-1 bg-transparent font-mono text-sm focus:outline-none"
+          onChange={event => setDraft(event.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false}
+          onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }} />
+        <button className="settings-button" disabled={!draft}><CornerDownLeft size={14} />Run</button>
+      </form>}
       {active && contextMenu}
-    </>
+    </div>
   );
 }
 
@@ -286,6 +335,8 @@ export const WebShellPane = memo(function WebShellPane({
     probes: state.probes,
     theme: state.theme,
   })));
+  const remote = useAppStore(s => s.remoteAccess);
+  const [localInput, setLocalInput] = useState(false);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const seqRef = useRef(1);
   const workspaceLabel = shared ? "Workspace" : "Integration";
@@ -425,6 +476,9 @@ export const WebShellPane = memo(function WebShellPane({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {remote && activeTab?.promptAware && <button type="button" className="settings-button" aria-pressed={localInput}
+            title="Edit a command locally at the Bash prompt and send it in one round trip"
+            onClick={() => setLocalInput(on => !on)}><Keyboard size={14} />Local input</button>}
           <span
             className="hidden lg:inline text-[10.5px] font-mono text-ink-muted truncate max-w-[260px]"
             title={targetLabel}
@@ -442,6 +496,8 @@ export const WebShellPane = memo(function WebShellPane({
             tab={tab}
             active={visible && tab.id === activeTab?.id}
             theme={theme}
+            localInput={remote && localInput}
+            onPromptDetected={id => setTabs(items => items.map(t => t.id === id ? { ...t, promptAware: true } : t))}
             onCwdChange={(tabId, cwd) => setTabs((prev) => prev.map(
               (item) => item.id === tabId && item.cwd !== cwd ? { ...item, cwd } : item
             ))}

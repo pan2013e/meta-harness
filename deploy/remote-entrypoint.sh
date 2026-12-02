@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+# Point the ACP drivers and version probes at the same installed CLIs.
+export CODEX_PATH="${CODEX_PATH:-$(command -v codex)}"
+export CLAUDE_CODE_EXECUTABLE="${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}"
+
 if [ "$#" -gt 0 ]; then exec "$@"; fi
 
 case "${MH_REMOTE_TRANSPORT:-loopback}" in

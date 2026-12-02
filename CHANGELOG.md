@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.20.1
+## 0.20.2
 
 - Keep signed-out harnesses out of group chat and routing in Docker. Preserve their member settings and history for when they sign in again.
 - Keep the mobile composer visible while the keyboard is open, including on a new session screen.
@@ -12,6 +12,7 @@
 - Preinstall Bubblewrap in the Docker image.
 - Create and select folders directly in the browser folder picker.
 - Close the web terminal connection promptly while its shell process exits.
+- Fix Mutagen agent installation in freshly created share helpers on Debian 13.
 
 ## 0.18.2
 

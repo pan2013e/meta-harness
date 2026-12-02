@@ -63,5 +63,7 @@ libc = "0.2"
 winresource = "0.1"
 
 [dev-dependencies]
+futures-util = "0.3"
 rusqlite = { workspace = true }
+tokio-tungstenite = "0.29"
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }

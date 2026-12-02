@@ -4,9 +4,21 @@ Meta-Harness runs the public workspace, harnesses, Git and web shell as the unpr
 
 The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, Linux 6.12 or newer) enabled in the Docker VM or host. On startup the server checks the kernel and container runtime before accepting connections. Each app-launched shell, agent, package installer and Git process tree can signal its descendants. The kernel rejects signals from those jobs to the backend, container init, forwarding helpers and sibling jobs. The backend can still cancel turns, and the Docker operator can stop or replace containers. Run Mutagen in the supplied `share` helper, which has a separate PID namespace. [Linux Landlock signal scopes](https://docs.kernel.org/userspace-api/landlock.html)
 
+## Security model and responsibilities
+
+> [!CAUTION]
+> **Exposing a remote coding workspace to the public Internet carries real risk.** Meta-Harness is built as a **single-owner workspace**, not a multi-tenant service. Before publishing it on a public hostname, review this section and the [Web security audit](SECURITY-AUDIT.md).
+
+- **One owner per deployment:** Every paired browser, passkey login, or API bearer token represents the workspace owner. Signed-in users have interactive Bash shell access, read/write access to `/workspace`, and access to the container's runtime account (`node`), including SQLite transcripts, saved tokens, and signed-in AI harness credentials. Do not share a deployment or runtime volume across untrusted users; run a separate deployment and volume for each trust boundary.
+- **Prefer private network access:** When you do not need unauthenticated reachability from arbitrary networks, prefer [Tailnet-only access](#tailnet-only-access) or an authenticating reverse proxy (such as Tailscale, Cloudflare Access, or SSO/mTLS) rather than exposing the sign-in screen directly to the public Internet.
+- **Harden your reverse proxy and rate limiting:** The operator is responsible for HTTPS termination, DNS, TLS certificate renewal, and keeping proxy private keys secure. When placing the container behind a reverse proxy, configure `MH_TRUSTED_PROXIES` with narrow CIDR ranges for your controlled proxy hops so failed sign-in cooldowns apply per client instead of grouping all traffic under the proxy address.
+- **Protect secrets and mount boundaries:** Treat pairing URLs, `--auth-token` values, `pairing-token`, and the `runtime` Docker volume as sensitive account credentials. Never bind-mount sensitive host directories (such as `~/.ssh`, cloud/API credentials, or host application data) into the container. When syncing Mac folders with `scripts/share-workspace.mjs`, pass any extra private subdirectories explicitly.
+- **Untrusted repositories and third-party toolchains:** The container image bundles Debian OS packages, Python/uv, Node.js/npm, and vendor AI CLIs alongside Meta-Harness; upstream advisories in those toolchains are distinct from Meta-Harness's own code. Update the container image regularly (`node scripts/update-container.mjs`), review the [Web security audit](SECURITY-AUDIT.md) and per-release `image-audit-*` Actions artifacts, and keep **Require approval** enabled when working with untrusted code or external inputs (avoid **Full access** on untrusted repos).
+- **Operator responsibility:** You are responsible for host OS and Docker updates, kernel Landlock availability, proxy hardening, backups, and deciding whether public exposure fits your threat model.
+
 ## Download a release
 
-Choose a published version from GitHub Releases and substitute it for `X.Y.Z`. Docker pulls the matching Linux ARM64 or AMD64 image from GHCR. For releases newer than v0.15.0, copy the Compose files, package allowlist and optional Mac folder-sharing helper from the image to a fresh deployment directory. If you are deploying v0.15.0, use the release bundle below. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases) · [Docker copy reference](https://docs.docker.com/reference/cli/docker/container/cp/)
+Choose a published version from GitHub Releases and substitute it for `X.Y.Z`. Docker pulls the matching Linux ARM64 or AMD64 image from GHCR. For releases newer than v0.15.0, copy the Compose files, package allowlist, host update helper and optional Mac folder-sharing helper from the image to a fresh deployment directory. If you are deploying v0.15.0, use the release bundle below. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases) · [Docker copy reference](https://docs.docker.com/reference/cli/docker/container/cp/)
 
 ```sh
 mkdir "$HOME/meta-harness-deploy"
@@ -111,6 +123,12 @@ docker compose exec tailscale tailscale serve status
 
 Follow the Tailscale login URL from the sidecar log and enable HTTPS for the tailnet. Use the printed `https://…ts.net` URL. The app binds `127.0.0.1:4410` inside the shared network namespace. The sidecar holds its device identity in a separate volume and provides HTTPS. This setup publishes zero Docker ports. [Tailscale container settings](https://tailscale.com/docs/features/containers/docker/docker-params)
 
+## Provider access from the container
+
+Harness sign-in and inference use different provider endpoints. If Codex sign-in succeeds but a turn or quota check times out, test `https://chatgpt.com` and `https://api.openai.com` from inside the `app` container. Compare the results with **Settings → Network**.
+
+If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the deployment’s `.env` to a proxy URL reachable from the container, such as `http://host.docker.internal:7890` on Docker Desktop when that host already serves a proxy on port 7890. Recreate `app` using the same Compose files you used to deploy it. Meta-Harness applies the proxy to provider checks and harness subprocesses. Confirm the proxy status in **Settings → Network**, then send a test turn to Codex.
+
 ## Reverse proxy on the Docker host
 
 Run `docker compose -f compose.yaml up --no-build -d` to use the base configuration. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` in `.env` to change the host port. The image alone defaults to a loopback listener.
@@ -178,7 +196,7 @@ In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`.
 
 ## Install development tools
 
-The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx and ripgrep. In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rsync, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.
+The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), Bubblewrap (`bwrap`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx and ripgrep. In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rsync, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.
 
 To extend the Settings catalog, edit `deploy/packages.json` on the Docker host. Each entry specifies a conda-forge package name and one command it provides, for example `{"name":"zoxide","executable":"zoxide"}`. Use packages published for the deployment architecture. Compose mounts the catalog read-only. Recreate the app after replacing the file so the bind mount points to the new file, then reopen Settings.
 

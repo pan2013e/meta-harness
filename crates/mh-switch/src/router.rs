@@ -13,7 +13,7 @@ use mh_acp::{
     QuotaTracker, TurnStreamListener, build_mcp_bridge_spec, builtin_adapter_catalog,
     commit_worktree_if_dirty, ensure_member_worktree, ensure_session_integration_worktree,
     get_head_sha, get_session_diff_summary, init_git_repo, integrate_member_turn,
-    probe_installed_adapters, sync_member_worktree,
+    sync_member_worktree,
 };
 use mh_core::{
     ActivityNotificationKind, AppConfig, AppPaths, ChatImage, ChatMessage, DiffStat,
@@ -352,16 +352,24 @@ impl SwitchEngine {
             .unwrap_or_else(|| "chain_mcp".into())
     }
 
+    pub async fn chat_adapter_ids(&self, config: &AppConfig) -> HashSet<String> {
+        self.supervisor
+            .adapter_probe_status(config)
+            .await
+            .into_iter()
+            .filter(|probe| {
+                probe.installed && (self.remote_project_root.is_none() || probe.auth_detected)
+            })
+            .map(|probe| probe.adapter_id)
+            .collect()
+    }
+
     pub(crate) async fn available_members(&self, members: &[SessionMember]) -> HashSet<String> {
-        let config = self.config.read().await;
-        let probes = probe_installed_adapters(&config);
+        let config = self.config.read().await.clone();
+        let ready = self.chat_adapter_ids(&config).await;
         members
             .iter()
-            .filter(|member| {
-                probes
-                    .iter()
-                    .any(|probe| probe.installed && probe.adapter_id == member.adapter_id)
-            })
+            .filter(|member| ready.contains(&member.adapter_id))
             .map(|member| member.handle.clone())
             .collect()
     }
@@ -2288,7 +2296,9 @@ impl SwitchEngine {
         match purpose {
             TurnPurpose::OrchestratorTriage => {
                 let cfg = self.config.read().await.clone();
-                let members = self.store.list_members(&session.id).unwrap_or_default();
+                let mut members = self.store.list_members(&session.id).unwrap_or_default();
+                let available = self.available_members(&members).await;
+                members.retain(|member| available.contains(&member.handle));
                 let mut opts = Vec::new();
                 for m in &members {
                     let discovered = self
@@ -2796,10 +2806,10 @@ impl SwitchEngine {
         let cfg = self.config.read().await.clone();
         let members = self.store.list_members(&session.id).unwrap_or_default();
         let quotas = self.quota.cached_snapshots(&cfg).await;
-        let probes = probe_installed_adapters(&cfg);
+        let ready = self.chat_adapter_ids(&cfg).await;
 
         if let Some(alt) =
-            pick_fallback_executor(&members, &quotas, &probes, Some(&failed_member.adapter_id))
+            pick_fallback_executor(&members, &quotas, &ready, Some(&failed_member.adapter_id))
         {
             let notice = self.store.append_message(NewMessageParams {
                 id: None,

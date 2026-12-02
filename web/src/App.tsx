@@ -25,7 +25,7 @@ const DOCKED_SIDEBAR = "(min-width: 1024px)";
 
 export function App() {
   return (
-    <div className="app-frame flex h-dvh w-full flex-col overflow-hidden bg-app text-ink">
+    <div className="app-frame flex w-full flex-col overflow-hidden bg-app text-ink">
       <DesktopTitleBar />
       <AppContent />
       <InputContextMenu />

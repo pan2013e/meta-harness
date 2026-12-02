@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.20.2
+
+- Keep signed-out harnesses out of group chat and routing in Docker. Preserve their member settings and history for when they sign in again.
+- Keep the mobile composer visible while the keyboard is open, including on a new session screen.
+- Distinguish unavailable subscription usage from missing sign-in and allow an outbound proxy to be configured through Docker Compose.
+- Keep web shells alive through short network interruptions, reconnect them in the same tab, and provide terminal clipboard shortcuts and controls.
+- Show immediate press feedback and loading indicators for common workspace actions.
+- Preinstall Bubblewrap in the Docker image.
+- Create and select folders directly in the browser folder picker.
+- Close the web terminal connection promptly while its shell process exits.
 - Fix Mutagen agent installation in freshly created share helpers on Debian 13.
 
 ## 0.18.2

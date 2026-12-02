@@ -8,7 +8,7 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 
 Meta-Harness supports three workspace modes from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
-- **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone server browses folders on the server. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
+- **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
 - **Non-Git Folders.** Folders without `.git` run in serialized **Shared Folder** mode, or you can click **Initialize Git** directly from the sidebar or Welcome screen to enable full worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
 
@@ -121,6 +121,7 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 ![Interactive Multi-Tab Terminal](media/terminal.png)
 
 - **Interactive PTY:** Runs PowerShell / `$SHELL` with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
+- **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live PTY for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
 - **Per-Worktree Tabs:** Click `+` in the terminal tab bar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
 
 ---
@@ -138,23 +139,24 @@ Open **Memory** in the top header (or type `/memory`) to view and curate project
 
 ## 6. Settings, Separate Profiles, Global Personas, & Backups
 
-Open **Settings** in the bottom-left sidebar.
+Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** menu also displays subscription usage previews and **Log out** in remote deployments.
 
 ![Settings: Harnesses, Models, & Quotas](media/settings-harnesses.png)
 
 - **Appearance:** Switch between **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, and **Paper Daylight**.
 - **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
 - **Harnesses & Models:**
-  - Inspect CLI availability and live subscription usage windows. **Check CLI version** works in all deployments. **Upgrade CLI** is available for supported native launchers. Docker updates its bundled programs when the host replaces the image.
+  - Inspect CLI availability and live subscription usage windows. **Check CLI version** works in all deployments. **Upgrade CLI** is available for supported native launchers. Docker updates its bundled programs when the host replaces the image, and keeps signed-out harnesses out of group chat and routing while preserving their member settings and history for when they sign in again.
   - Set adapter-level **Default Model** and **Default Reasoning Effort**.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
 - **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
 - **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Agent hop limit** (`2–16`), and prune saved command allow-rules.
-- **Authentication** *(remote container)*: Enroll or manage WebAuthn passkeys for the current HTTPS origin, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
-- **Packages** *(remote container)*: Install approved conda-forge command-line tools via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
-- **Network:** Shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup.
+- **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
+- **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
+- **Network:** Shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup; Docker Compose supports `MH_OUTBOUND_PROXY`.
+  - **Browser to Meta-Harness** *(browser UI)*: Click **Test connection** to measure median round-trip latency between the browser and the server.
   - **Service latency:** Measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
   - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
 - **Storage & Data:**
@@ -197,8 +199,12 @@ meta-harness serve [OPTIONS]
 | `--proxy <URL>` | Outbound proxy for the server and its child processes. Failed checks switch to direct routing and successful checks restore the proxy. | Startup proxy environment or Windows manual proxy |
 | `--data-dir <PATH>` | Override SQLite database & app data directory | OS app-data dir |
 | `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` | Override config, data, and Quick Session directories | OS standard dirs / `~/.meta-harness/workspaces` |
+| `MH_PERSIST_PAIRING_TOKEN`, `MH_TRUSTED_PROXIES`, `MH_OUTBOUND_PROXY` | Docker remote container options for persisted pairing tokens, proxy CIDR trust for sign-in cooldowns, and outbound proxy routing | Unset / disabled ([Remote deployment](REMOTE.md)) |
 
-The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire within 24 hours, or after 30 days when **Remember this device** is selected on HTTPS. **Settings → Authentication → Log out** revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
+The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire within 24 hours, or after 30 days when **Remember this device** is selected on HTTPS. **Workspace → Log out** (or **Settings → Authentication → Log out**) revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
+
+> [!WARNING]
+> A remote Docker deployment is a **single-owner workspace**, not a multi-tenant service: every signed-in browser or bearer token has shell, workspace, and container runtime access (including signed-in harness credentials). Prefer private tailnet access over direct Internet exposure, keep pairing URLs and the runtime volume private, and review [Security model and responsibilities](REMOTE.md#security-model-and-responsibilities) and the [Web security audit](SECURITY-AUDIT.md) before exposing the web app publicly.
 
 For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures outbound connections from the machine running the server. Browsers opening the web UI use their own network settings.
 

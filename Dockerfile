@@ -17,9 +17,9 @@ RUN node scripts/build.mjs --cli-only
 FROM node AS runtime
 ARG EXTRA_APT_PACKAGES=""
 RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y --no-install-recommends \
-    bash build-essential ca-certificates cmake curl git jq less openssh-client openssl \
+    bash bubblewrap build-essential ca-certificates cmake curl git jq less openssh-client openssl \
     libsecret-1-0 pipx pkg-config python3 python3-venv ripgrep tar unzip \
-    ${EXTRA_APT_PACKAGES} && rm -rf /var/lib/apt/lists/*
+    ${EXTRA_APT_PACKAGES} && bwrap --version && rm -rf /var/lib/apt/lists/*
 RUN case "$(dpkg --print-architecture)" in \
         arm64) arch=aarch64; sha=053b714663e5721d1362290279d66df98d3389f07cc4bb2782a9afa5a94d7ab3 ;; \
         amd64) arch=x86_64; sha=e3c34f16cb634d5f20ffd4aa60a2844b3cacbdb16b0566c2dfe1d89619f13cab ;; \

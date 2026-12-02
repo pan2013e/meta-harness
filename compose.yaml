@@ -8,6 +8,7 @@ services:
       MH_REMOTE_TRANSPORT: published-https
       MH_PERSIST_PAIRING_TOKEN: ${MH_PERSIST_PAIRING_TOKEN:-0}
       MH_TRUSTED_PROXIES: ${MH_TRUSTED_PROXIES:-}
+      MH_OUTBOUND_PROXY: ${MH_OUTBOUND_PROXY:-}
     ports:
       - "127.0.0.1:${MH_REMOTE_PORT:-4411}:4410"
     read_only: true

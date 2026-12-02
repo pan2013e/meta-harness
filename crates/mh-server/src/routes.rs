@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
 use mh_acp::{
     checkpoint_session_worktrees, commit_worktree_if_dirty, ensure_session_integration_worktree,
-    get_session_diff, init_git_repo, inspect_repo, probe_installed_adapters,
-    prune_session_worktree_checkouts, prune_session_worktrees, sync_member_worktree,
+    get_session_diff, init_git_repo, inspect_repo, prune_session_worktree_checkouts,
+    prune_session_worktrees, sync_member_worktree,
 };
 use mh_core::{
     ChatImage, ChatImageInput, DiffStat, GuidanceMode, IsolationMode, MemberRole, MemberStatus,
@@ -117,7 +117,7 @@ pub async fn list_fs(
         && let Some(root) = &state.auth.workspace_root
     {
         return Ok(Json(
-            json!({"current":"", "parent":null, "entries":[{"name":"Shared workspace", "path":root,
+            json!({"root":root, "current":"", "parent":null, "entries":[{"name":"Shared workspace", "path":root,
             "is_dir":true,"is_git_repo":root.join(".git").exists()}]}),
         ));
     }
@@ -255,6 +255,62 @@ pub async fn list_fs(
         "parent": parent,
         "entries": entries,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateFolderRequest {
+    parent: String,
+    name: String,
+}
+
+pub async fn create_fs_folder(
+    State(state): State<AppState>,
+    Json(body): Json<CreateFolderRequest>,
+) -> ApiResult<Value> {
+    let name = body.name.trim();
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', ':'])
+        || (cfg!(windows) && name.ends_with('.'))
+        || name.chars().any(char::is_control)
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Enter a valid folder name.",
+        ));
+    }
+    let parent = selected_folder(&state, &body.parent)?;
+    let parent = if state.auth.workspace_root.is_some() {
+        parent
+    } else {
+        normalize_path(&parent)
+            .ok()
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "Choose an existing parent folder."))?
+    };
+    let path = parent.join(name);
+    let created = tokio::task::spawn_blocking(move || {
+        mh_core::scoped_file::create_dir(&path)?;
+        Ok::<_, std::io::Error>(path)
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let path = created.map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => err_resp(
+            StatusCode::CONFLICT,
+            "A file or folder with that name already exists.",
+        ),
+        std::io::ErrorKind::PermissionDenied => {
+            err_resp(StatusCode::FORBIDDEN, "Cannot create a folder here.")
+        }
+        _ => err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("Could not create the folder. {error}"),
+        ),
+    })?;
+    Ok(Json(
+        json!({ "path": dunce::simplified(&path).to_string_lossy() }),
+    ))
 }
 
 pub async fn pick_fs_folder() -> ApiResult<Value> {
@@ -828,16 +884,20 @@ async fn create_session_workspace(
         (path, git)
     };
 
-    let probes = probe_installed_adapters(&cfg);
+    let ready = state.switch.chat_adapter_ids(&cfg).await;
     let member_inputs = if let Some(members) = body.members {
+        if let Some(member) = members
+            .iter()
+            .find(|member| !ready.contains(&member.adapter_id))
+        {
+            return Err(unavailable_member_adapter(&member.adapter_id));
+        }
         members
     } else {
         let mut members = cfg
             .adapters
             .iter()
-            .filter(|(id, a)| {
-                a.enabled && probes.iter().any(|p| p.adapter_id == **id && p.installed)
-            })
+            .filter(|(id, _)| ready.contains(*id))
             .map(|(id, a)| CreateMemberInput {
                 handle: id.clone(),
                 adapter_id: id.clone(),
@@ -854,9 +914,7 @@ async fn create_session_workspace(
             .list_global_personas()
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         for persona in personas {
-            if probes
-                .iter()
-                .any(|p| p.adapter_id == persona.adapter_id && p.installed)
+            if ready.contains(&persona.adapter_id)
                 && !members
                     .iter()
                     .any(|m| m.handle.eq_ignore_ascii_case(&persona.handle))
@@ -878,11 +936,6 @@ async fn create_session_workspace(
     let orch = body.orchestrator_member.or_else(|| {
         member_inputs
             .iter()
-            .filter(|m| {
-                probes
-                    .iter()
-                    .any(|p| p.adapter_id == m.adapter_id && p.installed)
-            })
             .min_by_key(|m| m.handle != "antigravity")
             .map(|m| m.handle.clone())
     });
@@ -1051,24 +1104,17 @@ pub async fn get_session(
         .get_session(&session_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
     let cfg = state.switch.config.read().await.clone();
-    // Session membership needs only executable availability. Credential probes run in Settings.
-    let installed: std::collections::BTreeSet<_> = cfg
-        .adapters
-        .iter()
-        .filter(|(_, adapter)| mh_acp::supervisor::resolve_adapter_command(adapter).is_ok())
-        .map(|(id, _)| id.as_str())
-        .collect();
+    let ready = state.switch.chat_adapter_ids(&cfg).await;
     let mut all_members = state
         .switch
         .store
         .list_members(&session_id)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    // Auto-provision default member for any newly installed adapter missing in older sessions
+    // Add newly available defaults and preserve the member records and history of signed-out adapters.
     for (id, a) in &cfg.adapters {
-        let is_installed = installed.contains(id.as_str());
         if sess.forked_from.is_none()
-            && is_installed
+            && ready.contains(id)
             && !all_members.iter().any(|m| m.handle == *id)
             && let Some(created) = state
                 .switch
@@ -1082,7 +1128,7 @@ pub async fn get_session(
 
     let members: Vec<_> = all_members
         .into_iter()
-        .filter(|m| installed.contains(m.adapter_id.as_str()))
+        .filter(|m| ready.contains(&m.adapter_id))
         .collect();
 
     let rules = state
@@ -1510,6 +1556,13 @@ async fn remove_session(
     Ok((removed_checkout, warnings))
 }
 
+pub(crate) fn unavailable_member_adapter(id: &str) -> (StatusCode, Json<Value>) {
+    err_resp(
+        StatusCode::BAD_REQUEST,
+        format!("Harness '{id}' is unavailable. Check its installation and sign-in in Settings."),
+    )
+}
+
 pub async fn upsert_session_member(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -1526,15 +1579,14 @@ pub async fn upsert_session_member(
             "handle must contain only alphanumeric, '-', or '_' characters",
         ));
     }
+    let cfg = state.switch.config.read().await.clone();
     if !state
         .switch
-        .config
-        .read()
+        .chat_adapter_ids(&cfg)
         .await
-        .adapters
-        .contains_key(&body.adapter_id)
+        .contains(&body.adapter_id)
     {
-        return Err(err_resp(StatusCode::BAD_REQUEST, "unknown adapter"));
+        return Err(unavailable_member_adapter(&body.adapter_id));
     }
     let member = state
         .switch

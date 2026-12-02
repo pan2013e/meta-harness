@@ -5,6 +5,7 @@ import {
   ChevronRight,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
   Loader2,
   Search,
   X,
@@ -76,10 +77,15 @@ export function FolderPickerModal({
   const [submitting, setSubmitting] = useState(false);
   const [manualPath, setManualPath] = useState("");
   const [selectedPath, setSelectedPath] = useState("");
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const browseRequest = useRef<AbortController | null>(null);
   const openRequest = useRef<AbortController | null>(null);
+  const folderRequest = useRef<AbortController | null>(null);
+  const folderParent = current || sharedRoot;
 
   const load = useCallback(async (rawPath?: string) => {
+    if (folderRequest.current) return;
     const target = rawPath ? stripOuterQuotes(rawPath) : undefined;
     browseRequest.current?.abort();
     const request = new AbortController();
@@ -88,6 +94,7 @@ export function FolderPickerModal({
     const signal = AbortSignal.any([request.signal, timeout]);
     setLoading(true);
     setFilterQuery("");
+    setFolderName(null);
     try {
       const res = await api.listFs(target, signal);
       if (signal.aborted) return;
@@ -115,12 +122,13 @@ export function FolderPickerModal({
     return () => {
       browseRequest.current?.abort();
       openRequest.current?.abort();
+      folderRequest.current?.abort();
     };
   }, [load]);
 
   const submitPath = async (raw: string) => {
     const cleaned = stripOuterQuotes(raw);
-    if (!cleaned || openRequest.current) return;
+    if (!cleaned || openRequest.current || folderRequest.current) return;
     const request = new AbortController();
     openRequest.current = request;
     setSubmitting(true);
@@ -131,6 +139,28 @@ export function FolderPickerModal({
     } finally {
       openRequest.current = null;
       if (!request.signal.aborted) setSubmitting(false);
+    }
+  };
+
+  const createFolder = async () => {
+    const name = folderName?.trim();
+    if (!folderParent || !name || loading || openRequest.current || folderRequest.current) return;
+    const request = new AbortController();
+    folderRequest.current = request;
+    setCreating(true);
+    let path: string | undefined;
+    try {
+      ({ path } = await api.createFolder(folderParent, name, request.signal));
+    } catch (error) {
+      if (!request.signal.aborted) reportInAppError(error);
+    } finally {
+      folderRequest.current = null;
+      if (!request.signal.aborted) setCreating(false);
+    }
+    if (path && !request.signal.aborted) {
+      setManualPath(path);
+      setSelectedPath(path);
+      void load(path);
     }
   };
 
@@ -225,19 +255,40 @@ export function FolderPickerModal({
               ))}
             </div>
 
-            {entries.length > 5 && (
-              <div className="relative w-44">
-                <Search className="w-3 h-3 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={filterQuery}
-                  onChange={(e) => setFilterQuery(e.target.value)}
-                  placeholder="Filter folders…"
-                  className="w-full rounded-lg bg-inset border border-line focus:border-brand pl-7 pr-2 py-1 text-[11px] text-ink focus:outline-none"
-                />
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {folderParent && (
+                <button type="button" className="settings-button" aria-expanded={folderName !== null}
+                  disabled={loading || creating || submitting}
+                  onClick={() => setFolderName((name) => name === null ? "" : null)}>
+                  <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" /> New folder
+                </button>
+              )}
+              {entries.length > 5 && (
+                <div className="relative w-44">
+                  <Search className="w-3 h-3 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={filterQuery}
+                    onChange={(e) => setFilterQuery(e.target.value)}
+                    placeholder="Filter folders…"
+                    className="w-full rounded-lg bg-inset border border-line focus:border-brand pl-7 pr-2 py-1 text-[11px] text-ink focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
           </div>
+
+          {folderName !== null && (
+            <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
+              <input type="text" aria-label="New folder name" placeholder="Folder name" autoFocus value={folderName} disabled={creating}
+                onChange={(event) => setFolderName(event.target.value)}
+                className="min-w-32 flex-1 rounded-lg border border-line bg-inset px-3 py-2 text-xs focus:border-brand focus:outline-none" />
+              <button className="settings-button" disabled={creating || !folderName.trim()} aria-busy={creating || undefined}>
+                {creating && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
+                {creating ? "Creating…" : "Create"}
+              </button>
+            </form>
+          )}
 
           {/* Recent Projects */}
           {projects.length > 0 && (
@@ -363,7 +414,7 @@ export function FolderPickerModal({
             </button>
             <button
               type="button"
-              disabled={!effectiveTarget || submitting}
+              disabled={!effectiveTarget || submitting || creating}
               onClick={() => void submitPath(effectiveTarget)}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >

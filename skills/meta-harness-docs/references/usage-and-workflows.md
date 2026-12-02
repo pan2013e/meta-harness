@@ -4,7 +4,7 @@
 
 Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. Participants without ACP fork support start fresh native conversations from the copied chat. **Settings → Session → Direct guidance** selects queueing or targeted interruption for messages with leading mentions.
 
-- **Git-backed projects:** Open the repository or linked-worktree root from the sidebar. Desktop uses a native folder picker and the web UI browses folders on the server. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
+- **Git-backed projects:** Open the repository or linked-worktree root from the sidebar. Desktop uses a native folder picker; the browser UI browses folders on the server and can create new child folders directly. Projects can be removed from recents without deleting their transcripts. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
 - **Non-Git Folders:** Offer an **Initialize Git** button in the sidebar/Welcome screen or run in **Shared Folder** mode with turns serialized on one session lock.
 - **Quick Sessions:** Leave **Quick Sessions** selected in the project dropdown to work outside any repository. Checkouts live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), initialized with Git when it is installed.
 - **Session menu:** Right-click a session for **Rename**, **Archive**, **Delete**, **Export**, and **Copy Session ID**. Pasting an ID links to the session by title while preserving the ID in the message.
@@ -68,31 +68,32 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 - **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to the checked-out base branch. Patch mode leaves the changes unstaged. With `git.auto_merge_clean_turns = false`, executor commits stay on their own branches for manual integration.
 - **Working alongside another agent:** Review the session base and current checkout commits. Refresh after a target change. A dirty checkout, an in-progress Git operation, or conflicting changes can block promotion.
 - **Workspace tabs:** Chats, web links and file previews open in tabs. Middle-click closes a tab. **New** keeps a draft until the first send. File links open Monaco, image, PDF.js or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}`.
-- **Interactive PTY Terminal (`Ctrl` + backtick, or `Cmd` + backtick on macOS):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs. Within the shell, use `+` to open another worktree terminal.
+- **Interactive PTY Terminal (`Ctrl` + backtick, or `Cmd` + backtick on macOS):** Opens a session's **Shell** tab. Shells stay connected while you switch tabs, can reconnect to the same live PTY for up to two minutes after a short network drop (replaying up to 512 KiB of output), and offer Copy/Paste controls alongside keyboard shortcuts. Within the shell, use `+` to open another worktree terminal.
 - **Project Memory:** Shared across all sessions of a project (`episodic_jobs` + `project_facts` in FTS5).
 
 ---
 
 ## 4. Settings, Profiles, CLI Options, & Remote Access
 
-Open **Settings** from the bottom-left sidebar:
+Open **Workspace → Settings** from the bottom-left sidebar (the **Workspace** menu also previews subscription usage and has **Log out** in remote deployments):
 - **Appearance:** `Obsidian Studio` (default), `Tokyo Night`, `Catppuccin Mocha`, `Paper Daylight`.
 - **Notifications:** Opt in to approval and turn completion alerts. Electron uses system notifications and the standalone web app needs browser permission and an open tab.
-- **Harnesses & Models:** Probe CLIs, refresh quotas, choose defaults, and manage separate profiles. Codex offers browser and device-code methods from the sign-in button.
+- **Harnesses & Models:** Probe CLIs, refresh quotas, choose defaults, and manage separate profiles. Codex offers browser and device-code methods from the sign-in button. In Docker, signed-out harnesses stay out of chat/routing until signed in while preserving member settings and history.
 - **Skills:** View enabled/disabled global & repo-local (`.agents/skills/`) skills, install from **Local Folder** or **Git / GitHub URL**, author custom skills inline, inspect/edit files, reset built-ins, or uninstall.
 - **Global Personas:** Reusable specialist templates (e.g. `@codex-reviewer`) copied into new sessions or added via **Add to session**.
 - **Session:** Reassign orchestrator, tune `max_hops` (`2–16`), edit member models/personas, adjust approval mode, prune session command allow-rules.
-- **Authentication** *(remote container)*: Name and list passkeys for the current HTTPS origin, verify with a passkey or pairing token to remove one, or **Log out** of the current browser session.
-- **Packages** *(remote container)*: Install approved conda-forge command-line tools from `/etc/meta-harness/packages.json` via Pixi into the persistent container volume.
-- **Network:** Desktop proxy changes take effect immediately. A failed explicit proxy check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. Service latency measures response-header timings for ChatGPT, Gemini, and Claude from the server's current route.
+- **Authentication** *(remote container)*: Name, enroll (within a 5-minute owner-verification window), and list passkeys for the current HTTPS origin, verify with a passkey or pairing token to remove one, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session.
+- **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 default tools in `/etc/meta-harness/packages.json`) via Pixi into the persistent container volume.
+- **Network:** Desktop proxy changes take effect immediately; Docker Compose accepts `MH_OUTBOUND_PROXY`. A failed explicit proxy check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. Browser UIs include **Browser to Meta-Harness** (`Test connection`) alongside server-side **Service latency** for ChatGPT, Gemini, and Claude.
 - **Storage & Data:** Itemized disk usage breakdown, **Clear Caches & Orphans**, **Delete Archived Sessions**, and versioned JSON Settings export/import.
-- **About:** App version, six-character build commit, license and third-party notices, and release update checks.
+- **About:** App version, six-character build commit, paged license and third-party notices, and release/image update checks.
 
 ### CLI & Environment Overrides
 - Run as a standard user. Both app entry points refuse Unix root and elevated Windows launches.
 - `meta-harness [serve]` flags include `--bind <ADDR:PORT>` (default `127.0.0.1:4410`), `--tls-cert <PATH>`, `--tls-key <PATH>`, `--auth-token <TOKEN>`, `--no-open`, `--no-tray`, `--config <PATH>`, and `--data-dir <PATH>`.
-- Env overrides: `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` (defaults Quick Sessions to `~/.meta-harness/workspaces`).
+- Env overrides: `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` (defaults Quick Sessions to `~/.meta-harness/workspaces`). Docker Compose also supports `MH_PERSIST_PAIRING_TOKEN=1`, `MH_TRUSTED_PROXIES`, and `MH_OUTBOUND_PROXY`.
 - `--proxy <URL>` configures outbound connections from the standalone server and its harnesses. A browser uses its own network settings. Loopback remains direct.
-- Native listeners serve local clients only. Public or reverse-proxied access requires the isolated Linux remote container (`MH_REMOTE_ROOT`, see `docs/REMOTE.md`), HTTPS (directly via `--tls-cert`/`--tls-key` or behind an HTTPS reverse proxy that forwards the original `Host` and WebSocket upgrades), and authentication.
-- Pair in a browser with the printed pairing token (or sign in with an enrolled passkey at the public HTTPS origin); API clients can send `Authorization: Bearer <TOKEN>` over HTTPS. Browser sessions use a random in-memory session ID in an `HttpOnly; SameSite=Strict` cookie (`Secure` over HTTPS) bound to the request authority, expire after 24 hours, and close open chat and terminal sockets on expiry or **Log out**.
-- Microsoft Store manages Windows desktop updates. macOS desktop updates use the disk image from GitHub Releases. Docker deployments update through Docker Compose and GHCR. Local standalone builds provide `install` and `uninstall`. Uninstall keeps sessions and settings.
+- Native listeners serve local clients only. Public or reverse-proxied access requires the isolated Linux remote container (`MH_REMOTE_ROOT`, Landlock ABI 6 / Linux 6.12+, see `docs/REMOTE.md`), HTTPS (directly via `--tls-cert`/`--tls-key` or behind an HTTPS reverse proxy that forwards the original `Host` and WebSocket upgrades), and authentication.
+- Pair in a browser with the printed pairing token (or sign in with an enrolled passkey at the public HTTPS origin); API clients can send `Authorization: Bearer <TOKEN>` over HTTPS. Ordinary browser sessions use random in-memory IDs in `HttpOnly; SameSite=Strict` cookies (`Secure` over HTTPS) for up to 24 hours; **Remember this device for 30 days** persists hashed session tokens in SQLite. Five failed attempts in ten minutes trigger a ten-minute cooldown. Logout or device revocation closes open chat/terminal sockets and invalidates browser-issued preview links.
+- **Remote security reminder:** A Docker deployment is a **single-owner workspace** (not multi-tenant): any paired browser or bearer token gets shell, workspace, and container runtime access (including harness credentials). Prefer Tailnet-only access over direct public exposure, protect pairing URLs and the runtime volume, keep **Require approval** for untrusted repos, and review `docs/REMOTE.md` and `docs/SECURITY-AUDIT.md`.
+- Microsoft Store manages Windows desktop updates. macOS desktop updates use the disk image from GitHub Releases. Docker deployments update via `node scripts/update-container.mjs <version>` or Docker Compose + GHCR. Local standalone builds provide `install` and `uninstall`. Uninstall keeps sessions and settings.

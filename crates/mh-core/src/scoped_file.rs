@@ -79,6 +79,11 @@ pub fn open_read(path: &Path) -> io::Result<File> {
     open(path, false)
 }
 
+pub fn create_dir(path: &Path) -> io::Result<()> {
+    let (dir, name) = parent(path, false)?;
+    dir.create_dir(name)
+}
+
 pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut file = open(path, true)?;

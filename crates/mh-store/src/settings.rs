@@ -47,6 +47,7 @@ impl Store {
         &self,
         session_id: &str,
         handle: &str,
+        adapter_id: &str,
     ) -> Result<SessionMember, StoreError> {
         let changed = self.conn()?.execute(
             "INSERT INTO session_members (session_id, handle, adapter_id, display_name, role,
@@ -54,10 +55,10 @@ impl Store {
              SELECT s.id, p.handle, p.adapter_id, p.display_name, 'executor',
                     p.persona_prompt, p.active_model, p.active_effort
              FROM global_personas p CROSS JOIN sessions s
-             WHERE p.handle = ?1 AND s.id = ?2 AND s.archived_at IS NULL
+             WHERE p.handle = ?1 AND s.id = ?2 AND p.adapter_id = ?3 AND s.archived_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM session_members
                    WHERE session_id = s.id AND handle = p.handle COLLATE NOCASE)",
-            params![handle, session_id],
+            params![handle, session_id, adapter_id],
         )?;
         if changed == 0 {
             return Err(StoreError::Conflict(

@@ -1,6 +1,8 @@
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{
     Extension,
@@ -14,7 +16,10 @@ use axum::{
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::time::{Instant, MissedTickBehavior};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use mh_acp::{ensure_member_worktree, member_worktree_path};
 use mh_core::IsolationMode;
@@ -29,6 +34,85 @@ pub struct PtyQuery {
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub target: Option<String>,
+    #[serde(default)]
+    pub resumable: bool,
+    pub terminal: Option<Uuid>,
+    #[serde(default)]
+    pub after: u64,
+}
+
+const DETACH_GRACE: Duration = Duration::from_secs(120);
+const KEEPALIVE: Duration = Duration::from_secs(15);
+const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
+const REPLAY_BYTES: usize = 512 * 1024;
+
+pub(crate) struct PtySessions {
+    slots: Arc<Semaphore>,
+    terminals: Mutex<HashMap<Uuid, PtySession>>,
+}
+
+#[derive(Clone)]
+struct PtySession {
+    session_id: String,
+    auth_binding: String,
+    attach: mpsc::Sender<Attachment>,
+    stop: CancellationToken,
+}
+
+struct Attachment {
+    socket: WebSocket,
+    size: PtySize,
+    after: u64,
+}
+
+struct ShellRegistration {
+    registry: Arc<PtySessions>,
+    terminal: Uuid,
+}
+
+impl Drop for ShellRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut terminals) = self.registry.terminals.lock() {
+            terminals.remove(&self.terminal);
+        }
+    }
+}
+
+impl PtySessions {
+    pub(crate) fn new() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(32)),
+            terminals: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn find(&self, terminal: Uuid, session_id: &str, access: &SessionAccess) -> Option<PtySession> {
+        self.terminals
+            .lock()
+            .ok()?
+            .get(&terminal)
+            .filter(|entry| {
+                entry.session_id == session_id && entry.auth_binding == access.binding()
+            })
+            .cloned()
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CloseTerminalQuery {
+    terminal: Uuid,
+}
+
+pub(crate) async fn close_terminal(
+    AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<CloseTerminalQuery>,
+    Extension(access): Extension<SessionAccess>,
+    Extension(registry): Extension<Arc<PtySessions>>,
+) -> StatusCode {
+    if let Some(shell) = registry.find(query.terminal, &session_id, &access) {
+        shell.stop.cancel();
+    }
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,6 +120,7 @@ pub struct PtyQuery {
 enum ClientPtyMsg {
     Input { data: String },
     Resize { cols: u16, rows: u16 },
+    Terminate,
 }
 
 pub(crate) async fn session_pty_ws_handler(
@@ -44,9 +129,39 @@ pub(crate) async fn session_pty_ws_handler(
     Query(q): Query<PtyQuery>,
     State(state): State<AppState>,
     Extension(access): Extension<SessionAccess>,
-    Extension(slots): Extension<Arc<tokio::sync::Semaphore>>,
+    Extension(registry): Extension<Arc<PtySessions>>,
 ) -> Response {
-    let Ok(slot) = slots.try_acquire_owned() else {
+    let size = terminal_size(q.cols.unwrap_or(80), q.rows.unwrap_or(24));
+    let ws = ws.max_message_size(1024 * 1024).max_frame_size(1024 * 1024);
+    if let Some(terminal) = q.terminal {
+        let active = state
+            .switch
+            .store
+            .get_session(&session_id)
+            .is_ok_and(|session| session.archived_at.is_none());
+        let shell = active
+            .then(|| registry.find(terminal, &session_id, &access))
+            .flatten();
+        return ws.on_upgrade(move |mut socket| async move {
+            if let Some(shell) = shell {
+                let permit = tokio::select! {
+                    () = access.expires() => { close_expired_socket(&mut socket).await; return; }
+                    permit = shell.attach.reserve() => permit,
+                };
+                if let Ok(permit) = permit {
+                    permit.send(Attachment {
+                        socket,
+                        size,
+                        after: q.after,
+                    });
+                    return;
+                }
+            }
+            send_json(&mut socket, json!({ "type": "gone" })).await;
+        });
+    }
+
+    let Ok(slot) = Arc::clone(&registry.slots).try_acquire_owned() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "Close an existing terminal before opening another.",
@@ -58,25 +173,36 @@ pub(crate) async fn session_pty_ws_handler(
         Err(error) => return error.into_response(),
     };
     let container = state.auth.workspace_root.is_some();
-    let cols = q.cols.unwrap_or(80).clamp(20, 400);
-    let rows = q.rows.unwrap_or(24).clamp(6, 200);
     #[cfg(target_os = "linux")]
     let executable = state.switch.self_exe.clone();
-    ws.max_message_size(1024 * 1024)
-        .max_frame_size(1024 * 1024)
-        .on_upgrade(move |socket| async move {
-            let _slot = slot;
-            handle_pty_socket(
+    ws.on_upgrade(move |socket| async move {
+        handle_pty_socket(
+            Attachment {
                 socket,
+                size,
+                after: 0,
+            },
+            PtyLaunch {
                 cwd,
-                (cols, rows),
                 container,
-                access,
+                resumable: q.resumable.then_some((registry, session_id)),
+                _slot: slot,
                 #[cfg(target_os = "linux")]
                 executable,
-            )
-            .await
-        })
+            },
+            access,
+        )
+        .await
+    })
+}
+
+fn terminal_size(cols: u16, rows: u16) -> PtySize {
+    PtySize {
+        rows: rows.clamp(6, 200),
+        cols: cols.clamp(20, 400),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
 }
 
 async fn resolve_pty_cwd(
@@ -262,29 +388,40 @@ pub fn exec_pty_shell(parent_pid: u32, arguments: &[std::ffi::OsString]) -> std:
     Err(std::process::Command::new(program).args(args).exec())
 }
 
-async fn handle_pty_socket(
-    mut socket: WebSocket,
+struct PtyLaunch {
     cwd: PathBuf,
-    size: (u16, u16),
     container: bool,
-    access: SessionAccess,
-    #[cfg(target_os = "linux")] executable: PathBuf,
-) {
-    let (cols, rows) = size;
+    resumable: Option<(Arc<PtySessions>, String)>,
+    _slot: OwnedSemaphorePermit,
+    #[cfg(target_os = "linux")]
+    executable: PathBuf,
+}
+
+async fn send_json(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
+    tokio::time::timeout(
+        SOCKET_WRITE_TIMEOUT,
+        socket.send(Message::Text(frame.to_string().into())),
+    )
+    .await
+    .is_ok_and(|sent| sent.is_ok())
+}
+
+async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: SessionAccess) {
+    let PtyLaunch {
+        cwd,
+        container,
+        resumable,
+        _slot,
+        #[cfg(target_os = "linux")]
+        executable,
+    } = launch;
     let pty_system = native_pty_system();
-    let Ok(pair) = pty_system.openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    }) else {
-        let _ = socket
-            .send(Message::Text(
-                json!({ "type": "output", "data": "\r\n[Failed to allocate PTY]\r\n" })
-                    .to_string()
-                    .into(),
-            ))
-            .await;
+    let Ok(pair) = pty_system.openpty(initial.size) else {
+        send_json(
+            &mut initial.socket,
+            json!({ "type": "error", "message": "Could not allocate a terminal." }),
+        )
+        .await;
         return;
     };
 
@@ -301,13 +438,11 @@ async fn handle_pty_socket(
         cmd
     };
     let Ok(mut child) = pair.slave.spawn_command(cmd) else {
-        let _ = socket
-            .send(Message::Text(
-                json!({ "type": "output", "data": "\r\n[Failed to spawn shell process]\r\n" })
-                    .to_string()
-                    .into(),
-            ))
-            .await;
+        send_json(
+            &mut initial.socket,
+            json!({ "type": "error", "message": "Could not start the shell process." }),
+        )
+        .await;
         return;
     };
     #[cfg(windows)]
@@ -316,16 +451,6 @@ async fn handle_pty_socket(
     // portable-pty creates a new session, so the shell starts in its own process group.
     let mut process_tree = mh_acp::ProcessTreeGuard::attach_process_group(child.process_id());
     drop(pair.slave);
-
-    let initial_cwd = json!({ "type": "cwd", "path": dunce::simplified(&cwd).to_string_lossy() });
-    if socket
-        .send(Message::Text(initial_cwd.to_string().into()))
-        .await
-        .is_err()
-    {
-        let _ = child.kill();
-        return;
-    }
 
     let Ok(mut reader) = pair.master.try_clone_reader() else {
         let _ = child.kill();
@@ -373,35 +498,115 @@ async fn handle_pty_socket(
         }
     });
 
+    let stop = CancellationToken::new();
+    let (attach, mut attachments) = mpsc::channel(1);
+    let registration = resumable.and_then(|(registry, session_id)| {
+        let terminal = Uuid::new_v4();
+        registry.terminals.lock().ok()?.insert(
+            terminal,
+            PtySession {
+                session_id,
+                auth_binding: access.binding().into(),
+                attach,
+                stop: stop.clone(),
+            },
+        );
+        Some(ShellRegistration { registry, terminal })
+    });
+    let terminal = registration.as_ref().map(|entry| entry.terminal);
+    let mut socket = None;
     let pump = async {
+        let mut attachment = Some(initial);
+        let mut first = true;
         let mut pending_input = None;
+        let mut shell_exited = false;
+        let mut history = TerminalOutput::default();
+        let grace = tokio::time::sleep(DETACH_GRACE);
+        tokio::pin!(grace);
+        let mut keepalive = tokio::time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
+        keepalive.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            if let Some(mut attach) = attachment.take() {
+                socket = None;
+                if let Ok(master) = master.lock() {
+                    let _ = master.resize(attach.size);
+                }
+                if terminal.is_none_or(|_| first)
+                    || history.replay(&mut attach.socket, attach.after).await
+                {
+                    if shell_exited {
+                        send_json(&mut attach.socket, json!({ "type": "exit" })).await;
+                        break;
+                    }
+                    let ready = if let Some(terminal) = terminal {
+                        send_json(
+                            &mut attach.socket,
+                            json!({ "type": "ready", "terminal": terminal }),
+                        )
+                        .await
+                    } else {
+                        true
+                    };
+                    if ready
+                        && (!first
+                            || send_json(
+                                &mut attach.socket,
+                                json!({
+                                    "type": "cwd", "path": dunce::simplified(&cwd).to_string_lossy()
+                                }),
+                            )
+                            .await)
+                    {
+                        socket = Some(attach.socket);
+                        keepalive.reset();
+                    }
+                }
+                first = false;
+                grace.as_mut().reset(Instant::now() + DETACH_GRACE);
+            }
+            if socket.is_none() && terminal.is_none() {
+                break;
+            }
             tokio::select! {
+                () = &mut grace, if socket.is_none() => break,
+                Some(next) = attachments.recv() => {
+                    attachment = Some(next);
+                }
                 permit = in_tx.reserve(), if pending_input.is_some() => {
                     let Ok(permit) = permit else { break; };
                     if let Some(bytes) = pending_input.take() {
                         permit.send(bytes);
                     }
                 }
-                maybe_out = out_rx.recv() => {
+                maybe_out = out_rx.recv(), if !shell_exited => {
                     match maybe_out {
                         Some(text) => {
-                            let frame = json!({ "type": "output", "data": text }).to_string();
-                            if socket.send(Message::Text(frame.into())).await.is_err() {
-                                break;
+                            let seq = history.push(text);
+                            if let Some(ws) = socket.as_mut()
+                                && !send_json(ws, json!({ "type": "output", "seq": seq, "data": history.back() })).await
+                            {
+                                socket = None;
+                                grace.as_mut().reset(Instant::now() + DETACH_GRACE);
                             }
                         }
                         None => {
-                            let _ = socket
-                                .send(Message::Text(
-                                    json!({ "type": "exit" }).to_string().into(),
-                                ))
-                                .await;
-                            break;
+                            if let Some(ws) = socket.as_mut() {
+                                send_json(ws, json!({ "type": "exit" })).await;
+                                break;
+                            }
+                            shell_exited = true;
                         }
                     }
                 }
-                ws_msg = socket.recv(), if pending_input.is_none() => {
+                _ = keepalive.tick(), if socket.is_some() => {
+                    if let Some(ws) = socket.as_mut()
+                        && !send_json(ws, json!({ "type": "heartbeat" })).await
+                    {
+                        socket = None;
+                        grace.as_mut().reset(Instant::now() + DETACH_GRACE);
+                    }
+                }
+                ws_msg = async { socket.as_mut()?.recv().await }, if socket.is_some() && pending_input.is_none() => {
                     match ws_msg {
                         Some(Ok(Message::Text(txt))) => {
                             if let Ok(parsed) = serde_json::from_str::<ClientPtyMsg>(&txt) {
@@ -411,24 +616,20 @@ async fn handle_pty_socket(
                                     }
                                     ClientPtyMsg::Resize { cols, rows } => {
                                         if let Ok(m) = master.lock() {
-                                            let _ = m.resize(PtySize {
-                                                rows: rows.clamp(6, 200),
-                                                cols: cols.clamp(20, 400),
-                                                pixel_width: 0,
-                                                pixel_height: 0,
-                                            });
+                                            let _ = m.resize(terminal_size(cols, rows));
                                         }
                                     }
+                                    ClientPtyMsg::Terminate => break,
                                 }
                             }
                         }
                         Some(Ok(Message::Binary(bin))) => {
                             pending_input = Some(bin.to_vec());
                         }
-                        Some(Ok(Message::Ping(p))) => {
-                            let _ = socket.send(Message::Pong(p)).await;
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                            socket = None;
+                            grace.as_mut().reset(Instant::now() + DETACH_GRACE);
                         }
-                        Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                         _ => {}
                     }
                 }
@@ -437,19 +638,72 @@ async fn handle_pty_socket(
     };
     let expired = tokio::select! {
         () = access.expires() => true,
+        () = stop.cancelled() => false,
         () = pump => false,
     };
 
+    drop(registration);
+    drop(attachments);
+    if expired && let Some(ws) = socket.as_mut() {
+        close_expired_socket(ws).await;
+    }
+    // Release the browser connection before waiting on the platform PTY teardown.
+    drop(socket);
     drop(in_tx);
     drop(out_rx);
     process_tree.kill_tree();
     let _ = tokio::task::spawn_blocking(move || {
         let _ = child.kill();
+        drop(master);
         let _ = child.wait();
     })
     .await;
-    if expired {
-        close_expired_socket(&mut socket).await;
+}
+
+#[derive(Default)]
+struct TerminalOutput {
+    seq: u64,
+    bytes: usize,
+    frames: VecDeque<(u64, String)>,
+}
+
+impl TerminalOutput {
+    fn push(&mut self, text: String) -> u64 {
+        self.seq += 1;
+        self.bytes += text.len();
+        self.frames.push_back((self.seq, text));
+        while self.bytes > REPLAY_BYTES && self.frames.len() > 1 {
+            if let Some((_, oldest)) = self.frames.pop_front() {
+                self.bytes -= oldest.len();
+            }
+        }
+        self.seq
+    }
+
+    fn back(&self) -> &str {
+        self.frames.back().map_or("", |(_, text)| text.as_str())
+    }
+
+    async fn replay(&self, socket: &mut WebSocket, after: u64) -> bool {
+        if self
+            .frames
+            .front()
+            .is_some_and(|(seq, _)| after.saturating_add(1) < *seq)
+            && !send_json(socket, json!({ "type": "output_skipped" })).await
+        {
+            return false;
+        }
+        for (seq, data) in self.frames.iter().filter(|(seq, _)| *seq > after) {
+            if !send_json(
+                socket,
+                json!({ "type": "output", "seq": seq, "data": data }),
+            )
+            .await
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 

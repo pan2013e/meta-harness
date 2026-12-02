@@ -3,7 +3,7 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
-import { useAppStore } from "../../store/useAppStore";
+import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import type { GlobalPersona } from "../../types/api";
 import { PersonaModelFields } from "./PersonaModelFields";
 
@@ -13,7 +13,7 @@ const actionClass = "settings-button";
 export function GlobalPersonas() {
   const {
     adapters, adapterCatalogs, probes, globalPersonas, saveGlobalPersona, deleteGlobalPersona,
-    activeSession, members, selectSession,
+    activeSession, members, selectSession, remoteAccess,
   } = useAppStore(useShallow((state) => ({
     adapters: state.adapters,
     adapterCatalogs: state.adapterCatalogs,
@@ -24,6 +24,7 @@ export function GlobalPersonas() {
     activeSession: state.activeSession,
     members: state.members,
     selectSession: state.selectSession,
+    remoteAccess: state.remoteAccess,
   })));
   const [editor, setEditor] = useState<{ persona: GlobalPersona; creating: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
@@ -131,7 +132,7 @@ export function GlobalPersonas() {
         </form>
       )}
       {globalPersonas.map((persona) => {
-        const installed = probes.some((probe) => probe.adapter_id === persona.adapter_id && probe.installed);
+        const ready = probes.some((probe) => probe.adapter_id === persona.adapter_id && chatAdapterAvailable(probe, remoteAccess));
         const inSession = members.some((member) => member.handle.toLowerCase() === persona.handle);
         return (
           <article key={persona.handle} className="settings-card space-y-2">
@@ -142,9 +143,9 @@ export function GlobalPersonas() {
               </div>
               <div className="flex flex-wrap items-center gap-1">
                 {activeSession && !activeSession.archived_at && (
-                  <button type="button" className={actionClass} disabled={saving || inSession || !installed}
+                  <button type="button" className={actionClass} disabled={saving || inSession || !ready}
                     onClick={() => addToSession(persona)}>
-                    {inSession ? "In session" : installed ? "Add to session" : "Harness unavailable"}
+                    {inSession ? "In session" : ready ? "Add to session" : "Harness unavailable"}
                   </button>
                 )}
                 <button type="button" aria-label={"Edit global persona @" + persona.handle} disabled={saving}

@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-## 0.18.0
+## 0.18.1
 
 - Remove projects from recents and reopen their chat histories. Session creation, deletion and project changes reach other open browsers and reconcile after reconnecting.
 - Add a workspace menu with quota previews and remote logout, searchable container packages, paged third-party notices and a browser-to-server latency test.
 - Overlap shell startup with renderer loading. Docker Bash displays pending typing inline at an echo-enabled prompt. Refine phone notifications, safe areas, scrolling and reduced-motion loading states.
 - Offer 30-day remembered remote sign-ins, a device list with revocation and a ten-minute cooldown after five failed sign-in attempts per device or source address.
-- Harden browser and bearer authentication, passkey enrollment, preview revocation, file opens, and web command resource limits. Update bundled SQLite and affected npm dependencies. [Web security audit](https://github.com/pan2013e/meta-harness/blob/v0.18.0/docs/SECURITY-AUDIT.md)
+- Harden browser and bearer authentication, passkey enrollment, preview revocation, file opens, and web command resource limits. Update bundled SQLite and affected npm dependencies. [Web security audit](https://github.com/pan2013e/meta-harness/blob/v0.18.1/docs/SECURITY-AUDIT.md)
 - Move the container to Debian 13 and verified standalone uv binaries. Release builds retain vulnerability inventories for both Linux architectures.
 
 ## 0.17.0

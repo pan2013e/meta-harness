@@ -1,10 +1,10 @@
-# Web security audit · 0.18.0
+# Web security audit · 0.18.1
 
 Reviewed December 2, 2026. The scope is the native CLI's browser interface and the Linux container's remote browser interface, including their shared Rust service, embedded frontend, ACP broker, WebSockets and release inputs.
 
 ## Who is trusted
 
-The native CLI listens on loopback and serves local clients. Processes running under the same desktop account can use the local service. An explicit access token is available for installations that need it. The container authenticates remote clients and exposes the shared project volume and managed Quick Session workspaces. Its default Compose configuration publishes the host port on loopback. The operator owns HTTPS termination, proxy configuration and the choice of host mounts.
+The native CLI listens on loopback and serves local clients. On a shared machine, other OS accounts that can connect to its loopback port can also use a tokenless service, including its shell. Use tokenless mode on a trusted single-user host. An explicit access token is available, and its command line, pairing URL and logs must be private. A separately isolated authenticated deployment is appropriate when local accounts are mutually untrusted. The container authenticates remote clients and exposes the shared project volume and managed Quick Session workspaces. Its default Compose configuration publishes the host port on loopback. The operator owns HTTPS termination, proxy configuration and the choice of host mounts.
 
 A paired device represents the workspace owner. Shells, development tools and local harness profiles run with the container runtime account. Code given an unrestricted shell can access files available to that account, including persistent application state. Use a separate deployment and runtime volume for a different trust group. Host files made available through a custom bind mount inherit the permissions of that mount. [Deployment and volume configuration](REMOTE.md)
 
@@ -30,3 +30,20 @@ The SQLite advisory matters here because Meta-Harness uses WAL mode. The advisor
 - A scan of the published 0.17.0 AMD64 image found advisory matches in 50 Debian 12 source-package versions and two Python package versions. An inventory of its 267 installed npm package versions found matches for `glob`, `minimatch` and `tar`. The scanner also recognized Rust packages embedded in uv. These were distinct from the application lockfile findings. This prompted the move to the stable Debian release, system security upgrades at build time, a newer uv, and removal of the dedicated pip/setuptools environment used only to install uv. [Debian releases](https://www.debian.org/releases/)
 - The release workflow keeps the full per-architecture image and npm reports as Actions artifacts named `image-audit-amd64` and `image-audit-arm64`. A package match requires review against the distro patch level, vendor build and code path. Opaque vendor binaries can contain dependencies that inventory tools cannot identify. [Release workflow](../.github/workflows/release-build.yml) · [OSV-Scanner](https://github.com/google/osv-scanner)
 - The audit covers the application and its release artifacts. A running operator's Mac, reverse proxy, TLS settings, and private keys require separate deployment verification.
+
+## Container findings reviewed before publication
+
+Both native container builds passed the non-publishing release workflow. Their inventories agreed on the counts below. The reviewed candidate was `a312668`. The follow-up patch normalized the Windows test fixture’s temporary workspace in the same way as production. The tagged build repeats the scans and smoke tests. [Release candidate evidence](https://github.com/pan2013e/meta-harness/actions/runs/46876635335)
+
+| Ecosystem | Distinct package versions per architecture | Matched versions | Distinct OSV advisory IDs | IDs scored at least 9.0 |
+| --- | ---: | ---: | ---: | ---: |
+| Debian 13 source packages | 126 | 44 | 354 | 16 |
+| Python packages and wheels | 8 | 1 | 12 | 0 |
+| Rust packages recognized inside vendor binaries | 532 | 17 | 27 | 0 |
+| Installed global npm packages | 267 | 3 | 22 | 0 |
+
+The Debian matches listed no fixed version in the Debian 13 ranges at review time. Distribution-specific notes matter. Debian classifies one high-scoring glibc record as unimportant, builds Cyrus SASL with the affected mechanism disabled, and uses system certificates for its pip package. Debian still tracks an OpenSSH client finding that matters when connecting to other systems. [glibc assessment](https://security-tracker.debian.org/tracker/CVE-2019-1010022) · [Cyrus SASL assessment](https://security-tracker.debian.org/tracker/CVE-2026-129483) · [pip assessment](https://security-tracker.debian.org/tracker/CVE-2026-133949) · [OpenSSH client assessment](https://security-tracker.debian.org/tracker/CVE-2026-60002)
+
+The service terminates TLS using Rustls. The source review did not identify an anonymous web route that runs the flagged Python TLS server code or initiates Git, SSH, curl or npm operations. Authenticated skill imports, repository operations and user-run tools can still process external data. Keep those input sources within the owner’s trust boundary and recheck the image when vendor fixes ship. [Python TLS assessment](https://security-tracker.debian.org/tracker/CVE-2026-19445)
+
+The separate npm inventory identified `glob`, `minimatch` and `tar` in the image’s developer toolchain. The Python inventory identified the distribution’s pip wheel. The binary inventory identified upstream dependencies embedded in uv and uvx. Application dependency fixes and a zero-result npm audit of this repository do not resolve those vendor-tool advisories.

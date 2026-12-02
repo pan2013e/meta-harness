@@ -151,6 +151,7 @@ pub struct SwitchEngine {
     pub internal_mcp_url: RwLock<String>,
     bridge_token: String,
     pub app_paths: AppPaths,
+    remote_project_root: Option<PathBuf>,
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
@@ -189,6 +190,31 @@ impl SwitchEngine {
         bridge_token: String,
         app_paths: AppPaths,
     ) -> Arc<Self> {
+        Self::new_with_workspace_root(
+            config,
+            store,
+            supervisor,
+            quota,
+            self_exe,
+            internal_mcp_url,
+            bridge_token,
+            app_paths,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_workspace_root(
+        config: AppConfig,
+        store: Store,
+        supervisor: Arc<AcpSupervisor>,
+        quota: Arc<QuotaTracker>,
+        self_exe: PathBuf,
+        internal_mcp_url: String,
+        bridge_token: String,
+        app_paths: AppPaths,
+        remote_project_root: Option<PathBuf>,
+    ) -> Arc<Self> {
         crate::skills::ensure_builtin_skills(&app_paths, &store);
         let (events_tx, _) = broadcast::channel(1024);
         Arc::new(Self {
@@ -201,6 +227,7 @@ impl SwitchEngine {
             internal_mcp_url: RwLock::new(internal_mcp_url),
             bridge_token,
             app_paths,
+            remote_project_root,
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
             runtimes: Mutex::new(HashMap::new()),
@@ -208,11 +235,73 @@ impl SwitchEngine {
     }
 
     pub fn resolve_session_repo_root(&self, session: &Session) -> Result<PathBuf, SwitchError> {
-        if let Some(ref pid) = session.project_id {
-            Ok(PathBuf::from(&self.store.get_project(pid)?.root_path))
+        let root = if let Some(ref pid) = session.project_id {
+            self.project_directory(&self.store.get_project(pid)?.root_path)?
         } else {
-            Ok(self.app_paths.standalone_session_root(&session.id))
+            let path = self.app_paths.standalone_session_root(&session.id);
+            if self.remote_project_root.is_some() {
+                let base = mh_core::normalize_for_create(&self.app_paths.workspaces_dir)?;
+                let candidate = mh_core::normalize_for_create(&path)?;
+                if candidate.parent() != Some(base.as_path())
+                    || candidate.file_name() != Some(session.id.as_ref())
+                {
+                    return Err(SwitchError::Validation(
+                        "Invalid managed session directory.".into(),
+                    ));
+                }
+                candidate
+            } else {
+                path
+            }
+        };
+        if self.remote_project_root.is_some()
+            && session.isolation_mode == IsolationMode::WorktreePerMember
+        {
+            let integration = mh_acp::worktree::integration_worktree_path(&root, &session.id);
+            self.validate_managed_path(&integration)?;
+            if let Some(stored) = &session.integration_wt_path {
+                self.validate_stored_checkout(Path::new(stored), &integration)?;
+            }
         }
+        Ok(root)
+    }
+
+    pub fn project_directory(&self, stored: &str) -> Result<PathBuf, SwitchError> {
+        let path = Path::new(stored);
+        let Some(boundary) = &self.remote_project_root else {
+            return Ok(path.to_owned());
+        };
+        let path = mh_core::normalize_for_create(path)?;
+        if !path.starts_with(boundary) {
+            return Err(SwitchError::Validation(
+                "Project is outside the shared workspace.".into(),
+            ));
+        }
+        self.validate_managed_path(&path.join(".meta-harness/worktrees"))?;
+        Ok(path)
+    }
+
+    pub fn validate_managed_path(&self, path: &Path) -> Result<(), SwitchError> {
+        if self.remote_project_root.is_some() && mh_core::normalize_for_create(path)? != path {
+            return Err(SwitchError::Validation(
+                "Managed worktree directories must stay at their registered paths.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_stored_checkout(
+        &self,
+        stored: &Path,
+        expected: &Path,
+    ) -> Result<(), SwitchError> {
+        if self.remote_project_root.is_some() && mh_core::normalize_for_create(stored)? != expected
+        {
+            return Err(SwitchError::Validation(
+                "Reopen the session in its configured workspace.".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn set_internal_mcp_url(&self, url: String) {
@@ -2110,6 +2199,11 @@ impl SwitchEngine {
             return Ok((int.1, Some(int.0)));
         }
 
+        self.validate_managed_path(&mh_acp::worktree::member_worktree_path(
+            project_root,
+            &session.id,
+            &member.handle,
+        ))?;
         let m_wt =
             ensure_member_worktree(project_root, &session.id, &int.0, &member.handle).await?;
         member.worktree_branch = Some(m_wt.branch.clone());
@@ -3032,9 +3126,10 @@ impl SwitchEngine {
             .adapters
             .get(&member.adapter_id)?
             .clone();
+        let root = self.resolve_session_repo_root(session).ok()?;
         let cwd = match session.integration_wt_path.as_deref() {
             Some(path) => PathBuf::from(path),
-            None => self.resolve_session_repo_root(session).ok()?,
+            None => root,
         };
         let input = json!({ "candidates": candidates, "message": message });
         let prompt = format!(

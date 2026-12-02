@@ -140,6 +140,8 @@ docker compose up --no-build -d
 
 For Mac loopback forwarding, set `COMPOSE_FILE=compose.yaml:compose.loopback.yaml` and include `--profile share` with both commands. Verify the loopback URL after the containers are recreated. If you use a reverse proxy, also verify the browser-facing URL and pairing.
 
+Version 0.18.0 uses Debian 13 and its system Python. Recreate project virtual environments that reference the previous image’s system interpreter. The host update continues to reuse the workspace and runtime volumes.
+
 ## Pairing, passkeys and logout
 
 Use the token in the latest pairing URL in `docker compose logs app`. Open the browser-facing HTTPS URL, or the local HTTP URL if you are pairing on the Mac through the loopback forward, and enter the token. Keep the pairing URL private. In **Settings → Authentication**, choose **Add passkey** on your intended hostname and complete the device prompt. On the next visit, choose **Sign in with a passkey**. Browsers without the WebAuthn JSON methods and IP-address deployments can use token pairing.
@@ -148,7 +150,11 @@ On the public HTTPS hostname, Authentication lists the registered passkeys, thei
 
 The default token changes on server restart. Starting with v0.16.2, set `MH_PERSIST_PAIRING_TOKEN=1` in the deployment's `.env` and recreate the app with the same Compose files and profiles. The remote server generates a token on first startup with this setting and saves it inside the runtime volume. The default path is `/home/node/.local/share/meta-harness/pairing-token`. The token survives restarts and container replacement that reuses the volume. To rotate it, stop the app, remove the token file from the runtime volume, then start the app again. A token supplied explicitly with `--auth-token` takes precedence over the saved token.
 
-**Log out** revokes that browser session on the server and closes its open chat and terminal connections. Other devices keep their sessions. Browser sessions are cleared on server restart. Pair again with the current token or use a passkey. The database retains registered public keys across restarts. Protect the runtime volume and pairing URL as account data.
+Remote HTTPS sign-in offers **Remember this device for 30 days** for pairing and passkeys. A remembered login survives browser and server restarts when the deployment keeps its runtime volume. An ordinary browser session expires within 24 hours and ends on server restart. Rotating an explicitly configured or saved pairing token invalidates remembered sessions at startup.
+
+**Settings → Authentication → Signed-in devices** shows the browser, OS, sign-in time, last authenticated request and expiry. Location uses the browser’s reported time zone. A user can opt to share approximate coordinates, rounded on their device to whole degrees. **Revoke** ends that login and closes its open chat and terminal connections. **Workspace → Log out** signs out the current browser.
+
+Five failed remote sign-in attempts within ten minutes trigger a ten-minute cooldown for that browser or source IP. Behind a proxy, the default source is the connecting peer. Set `MH_TRUSTED_PROXIES` in the Compose environment to the comma-separated IP ranges of your controlled proxy hops when forwarding individual client addresses. Use narrow ranges, such as a single proxy address with `/32` or `/128`. Each trusted hop must set or append the observed client address to `X-Forwarded-For`. The server walks the chain from the nearest peer to the first untrusted address. A shared proxy or NAT can group multiple browsers under one address. API bearer credentials use the same source limit. Adding a passkey after five minutes or after restoring a remembered server login requires identity verification. Signing out also invalidates new requests using that browser’s preview links.
 
 ## Share a Mac folder, including the home folder
 

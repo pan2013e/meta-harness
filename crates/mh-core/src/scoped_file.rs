@@ -1,0 +1,115 @@
+//! Open an already-authorized, canonical file name without following a later link substitution.
+use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, OpenOptions},
+};
+use std::{
+    ffi::OsStr,
+    fs::File,
+    io,
+    path::{Component, Path},
+};
+
+fn invalid() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "Expected a canonical regular file path",
+    )
+}
+
+fn parent(path: &Path, create: bool) -> io::Result<(Dir, &OsStr)> {
+    if !path.is_absolute() {
+        return Err(invalid());
+    }
+    let root = path.ancestors().last().ok_or_else(invalid)?;
+    let mut dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    let mut parts = path
+        .strip_prefix(root)
+        .map_err(|_| invalid())?
+        .components()
+        .peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        #[cfg(windows)]
+        if name.to_string_lossy().contains(':') {
+            return Err(invalid());
+        }
+        if parts.peek().is_none() {
+            return Ok((dir, name));
+        }
+        dir = match dir.open_dir_nofollow(name) {
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                match dir.create_dir(name) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+                dir.open_dir_nofollow(name)?
+            }
+            other => other?,
+        };
+    }
+    Err(invalid())
+}
+
+fn open(path: &Path, write: bool) -> io::Result<File> {
+    let (dir, name) = parent(path, write)?;
+    let mut options = OpenOptions::new();
+    options
+        .read(!write)
+        .write(write)
+        .create(write)
+        .follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = dir.open_with(name, &options)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+pub fn open_read(path: &Path) -> io::Result<File> {
+    open(path, false)
+}
+
+pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = open(path, true)?;
+    file.set_len(0)?;
+    file.write_all(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn authorized_regular_files_can_be_created_and_replaced() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dunce::canonicalize(dir).unwrap();
+        let file = dir.join("nested").join("file.txt");
+        write(&file, b"first").unwrap();
+        write(&file, b"new").unwrap();
+        assert_eq!(
+            std::io::read_to_string(open_read(&file).unwrap()).unwrap(),
+            "new"
+        );
+        assert!(open_read(&dir).is_err());
+        #[cfg(unix)]
+        {
+            let link = dir.join("alias");
+            std::os::unix::fs::symlink(dir.join("nested"), &link).unwrap();
+            assert!(open_read(&link.join("file.txt")).is_err());
+            assert!(write(&link.join("file.txt"), b"other").is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), b"new");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

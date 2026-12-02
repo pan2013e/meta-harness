@@ -25,8 +25,15 @@ __mh_prompt() {
     fi
     __mh_prompt_dir=${__mh_prompt_dir//[[:cntrl:]]/?}
     [[ $PWD == *[[:cntrl:]]* ]] || printf '\033]9;9;%s\007' "$PWD"
+    local tty_modes
+    __mh_prompt_end=
+    if [[ -o emacs ]] && tty_modes=$(stty -a 2>/dev/null); then
+        tty_modes=${tty_modes//;/ }
+        tty_modes=${tty_modes//$'\n'/ }
+        [[ " $tty_modes " == *" -echo "* ]] || __mh_prompt_end=$'\e]133;B;mh\a'
+    fi
     printf '\033]133;A\007'
     return "$result"
 }
 PROMPT_COMMAND+=(__mh_prompt)
-PS1='\[\e[36m\]${__mh_prompt_dir}\[\e[0m\] \$ '
+PS1='\[\e[36m\]${__mh_prompt_dir}\[\e[0m\] \$ \[${__mh_prompt_end}\]'

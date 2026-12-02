@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod harness_jobs;
 pub mod mcp_bridge;
+mod notices;
 mod packages;
 mod passkeys;
 pub mod proxy_health;
@@ -42,6 +43,19 @@ pub fn build_router(state: AppState) -> Router {
     let public_and_authed_api = Router::new()
         .merge(packages::routes())
         .route("/api/health", get(routes::health))
+        .route(
+            "/api/ping",
+            axum::routing::head(
+                |axum::extract::State(state): axum::extract::State<AppState>| async move {
+                    if state.auth.desktop_child {
+                        axum::http::StatusCode::FORBIDDEN
+                    } else {
+                        axum::http::StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        )
+        .route("/api/licenses", get(notices::read))
         .route("/api/update", get(release::check_handler))
         .route(
             "/api/settings/service-latency",
@@ -54,26 +68,39 @@ pub fn build_router(state: AppState) -> Router {
                 .put(proxy_health::update),
         )
         .route("/api/auth/status", get(auth_status))
-        .route("/api/auth/session", post(create_auth_session))
+        .route(
+            "/api/auth/session",
+            post(create_auth_session).layer(DefaultBodyLimit::max(8192)),
+        )
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/verify/start", post(passkeys::verify_start))
+        .route(
+            "/api/auth/verify",
+            post(passkeys::reauthenticate).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
+        .route("/api/auth/devices", get(auth::list_devices))
+        .route("/api/auth/devices/{id}", delete(auth::revoke_device))
         .route("/api/auth/passkeys", get(passkeys::list))
         .route(
             "/api/auth/passkeys/{id}/remove/start",
             post(passkeys::remove_start),
         )
-        .route("/api/auth/passkeys/{id}", delete(passkeys::remove))
+        .route(
+            "/api/auth/passkeys/{id}",
+            delete(passkeys::remove).layer(DefaultBodyLimit::max(128 * 1024)),
+        )
         .route(
             "/api/auth/passkey/register/start",
             post(passkeys::register_start),
         )
         .route(
             "/api/auth/passkey/register/finish",
-            post(passkeys::register_finish),
+            post(passkeys::register_finish).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route("/api/auth/passkey/login/start", post(passkeys::login_start))
         .route(
             "/api/auth/passkey/login/finish",
-            post(passkeys::login_finish),
+            post(passkeys::login_finish).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route("/api/fs/list", get(routes::list_fs))
         .route("/api/fs/pick-folder", post(routes::pick_fs_folder))
@@ -155,6 +182,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/projects/{id}", delete(routes::delete_project))
         .route(
+            "/api/projects/{id}/recent",
+            delete(routes::forget_recent_project),
+        )
+        .route(
             "/api/projects/{id}/git-init",
             post(routes::git_init_project),
         )
@@ -195,7 +226,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/reference",
             get(routes::session_reference),
         )
-        .route("/api/sessions/{id}/pty", get(pty::session_pty_ws_handler))
+        .route(
+            "/api/sessions/{id}/pty",
+            get(pty::session_pty_ws_handler)
+                .layer(axum::Extension(Arc::new(tokio::sync::Semaphore::new(32)))),
+        )
         .route("/api/storage", get(routes::get_storage_handler))
         .route(
             "/api/storage/cleanup",
@@ -267,7 +302,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/sessions/{id}/run-command",
-            post(routes::run_session_preview_command),
+            post(routes::run_session_preview_command)
+                .layer(axum::Extension(Arc::new(tokio::sync::Semaphore::new(8)))),
         )
         .route(
             "/api/sessions/{id}/open-terminal",

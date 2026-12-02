@@ -1,26 +1,45 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowRight, Fingerprint, KeyRound, Loader2, LockKeyhole } from "lucide-react";
-import { api, supportsPasskeys } from "../api/client";
+import { api, ApiError, supportsPasskeys } from "../api/client";
 
 export function SignIn({ remote, onConnected }: { remote: boolean; onConnected: () => Promise<void> }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState<"token" | "passkey" | null>(null);
   const [error, setError] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [location, setLocation] = useState<[number, number]>();
+  const [locating, setLocating] = useState(false);
+  const [retryAt, setRetryAt] = useState(0);
+  const [now, setNow] = useState(Date.now);
+  const remaining = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  useEffect(() => {
+    if (!retryAt) return;
+    const timer = window.setInterval(() => {
+      const time = Date.now(); setNow(time);
+      if (time >= retryAt) setRetryAt(0);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryAt]);
   const reconnect = !remote && window.metaHarnessDesktop?.reconnect;
   const passkeys = remote && supportsPasskeys();
 
   const connect = async (method: "token" | "passkey") => {
-    if (busy || (method === "token" && !reconnect && !token.trim())) return;
+    if (busy || remaining || (method === "token" && !reconnect && !token.trim())) return;
     setBusy(method);
     setError("");
     try {
-      if (method === "passkey") await api.loginWithPasskey();
+      const device = { remember, time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        approximate_location: location, ipad: navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1 };
+      if (method === "passkey") await api.loginWithPasskey(device);
       else if (reconnect) await reconnect();
+      else if (remote) await api.createAuthSession(token.trim(), device);
       else await api.createAuthSession(token.trim());
       setToken("");
       await onConnected();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not connect to the server.");
+      if (cause instanceof ApiError && cause.status === 429 && cause.retryAfter > 0) {
+        const time = Date.now(); setNow(time); setRetryAt(time + cause.retryAfter * 1000);
+      } else setError(cause instanceof Error ? cause.message : "Could not connect to the server.");
     } finally { setBusy(null); }
   };
 
@@ -34,8 +53,21 @@ export function SignIn({ remote, onConnected }: { remote: boolean; onConnected: 
       <p className="mt-2 flex items-center gap-2 break-all text-sm text-ink-muted">
         <LockKeyhole size={14} aria-hidden="true" />{reconnect ? "Local desktop session" : window.location.host}
       </p>
+      {remote && <div className="mt-5 space-y-2 text-sm text-ink-soft">
+        {window.location.protocol === "https:" && <label className="flex items-center gap-2"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />
+          Remember this device for 30 days</label>}
+        {navigator.geolocation && <button type="button" className="text-xs text-ink-muted underline underline-offset-2" disabled={locating}
+          onClick={() => {
+            if (location) { setLocation(undefined); return; }
+            setLocating(true);
+            navigator.geolocation.getCurrentPosition(pos => {
+              setLocation([Math.round(pos.coords.latitude), Math.round(pos.coords.longitude)]); setLocating(false);
+            }, () => { setLocating(false); setError("Location unavailable. You can still sign in."); },
+            { maximumAge: 300000, timeout: 7000 });
+          }}>{locating ? "Getting location…" : location ? "Remove approximate location" : "Include approximate location"}</button>}
+      </div>}
       {passkeys && <>
-        <button type="button" disabled={!!busy} className="sign-in-primary mt-7"
+        <button type="button" disabled={!!busy || remaining > 0} className="sign-in-primary mt-7"
           onClick={() => void connect("passkey")}>
           {busy === "passkey" ? <Loader2 className="animate-spin" size={18} /> : <Fingerprint size={19} />}
           Sign in with a passkey
@@ -51,12 +83,13 @@ export function SignIn({ remote, onConnected }: { remote: boolean; onConnected: 
               className="min-w-0 flex-1 bg-transparent py-3 text-base font-normal outline-none" />
           </span>
         </label>}
-        <button type="submit" disabled={!!busy || (!reconnect && !token.trim())}
+        <button type="submit" disabled={!!busy || remaining > 0 || (!reconnect && !token.trim())}
           className={passkeys ? "sign-in-secondary" : "sign-in-primary"}>
           {reconnect ? "Reconnect" : "Connect"}{busy === "token" ? <Loader2 size={16} className="animate-spin" /> : <ArrowRight size={16} />}
         </button>
       </form>
       {error && <p role="alert" className="mt-4 text-sm leading-relaxed text-neg">{error}</p>}
+      {remaining > 0 && <p className="mt-4 text-sm text-warn">Too many attempts. Try again in {Math.floor(remaining / 60)}m {remaining % 60}s.</p>}
     </section>
   </main>;
 }

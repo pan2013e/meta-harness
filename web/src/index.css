@@ -363,3 +363,39 @@ details[open] > summary .details-chevron {
 .sign-in-secondary { color: var(--mh-ink); background: var(--mh-elevated); border: 1px solid var(--mh-line-strong); }
 .sign-in-secondary:hover:enabled { background: var(--mh-hover); }
 .sign-in button:disabled { opacity: .55; }
+
+html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+html { background: var(--mh-panel); }
+body { margin: 0; }
+.app-frame { position: fixed; inset: 0; }
+.workspace-menu { max-height: min(65dvh, 32rem); }
+.terminal-prediction { position: absolute; z-index: 3; pointer-events: none; white-space: pre; color: var(--mh-ink-soft); background: var(--mh-inset); border-right: 1px solid var(--mh-ink); }
+.workspace-menu-action { display: flex; flex-shrink: 0; align-items: center; gap: .65rem; width: 100%; padding: .6rem .7rem; border-radius: .5rem; font-size: .875rem; }
+.workspace-menu-action:hover, .workspace-menu-action:focus-visible { background: var(--mh-hover); }
+.package-list { max-height: min(43dvh, 24rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+
+@media (pointer: coarse) {
+  .app-frame { top: var(--workspace-top, 0px); bottom: auto; }
+  /* Give the status area an opaque surface in Home Screen and browser modes. */
+  .app-frame::before {
+    content: ""; pointer-events: none; position: absolute; inset: 0 0 auto;
+    height: env(safe-area-inset-top); background: var(--mh-panel);
+  }
+}
+@media (max-width: 639px) {
+  .notifications {
+    top: calc(var(--workspace-top, 0px) + env(safe-area-inset-top) + 50px);
+    bottom: auto; inset-inline: max(10px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-right));
+    width: auto; max-height: min(45dvh, 18rem); overflow: auto; overscroll-behavior: contain;
+  }
+  .notifications.in-dialog { top: 8px; }
+  .notification-toast { gap: 9px; padding: 10px 12px; border-radius: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-menu, .action-menu, .notification-toast { animation: mh-appear 140ms ease-out; }
+  .workspace-sidebar.absolute { animation: mh-drawer 150ms ease-out; }
+  .loading-rows { animation: mh-loading 1.8s ease-in-out infinite alternate; }
+  @keyframes mh-appear { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
+  @keyframes mh-drawer { from { opacity: .55; translate: -14px 0; } to { opacity: 1; translate: 0 0; } }
+  @keyframes mh-loading { from { opacity: .55; } to { opacity: 1; } }
+}

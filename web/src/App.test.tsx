@@ -433,6 +433,10 @@ it("exposes authentication and persistent package installs to remote browsers", 
   fireEvent.click(screen.getByRole("button", { name: "Authentication" }));
   expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Packages" }));
+  const filter = await screen.findByRole("searchbox", { name: "Search packages" });
+  fireEvent.change(filter, { target: { value: "unlisted" } });
+  expect(await screen.findByText("No matching packages.")).toBeTruthy();
+  fireEvent.change(filter, { target: { value: "SQLITE3" } });
   fireEvent.click(await screen.findByRole("button", { name: "Install sqlite" }));
   expect(install).toHaveBeenCalledExactlyOnceWith("sqlite");
   expect((await screen.findByRole("button", { name: "Installed sqlite" }) as HTMLButtonElement).disabled).toBe(true);
@@ -440,12 +444,16 @@ it("exposes authentication and persistent package installs to remote browsers", 
 
 it("shows measured response times, HTTP status, and timeouts in Network settings", async () => {
   vi.spyOn(api, "proxyStatus").mockResolvedValue({ host: null, checked_at: null, proxy_not_used: false, desktop_override: false, generation: 1 });
+  const browser = vi.spyOn(api, "clientLatency").mockResolvedValue(48);
   const measure = vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [
     { service: "chatgpt", ttfb_ms: 123, http_status: 403, timed_out: false },
     { service: "gemini", ttfb_ms: 357, http_status: 200, timed_out: false },
     { service: "claude", ttfb_ms: null, http_status: null, timed_out: true },
   ] });
   render(<NetworkSettings />);
+  fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
+  await screen.findByText("48 ms");
+  expect(browser).toHaveBeenCalledTimes(1);
   await screen.findByText("123 ms");
   expect(screen.getByText("HTTP 403")).toBeTruthy();
   expect(screen.getByText("357 ms")).toBeTruthy();
@@ -1254,16 +1262,17 @@ describe("UI primitives", () => {
     HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
     try {
       vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.9.0", commit: null, release_build: false });
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("Dependency notices", {
-        headers: { "content-type": "text/plain; charset=utf-8" },
-      })));
+      const read = vi.spyOn(api, "licensePage").mockResolvedValueOnce({ pages: 2, text: "Dependency notices" })
+        .mockResolvedValueOnce({ pages: 2, text: "More notices" });
       render(<SettingsDialog onClose={() => {}} />);
       fireEvent.click(screen.getByRole("button", { name: "About" }));
       fireEvent.click(screen.getByRole("button", { name: "Third-party license notices" }));
       const dialog = screen.getByRole("dialog", { name: "Settings" });
       const notices = await within(dialog).findByText("Dependency notices");
       expect(notices.tagName).toBe("PRE");
-      expect(dialog.querySelector("a[download]")).toBeNull();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Next license page" }));
+      expect(await within(dialog).findByText("More notices")).toBeTruthy();
+      expect(read).toHaveBeenLastCalledWith(2, expect.any(AbortSignal));
       fireEvent.click(within(dialog).getByRole("button", { name: "Back to About" }));
       expect(within(dialog).getByRole("heading", { name: "Meta-Harness" })).toBeTruthy();
     } finally {
@@ -2448,4 +2457,96 @@ describe("UI primitives", () => {
     const textbox = screen.getByRole("textbox", { name: "Message group chat" });
     expect(serializeMentionDom(textbox)).toBe("/meta-harness-docs @codex explain");
   });
+});
+
+it("syncs remote session changes without switching the active chat or losing its draft", () => {
+  const current = { ...testSession, id: "reading" };
+  useAppStore.setState({ activeSession: current, sessions: [current], activeTabId: "session:reading",
+    workspaceTabs: [{ kind: "session", id: "session:reading", sessionId: "reading", title: current.title, projectId: null }] });
+  const state = useAppStore.getState();
+  state.updateComposerDraft("reading", () => ({ text: "Local draft" }));
+  state.handleWsEvent({ type: "session.updated", session: { ...testSession, id: "another" } });
+  state.handleWsEvent({ type: "session.updated", session: { ...testSession, id: "another", title: "Renamed" } });
+  expect(useAppStore.getState().sessions.map(s => s.id)).toHaveLength(2);
+  expect(useAppStore.getState().sessions.find(s => s.id === "another")?.title).toBe("Renamed");
+  state.handleWsEvent({ type: "session.deleted", session_id: "another" });
+  expect(useAppStore.getState().activeTabId).toBe("session:reading");
+  expect(useAppStore.getState().activeSession).toBe(current);
+  expect(useAppStore.getState().composerDrafts.reading.text).toBe("Local draft");
+  state.handleWsEvent({ type: "session.deleted", session_id: "reading" });
+  expect(useAppStore.getState().sessions).toHaveLength(0);
+  expect(useAppStore.getState().activeSession).toBeNull();
+  expect(useAppStore.getState().workspaceTabs.some(t => t.id === "session:reading")).toBe(false);
+});
+
+it("removes a recent project without navigating out of its open chat", async () => {
+  const project = { id: "demo", name: "Demo project", root_path: "/demo", is_git_repo: false, created_at: 0, last_opened_at: 0 };
+  const chat = { ...testSession, project_id: project.id };
+  useAppStore.setState({ activeProjectId: project.id, projects: [project], activeSession: chat, sessions: [chat] });
+  const hide = vi.spyOn(api, "forgetRecentProject").mockResolvedValue({});
+  render(<Sidebar />);
+  fireEvent.click(screen.getByRole("button", { name: "Demo project" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove Demo project from recent projects" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Remove Demo project from recent projects" })).toBeNull());
+  expect(hide).toHaveBeenCalledWith(project.id);
+  expect(useAppStore.getState().activeSession?.id).toBe(chat.id);
+  expect(useAppStore.getState().sessions).toEqual([chat]);
+});
+
+it("opens quota previews and remote logout from the workspace menu", () => {
+  useAppStore.setState({ remoteAccess: true, quotas: { codex: {
+    adapter_id: "codex", plan_label: "Test plan", window_5h_remaining_pct: 64, window_5h_resets_at: null,
+    weekly_remaining_pct: null, weekly_resets_at: null, local_5h_tokens_est: 0, rate_limited_until: null,
+    exact_probe_opt_in: true, source: "live_probe", updated_at: 1,
+  } } });
+  render(<Sidebar />);
+  fireEvent.click(screen.getByRole("button", { name: "Usage and settings" }));
+  expect(screen.getByRole("heading", { name: "Subscription usage" })).toBeTruthy();
+  expect(screen.getByText("64%")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("button", { name: "Settings" }), { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+});
+
+it("suppresses background browser menus and retains custom text-field actions", () => {
+  render(<><InputContextMenu /><button>Toolbar</button><input aria-label="Text" /></>);
+  expect(fireEvent.contextMenu(screen.getByRole("button", { name: "Toolbar" }))).toBe(false);
+  fireEvent.contextMenu(screen.getByRole("textbox"));
+  expect(screen.getByRole("menu", { name: "Text field actions" })).toBeTruthy();
+});
+
+it("lists login metadata and revokes the selected remote device", async () => {
+  const phone = { id: "phone", os: "iOS", browser: "Safari", location: "Europe/Paris (time zone)",
+    remembered: true, current: false, created_at: 100, last_seen_at: 200, expires_at: 300 };
+  const laptop = { ...phone, id: "here", os: "Linux", browser: "Firefox", current: true };
+  vi.spyOn(api, "devices").mockResolvedValueOnce({ devices: [laptop, phone] }).mockResolvedValue({ devices: [laptop] });
+  const revoke = vi.spyOn(api, "revokeDevice").mockResolvedValue({});
+  useAppStore.setState({ remoteAccess: true, settingsSection: "authentication" });
+  render(<SettingsDialog onClose={() => {}} />);
+  expect(await screen.findByText("This device")).toBeTruthy();
+  expect(screen.getAllByText(phone.location)).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Revoke Safari on iOS" }));
+  await waitFor(() => expect(screen.queryByText("Safari on iOS")).toBeNull());
+  expect(revoke).toHaveBeenCalledExactlyOnceWith("phone");
+  expect(screen.getByText("This device")).toBeTruthy();
+});
+
+it("verifies an older browser login before enrolling another passkey", async () => {
+  const authClient = await import("./api/client");
+  vi.spyOn(authClient, "passkeyOrigin").mockReturnValue(true);
+  vi.spyOn(authClient, "supportsPasskeys").mockReturnValue(true);
+  vi.spyOn(api, "passkeys").mockResolvedValue({ passkeys: [] });
+  vi.spyOn(api, "devices").mockResolvedValue({ devices: [] });
+  const register = vi.spyOn(api, "registerPasskey")
+    .mockRejectedValueOnce(new authClient.ApiError("Verify your identity.", 428))
+    .mockResolvedValueOnce(undefined);
+  const verify = vi.spyOn(api, "verifyLogin").mockResolvedValue(undefined);
+  useAppStore.setState({ remoteAccess: true, settingsSection: "authentication" });
+  render(<SettingsDialog onClose={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Add passkey" }));
+  fireEvent.change(await screen.findByLabelText("Pairing token for enrollment"), { target: { value: "fixture-proof" } });
+  fireEvent.click(screen.getByRole("button", { name: "Verify with token" }));
+  await waitFor(() => expect(verify).toHaveBeenCalledWith("fixture-proof"));
+  fireEvent.click(await screen.findByRole("button", { name: "Add passkey" }));
+  await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
 });

@@ -40,7 +40,19 @@ export function InputContextMenu() {
       ]);
     };
     document.addEventListener("contextmenu", showMenu);
-    return () => document.removeEventListener("contextmenu", showMenu);
+    // Component and text-field menus handle the event before it bubbles to the window.
+    const suppressBrowserMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented) return;
+      const touch = "pointerType" in event ? event.pointerType === "touch" : window.matchMedia?.("(pointer: coarse)").matches;
+      if (touch && event.target instanceof Element && (event.target.closest("input, textarea, [contenteditable=true]") ||
+        document.getSelection()?.isCollapsed === false)) return;
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", suppressBrowserMenu);
+    return () => {
+      document.removeEventListener("contextmenu", showMenu);
+      window.removeEventListener("contextmenu", suppressBrowserMenu);
+    };
   }, [openMenu]);
 
   return contextMenu;

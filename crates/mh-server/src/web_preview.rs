@@ -6,7 +6,7 @@ use std::{
 
 use axum::{
     extract::{Path, State},
-    http::{Method, StatusCode, header},
+    http::{Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use ring::hmac;
@@ -20,20 +20,40 @@ use crate::{
 const VALID_FOR_SECS: u64 = 30 * 60;
 pub(crate) const GRANT_HEADER: &str = "x-meta-harness-preview";
 
-pub(crate) fn issue(session_id: &str, entry: &str) -> String {
-    let expires = now() + VALID_FOR_SECS;
+pub(crate) fn issue(
+    session_id: &str,
+    entry: &str,
+    host: &str,
+    login: &crate::auth::SessionAccess,
+) -> String {
+    let expires = login.until(now() + VALID_FOR_SECS);
+    sign(session_id, entry, host, login.binding(), expires)
+}
+
+fn sign(session_id: &str, entry: &str, host: &str, owner: &str, expires: u64) -> String {
     let entry = hex::encode(entry.as_bytes());
-    let tag = hmac::sign(key(), &signed_value(session_id, expires, &entry));
-    format!("{expires}.{entry}.{}", hex::encode(tag.as_ref()))
+    let tag = hmac::sign(
+        key(),
+        &signed_value(session_id, host, owner, expires, &entry),
+    );
+    format!("{expires}.{owner}.{entry}.{}", hex::encode(tag.as_ref()))
 }
 
 pub async fn read(
     State(state): State<AppState>,
     Path((session_id, token, file)): Path<(String, String, String)>,
     request_headers: header::HeaderMap,
+    uri: Uri,
     method: Method,
 ) -> Response {
-    let Some(entry) = verify(&session_id, &token) else {
+    let entry = crate::auth::authority_from(&uri, &request_headers).and_then(|authority| {
+        let (owner, entry) = verify(&session_id, authority.as_str(), &token)?;
+        state
+            .auth
+            .preview_login_active(owner, &authority)
+            .then_some(entry)
+    });
+    let Some(entry) = entry else {
         return (StatusCode::NOT_FOUND, "Preview expired. Reopen the file.").into_response();
     };
 
@@ -95,20 +115,35 @@ pub(crate) fn permits_file(entry: &FilePath, file: &FilePath, mime: &str) -> boo
     .any(|prefix| mime.starts_with(prefix))
 }
 
-fn verify(session_id: &str, token: &str) -> Option<String> {
+fn verify<'a>(session_id: &str, host: &str, token: &'a str) -> Option<(&'a str, String)> {
     let (expiry, rest) = token.split_once('.')?;
+    let (owner, rest) = rest.split_once('.')?;
     let (entry, tag) = rest.split_once('.')?;
     let expires = expiry.parse::<u64>().ok()?;
-    if expires <= now() || tag.len() != 64 || entry.is_empty() || entry.len() > 8192 {
+    if expires <= now()
+        || owner.len() > 40
+        || tag.len() != 64
+        || entry.is_empty()
+        || entry.len() > 8192
+    {
         return None;
     }
     let signature = hex::decode(tag).ok()?;
-    hmac::verify(key(), &signed_value(session_id, expires, entry), &signature).ok()?;
-    String::from_utf8(hex::decode(entry).ok()?).ok()
+    hmac::verify(
+        key(),
+        &signed_value(session_id, host, owner, expires, entry),
+        &signature,
+    )
+    .ok()?;
+    Some((owner, String::from_utf8(hex::decode(entry).ok()?).ok()?))
 }
 
-fn signed_value(session_id: &str, expires: u64, entry: &str) -> Vec<u8> {
-    format!("{session_id}\n{expires}\n{entry}").into_bytes()
+fn signed_value(session_id: &str, host: &str, owner: &str, expires: u64, entry: &str) -> Vec<u8> {
+    format!(
+        "{session_id}\n{}\n{owner}\n{expires}\n{entry}",
+        host.to_ascii_lowercase()
+    )
+    .into_bytes()
 }
 
 fn key() -> &'static hmac::Key {
@@ -129,24 +164,28 @@ mod tests {
 
     #[test]
     fn preview_grant_is_bound_to_the_session_and_expiry() {
-        let entry = hex::encode("site/index.html");
-        let grant = issue("s_first", "site/index.html");
-        let (_, tail) = grant.split_once('.').unwrap();
+        let host = "workspace.example";
+        let grant = sign(
+            "s_first",
+            "site/index.html",
+            host,
+            "browser-id",
+            now() + VALID_FOR_SECS,
+        );
         assert_eq!(
-            verify("s_first", &grant).as_deref(),
-            Some("site/index.html")
+            verify("s_first", host, &grant),
+            Some(("browser-id", "site/index.html".into()))
         );
-        assert!(verify("s_other", &grant).is_none());
-        assert!(verify("s_first", &format!("{}.{tail}", now() + VALID_FOR_SECS + 1)).is_none());
-        let expired = now().saturating_sub(1);
-        let signature = hmac::sign(key(), &signed_value("s_first", expired, &entry));
-        assert!(
-            verify(
-                "s_first",
-                &format!("{expired}.{entry}.{}", hex::encode(signature.as_ref()))
-            )
-            .is_none()
+        assert!(verify("s_other", host, &grant).is_none());
+        assert!(verify("s_first", "other.example", &grant).is_none());
+        let expired = sign(
+            "s_first",
+            "site/index.html",
+            host,
+            "browser-id",
+            now().saturating_sub(1),
         );
+        assert!(verify("s_first", host, &expired).is_none());
     }
 
     #[test]

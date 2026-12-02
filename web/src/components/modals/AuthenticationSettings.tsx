@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Fingerprint, Trash2 } from "lucide-react";
-import { api, passkeyOrigin, supportsPasskeys, type PasskeySummary } from "../../api/client";
+import { DeviceSessions } from "./DeviceSessions";
+import { LoadingRows } from "../common/LoadingRows";
+import { api, ApiError, passkeyOrigin, supportsPasskeys, type PasskeySummary } from "../../api/client";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 
 const keyName = (key: PasskeySummary) => key.label || `Passkey · ${key.id.slice(-8)}`;
@@ -12,6 +14,8 @@ export function AuthenticationSettings() {
   const [revision, refresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [name, setName] = useState("");
+  const [verifyEnrollment, setVerifyEnrollment] = useState(false);
+  const [enrollmentToken, setEnrollmentToken] = useState("");
   const [removing, setRemoving] = useState<PasskeySummary | null>(null);
   const [token, setToken] = useState("");
   const capable = supportsPasskeys();
@@ -40,12 +44,25 @@ export function AuthenticationSettings() {
     refresh((v) => v + 1);
     notifyInApp("Passkey removed.", "success");
   }
+  async function enroll() {
+    try { await api.registerPasskey(name.trim()); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 428) { setVerifyEnrollment(true); return; }
+      throw e;
+    }
+    setName(""); refresh(v => v + 1); notifyInApp("Passkey added.", "success");
+  }
+  async function verify(token?: string) {
+    await api.verifyLogin(token);
+    setEnrollmentToken(""); setVerifyEnrollment(false);
+    notifyInApp("Identity verified. You can now add the passkey.", "success");
+  }
 
   return <div className="space-y-4">
     <section className="settings-card space-y-3">
       <h2 className="settings-heading">Passkeys</h2>
       {!passkeyOrigin() ? <p className="text-sm text-ink-muted">Open your remote HTTPS hostname to manage its passkeys.</p> : error ? <p role="alert" className="text-sm">{error} <button className="settings-button" onClick={() => refresh(v => v + 1)}>Retry</button></p>
-        : loading ? <p role="status" className="text-sm text-ink-muted">Loading passkeys…</p>
+        : loading ? <LoadingRows label="Loading passkeys" rows={2} />
         : !keys.length && <p className="text-sm text-ink-muted">No passkeys registered for this address.</p>}
       {keys.map(key => <div key={key.id} className="space-y-3 border-t border-line pt-3">
         <div className="flex items-center gap-2">
@@ -71,14 +88,25 @@ export function AuthenticationSettings() {
           </form>
         </div>}
       </div>)}
-      {capable && <form className="flex flex-wrap gap-2 border-t border-line pt-3" onSubmit={e => { e.preventDefault(); void run(async () => {
-        await api.registerPasskey(name.trim()); setName(""); refresh(v => v + 1); notifyInApp("Passkey added.", "success");
-      }); }}>
+      {capable && !verifyEnrollment && <form className="flex flex-wrap gap-2 border-t border-line pt-3" onSubmit={e => { e.preventDefault(); void run(enroll); }}>
         <input aria-label="New passkey name" placeholder="Passkey name (optional)" maxLength={64} value={name} onChange={e => setName(e.target.value)}
           className="min-w-0 flex-1 rounded-lg border border-line bg-inset px-2 py-1 text-sm" />
         <button className="settings-button" disabled={busy}>Add passkey</button>
       </form>}
+      {verifyEnrollment && <div className="space-y-2 rounded-lg bg-inset p-3">
+        <p className="text-sm">Verify this login before adding a passkey.</p>
+        {capable && keys.length > 0 && <button className="settings-button" disabled={busy}
+          onClick={() => void run(() => verify())}>Verify with an existing passkey</button>}
+        <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); void run(() => verify(enrollmentToken.trim())); }}>
+          <input type="password" autoComplete="off" aria-label="Pairing token for enrollment" placeholder="Pairing token"
+            className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1 text-sm"
+            value={enrollmentToken} onChange={e => setEnrollmentToken(e.target.value)} />
+          <button className="settings-button" disabled={busy || !enrollmentToken.trim()}>Verify with token</button>
+          <button type="button" className="settings-button" disabled={busy} onClick={() => { setVerifyEnrollment(false); setEnrollmentToken(""); }}>Cancel</button>
+        </form>
+      </div>}
     </section>
+    <DeviceSessions />
     <button type="button" className="settings-button" disabled={busy}
       onClick={() => void run(async () => { await api.logout(); window.location.reload(); })}>Log out</button>
   </div>;

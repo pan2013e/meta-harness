@@ -1507,7 +1507,7 @@ async fn start_server_for_mode(
     let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mh-test-fixture"));
     let bridge_token = "test_bridge_secret_123".to_string();
 
-    let switch = SwitchEngine::new(
+    let switch = SwitchEngine::new_with_workspace_root(
         cfg,
         store,
         supervisor,
@@ -1515,6 +1515,8 @@ async fn start_server_for_mode(
         exe,
         String::new(),
         bridge_token,
+        AppPaths::resolve(),
+        root.clone(),
     );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1527,6 +1529,10 @@ async fn start_server_for_mode(
     .unwrap();
 
     auth.workspace_root = root;
+    if auth.workspace_root.is_some() {
+        auth.restore_remembered_devices(switch.store.clone(), true)
+            .unwrap();
+    }
     auth.desktop_child = desktop;
     let state = AppState {
         switch: Arc::clone(&switch),
@@ -1545,7 +1551,11 @@ async fn start_server_for_mode(
         build_router(state.clone()).merge(build_bridge_router(state))
     };
     let handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await;
     });
 
     (base_url, switch, auth, handle)
@@ -1585,6 +1595,7 @@ async fn shared_routes_and_mode_specific_routes_follow_server_deployment() {
         if mode != "container" {
             for path in [
                 "auth/passkeys",
+                "auth/devices",
                 "settings/packages",
                 "update?kind=container",
             ] {
@@ -1694,7 +1705,7 @@ async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
             serde_json::from_value(challenge["options"].clone()).unwrap(),
         )
         .unwrap();
-    let proof = json!({"id":challenge["id"], "credential":assertion});
+    let proof = json!({"id":challenge["id"], "credential":assertion, "remember":true});
     let signed_in = post("passkey/login/finish")
         .json(&proof)
         .send()
@@ -1702,6 +1713,12 @@ async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
         .unwrap()
         .error_for_status()
         .unwrap();
+    assert!(
+        signed_in.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=2592000")
+    );
     let new_cookie = session_cookie(&signed_in);
     assert_ne!(cookie, new_cookie);
     assert_eq!(
@@ -3906,4 +3923,190 @@ async fn e2e_skills_builtin_install_mcp_access_and_slash_preload() {
 
     switch.supervisor.shutdown_all().await;
     srv.abort();
+}
+
+#[tokio::test]
+async fn remote_device_management_and_sign_in_cooldown() {
+    use reqwest::{StatusCode, header};
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, _, auth, server) =
+        start_server_with_root(true, Some(tmp.path().to_path_buf())).await;
+    let mut headers = header::HeaderMap::new();
+    headers.insert(header::HOST, "workspace.example".parse().unwrap());
+    let client = reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap();
+    let pair = || client.post(format!("{base}/api/auth/session"));
+    let devices = format!("{base}/api/auth/devices");
+    let mut cookies = Vec::new();
+    for remember in [false, true] {
+        let response = pair()
+            .json(&json!({"token":auth.token, "remember":remember, "time_zone":"Europe/Paris"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert_eq!(cookie.contains("Max-Age="), remember);
+        cookies.push(cookie.split(';').next().unwrap().to_owned());
+    }
+    let get_devices = |i: usize| client.get(&devices).header(header::COOKIE, &cookies[i]);
+    let listed: Value = get_devices(0).send().await.unwrap().json().await.unwrap();
+    let entries = listed["devices"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["current"], true);
+    let other = &entries[1];
+    assert_eq!(other["location"], "Europe/Paris (time zone)");
+    assert!(other.get("token_hash").is_none());
+    let revoke = format!("{devices}/{}", other["id"].as_str().unwrap());
+    std::fs::write(tmp.path().join("fixture.html"), "<p>Fixture</p>").unwrap();
+    let project: Value = client
+        .post(format!("{base}/api/projects"))
+        .header(header::COOKIE, &cookies[1])
+        .json(&json!({"root_path":tmp.path()}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = project["project"]["id"].as_str().unwrap();
+    let session: Value = client
+        .post(format!("{base}/api/projects/{project_id}/sessions"))
+        .header(header::COOKIE, &cookies[1])
+        .json(&json!({"members":[],"isolation_mode":"shared_cwd"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = session["session"]["id"].as_str().unwrap();
+    let file = client
+        .head(format!(
+            "{base}/api/sessions/{sid}/files/fixture.html?preview=true"
+        ))
+        .header(header::COOKIE, &cookies[1])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let preview = format!(
+        "{base}/preview/{sid}/{}/fixture.html",
+        file.headers()["x-meta-harness-preview"].to_str().unwrap()
+    );
+    client
+        .get(&preview)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .delete(revoke)
+        .header(header::COOKIE, &cookies[0])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        get_devices(1).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client.get(preview).send().await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    for n in 1..=5 {
+        let res = pair()
+            .json(&json!({"token":"incorrect"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            if n == 5 {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::UNAUTHORIZED
+            }
+        );
+    }
+    let cooldown = pair()
+        .json(&json!({"token":auth.token}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cooldown.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(cooldown.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(
+        client
+            .get(&devices)
+            .bearer_auth(&auth.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/auth/passkey/login/start"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    get_devices(0)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn migrated_projects_obey_the_configured_remote_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let allowed = dir.path().join("mounted");
+    let previous = dir.path().join("previous");
+    std::fs::create_dir(&allowed).unwrap();
+    std::fs::create_dir(&previous).unwrap();
+    let allowed = dunce::canonicalize(allowed).unwrap();
+    let (base, switch, auth, server) = start_server_with_root(true, Some(allowed.clone())).await;
+    let current = switch
+        .store
+        .upsert_project("Current", allowed.to_str().unwrap(), false)
+        .unwrap();
+    let old = switch
+        .store
+        .upsert_project("Old", previous.to_str().unwrap(), false)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let list: Value = http
+        .get(format!("{base}/api/projects?include_hidden=true"))
+        .bearer_auth(&auth.token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(list["projects"][0]["id"], current.id);
+    assert!(switch.project_directory(&old.root_path).is_err());
+    assert_eq!(switch.store.get_project(&old.id).unwrap().name, "Old");
+    server.abort();
 }

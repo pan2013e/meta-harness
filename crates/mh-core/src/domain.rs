@@ -4,12 +4,18 @@ use serde_json::Value;
 /// Validated local project workspace directory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
+    #[serde(default = "initially_recent")]
+    pub in_recents: bool,
     pub id: String,
     pub name: String,
     pub root_path: String,
     pub is_git_repo: bool,
     pub created_at: i64,
     pub last_opened_at: i64,
+}
+
+fn initially_recent() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -721,6 +727,12 @@ pub enum WsEvent {
     },
     #[serde(rename = "session.updated")]
     SessionUpdated { session: Session },
+    #[serde(rename = "session.deleted")]
+    SessionDeleted { session_id: String },
+    #[serde(rename = "projects.changed")]
+    ProjectsChanged,
+    #[serde(rename = "session.roster_changed")]
+    SessionRosterChanged { session_id: String },
     #[serde(rename = "context.updated")]
     ContextUpdated {
         session_id: String,

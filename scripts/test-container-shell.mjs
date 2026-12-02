@@ -5,6 +5,23 @@ import assert from "node:assert/strict";
 const tls = process.env.MH_REMOTE_TRANSPORT === "published-https";
 const base = (tls ? "https" : "http") + "://127.0.0.1:4410";
 const headers = { authorization: "Bearer " + process.env.MH_TEST_TOKEN, "Content-Type": "application/json" };
+const page = await fetch(base);
+const html = await page.text();
+const policy = page.headers.get("content-security-policy") ?? "";
+const nonce = policy.match(/'nonce-([a-f0-9]+)'/)?.[1];
+assert.ok(nonce && policy.includes("'strict-dynamic'"), "release UI restricts scripts to its bootstrap");
+assert.ok([...html.matchAll(/<script\b[^>]*>/g)].every(([tag]) => tag.includes('nonce="' + nonce + '"')));
+const nextPage = await fetch(base + "/index.html");
+assert.notEqual(nextPage.headers.get("content-security-policy"), policy);
+await nextPage.body.cancel();
+const entry = html.match(/<script\b[^>]*\bsrc="(\/assets\/[^"]+\.js)"/)?.[1];
+assert.ok(entry, "release UI has an entry script");
+const compressed = await fetch(base + entry, { headers: { "Accept-Encoding": "gzip" } });
+const identity = await fetch(base + entry, { headers: { "Accept-Encoding": "identity" } });
+assert.equal(compressed.headers.get("content-encoding"), "gzip");
+assert.equal(identity.headers.get("content-encoding"), null);
+assert.ok(Buffer.from(await compressed.arrayBuffer()).equals(Buffer.from(await identity.arrayBuffer())),
+  "gzip and identity serve the same finalized UI script");
 async function api(path, body) {
   const response = await fetch(base + "/api/" + path, { headers, method: body ? "POST" : "GET", body: body && JSON.stringify(body) });
   assert.equal(response.status, 200, path + ": " + response.status);
@@ -38,7 +55,7 @@ try {
       if (msg.type === "cwd") cwd = msg.path;
       if (msg.type !== "output") return;
       output += msg.data;
-      if (!sent && output.includes("\x1b]133;A\x07")) {
+      if (!sent && output.includes("\x1b]133;B;mh\x07")) {
         sent = true;
         socket.send(JSON.stringify({ type:"input", data: command + " && mkdir -p one/two/three && cd one/two/three\r" }));
       }

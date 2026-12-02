@@ -509,13 +509,41 @@ pub async fn update_adapter_quota(
     Ok(Json(json!({ "quota": snap })))
 }
 
-pub async fn list_projects(State(state): State<AppState>) -> ApiResult<Value> {
-    let projects = state
+#[derive(Default, Deserialize)]
+pub struct RecentProjectsQuery {
+    #[serde(default)]
+    include_hidden: bool,
+}
+
+pub async fn list_projects(
+    State(state): State<AppState>,
+    Query(query): Query<RecentProjectsQuery>,
+) -> ApiResult<Value> {
+    let store = &state.switch.store;
+    let mut projects = if query.include_hidden {
+        store.list_projects()
+    } else {
+        store.recent_projects()
+    }
+    .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    projects.retain(|project| state.switch.project_directory(&project.root_path).is_ok());
+    Ok(Json(json!({ "projects": projects })))
+}
+
+pub async fn forget_recent_project(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Value> {
+    state
         .switch
         .store
-        .list_projects()
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "projects": projects })))
+        .forget_recent_project(&id)
+        .map_err(|error| match error {
+            mh_store::StoreError::NotFound(_) => err_resp(StatusCode::NOT_FOUND, error.to_string()),
+            _ => err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+        })?;
+    let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
+    Ok(Json(json!({ "removed": true })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -576,6 +604,7 @@ pub async fn create_project(
         .store
         .upsert_project(&name, &clean_str, repo.is_git_repo)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
 
     Ok(Json(json!({
         "project": project,
@@ -592,7 +621,11 @@ pub async fn git_init_project(
         .store
         .get_project(&project_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-    let status = init_git_repo(Path::new(&proj.root_path))
+    let root = state
+        .switch
+        .project_directory(&proj.root_path)
+        .map_err(map_switch_err)?;
+    let status = init_git_repo(&root)
         .await
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
     let updated = state
@@ -600,6 +633,7 @@ pub async fn git_init_project(
         .store
         .set_project_git_repo(&project_id, status.is_git_repo)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
     Ok(Json(json!({
         "project": updated,
         "repo_status": status,
@@ -646,6 +680,7 @@ pub async fn delete_project(
         }
         store.delete_project(&project_id)
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
         Ok(Json(json!({ "deleted": true, "harness_warnings": warnings })))
     }).await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
@@ -754,7 +789,10 @@ async fn create_session_workspace(
             .store
             .get_project(pid)
             .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-        let path = PathBuf::from(proj.root_path);
+        let path = state
+            .switch
+            .project_directory(&proj.root_path)
+            .map_err(map_switch_err)?;
         if !path.is_dir() {
             return Err(err_resp(
                 StatusCode::CONFLICT,
@@ -955,6 +993,9 @@ async fn create_session_workspace(
             if let Some(workspace) = managed_workspace {
                 let _ = workspace.keep();
             }
+            let _ = state.switch.events_tx.send(WsEvent::SessionUpdated {
+                session: session.clone(),
+            });
             Ok(Json(json!({ "session": session, "members": members })))
         }
         Err(error) => {
@@ -981,10 +1022,16 @@ pub async fn fork_session(
     AxumPath(session_id): AxumPath<String>,
 ) -> ApiResult<Value> {
     // Keep the snapshot and its cleanup running if the requesting tab disconnects.
-    let session = tokio::spawn(async move { state.switch.fork_group_chat(&session_id).await })
-        .await
-        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-        .map_err(map_switch_err)?;
+    let session = tokio::spawn(async move {
+        let session = state.switch.fork_group_chat(&session_id).await?;
+        let _ = state.switch.events_tx.send(WsEvent::SessionUpdated {
+            session: session.clone(),
+        });
+        Ok(session)
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(map_switch_err)?;
     Ok(Json(json!({ "session": session })))
 }
 
@@ -1457,6 +1504,9 @@ async fn remove_session(
         .store
         .delete_session(session_id)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
+        session_id: session_id.clone(),
+    });
     Ok((removed_checkout, warnings))
 }
 
@@ -1514,6 +1564,9 @@ pub async fn upsert_session_member(
     } else {
         member
     };
+    let _ = state.switch.events_tx.send(WsEvent::SessionRosterChanged {
+        session_id: member.session_id.clone(),
+    });
     Ok(Json(json!({ "member": member })))
 }
 
@@ -1544,6 +1597,10 @@ pub async fn delete_session_member(
         .await;
     runtime.member_statuses.write().await.remove(&handle);
     runtime.active_member_chain.write().await.remove(&handle);
+    let _ = state
+        .switch
+        .events_tx
+        .send(WsEvent::SessionRosterChanged { session_id });
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -1871,10 +1928,13 @@ pub async fn get_session_diff_handler(
     Ok(Json(json!({ "diff": report })))
 }
 
-pub async fn serve_session_worktree_file(
+pub(crate) async fn serve_session_worktree_file(
     State(state): State<AppState>,
+    axum::Extension(login): axum::Extension<crate::auth::SessionAccess>,
     AxumPath((session_id, rel_path)): AxumPath<(String, String)>,
     Query(query): Query<SessionFileQuery>,
+    uri: axum::http::Uri,
+    headers: header::HeaderMap,
     method: Method,
 ) -> Response {
     let access = if query.preview {
@@ -1890,8 +1950,13 @@ pub async fn serve_session_worktree_file(
             .headers()
             .get(header::CONTENT_TYPE)
             .is_some_and(|value| value.as_bytes().starts_with(b"text/html"))
-        && let Ok(grant) =
-            header::HeaderValue::from_str(&crate::web_preview::issue(&session_id, &rel_path))
+        && let Some(host) = crate::auth::authority_from(&uri, &headers)
+        && let Ok(grant) = header::HeaderValue::from_str(&crate::web_preview::issue(
+            &session_id,
+            &rel_path,
+            host.as_str(),
+            &login,
+        ))
     {
         response
             .headers_mut()
@@ -1940,7 +2005,7 @@ pub(crate) async fn read_session_worktree_file(
     let Ok(candidate) = dunce::canonicalize(root.join(cleaned)) else {
         return (StatusCode::NOT_FOUND, "file not found").into_response();
     };
-    if !is_path_within(&candidate, &root) || !candidate.is_file() {
+    if !candidate.starts_with(&root) || !candidate.is_file() {
         return (StatusCode::NOT_FOUND, "file not found").into_response();
     }
     let mime = guess_mime(&candidate.to_string_lossy());
@@ -1960,9 +2025,12 @@ pub(crate) async fn read_session_worktree_file(
         }
     }
     const PREVIEW_LIMIT: u64 = 24 * 1024 * 1024;
-    let Ok(file) = tokio::fs::File::open(&candidate).await else {
+    let Ok(Ok(file)) =
+        tokio::task::spawn_blocking(move || mh_core::scoped_file::open_read(&candidate)).await
+    else {
         return (StatusCode::FORBIDDEN, "cannot read file").into_response();
     };
+    let file = tokio::fs::File::from_std(file);
     let Ok(metadata) = file.metadata().await else {
         return (StatusCode::FORBIDDEN, "cannot read file").into_response();
     };
@@ -2051,11 +2119,19 @@ pub struct RunCommandRequest {
     pub cwd: Option<String>,
 }
 
-pub async fn run_session_preview_command(
+pub(crate) async fn run_session_preview_command(
     State(state): State<AppState>,
+    axum::Extension(access): axum::Extension<crate::auth::SessionAccess>,
+    axum::Extension(slots): axum::Extension<std::sync::Arc<tokio::sync::Semaphore>>,
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<RunCommandRequest>,
 ) -> ApiResult<Value> {
+    let _slot = slots.try_acquire_owned().map_err(|_| {
+        err_resp(
+            StatusCode::TOO_MANY_REQUESTS,
+            "All command slots are in use.",
+        )
+    })?;
     let sess = state
         .switch
         .store
@@ -2116,23 +2192,54 @@ pub async fn run_session_preview_command(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     mh_acp::platform::prepare_isolated_command(&mut command);
-    let child = command
+    let mut child = command
         .spawn()
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
     let _tree = mh_acp::platform::ProcessTreeGuard::attach(&child);
-    let out = tokio::time::timeout(Duration::from_secs(30), child.wait_with_output())
-        .await
-        .map_err(|_| err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out."))?
-        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
-
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Missing stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Missing stderr"))?;
+    let collect =
+        async { tokio::try_join!(child.wait(), bounded_output(stdout), bounded_output(stderr)) };
+    let (status, (stdout, stdout_truncated), (stderr, stderr_truncated)) = tokio::select! {
+        () = access.expires() => return Err(err_resp(StatusCode::UNAUTHORIZED, "Authentication expired.")),
+        result = tokio::time::timeout(Duration::from_secs(30), collect) => result
+            .map_err(|_| err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out."))?
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?,
+    };
     Ok(Json(json!({
         "cwd": dunce::simplified(&cwd).to_string_lossy(),
-        "exit_code": out.status.code().unwrap_or(-1),
+        "exit_code": status.code().unwrap_or(-1),
         "stdout": stdout,
         "stderr": stderr,
+        "stdout_truncated": stdout_truncated,
+        "stderr_truncated": stderr_truncated,
     })))
+}
+
+async fn bounded_output(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+) -> std::io::Result<(String, bool)> {
+    use tokio::io::AsyncReadExt;
+    const LIMIT: usize = 256 * 1024;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    let mut truncated = false;
+    loop {
+        let n = reader.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        let keep = n.min(LIMIT - bytes.len());
+        bytes.extend_from_slice(&chunk[..keep]);
+        truncated |= keep != n;
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
 }
 
 pub async fn open_session_terminal() -> ApiResult<Value> {
@@ -2546,11 +2653,14 @@ async fn compute_storage_summary(
     let ws_root = &switch.app_paths.workspaces_dir;
     let roots = projects
         .iter()
-        .map(|project| {
-            (
-                Path::new(&project.root_path).join(".meta-harness/worktrees"),
+        .filter_map(|project| {
+            Some((
+                switch
+                    .project_directory(&project.root_path)
+                    .ok()?
+                    .join(".meta-harness/worktrees"),
                 false,
-            )
+            ))
         })
         .chain(std::iter::once((ws_root.clone(), true)));
     for (root, standalone) in roots {
@@ -2682,9 +2792,10 @@ pub async fn cleanup_storage_handler(
             .list_projects()
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         for proj in &projects {
-            let wt_root = Path::new(&proj.root_path)
-                .join(".meta-harness")
-                .join("worktrees");
+            let Ok(project_root) = state.switch.project_directory(&proj.root_path) else {
+                continue;
+            };
+            let wt_root = project_root.join(".meta-harness").join("worktrees");
             if let Ok(mut rd) = tokio::fs::read_dir(&wt_root).await {
                 while let Ok(Some(entry)) = rd.next_entry().await {
                     let p = entry.path();
@@ -2695,7 +2806,7 @@ pub async fn cleanup_storage_handler(
                     }
                     let name = entry.file_name().to_string_lossy().into_owned();
                     if is_managed_workspace_name(&name, false) && !sessions.contains_key(&name) {
-                        match prune_session_worktrees(Path::new(&proj.root_path), &name).await {
+                        match prune_session_worktrees(&project_root, &name).await {
                             Ok(()) if !p.exists() => removed_dirs += 1,
                             Ok(()) => {
                                 harness_warnings.insert(format!(
@@ -2793,6 +2904,9 @@ pub async fn internal_mcp_handler(
     headers: axum::http::HeaderMap,
     Json(payload): Json<BridgeCallPayload>,
 ) -> Response {
+    if headers.contains_key(header::ORIGIN) || headers.contains_key("sec-fetch-site") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let expected = state
         .switch
         .member_bridge_token(&payload.session_id, &payload.caller);
@@ -2838,7 +2952,69 @@ pub async fn internal_mcp_handler(
     }
 }
 
-pub async fn serve_embedded_spa(method: Method, uri: axum::http::Uri) -> Response {
+fn accepts_gzip(headers: &header::HeaderMap) -> bool {
+    let mut wildcard = false;
+    for entry in headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+    {
+        let mut parts = entry.split(';');
+        let name = parts.next().unwrap_or_default().trim();
+        let allowed = parts.all(|p| {
+            p.trim().split_once('=').is_some_and(|(name, q)| {
+                name.trim().eq_ignore_ascii_case("q")
+                    && q.trim().parse::<f32>().is_ok_and(|q| q > 0.0 && q <= 1.0)
+            })
+        });
+        if name.eq_ignore_ascii_case("gzip") {
+            return allowed;
+        }
+        if name == "*" {
+            wildcard = allowed;
+        }
+    }
+    wildcard
+}
+
+fn app_document(uri: &axum::http::Uri, headers: &header::HeaderMap) -> Response {
+    let Some(index) = WebAssets::get("index.html") else {
+        return (
+            StatusCode::NOT_FOUND,
+            "Meta-Harness frontend bundle (web/dist) not found.",
+        )
+            .into_response();
+    };
+    let nonce = crate::auth::generate_random_hex_token();
+    let html = String::from_utf8_lossy(&index.data).replace("MH_DOCUMENT_NONCE", &nonce);
+    let sockets = crate::auth::authority_from(uri, headers)
+        .filter(|a| {
+            a.as_str()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_:[]".contains(&b))
+        })
+        .map_or_else(String::new, |a| format!(" ws://{a} wss://{a}"));
+    let policy = format!(
+        "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'nonce-{nonce}' 'strict-dynamic' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' blob:{sockets}; worker-src 'self' blob:; frame-src 'self' https: http: blob:"
+    );
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CONTENT_SECURITY_POLICY, &policy),
+            (header::CACHE_CONTROL, "private, no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+        ],
+        html,
+    )
+        .into_response()
+}
+
+pub async fn serve_embedded_spa(
+    method: Method,
+    uri: axum::http::Uri,
+    headers: header::HeaderMap,
+) -> Response {
     let raw_path = uri.path().trim_start_matches('/');
     if !matches!(method, Method::GET | Method::HEAD)
         || ["api", "internal", "preview"].contains(&raw_path.split('/').next().unwrap_or_default())
@@ -2851,30 +3027,47 @@ pub async fn serve_embedded_spa(method: Method, uri: axum::http::Uri) -> Respons
         raw_path
     };
 
-    if let Some(file) = WebAssets::get(path) {
-        let mime = guess_mime(path);
-        return (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, mime)],
-            file.data.into_owned(),
-        )
-            .into_response();
+    if path == "index.html" {
+        return app_document(&uri, &headers);
+    }
+    let asset = path.starts_with("assets/");
+    let gzip = asset && (path.ends_with(".js") || path.ends_with(".css")) && accepts_gzip(&headers);
+    let compressed = gzip
+        .then(|| WebAssets::get(&format!("{path}.gz")))
+        .flatten();
+    let encoded = compressed.is_some();
+    if let Some(file) = compressed.or_else(|| WebAssets::get(path)) {
+        if guess_mime(path).starts_with("text/html") {
+            return app_document(&uri, &headers);
+        }
+        let bytes = match file.data {
+            std::borrow::Cow::Borrowed(b) => axum::body::Bytes::from_static(b),
+            std::borrow::Cow::Owned(b) => axum::body::Bytes::from(b),
+        };
+        let mut response = ([(header::CONTENT_TYPE, guess_mime(path))], bytes).into_response();
+        if asset {
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
+            response.headers_mut().insert(
+                header::VARY,
+                header::HeaderValue::from_static("Accept-Encoding"),
+            );
+        }
+        if encoded {
+            response.headers_mut().insert(
+                header::CONTENT_ENCODING,
+                header::HeaderValue::from_static("gzip"),
+            );
+        }
+        return response;
     }
 
-    if let Some(index) = WebAssets::get("index.html") {
-        return (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-            index.data.into_owned(),
-        )
-            .into_response();
+    if asset {
+        return StatusCode::NOT_FOUND.into_response();
     }
-
-    (
-        StatusCode::NOT_FOUND,
-        "Meta-Harness frontend bundle (web/dist) not found.",
-    )
-        .into_response()
+    app_document(&uri, &headers)
 }
 
 fn guess_mime(path: &str) -> &'static str {
@@ -2913,5 +3106,21 @@ fn guess_mime(path: &str) -> &'static str {
         "text/plain; charset=utf-8"
     } else {
         "application/octet-stream"
+    }
+}
+
+#[cfg(test)]
+mod output_limit_tests {
+    use super::*;
+    #[tokio::test]
+    async fn command_capture_drains_the_stream_and_marks_truncation() {
+        let input = vec![b'a'; 256 * 1024 + 1];
+        let (text, truncated) = bounded_output(input.as_slice()).await.unwrap();
+        assert!(truncated);
+        assert_eq!(text.len(), 256 * 1024);
+        assert_eq!(
+            bounded_output(&b"done"[..]).await.unwrap(),
+            ("done".into(), false)
+        );
     }
 }

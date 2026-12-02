@@ -40,6 +40,10 @@ import type {
   WsEvent,
 } from "../types/api";
 
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly retryAfter: number = 0) { super(message); }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type") && init?.body) {
@@ -58,7 +62,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore non-json errors
     }
-    throw new Error(msg);
+    throw new ApiError(msg, resp.status, Number(resp.headers.get("Retry-After")) || 0);
   }
   return (await resp.json()) as T;
 }
@@ -142,6 +146,18 @@ export interface PasskeySummary {
   last_used_at: number | null;
 }
 
+export interface DeviceOptions {
+  remember: boolean;
+  time_zone?: string;
+  approximate_location?: [number, number];
+  ipad?: boolean;
+}
+
+export interface DeviceLogin {
+  id: string; current: boolean; remembered: boolean; browser: string; os: string;
+  location: string | null; created_at: number; last_seen_at: number; expires_at: number;
+}
+
 async function passkeyProof(startPath: string) {
   const { id, options } = await apiFetch<{ id: string; options: { publicKey: PublicKeyCredentialRequestOptionsJSON } }>(
     startPath, { method: "POST" });
@@ -159,6 +175,17 @@ export interface PackageStatus {
 }
 
 export const api = {
+  licensePage: (page: number, signal: AbortSignal) => apiFetch<{ pages: number; text: string }>(`/api/licenses?page=${page}`, { signal }),
+  clientLatency: async (signal: AbortSignal) => {
+    const samples: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const start = performance.now();
+      const response = await fetch("/api/ping", { method: "HEAD", cache: "no-store", credentials: "same-origin", signal });
+      if (response.status !== 204) throw new Error("Could not reach the server.");
+      samples.push(performance.now() - start);
+    }
+    return Math.round(samples.sort((a, b) => a - b)[1]);
+  },
   packageStatus: (signal?: AbortSignal) => apiFetch<PackageStatus>("/api/settings/packages", { signal }),
   installPackage: (name: string) => apiFetch("/api/settings/packages/" + encodeURIComponent(name), { method: "POST" }),
   proxyStatus: (signal?: AbortSignal) =>
@@ -175,13 +202,19 @@ export const api = {
     apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
   authStatus: () =>
     apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean }>("/api/auth/status"),
-  createAuthSession: (token: string) =>
+  createAuthSession: (token: string, device?: DeviceOptions) =>
     apiFetch<{ authenticated: boolean }>("/api/auth/session", {
       method: "POST",
-      body: JSON.stringify({ token }),
+      body: JSON.stringify({ token, ...device }),
     }),
   logout: () => apiFetch("/api/auth/logout", { method: "POST" }),
+  devices: (signal?: AbortSignal) => apiFetch<{ devices: DeviceLogin[] }>("/api/auth/devices", { signal }),
+  revokeDevice: (id: string) => apiFetch("/api/auth/devices/" + encodeURIComponent(id), { method: "DELETE" }),
   passkeys: (signal?: AbortSignal) => apiFetch<{ passkeys: PasskeySummary[] }>("/api/auth/passkeys", { signal }),
+  verifyLogin: async (token?: string) => {
+    const proof = token === undefined ? await passkeyProof("/api/auth/verify/start") : { token };
+    await apiFetch("/api/auth/verify", { method: "POST", body: JSON.stringify(proof) });
+  },
   removePasskey: async (keyId: string, token?: string) => {
     const path = "/api/auth/passkeys/" + encodeURIComponent(keyId);
     const proof = token === undefined ? await passkeyProof(path + "/remove/start") : { token };
@@ -198,10 +231,10 @@ export const api = {
       method: "POST", body: JSON.stringify({ id, label, credential: credential.toJSON() }),
     });
   },
-  loginWithPasskey: async () => {
+  loginWithPasskey: async (device?: DeviceOptions) => {
     const proof = await passkeyProof("/api/auth/passkey/login/start");
     await apiFetch("/api/auth/passkey/login/finish", {
-      method: "POST", body: JSON.stringify(proof),
+      method: "POST", body: JSON.stringify({ ...proof, ...device }),
     });
   },
   listFs: (path?: string, signal?: AbortSignal) =>
@@ -346,7 +379,8 @@ export const api = {
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
 
-  listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects"),
+  listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects?include_hidden=true"),
+  forgetRecentProject: (id: string) => apiFetch("/api/projects/" + encodeURIComponent(id) + "/recent", { method: "DELETE" }),
   createProject: (root_path: string, name?: string, signal?: AbortSignal) =>
     apiFetch<{ project: Project }>("/api/projects", {
       method: "POST",
@@ -738,6 +772,13 @@ export class WsHubClient {
           this.onSessionExpired?.();
           return;
         }
+        // Browsers expose a rejected upgrade as a network error, for example after
+        // a device was revoked while asleep. Consult the ordinary same-origin endpoint.
+        if (this.onSessionExpired && navigator.onLine) void api.authStatus().then(status => {
+          if (!this.closed && !this.ws && status.required && !status.authenticated) {
+            this.disconnect(); this.onSessionExpired?.();
+          }
+        }).catch(() => undefined);
         const delay = 1500 * 2 ** Math.min(this.reconnectAttempts++, 3);
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
       }

@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri, header},
     response::Response,
@@ -16,13 +16,17 @@ use webauthn_rs::prelude::*;
 use crate::{
     AppState,
     auth::{
-        authority_from, generate_random_hex_token, issue_session, local_authority, tokens_equal,
+        LoginSource, SessionAccess, authority_from, generate_random_hex_token, issue_session,
+        local_authority, tokens_equal,
     },
     routes::{ApiResult, err_resp},
 };
 
 enum Ceremony {
-    Register(PasskeyRegistration),
+    Register {
+        registration: PasskeyRegistration,
+        owner: String,
+    },
     Verify {
         auth: PasskeyAuthentication,
         keys: Vec<(String, Passkey)>,
@@ -33,11 +37,13 @@ enum Ceremony {
 #[derive(PartialEq)]
 enum Purpose {
     SignIn,
-    Remove(String),
+    Reauthenticate(String),
+    Remove { key: String, owner: String },
 }
 
 struct Pending {
     origin: String,
+    public_source: Option<LoginSource>,
     deadline: Instant,
     ceremony: Ceremony,
 }
@@ -60,11 +66,31 @@ fn invalid() -> Error {
 }
 
 impl Ceremonies {
-    fn insert(&self, origin: String, ceremony: Ceremony) -> Result<String, Error> {
+    fn insert(
+        &self,
+        origin: String,
+        ceremony: Ceremony,
+        public_source: Option<LoginSource>,
+    ) -> Result<String, Error> {
         let mut pending = self.0.lock().map_err(|_| unavailable())?;
         let now = Instant::now();
         pending.retain(|_, entry| entry.deadline > now);
-        if pending.len() >= 256 {
+        let public_count = pending
+            .values()
+            .filter(|p| p.public_source.is_some())
+            .count();
+        let full = match public_source {
+            Some(source) => {
+                public_count >= 224
+                    || pending
+                        .values()
+                        .filter(|p| p.public_source == Some(source))
+                        .count()
+                        >= 8
+            }
+            None => pending.len() - public_count >= 32,
+        };
+        if full {
             return Err(err_resp(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Too many pending passkey requests.",
@@ -75,6 +101,7 @@ impl Ceremonies {
             id.clone(),
             Pending {
                 origin,
+                public_source,
                 deadline: now + Duration::from_secs(300),
                 ceremony,
             },
@@ -82,14 +109,19 @@ impl Ceremonies {
         Ok(id)
     }
 
-    fn take(&self, id: &str, origin: &str) -> Result<Ceremony, Error> {
-        self.0
-            .lock()
-            .map_err(|_| unavailable())?
-            .remove(id)
-            .filter(|p| p.origin == origin && p.deadline > Instant::now())
-            .map(|p| p.ceremony)
-            .ok_or_else(invalid)
+    fn take(
+        &self,
+        id: &str,
+        origin: &str,
+        matches: impl FnOnce(&Ceremony) -> bool,
+    ) -> Result<Ceremony, Error> {
+        let mut pending = self.0.lock().map_err(|_| unavailable())?;
+        if !pending.get(id).is_some_and(|p| {
+            p.origin == origin && p.deadline > Instant::now() && matches(&p.ceremony)
+        }) {
+            return Err(invalid());
+        }
+        pending.remove(id).map(|p| p.ceremony).ok_or_else(invalid)
     }
 }
 
@@ -136,10 +168,17 @@ fn credentials(state: &AppState, origin: &str) -> Result<Vec<(String, Passkey)>,
 
 pub(crate) async fn register_start(
     State(state): State<AppState>,
+    Extension(access): Extension<SessionAccess>,
     headers: HeaderMap,
     uri: Uri,
 ) -> ApiResult<Value> {
     let (origin, rp) = relying_party(&state, &headers, &uri)?;
+    if !access.recently_verified() {
+        return Err(err_resp(
+            StatusCode::PRECONDITION_REQUIRED,
+            "Verify your identity before adding a passkey.",
+        ));
+    }
     let existing = credentials(&state, &origin)?;
     if existing.len() >= 32 {
         return Err(err_resp(StatusCode::CONFLICT, "Passkey limit reached."));
@@ -154,10 +193,14 @@ pub(crate) async fn register_start(
     let (options, ceremony) = rp
         .start_passkey_registration(user, "owner", "Meta-Harness owner", Some(exclude))
         .map_err(|_| invalid())?;
-    let id = state
-        .auth
-        .ceremonies
-        .insert(origin, Ceremony::Register(ceremony))?;
+    let id = state.auth.ceremonies.insert(
+        origin,
+        Ceremony::Register {
+            registration: ceremony,
+            owner: access.binding().to_owned(),
+        },
+        None,
+    )?;
     Ok(Json(json!({ "id":id, "options":options })))
 }
 
@@ -167,16 +210,27 @@ pub(crate) struct Finish<T> {
     credential: T,
     #[serde(default)]
     label: Option<String>,
+    #[serde(flatten)]
+    device: crate::auth::DeviceOptions,
 }
 
 pub(crate) async fn register_finish(
     State(state): State<AppState>,
+    Extension(access): Extension<SessionAccess>,
     headers: HeaderMap,
     uri: Uri,
     Json(body): Json<Finish<RegisterPublicKeyCredential>>,
 ) -> ApiResult<Value> {
     let (origin, rp) = relying_party(&state, &headers, &uri)?;
-    let Ceremony::Register(ceremony) = state.auth.ceremonies.take(&body.id, &origin)? else {
+    let Ceremony::Register {
+        registration: ceremony,
+        ..
+    } = state.auth.ceremonies.take(
+        &body.id,
+        &origin,
+        |c| matches!(c, Ceremony::Register { owner, .. } if owner == access.binding()),
+    )?
+    else {
         return Err(invalid());
     };
     let key = rp
@@ -204,10 +258,17 @@ pub(crate) async fn register_finish(
 
 pub(crate) async fn login_start(
     State(state): State<AppState>,
+    source: Option<Extension<LoginSource>>,
     headers: HeaderMap,
     uri: Uri,
 ) -> ApiResult<Value> {
-    verification_start(&state, &headers, &uri, Purpose::SignIn)
+    verification_start(
+        &state,
+        &headers,
+        &uri,
+        Purpose::SignIn,
+        Some(source.map(|s| s.0).unwrap_or_default()),
+    )
 }
 
 fn verification_start(
@@ -215,6 +276,7 @@ fn verification_start(
     headers: &HeaderMap,
     uri: &Uri,
     purpose: Purpose,
+    public_source: Option<LoginSource>,
 ) -> ApiResult<Value> {
     let (origin, rp) = relying_party(state, headers, uri)?;
     let existing = credentials(state, &origin)?;
@@ -235,6 +297,7 @@ fn verification_start(
             keys: existing,
             purpose,
         },
+        public_source,
     )?;
     Ok(Json(json!({ "id":id, "options":options })))
 }
@@ -243,13 +306,15 @@ pub(crate) async fn login_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
     uri: Uri,
-    Json(body): Json<Finish<PublicKeyCredential>>,
+    Json(mut body): Json<Finish<PublicKeyCredential>>,
 ) -> Result<Response, Error> {
+    let device = std::mem::take(&mut body.device);
     verify_assertion(&state, &headers, &uri, body, Purpose::SignIn)?;
     Ok(issue_session(
         &state.auth,
         &authority_from(&uri, &headers).ok_or_else(invalid)?,
         &headers,
+        device,
     ))
 }
 
@@ -264,14 +329,15 @@ fn verify_assertion(
     let Ceremony::Verify {
         auth: ceremony,
         keys: existing,
-        purpose,
-    } = state.auth.ceremonies.take(&body.id, &origin)?
+        ..
+    } = state.auth.ceremonies.take(
+        &body.id,
+        &origin,
+        |c| matches!(c, Ceremony::Verify { purpose, .. } if purpose == &expected),
+    )?
     else {
         return Err(invalid());
     };
-    if purpose != expected {
-        return Err(invalid());
-    }
     let result = rp
         .finish_passkey_authentication(&body.credential, &ceremony)
         .map_err(|_| invalid())?;
@@ -316,11 +382,36 @@ pub(crate) async fn list(
 
 pub(crate) async fn remove_start(
     State(state): State<AppState>,
+    Extension(access): Extension<SessionAccess>,
     headers: HeaderMap,
     uri: Uri,
     Path(id): Path<String>,
 ) -> ApiResult<Value> {
-    verification_start(&state, &headers, &uri, Purpose::Remove(id))
+    verification_start(
+        &state,
+        &headers,
+        &uri,
+        Purpose::Remove {
+            key: id,
+            owner: access.binding().to_owned(),
+        },
+        None,
+    )
+}
+
+pub(crate) async fn verify_start(
+    State(state): State<AppState>,
+    Extension(access): Extension<SessionAccess>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> ApiResult<Value> {
+    verification_start(
+        &state,
+        &headers,
+        &uri,
+        Purpose::Reauthenticate(access.binding().to_owned()),
+        None,
+    )
 }
 
 #[derive(Deserialize)]
@@ -332,23 +423,22 @@ pub(crate) enum RemovalProof {
 
 pub(crate) async fn remove(
     State(state): State<AppState>,
+    Extension(access): Extension<SessionAccess>,
     headers: HeaderMap,
     uri: Uri,
     Path(id): Path<String>,
     Json(proof): Json<RemovalProof>,
 ) -> ApiResult<Value> {
-    let origin = match proof {
-        RemovalProof::Pairing { token } => {
-            let (origin, _) = relying_party(&state, &headers, &uri)?;
-            if !tokens_equal(&token, &state.auth.token) {
-                return Err(invalid());
-            }
-            origin
-        }
-        RemovalProof::Passkey(proof) => {
-            verify_assertion(&state, &headers, &uri, *proof, Purpose::Remove(id.clone()))?
-        }
-    };
+    let origin = verify_proof(
+        &state,
+        &headers,
+        &uri,
+        proof,
+        Purpose::Remove {
+            key: id.clone(),
+            owner: access.binding().to_owned(),
+        },
+    )?;
     let bytes =
         hex::decode(id).map_err(|_| err_resp(StatusCode::BAD_REQUEST, "Invalid passkey ID."))?;
     if !state
@@ -363,4 +453,44 @@ pub(crate) async fn remove(
         ));
     }
     Ok(Json(json!({"removed":true})))
+}
+
+pub(crate) async fn reauthenticate(
+    State(state): State<AppState>,
+    Extension(access): Extension<SessionAccess>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(proof): Json<RemovalProof>,
+) -> ApiResult<Value> {
+    verify_proof(
+        &state,
+        &headers,
+        &uri,
+        proof,
+        Purpose::Reauthenticate(access.binding().to_owned()),
+    )?;
+    state
+        .auth
+        .mark_verified(&access)
+        .map_err(|s| err_resp(s, "Could not verify this login."))?;
+    Ok(Json(json!({"verified": true})))
+}
+
+fn verify_proof(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &Uri,
+    proof: RemovalProof,
+    purpose: Purpose,
+) -> Result<String, Error> {
+    match proof {
+        RemovalProof::Pairing { token } => {
+            let (origin, _) = relying_party(state, headers, uri)?;
+            if !tokens_equal(&token, &state.auth.token) {
+                return Err(invalid());
+            }
+            Ok(origin)
+        }
+        RemovalProof::Passkey(proof) => verify_assertion(state, headers, uri, *proof, purpose),
+    }
 }

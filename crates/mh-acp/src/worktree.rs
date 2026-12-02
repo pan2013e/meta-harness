@@ -380,11 +380,7 @@ async fn setup_integration_worktree(
 
     let sid = sanitize_ref_component(session_id);
     let branch = format!("mh/{sid}/integration");
-    let wt_path = project_root
-        .join(".meta-harness")
-        .join("worktrees")
-        .join(&sid)
-        .join("_integration");
+    let wt_path = integration_worktree_path(project_root, session_id);
 
     if fresh || !wt_path.join(".git").exists() {
         if let Some(parent) = wt_path.parent() {
@@ -460,6 +456,10 @@ fn session_worktree_dir(project_root: &Path, session_id: &str) -> PathBuf {
 pub fn member_worktree_path(project_root: &Path, session_id: &str, handle: &str) -> PathBuf {
     session_worktree_dir(project_root, session_id)
         .join(format!("_exec_{}", sanitize_ref_component(handle)))
+}
+
+pub fn integration_worktree_path(project_root: &Path, session_id: &str) -> PathBuf {
+    session_worktree_dir(project_root, session_id).join("_integration")
 }
 
 pub async fn ensure_member_worktree(

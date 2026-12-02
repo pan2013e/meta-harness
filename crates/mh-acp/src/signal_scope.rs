@@ -45,6 +45,11 @@ fn enter(fd: RawFd) -> io::Result<()> {
 
 /// Enable enforcement before the remote listener starts accepting work.
 pub fn enable_for_workers() -> io::Result<()> {
+    // The service holds authentication material. Keep its memory and core dumps private.
+    // SAFETY: prctl applies this flag to the current process and takes no pointers.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
     let rule = ruleset()?;
     // Verify enforcement on a short-lived thread, outside the server's own thread pool.
     let fd = rule.as_raw_fd();

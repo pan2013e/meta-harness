@@ -124,11 +124,14 @@ fn should_forward(
         | WsEvent::GitConflictEscalated { session_id, .. }
         | WsEvent::PermissionResolved { session_id, .. } => Some(session_id.as_str()),
         WsEvent::PermissionRequested { prompt } => Some(prompt.session_id.as_str()),
-        WsEvent::ContextUpdated { session_id, .. } => Some(session_id.as_str()),
+        WsEvent::SessionRosterChanged { session_id }
+        | WsEvent::ContextUpdated { session_id, .. } => Some(session_id.as_str()),
         WsEvent::QuotaUpdated { .. }
         | WsEvent::MemoryJobCurated { .. }
         | WsEvent::MemoryFactUpdated { .. }
         | WsEvent::ActivityNotification { .. }
+        | WsEvent::SessionDeleted { .. }
+        | WsEvent::ProjectsChanged
         | WsEvent::SessionUpdated { .. } => None,
     };
 

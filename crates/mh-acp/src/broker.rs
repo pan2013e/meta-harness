@@ -144,7 +144,13 @@ pub struct WorkspaceBroker {
 }
 
 impl WorkspaceBroker {
-    pub fn new(ctx: MemberBrokerContext, callbacks: Arc<dyn BrokerCallbacks>) -> Self {
+    pub fn new(mut ctx: MemberBrokerContext, callbacks: Arc<dyn BrokerCallbacks>) -> Self {
+        if let Ok(path) = dunce::canonicalize(&ctx.project_root) {
+            ctx.project_root = path;
+        }
+        if let Ok(path) = dunce::canonicalize(&ctx.member_worktree) {
+            ctx.member_worktree = path;
+        }
         Self {
             ctx,
             callbacks: RwLock::new(callbacks),
@@ -184,16 +190,17 @@ impl WorkspaceBroker {
         &self,
         params: FsReadTextFileParams,
     ) -> Result<Value, AcpError> {
-        let target = resolve_member_path(&self.ctx.member_worktree, &params.path);
-        let inside_project = is_path_within(&target, &self.ctx.member_worktree)
-            || is_path_within(&target, &self.ctx.project_root);
+        let target =
+            dunce::canonicalize(resolve_member_path(&self.ctx.member_worktree, &params.path))?;
+        let inside_project = target.starts_with(&self.ctx.member_worktree)
+            || target.starts_with(&self.ctx.project_root);
         let in_skill_root = self
             .ctx
             .skill_read_roots
             .read()
             .await
             .iter()
-            .any(|root| is_path_within(&target, root));
+            .any(|root| dunce::canonicalize(root).is_ok_and(|root| target.starts_with(root)));
 
         if self.ctx.permission_policy != PermissionPolicy::FullAccess
             && !inside_project
@@ -220,26 +227,28 @@ impl WorkspaceBroker {
             .await?;
         }
 
-        let content = tokio::fs::read_to_string(&target).await?;
+        let content = read_authorized_text(target.clone(), params.line, params.limit).await?;
         if in_skill_root && let Some(turn_id) = self.ctx.active_turn_id.read().await.clone() {
             self.callbacks()
                 .await
                 .record_skill_read(&turn_id, &target)
                 .await;
         }
-        let sliced = slice_lines(&content, params.line, params.limit);
-        Ok(json!({ "content": sliced }))
+        Ok(json!({ "content": content }))
     }
 
     pub async fn handle_write_text_file(
         &self,
         params: FsWriteTextFileParams,
     ) -> Result<Value, AcpError> {
+        if params.content.len() > MAX_BROKER_TEXT {
+            return Err(text_too_large().into());
+        }
         let target = mh_core::paths::normalize_for_create(&resolve_member_path(
             &self.ctx.member_worktree,
             &params.path,
         ))?;
-        let inside_member_wt = is_path_within(&target, &self.ctx.member_worktree);
+        let inside_member_wt = target.starts_with(&self.ctx.member_worktree);
 
         if self.ctx.permission_policy != PermissionPolicy::FullAccess && !inside_member_wt {
             self.prompt_or_allow(
@@ -263,14 +272,23 @@ impl WorkspaceBroker {
             .await?;
         }
 
-        let old_content = tokio::fs::read_to_string(&target).await.unwrap_or_default();
-        if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(&target, &params.content).await?;
+        let old_content = match read_authorized_text(target.clone(), None, None).await {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                return Err(error.into());
+            }
+            Err(_) => String::new(),
+        };
+        let destination = target.clone();
+        let content = tokio::task::spawn_blocking(move || {
+            mh_core::scoped_file::write(&destination, params.content.as_bytes())?;
+            Ok::<_, std::io::Error>(params.content)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
 
         let rel_path = make_rel_path(&target, &self.ctx.member_worktree);
-        let unified = TextDiff::from_lines(&old_content, &params.content)
+        let unified = TextDiff::from_lines(&old_content, &content)
             .unified_diff()
             .header(&rel_path, &rel_path)
             .to_string();
@@ -757,18 +775,62 @@ fn make_rel_path(target: &Path, root: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn slice_lines(content: &str, line: Option<u32>, limit: Option<u32>) -> String {
-    if line.is_none() && limit.is_none() {
-        return content.to_string();
-    }
-    let start_idx = line.unwrap_or(1).saturating_sub(1) as usize;
-    let max_lines = limit.unwrap_or(u32::MAX) as usize;
-    content
-        .lines()
-        .skip(start_idx)
-        .take(max_lines)
-        .collect::<Vec<_>>()
-        .join("\n")
+const MAX_BROKER_TEXT: usize = 8 * 1024 * 1024;
+
+fn text_too_large() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::FileTooLarge,
+        "The brokered text operation exceeds 8 MiB. Read a smaller line range.",
+    )
+}
+
+async fn read_authorized_text(
+    target: PathBuf,
+    line: Option<u32>,
+    limit: Option<u32>,
+) -> std::io::Result<String> {
+    tokio::task::spawn_blocking(move || {
+        use std::io::{BufRead, BufReader, Read};
+        let file = mh_core::scoped_file::open_read(&target)?;
+        if line.is_none() && limit.is_none() && file.metadata()?.len() > MAX_BROKER_TEXT as u64 {
+            return Err(text_too_large());
+        }
+        let mut reader = BufReader::new(file);
+        for _ in 0..line.unwrap_or(1).saturating_sub(1) {
+            if reader.skip_until(b'\n')? == 0 {
+                return Ok(String::new());
+            }
+        }
+        let mut bounded = reader.take(MAX_BROKER_TEXT as u64 + 1);
+        let mut text = String::new();
+        if line.is_none() && limit.is_none() {
+            bounded.read_to_string(&mut text)?;
+        } else {
+            let mut buf = String::new();
+            for index in 0..limit.unwrap_or(u32::MAX) {
+                buf.clear();
+                if bounded.read_line(&mut buf)? == 0 {
+                    break;
+                }
+                if index > 0 {
+                    text.push('\n');
+                }
+                if buf.ends_with('\n') {
+                    buf.pop();
+                    if buf.ends_with('\r') {
+                        buf.pop();
+                    }
+                }
+                text.push_str(&buf);
+            }
+        }
+        if bounded.limit() == 0 {
+            return Err(text_too_large());
+        }
+        Ok(text)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(

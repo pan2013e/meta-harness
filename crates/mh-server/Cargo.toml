@@ -33,6 +33,7 @@ tracing-subscriber = { workspace = true }
 uuid = { workspace = true }
 hex = { workspace = true }
 ring = "0.17"
+ipnet = "2"
 rand = { workspace = true }
 reqwest = { workspace = true }
 clap = { workspace = true }

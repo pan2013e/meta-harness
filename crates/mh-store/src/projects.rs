@@ -16,17 +16,18 @@ impl Store {
 
         if let Some(existing) = conn
             .query_row(
-                "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at FROM projects WHERE root_path = ?1",
+                "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents FROM projects WHERE root_path = ?1",
                 params![root_path],
                 map_project_row,
             )
             .optional()?
         {
             conn.execute(
-                "UPDATE projects SET name = ?1, is_git_repo = ?2, last_opened_at = ?3 WHERE id = ?4",
+                "UPDATE projects SET name = ?1, is_git_repo = ?2, last_opened_at = ?3, in_recents = 1 WHERE id = ?4",
                 params![name, i32::from(is_git_repo), now, existing.id],
             )?;
             return Ok(Project {
+                in_recents: true,
                 name: name.to_string(),
                 is_git_repo,
                 last_opened_at: now,
@@ -42,6 +43,7 @@ impl Store {
         )?;
 
         Ok(Project {
+            in_recents: true,
             id,
             name: name.to_string(),
             root_path: root_path.to_string(),
@@ -52,20 +54,39 @@ impl Store {
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
+        self.projects(false)
+    }
+
+    pub fn recent_projects(&self) -> Result<Vec<Project>, StoreError> {
+        self.projects(true)
+    }
+
+    fn projects(&self, recent_only: bool) -> Result<Vec<Project>, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at
-             FROM projects
+            "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents
+             FROM projects WHERE NOT ?1 OR in_recents = 1
              ORDER BY last_opened_at DESC",
         )?;
-        let rows = stmt.query_map([], map_project_row)?;
+        let rows = stmt.query_map([recent_only], map_project_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn forget_recent_project(&self, id: &str) -> Result<(), StoreError> {
+        if self
+            .conn()?
+            .execute("UPDATE projects SET in_recents = 0 WHERE id = ?1", [id])?
+            == 0
+        {
+            return Err(StoreError::NotFound(format!("project {id}")));
+        }
+        Ok(())
     }
 
     pub fn get_project(&self, id: &str) -> Result<Project, StoreError> {
         let conn = self.conn()?;
         conn.query_row(
-            "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at
+            "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents
              FROM projects WHERE id = ?1",
             params![id],
             map_project_row,
@@ -99,6 +120,7 @@ impl Store {
 
 fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
+        in_recents: row.get(6)?,
         id: row.get(0)?,
         name: row.get(1)?,
         root_path: row.get(2)?,
@@ -106,4 +128,58 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         created_at: row.get(4)?,
         last_opened_at: row.get(5)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CreateSessionParams, NewMessageParams};
+    use mh_core::{IsolationMode, MessageKind, PermissionPolicy, SenderKind};
+    #[test]
+    fn forgetting_and_reopening_a_project_retains_its_transcript() {
+        let store = Store::open_in_memory().unwrap();
+        let p = store.upsert_project("Demo", "/demo", false).unwrap();
+        let s = store
+            .create_session(CreateSessionParams {
+                id: None,
+                project_id: Some(p.id.clone()),
+                title: "Chat".into(),
+                base_branch: None,
+                base_commit_sha: None,
+                integration_branch: None,
+                integration_wt_path: None,
+                isolation_mode: IsolationMode::SharedCwd,
+                orchestrator_member: None,
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: PermissionPolicy::RequireApproval,
+            })
+            .unwrap();
+        let message = store
+            .append_message(NewMessageParams {
+                id: None,
+                session_id: s.id.clone(),
+                chain_id: "one".into(),
+                parent_msg_id: None,
+                sender_kind: SenderKind::User,
+                sender_id: "user".into(),
+                recipients: vec![],
+                kind: MessageKind::Text,
+                content: "Keep this".into(),
+                turn_id: None,
+                metadata: serde_json::json!({}),
+            })
+            .unwrap();
+        store.forget_recent_project(&p.id).unwrap();
+        assert!(store.recent_projects().unwrap().is_empty());
+        assert!(!store.get_project(&p.id).unwrap().in_recents);
+        let reopened = store.upsert_project("Demo", "/demo", false).unwrap();
+        assert_eq!(reopened.id, p.id);
+        assert_eq!(store.recent_projects().unwrap().len(), 1);
+        assert_eq!(
+            store.get_session(&s.id).unwrap().project_id.as_ref(),
+            Some(&p.id)
+        );
+        assert_eq!(store.get_message(&message.id).unwrap().content, "Keep this");
+    }
 }

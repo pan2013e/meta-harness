@@ -19,10 +19,11 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Settings2,
+  X,
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { WorkspaceMenu } from "./WorkspaceMenu";
 import { useAppStore } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp } from "../../inAppNotifications";
@@ -51,7 +52,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     forkSession,
     archiveSession,
     deleteSessionById,
-    setSettingsOpen,
+    forgetRecentProject,
     setError,
   } = useAppStore(useShallow((state) => ({
     projects: state.projects,
@@ -72,7 +73,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     forkSession: state.forkSession,
     archiveSession: state.archiveSession,
     deleteSessionById: state.deleteSessionById,
-    setSettingsOpen: state.setSettingsOpen,
+    forgetRecentProject: state.forgetRecentProject,
     setError: state.setError,
   })));
 
@@ -122,6 +123,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     return null;
   }
 
+  const recentProjects = projects.filter(p => p.in_recents !== false);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const visibleSessions = sessions.filter((s) => !deletingSessionIds.includes(s.id));
   const activeSessions = visibleSessions.filter((s) => s.archived_at == null);
@@ -265,13 +267,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                   )}
                 </button>
 
-                {projects.length > 0 && <div className="border-t border-line my-1" />}
+                {recentProjects.length > 0 && <div className="border-t border-line my-1" />}
 
-                {projects.map((p) => {
+                {recentProjects.map((p) => {
                   const selected = p.id === activeProjectId;
                   return (
+                    <div key={p.id} className="flex items-center rounded-lg hover:bg-hover">
                     <button
-                      key={p.id}
                       type="button"
                       onClick={() => {
                         setProjDropdownOpen(false);
@@ -290,6 +292,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                       </div>
                       {selected && <Check className="w-3.5 h-3.5 text-brand-ink shrink-0" />}
                     </button>
+                    <button type="button" aria-label={`Remove ${p.name} from recent projects`} title="Remove from recent projects"
+                      className="shrink-0 rounded-md p-2 text-ink-muted hover:bg-elevated hover:text-ink"
+                      onClick={() => runSessionAction(forgetRecentProject(p.id))}><X size={14} /></button>
+                    </div>
                   );
                 })}
               </div>
@@ -459,17 +465,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         )}
       </div>
 
-      {/* Single Settings Button (when sidebar is visible) */}
-      <div className="p-3 border-t border-line shrink-0">
-        <button
-          type="button"
-          onClick={() => setSettingsOpen(true)}
-          className="w-full flex items-center gap-2 rounded-xl bg-elevated/70 hover:bg-hover border border-line px-3 py-2 text-xs text-ink font-medium transition-colors"
-        >
-          <Settings2 className="w-3.5 h-3.5 text-brand-ink" />
-          <span>Settings</span>
-        </button>
-      </div>
+      <WorkspaceMenu />
 
       {contextMenu && contextTarget && (
         <ContextMenu

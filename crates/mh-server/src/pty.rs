@@ -44,7 +44,15 @@ pub(crate) async fn session_pty_ws_handler(
     Query(q): Query<PtyQuery>,
     State(state): State<AppState>,
     Extension(access): Extension<SessionAccess>,
+    Extension(slots): Extension<Arc<tokio::sync::Semaphore>>,
 ) -> Response {
+    let Ok(slot) = slots.try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Close an existing terminal before opening another.",
+        )
+            .into_response();
+    };
     let cwd = match resolve_pty_cwd(&state, &session_id, q.target.as_deref()).await {
         Ok(cwd) => cwd,
         Err(error) => return error.into_response(),
@@ -56,7 +64,8 @@ pub(crate) async fn session_pty_ws_handler(
     let executable = state.switch.self_exe.clone();
     ws.max_message_size(1024 * 1024)
         .max_frame_size(1024 * 1024)
-        .on_upgrade(move |socket| {
+        .on_upgrade(move |socket| async move {
+            let _slot = slot;
             handle_pty_socket(
                 socket,
                 cwd,
@@ -66,6 +75,7 @@ pub(crate) async fn session_pty_ws_handler(
                 #[cfg(target_os = "linux")]
                 executable,
             )
+            .await
         })
 }
 
@@ -103,6 +113,10 @@ async fn resolve_pty_cwd(
             })?;
         if let IsolationMode::WorktreePerMember = sess.isolation_mode {
             let path = member_worktree_path(&repo_root, session_id, &member.handle);
+            state
+                .switch
+                .validate_managed_path(&path)
+                .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
             if path.join(".git").is_file() {
                 return Ok(path);
             }

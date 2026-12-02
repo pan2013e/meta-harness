@@ -198,7 +198,7 @@ meta-harness serve [OPTIONS]
 | `--data-dir <PATH>` | Override SQLite database & app data directory | OS app-data dir |
 | `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` | Override config, data, and Quick Session directories | OS standard dirs / `~/.meta-harness/workspaces` |
 
-The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire after 24 hours. **Settings → Authentication → Log out** revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
+The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire within 24 hours, or after 30 days when **Remember this device** is selected on HTTPS. **Settings → Authentication → Log out** revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
 
 For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures outbound connections from the machine running the server. Browsers opening the web UI use their own network settings.
 
@@ -226,7 +226,7 @@ Under `[git]`, `isolation_mode = "shared_cwd"` selects shared-folder editing for
 
 The composer keeps the model, attachments and Send on its main row. Open **Composer options** for approval mode, subscription and context. Enter inserts a newline on a touch keyboard. In an installed iOS web app, **Export** and **Download** prepare a file inside the workspace. Tap **Share file** and choose **Save to Files**. Closing either sheet returns to the same chat.
 
-In Docker web shells, the Bash prompt shows `Integration`, `@member` or `Workspace` followed by the current subdirectory. `pwd` and shell-tab directory reporting retain the full path. On a slow connection, turn on **Local input** and type in the command field at a Bash prompt. **Run** sends the completed line once. Use the terminal surface for Tab completion, arrow-key history, passwords and interactive programs.
+In Docker web shells, the Bash prompt shows `Integration`, `@member` or `Workspace` followed by the current subdirectory. `pwd` and shell-tab directory reporting retain the full path. At the container’s Bash prompt, ordinary typing appears immediately while the server echoes it. Completion, history, password entry and full-screen programs use the regular terminal input path.
 
 ### Updates and removal
 

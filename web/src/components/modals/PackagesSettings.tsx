@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, type PackageStatus } from "../../api/client";
+import { Search } from "lucide-react";
+import { LoadingRows } from "../common/LoadingRows";
 
 export function PackagesSettings() {
   const [status, setStatus] = useState<PackageStatus | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [search, setSearch] = useState("");
+  const term = search.trim().toLowerCase();
+  const packages = status?.packages.filter(p => p.name.toLowerCase().includes(term) || p.executable.toLowerCase().includes(term));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -15,7 +20,8 @@ export function PackagesSettings() {
         const next = await api.packageStatus(controller.signal);
         if (controller.signal.aborted) return;
         setStatus(next);
-        if (next.installing) timer = window.setTimeout(read, 1000);
+        setError("");
+        timer = window.setTimeout(read, next.installing ? 1000 : 15000);
       } catch (cause) {
         if (!controller.signal.aborted) setError(String(cause));
       }
@@ -37,10 +43,16 @@ export function PackagesSettings() {
     <p className="text-xs text-ink-muted">Installed commands are available to shells and agents and survive container updates.</p>
     {(error || status?.error) && <p role="alert">{error || status?.error}</p>}
     {error && <button className="settings-button" onClick={() => { setError(""); setRefresh((n) => n + 1); }}>Refresh</button>}
-    {!status && !error && <p role="status">Loading packages…</p>}
-    {status?.packages.map((pkg) => {
+    <label className="flex items-center gap-2 rounded-lg border border-line bg-inset px-3 focus-within:border-brand">
+      <Search size={15} aria-hidden="true" className="text-ink-muted" />
+      <input type="search" aria-label="Search packages" placeholder="Search by package or command" value={search}
+        onChange={e => setSearch(e.target.value)} className="min-w-0 flex-1 bg-transparent py-2 outline-none" />
+    </label>
+    {!status && !error && <LoadingRows label="Loading packages" />}
+    {status && <div role="region" tabIndex={0} aria-label="Installable packages" className="package-list">
+    {packages?.map((pkg) => {
       const installing = (pending ?? status.installing) === pkg.name;
-      return <div key={pkg.name} className="flex items-center justify-between gap-2 border-t border-line pt-2">
+      return <div key={pkg.name} className="flex items-center justify-between gap-2 border-b border-line py-2 last:border-0">
         <span>{pkg.name}{pkg.executable !== pkg.name && <code className="ml-2 text-xs text-ink-muted">{pkg.executable}</code>}</span>
         <button className="settings-button" disabled={Boolean(pending || status.installing || pkg.installed)}
           aria-label={`${pkg.installed ? "Installed" : "Install"} ${pkg.name}`} onClick={() => void install(pkg.name)}>
@@ -48,6 +60,7 @@ export function PackagesSettings() {
         </button>
       </div>;
     })}
-    {status?.packages.length === 0 && <p>No packages are configured for this container.</p>}
+    {packages?.length === 0 && <p role="status" className="py-3 text-ink-muted">{term ? "No matching packages." : "No packages are configured for this container."}</p>}
+    </div>}
   </section>;
 }

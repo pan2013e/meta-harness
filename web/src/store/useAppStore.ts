@@ -87,6 +87,8 @@ function applyThemeToDom(theme: ThemeId) {
   if (typeof document === "undefined") return;
   document.documentElement.setAttribute("data-theme", theme);
   document.documentElement.className = theme === "daylight" ? "light" : "dark";
+  const panel = getComputedStyle(document.documentElement).getPropertyValue("--mh-panel").trim();
+  if (panel) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", panel);
   try {
     window.localStorage.setItem("mh_theme", theme);
   } catch {
@@ -222,6 +224,7 @@ interface AppState {
   init: () => Promise<void>;
   setError: (msg: string) => void;
 
+  forgetRecentProject: (id: string) => Promise<void>;
   selectProject: (projectId: string | null, sessionId?: string | null) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
@@ -321,7 +324,7 @@ function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => 
 
 export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
-  | { kind: "file"; id: string; sessionId: string; path: string; title: string }
+  | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string }
   | { kind: "web"; id: string; url: string; title: string }
   | { kind: "draft"; id: string; projectId: string | null; title: string }
   | {
@@ -343,6 +346,8 @@ const compareSessions = (a: Session, b: Session) =>
 export const useAppStore = create<AppState>((set, get) => {
   let initializing = false;
   let projectRequest = 0;
+  let projectsRequest = 0;
+  let sessionsRevision = 0;
   const pendingDraftSessions = new Map<string | null, Session>();
   let sessionRequest = 0;
   let sessionFetch: AbortController | undefined;
@@ -389,6 +394,82 @@ export const useAppStore = create<AppState>((set, get) => {
   const closeSessionTabs = (sessionId: string) => {
     const tabs = get().workspaceTabs.filter((tab) => "sessionId" in tab && tab.sessionId === sessionId);
     for (const tab of tabs) get().closeTab(tab.id);
+  };
+
+  const syncSessionTabs = (session: Session) => {
+    const shellId = `shell:${session.id}`;
+    const shellActive = get().activeTabId === shellId;
+    if (session.archived_at != null && get().workspaceTabs.some(t => t.id === shellId)) {
+      set(s => ({ workspaceTabs: s.workspaceTabs.filter(t => t.id !== shellId) }));
+      if (shellActive) { showSessionTab(session); void get().activateTab(`session:${session.id}`); }
+    }
+    if (get().workspaceTabs.some(t => t.id === `session:${session.id}` || t.id === shellId)) {
+      set(s => ({ workspaceTabs: s.workspaceTabs.map(t => t.id === shellId ? { ...t, title: `Shell · ${session.title}` }
+        : t.id === `session:${session.id}` ? { ...t, title: session.title } : t) }));
+    }
+  };
+
+  const dropSession = (id: string) => {
+    const state = get();
+    const lostSession = state.activeSession?.id === id || sessionLoad?.id === id;
+    const tabs = state.workspaceTabs.filter(t => !("sessionId" in t && t.sessionId === id));
+    const lostTab = state.activeTabId === `session:${id}` || state.workspaceTabs.some(t =>
+      t.id === state.activeTabId && "sessionId" in t && t.sessionId === id);
+    if (lostSession) clearSession();
+    for (const image of state.composerDrafts[id]?.images ?? []) URL.revokeObjectURL(image.url);
+    const composerDrafts = { ...state.composerDrafts }; delete composerDrafts[id];
+    const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts).filter(([, d]) => d.sessionId !== id));
+    for (const [project, pending] of pendingDraftSessions) if (pending.id === id) pendingDraftSessions.delete(project);
+    set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, questionDrafts,
+      ...(lostTab && { activeTabId: null }) });
+    if (lostTab) {
+      const next = tabs.at(-1);
+      if (next) void get().activateTab(next.id);
+      else get().startSessionDraft();
+    }
+  };
+  const refreshProjects = async () => {
+    const version = ++projectsRequest;
+    const { projects } = await api.listProjects();
+    if (version !== projectsRequest) return;
+    set({ projects });
+    const current = get().activeProjectId;
+    if (current && !projects.some(p => p.id === current)) await get().selectProject(null);
+  };
+  // An event received while an HTTP snapshot is in flight takes precedence.
+  const latestList = async (project: string | null) => {
+    let version;
+    let list;
+    do {
+      version = sessionsRevision;
+      list = project ? await api.listSessions(project, true) : await api.listStandaloneSessions(true);
+    } while (version !== sessionsRevision);
+    return visibleSessions(project, list.sessions);
+  };
+  const reconcile = async () => {
+    const request = projectRequest;
+    const selected = sessionRequest;
+    const activeProject = get().activeProjectId;
+    const visibleTabs = get().workspaceTabs;
+    const projects = new Set([activeProject, ...visibleTabs.flatMap(t => "projectId" in t ? [t.projectId] : [])]);
+    await Promise.all([refreshProjects(), ...Array.from(projects, async project => {
+      const previous = project === activeProject ? get().sessions.map(s => s.id) : [];
+      const current = get().activeSession;
+      if (project === activeProject && current) previous.push(current.id);
+      const rows = await latestList(project);
+      if (request !== projectRequest) return;
+      const ids = new Set(rows.map(s => s.id));
+      for (const tab of visibleTabs) if ("sessionId" in tab && "projectId" in tab && tab.projectId === project) previous.push(tab.sessionId);
+      for (const id of new Set(previous)) if (!ids.has(id)) dropSession(id);
+      if (project === get().activeProjectId) set({ sessions: rows });
+      for (const session of rows) {
+        if (visibleTabs.some(t => "sessionId" in t && t.sessionId === session.id)) {
+          syncSessionTabs(session);
+        }
+      }
+    })]);
+    const id = sessionLoad?.id ?? get().activeSession?.id;
+    if (request === projectRequest && selected === sessionRequest && id) await get().selectSession(id);
   };
 
   return {
@@ -496,7 +577,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     openFileTab: (sessionId, path) => {
       set({ diffModalOpen: false });
-      showTab({ id: `file:${sessionId}:${path}`, kind: "file", sessionId, path,
+      const { activeSession, activeProjectId } = get();
+      const projectId = activeSession?.id === sessionId ? activeSession.project_id : activeProjectId;
+      showTab({ id: `file:${sessionId}:${path}`, kind: "file", sessionId, projectId, path,
         title: path.split(/[\\/]/).pop() || path });
     },
     openWebTab: (address) => {
@@ -637,10 +720,7 @@ export const useAppStore = create<AppState>((set, get) => {
         get().wsClient?.disconnect();
         const ws = new WsHubClient(
           (ev) => get().handleWsEvent(ev),
-          () => {
-            const sessionId = sessionLoad?.id ?? get().activeSession?.id;
-            if (sessionId) void get().selectSession(sessionId);
-          },
+          () => { void reconcile().catch(reportError); },
           () => {
             set({ authenticated: false, authRequired: true });
             notifyInApp("Session ended. Sign in again.", "warning");
@@ -677,7 +757,7 @@ export const useAppStore = create<AppState>((set, get) => {
           });
         }).catch(() => undefined).finally(() => finish("models"));
 
-        await get().selectProject(projRes.projects[0]?.id ?? null);
+        await get().selectProject(projRes.projects.find(p => p.in_recents !== false)?.id ?? null);
         finish("workspace");
       } catch (e) {
         const auth = await api.authStatus().catch(() => null);
@@ -693,6 +773,10 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    forgetRecentProject: async (id) => {
+      await api.forgetRecentProject(id);
+      set(s => ({ projects: s.projects.map(p => p.id === id ? { ...p, in_recents: false } : p) }));
+    },
     selectProject: async (projectId, sessionId) => {
       const request = ++projectRequest;
       clearSession({ sessionId: null });
@@ -707,11 +791,8 @@ export const useAppStore = create<AppState>((set, get) => {
         });
       }
       try {
-        const { sessions } = projectId
-          ? await api.listSessions(projectId, true)
-          : await api.listStandaloneSessions(true);
+        const visible = await latestList(projectId);
         if (request !== projectRequest) return;
-        const visible = visibleSessions(projectId, sessions);
         set({ sessions: visible });
         if (selection !== sessionRequest || get().activeTabId !== tabId) return;
         if (sessionId === null) {
@@ -932,15 +1013,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       try {
         const { harness_warnings } = await api.deleteSession(sessionId);
-        closeSessionTabs(sessionId);
-        for (const image of get().composerDrafts[sessionId]?.images ?? []) URL.revokeObjectURL(image.url);
-        set((state) => {
-          const composerDrafts = { ...state.composerDrafts };
-          delete composerDrafts[sessionId];
-          const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts)
-            .filter(([, draft]) => draft.sessionId !== sessionId));
-          return { composerDrafts, questionDrafts, sessions: state.sessions.filter((session) => session.id !== sessionId) };
-        });
+        dropSession(sessionId);
         if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
       } finally {
         set((state) => ({ deletingSessionIds: state.deletingSessionIds.filter((id) => id !== sessionId) }));
@@ -1087,6 +1160,7 @@ export const useAppStore = create<AppState>((set, get) => {
           const payload = { title: "New session", permission_policy: current.pendingPermissionPolicy };
           const { session } = project ? await api.createSession(project, payload) : await api.createStandaloneSession(payload);
           pendingDraftSessions.set(project, session);
+          if (get().activeProjectId === project) set(s => ({ sessions: s.sessions.filter(item => item.id !== session.id) }));
           draftSession = session;
         }
         if (request !== projectRequest || selection !== sessionRequest || get().activeTabId !== current.activeTabId) {
@@ -1330,6 +1404,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     handleWsEvent: (ev: WsEvent) => {
+      if (ev.type === "projects.changed") { void refreshProjects().catch(reportError); return; }
+      if (ev.type === "session.deleted") { ++sessionsRevision; dropSession(ev.session_id); return; }
+      if (ev.type === "session.updated") ++sessionsRevision;
       if (ev.type === "activity.notification") {
         const { notificationPreferences: prefs, activeTabId } = get();
         const approval = ev.kind === "approval_required";
@@ -1559,15 +1636,15 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           break;
         }
+        case "session.roster_changed": {
+          if (activeSid === ev.session_id) void get().selectSession(ev.session_id);
+          break;
+        }
         case "session.updated": {
-          if (get().workspaceTabs.some(({ id }) => id === `session:${ev.session.id}`)) {
-            showSessionTab(ev.session, false);
-          }
+          syncSessionTabs(ev.session);
           set((s) => ({
-            sessions: s.sessions.some((item) => item.id === ev.session.id)
-              ? s.sessions.map((item) =>
-                  item.id === ev.session.id ? ev.session : item
-                ).sort(compareSessions)
+            sessions: s.activeProjectId === ev.session.project_id && pendingDraftSessions.get(s.activeProjectId)?.id !== ev.session.id
+              ? [...s.sessions.filter(item => item.id !== ev.session.id), ev.session].sort(compareSessions)
               : s.sessions,
             activeSession:
               s.activeSession?.id === ev.session.id

@@ -13,6 +13,7 @@ import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
+import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const STARTUP_LABELS: Record<StartupTask, string> = {
@@ -34,19 +35,7 @@ export function App() {
 }
 
 function AppContent() {
-  useEffect(() => {
-    const viewport = window.visualViewport;
-    if (!viewport || !window.matchMedia?.("(pointer: coarse)").matches) return;
-    const resize = () => {
-      if (viewport.scale === 1) document.documentElement.style.setProperty("--workspace-height", viewport.height + "px");
-    };
-    resize();
-    viewport.addEventListener("resize", resize);
-    return () => {
-      viewport.removeEventListener("resize", resize);
-      document.documentElement.style.removeProperty("--workspace-height");
-    };
-  }, []);
+  useEffect(trackWorkspaceViewport, []);
   const {
     authRequired,
     remoteAccess,

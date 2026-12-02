@@ -4,6 +4,28 @@ import { api, type OutboundProxyStatus, type ServiceLatencyReport } from "../../
 
 const SERVICES = { chatgpt: "ChatGPT", gemini: "Gemini", claude: "Claude" } as const;
 
+function ClientLatency() {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!attempt) return;
+    const request = new AbortController();
+    let mounted = true;
+    const timer = window.setTimeout(() => request.abort(), 12000);
+    void api.clientLatency(request.signal).then(ms => { if (mounted) setResult(ms + " ms"); })
+      .catch(() => { if (mounted) setResult(request.signal.aborted ? "Timed out" : "Unavailable"); })
+      .finally(() => { clearTimeout(timer); if (mounted) setBusy(false); });
+    return () => { mounted = false; clearTimeout(timer); request.abort(); };
+  }, [attempt]);
+  return <section className="settings-card flex flex-wrap items-center justify-between gap-3 text-sm">
+    <div><h2 className="settings-heading">Browser to Meta-Harness</h2>
+      <p className="mt-1 text-xs text-ink-muted">Median round trip from this browser over three requests.</p>
+      <p role="status" className="mt-1 font-mono tabular-nums">{busy ? "Measuring…" : result}</p></div>
+    <button className="settings-button" disabled={busy} onClick={() => { setBusy(true); setAttempt(n => n + 1); }}>Test connection</button>
+  </section>;
+}
+
 function ServiceLatency({ generation }: { generation?: number }) {
   const [attempt, setAttempt] = useState(0);
   const [report, setReport] = useState<ServiceLatencyReport | null>(null);
@@ -125,6 +147,7 @@ export function NetworkSettings() {
 
   return (
     <div className="space-y-4">
+    {!desktop && <ClientLatency />}
     <form className="settings-card space-y-4 text-sm" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void save(value.trim()); }}>
       <div>
         <h2 className="settings-heading">Outbound proxy</h2>

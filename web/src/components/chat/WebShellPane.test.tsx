@@ -6,6 +6,8 @@ import { useAppStore } from "../../store/useAppStore";
 
 const terminalClipboard = vi.hoisted(() => ({
   registerOsc: vi.fn(),
+  registerData: vi.fn(),
+  write: vi.fn((_data: string, rendered?: () => void) => rendered?.()),
   getSelection: vi.fn(() => "selected terminal output"),
   paste: vi.fn(),
 }));
@@ -15,15 +17,16 @@ vi.mock("@xterm/xterm", () => ({
     cols = 80;
     rows = 24;
     parser = { registerOscHandler: terminalClipboard.registerOsc };
-    buffer = { active: { type: "normal" } };
+    buffer = { active: { type: "normal", baseY: 0, viewportY: 0, cursorX: 4, cursorY: 2 } };
     getSelection = terminalClipboard.getSelection;
     paste = terminalClipboard.paste;
     loadAddon = vi.fn();
-    open = vi.fn();
+    open(host: HTMLElement) { const screen = document.createElement("div"); screen.className = "xterm-screen"; host.append(screen); }
+    onScroll = vi.fn();
     focus = vi.fn();
-    write = vi.fn();
+    write = terminalClipboard.write;
     dispose = vi.fn();
-    onData = () => ({ dispose: vi.fn() });
+    onData = (cb: (data: string) => void) => { terminalClipboard.registerData(cb); return { dispose: vi.fn() }; };
 
     constructor(public options: { disableStdin: boolean }) {}
   },
@@ -89,6 +92,7 @@ it("uses the terminal selection and xterm's paste handling for the desktop menu"
 
   render(<WebShellPane sessionId="s_terminal" shared={false} visible defaultCwd="/test" members={[]} onEmpty={vi.fn()} />);
   const pane = screen.getByTestId("xterm-pane-tab_1");
+  await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalled());
   act(() => socket?.onopen?.());
   fireEvent.contextMenu(pane);
 
@@ -98,28 +102,30 @@ it("uses the terminal selection and xterm's paste handling for the desktop menu"
   expect(readClipboard).toHaveBeenCalledWith(false);
 });
 
-it("edits locally only at a Docker Bash prompt and sends a single PTY input frame", async () => {
+it("predicts typing on the terminal only at a marked prompt and renders canonical PTY output once", async () => {
   const send = vi.fn();
-  let socket: { onopen?: () => void } | undefined;
+  const sockets: { onopen?: () => void; onmessage?: (event: {data: string}) => void }[] = [];
   vi.stubGlobal("WebSocket", class {
-    static OPEN = 1;
-    readyState = 1;
-    onopen?: () => void;
-    send = send;
-    close = vi.fn();
-    constructor() { socket = this; }
+    static OPEN = 1; readyState = 1; onopen?: () => void; onmessage?: (event: {data:string}) => void;
+    send = send; close = vi.fn();
+    constructor() { sockets.push(this); }
   });
   useAppStore.setState({ remoteAccess: true });
-  render(<WebShellPane sessionId="local" shared visible defaultCwd="/workspace" members={[]} onEmpty={vi.fn()} />);
-  act(() => socket?.onopen?.());
-  expect(screen.queryByRole("button", { name: "Local input" })).toBeNull();
+  const { container } = render(<WebShellPane sessionId="local" shared visible defaultCwd="/workspace" members={[]} onEmpty={vi.fn()} />);
+  await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalledOnce());
+  act(() => sockets[0].onopen?.());
   const marker = terminalClipboard.registerOsc.mock.calls.find(([code]) => code === 133)?.[1];
-  act(() => { marker("A"); });
-  fireEvent.click(screen.getByRole("button", { name: "Local input" }));
-  const input = screen.getByRole("textbox", { name: "Local command line" });
-  fireEvent.change(input, { target: { value: "pwd" } });
-  expect(send).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Run" }));
-  expect(send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "input", data: "pwd\r" }));
+  const type = terminalClipboard.registerData.mock.calls[0][0];
+  const echo = container.querySelector(".terminal-prediction") as HTMLElement;
+  expect(echo.hidden).toBe(true);
+  act(() => { marker("B;mh"); type("p"); type("w"); });
+  expect(echo.textContent).toBe("pw");
+  expect(send.mock.calls.map(([frame]) => JSON.parse(frame).data)).toEqual(["p", "w"]);
+  act(() => sockets[0].onmessage?.({data: JSON.stringify({type:"output", data:"pw"})}));
+  expect(echo.hidden).toBe(true);
+  expect(terminalClipboard.write.mock.calls.filter(([data]) => data === "pw")).toHaveLength(1);
+  act(() => { type("\r"); type("s"); });
+  expect(echo.hidden).toBe(true);
+  expect(send).toHaveBeenLastCalledWith(JSON.stringify({ type:"input", data:"s" }));
   expect(screen.queryByRole("textbox", { name: "Local command line" })).toBeNull();
 });

@@ -16,8 +16,26 @@ pub struct BridgeCallPayload {
 /// Runs the stdio MCP JSON-RPC 2.0 server bridge, proxying tool listing and invocations
 /// to the local Meta-Harness server authenticated by `MH_BRIDGE_TOKEN`.
 pub async fn run_mcp_bridge(url: String, session_id: String, caller: String) -> anyhow::Result<()> {
-    let token = std::env::var("MH_BRIDGE_TOKEN").unwrap_or_default();
-    let http = reqwest::Client::builder().no_proxy().build()?;
+    let url = reqwest::Url::parse(&url)?;
+    anyhow::ensure!(
+        url.scheme() == "http"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.path() == "/internal/mcp"
+            && url.host_str().is_some_and(|host| host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())),
+        "The switch endpoint must be a numeric loopback address."
+    );
+    let token = std::env::var("MH_BRIDGE_TOKEN")?;
+    anyhow::ensure!(!token.is_empty(), "Missing bridge credential");
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
     let stdin = tokio::io::stdin();
     let mut stdout = tokio::io::stdout();
     let mut lines = BufReader::new(stdin).lines();
@@ -65,7 +83,7 @@ pub async fn run_mcp_bridge(url: String, session_id: String, caller: String) -> 
                     tool_name: None,
                     arguments: Value::Null,
                 };
-                match post_internal(&http, &url, &token, &payload).await {
+                match post_internal(&http, url.as_str(), &token, &payload).await {
                     Ok(val) => json!({
                         "jsonrpc": "2.0",
                         "id": id_val,
@@ -92,7 +110,7 @@ pub async fn run_mcp_bridge(url: String, session_id: String, caller: String) -> 
                     tool_name: Some(tool_name),
                     arguments,
                 };
-                match post_internal(&http, &url, &token, &payload).await {
+                match post_internal(&http, url.as_str(), &token, &payload).await {
                     Ok(val) => {
                         let is_err = val
                             .get("isError")

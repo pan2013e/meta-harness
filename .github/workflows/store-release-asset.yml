@@ -17,16 +17,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: JasonWei512/Upload-Microsoft-Store-MSIX-Package-to-GitHub-Release
           ref: 80b980b3065f16557b6c450e9efe2144344b589f # v1
           path: store-downloader
           persist-credentials: false
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
       - name: Download the published package from Microsoft Store
@@ -35,7 +35,7 @@ jobs:
           STORE_LIB_PROJECT: ${{ github.workspace }}/store-downloader/Dependencies/StoreLib/StoreLib/StoreLib.csproj
         run: |
           dotnet run --project scripts/store-download -- "$STORE_PRODUCT_ID" "$RUNNER_TEMP/meta-harness-desktop-windows-x64.appx"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: store-package
           path: |
@@ -51,10 +51,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: store-package
           path: ${{ runner.temp }}/meta-harness-store

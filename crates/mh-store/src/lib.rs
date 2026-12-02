@@ -1,3 +1,4 @@
+mod devices;
 pub mod error;
 pub mod memory;
 pub mod messages;
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
+pub use devices::DeviceLogin;
 pub use error::StoreError;
 pub use memory::{AdapterQuotaPref, RecordEpisodicJobParams};
 pub use messages::NewMessageParams;
@@ -31,9 +33,26 @@ impl Store {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            let mut dirs = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+            dirs.recursive(true).create(parent)?;
         }
-        let conn = Connection::open(path)?;
+        // A configured directory may itself be a symlink (e.g. /var on macOS).
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let path = mh_core::normalize_path(parent)?.join(
+            path.file_name()
+                .ok_or_else(|| std::io::Error::other("Missing database name"))?,
+        );
+        #[cfg(unix)]
+        private_database_files(&path)?;
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
         migrations::apply_migrations(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -55,6 +74,47 @@ impl Store {
     }
 }
 
+#[cfg(unix)]
+fn private_database_files(path: &Path) -> std::io::Result<()> {
+    use std::{
+        fs, io,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match fs::symlink_metadata(&name) {
+            Ok(m) if !m.is_file() => {
+                return Err(io::Error::other("Expected a regular SQLite file"));
+            }
+            Ok(m) if m.permissions().mode() & 0o077 == 0 => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !suffix.is_empty() => continue,
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(suffix.is_empty())
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(name)
+        {
+            Err(e) if !suffix.is_empty() && e.kind() == io::ErrorKind::NotFound => continue,
+            result => result?,
+        };
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("Expected a regular SQLite file"));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn now_millis() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -67,6 +127,25 @@ mod tests {
         TrajectoryDetailLevel, TrajectoryEventKind, TurnStatus,
     };
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_database_is_private_under_an_operator_selected_directory() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let physical = tmp.path().join("private");
+        std::fs::create_dir(&physical).unwrap();
+        let alias = tmp.path().join("configured");
+        symlink(&physical, &alias).unwrap();
+        let path = alias.join("state.sqlite");
+        drop(Store::open(&path).unwrap());
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _db = Store::open(&path).unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
 
     #[test]
     fn late_question_answers_follow_the_read_cursor_in_source_and_fork() {

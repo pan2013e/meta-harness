@@ -1,9 +1,9 @@
 import { useShallow } from "zustand/react/shallow";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { FitAddon } from "@xterm/addon-fit";
-import { Terminal as XTerm } from "@xterm/xterm";
-import "@xterm/xterm/css/xterm.css";
-import { Clipboard, Copy, CornerDownLeft, Keyboard, Plus, X } from "lucide-react";
+import { PromptEcho } from "./promptEcho";
+import { LoadingRows } from "../common/LoadingRows";
+import type { Terminal as XTerm } from "@xterm/xterm";
+import { Clipboard, Copy, Plus, X } from "lucide-react";
 import { ptyWsUrl } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
 import { reportInAppError } from "../../inAppNotifications";
@@ -18,7 +18,6 @@ interface TerminalTab {
   target: string | null;
   status: "connecting" | "open" | "closed";
   cwd?: string;
-  promptAware?: boolean;
 }
 
 function getXtermTheme(theme: ThemeId) {
@@ -54,266 +53,157 @@ function getXtermTheme(theme: ThemeId) {
   };
 }
 
-function TerminalTabPane({
-  sessionId,
-  tab,
-  active,
-  theme,
-  localInput,
-  onPromptDetected,
-  onStatusChange,
-  onCwdChange,
-}: {
-  sessionId: string;
-  tab: TerminalTab;
-  active: boolean;
-  theme: ThemeId;
-  localInput: boolean;
-  onPromptDetected: (id: string) => void;
-  onStatusChange: (tabId: string, status: TerminalTab["status"]) => void;
-  onCwdChange: (tabId: string, cwd: string) => void;
+export const preloadTerminal = () => import("./terminalRenderer");
+
+function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange, onCwdChange }: {
+  sessionId: string; tab: TerminalTab; active: boolean; theme: ThemeId; remote: boolean;
+  onStatusChange: (id: string, status: TerminalTab["status"]) => void;
+  onCwdChange: (id: string, cwd: string) => void;
 }) {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
-  const socketRef = useRef<WebSocket | null>(null);
-  const [atPrompt, setAtPrompt] = useState(false);
-  const [draft, setDraft] = useState("");
-  const draftInput = useRef<HTMLInputElement>(null);
   const resizeRef = useRef<(() => void) | null>(null);
-  const [fallbackMsg, setFallbackMsg] = useState<string | null>(null);
+  const [failure, setFailure] = useState("");
+  const [rendered, setRendered] = useState(false);
   const { openMenu, contextMenu } = useContextMenu("Terminal actions");
-
-  const xtermTheme = useMemo(() => getXtermTheme(theme), [theme]);
-
-  useEffect(() => {
-    if (termRef.current) {
-      termRef.current.options.theme = xtermTheme;
-    }
-  }, [xtermTheme]);
+  const latest = useRef({ theme, active, onStatusChange, onCwdChange });
+  latest.current = { theme, active, onStatusChange, onCwdChange };
+  useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(theme); }, [theme]);
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || typeof window === "undefined") return;
-
-    let disposed = false;
-    let term: XTerm | null = null;
-    let fitAddon: FitAddon | null = null;
-    let ws: WebSocket | null = null;
-    let observer: ResizeObserver | null = null;
-
-    try {
-      term = new XTerm({
-        cursorBlink: true,
-        disableStdin: true,
-        fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
-        lineHeight: 1.32,
-        scrollback: 5000,
-        convertEol: false,
-        fontFamily:
-          '"JetBrains Mono Variable", "Cascadia Mono", "Sarasa Mono SC", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-        theme: xtermTheme,
-      });
-      fitAddon = new FitAddon();
-      term.loadAddon(fitAddon);
-      term.open(host);
-      let promptReported = false;
-      term.parser.registerOscHandler(133, data => {
-        if (data !== "A") return false;
-        if (!promptReported) { promptReported = true; onPromptDetected(tab.id); }
-        setAtPrompt(true);
-        return true;
-      });
-      for (const osc of [7, 9] as const) {
-        term.parser.registerOscHandler(osc, (data) => {
-          const path = terminalDirectory(data, osc);
-          if (path) onCwdChange(tab.id, path);
-          return path !== null;
-        });
-      }
+    if (!host) return;
+    let disposed = false, exited = false, opened = false, receivedOutput = false;
+    let term: XTerm | undefined, echo: PromptEcho | undefined, observer: ResizeObserver | undefined;
+    let socket: WebSocket | undefined;
+    let cols = Math.max(20, Math.min(400, Math.floor(host.clientWidth / 8) || 80));
+    let rows = Math.max(6, Math.min(200, Math.floor(host.clientHeight / 17) || 24));
+    const output: string[] = [];
+    let queued = 0;
+    const write = (data: string) => {
+      if (term) { const rendered = echo?.receive(data); term.write(data, rendered); }
+      else if (queued + data.length <= 1024 * 1024) { queued += data.length; output.push(data); }
+      else { setFailure("Terminal output exceeded the startup buffer. Open a new shell to reconnect."); socket?.close(); }
+    };
+    const start = async () => {
+      if (disposed) return;
       try {
-        fitAddon.fit();
+        // Start the handshake and shell before fetching or initializing the renderer.
+        socket = new WebSocket(ptyWsUrl(sessionId, cols, rows, tab.target));
+        socket.onopen = () => {
+          if (disposed) return;
+          opened = true;
+          if (term) term.options.disableStdin = false;
+          resizeRef.current?.();
+        };
+        socket.onmessage = ev => {
+          if (disposed) return;
+          let frame: { type?: string; data?: string; path?: string };
+          try { frame = JSON.parse(String(ev.data)); } catch { return; }
+          if (frame?.type === "output" && typeof frame.data === "string") {
+            if (!receivedOutput) { receivedOutput = true; latest.current.onStatusChange(tab.id, "open"); }
+            write(frame.data);
+          }
+          else if (frame?.type === "cwd" && typeof frame.path === "string") latest.current.onCwdChange(tab.id, frame.path);
+          else if (frame?.type === "exit") {
+            exited = true; echo?.reset();
+            latest.current.onStatusChange(tab.id, "closed"); write("\r\n\x1b[90m[shell process exited]\x1b[0m");
+          }
+        };
+        socket.onclose = () => {
+          if (disposed) return;
+          if (term) term.options.disableStdin = true;
+          echo?.reset(); latest.current.onStatusChange(tab.id, "closed");
+          if (!exited) write(opened ? "\r\n[Terminal disconnected. Open a new terminal to reconnect.]"
+            : "\r\n[Could not open this worktree terminal. Check that the session and worktree are available.]");
+        };
+        const { Terminal, FitAddon } = await preloadTerminal();
+        if (disposed) return;
+        const terminal = new Terminal({
+          cursorBlink: true, disableStdin: socket.readyState !== WebSocket.OPEN,
+          fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
+          lineHeight: 1.32, scrollback: 5000, convertEol: false,
+          fontFamily: '"JetBrains Mono Variable", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+          theme: getXtermTheme(latest.current.theme),
+        });
+        termRef.current = term = terminal;
+        const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host);
+        const screen = host.querySelector<HTMLElement>(".xterm-screen");
+        if (remote && screen) {
+          echo = new PromptEcho(terminal, screen);
+          terminal.parser.registerOscHandler(133, marker => {
+            if (marker === "B;mh") echo?.prompt(); else echo?.reset();
+            return false;
+          });
+          terminal.onScroll(() => echo?.reset());
+        }
+        for (const osc of [7, 9] as const) {
+          terminal.parser.registerOscHandler(osc, data => {
+            const path = terminalDirectory(data, osc);
+            if (path) latest.current.onCwdChange(tab.id, path);
+            return path !== null;
+          });
+        }
+        terminal.onData(data => {
+          if (socket?.readyState !== WebSocket.OPEN) return;
+          echo?.input(data); socket.send(JSON.stringify({ type: "input", data }));
+        });
+        const resize = () => {
+          if (!host.clientWidth || !host.clientHeight || disposed) return;
+          fit.fit();
+          const nextCols = Math.max(20, terminal.cols), nextRows = Math.max(6, terminal.rows);
+          if (socket?.readyState === WebSocket.OPEN && (nextCols !== cols || nextRows !== rows)) {
+            echo?.reset(); cols = nextCols; rows = nextRows;
+            socket.send(JSON.stringify({ type: "resize", cols, rows }));
+          }
+        };
+        resizeRef.current = resize; resize();
+        if (typeof ResizeObserver !== "undefined") { observer = new ResizeObserver(resize); observer.observe(host); }
+        for (const data of output) write(data);
+        output.length = 0;
+        setRendered(true);
+        if (latest.current.active && !window.matchMedia?.("(pointer: coarse)").matches) terminal.focus();
       } catch {
-        // ignore layout measurements in minimal headless test DOM
-      }
-      termRef.current = term;
-
-      const cols = Math.max(20, term.cols || 80);
-      const rows = Math.max(6, term.rows || 24);
-      let remoteCols = cols;
-      let remoteRows = rows;
-      let connected = false;
-      let exited = false;
-
-      const sendResize = () => {
-        if (!fitAddon || !term || disposed || !host.clientWidth || !host.clientHeight) return;
-        try {
-          fitAddon.fit();
-          const cols = Math.max(20, term.cols);
-          const rows = Math.max(6, term.rows);
-          if (ws?.readyState === WebSocket.OPEN && (cols !== remoteCols || rows !== remoteRows)) {
-            ws.send(JSON.stringify({ type: "resize", cols, rows }));
-            remoteCols = cols;
-            remoteRows = rows;
-          }
-        } catch {
-          // The terminal can be between layouts while its drawer is toggled.
+        if (!disposed) {
+          setFailure("Could not initialize the terminal. Open a new shell to retry.");
+          latest.current.onStatusChange(tab.id, "closed"); socket?.close();
         }
-      };
-      resizeRef.current = sendResize;
-
-      if (typeof WebSocket !== "undefined") {
-        ws = new WebSocket(ptyWsUrl(sessionId, cols, rows, tab.target));
-
-        socketRef.current = ws;
-        ws.onopen = () => {
-          if (disposed || !term) return;
-          connected = true;
-          term.options.disableStdin = false;
-          onStatusChange(tab.id, "open");
-          sendResize();
-        };
-
-        ws.onmessage = (ev) => {
-          if (disposed || !term) return;
-          try {
-            const frame = JSON.parse(String(ev.data)) as {
-              type: string;
-              data?: string;
-              path?: string;
-            };
-            if (frame.type === "output" && typeof frame.data === "string") {
-              term.write(frame.data);
-            } else if (frame.type === "cwd" && typeof frame.path === "string") {
-              onCwdChange(tab.id, frame.path);
-            } else if (frame.type === "exit") {
-              exited = true;
-              setAtPrompt(false);
-              onStatusChange(tab.id, "closed");
-              term.writeln("\r\n\x1b[90m[shell process exited]\x1b[0m");
-            }
-          } catch {
-            // ignore malformed frame
-          }
-        };
-
-        ws.onclose = () => {
-          if (disposed || !term) return;
-          term.options.disableStdin = true;
-          setAtPrompt(false);
-          setDraft("");
-          onStatusChange(tab.id, "closed");
-          if (!exited) {
-            term.writeln(connected
-              ? "\r\n[Terminal disconnected. Open a new terminal to reconnect.]"
-              : "\r\n[Could not open this worktree terminal. Check that the session and worktree are available.]");
-          }
-        };
       }
-
-      const dataSub = term.onData((data) => {
-        if (ws?.readyState === WebSocket.OPEN) {
-          setAtPrompt(false);
-          ws.send(JSON.stringify({ type: "input", data }));
-        }
-      });
-
-      if (typeof ResizeObserver !== "undefined") {
-        observer = new ResizeObserver(() => sendResize());
-        observer.observe(host);
-      }
-
-      return () => {
-        disposed = true;
-        observer?.disconnect();
-        dataSub.dispose();
-        socketRef.current = null;
-        ws?.close();
-        term?.dispose();
-        termRef.current = null;
-        resizeRef.current = null;
-      };
-    } catch {
-      observer?.disconnect();
-      ws?.close();
-      term?.dispose();
-      socketRef.current = null;
-      setFallbackMsg("Interactive WebShell requires canvas support in a live browser.");
-      return undefined;
-    }
-  }, [sessionId, tab.id, tab.target]);
+    };
+    // Avoid opening a disposable PTY during React's development mount check.
+    queueMicrotask(() => void start());
+    return () => {
+      disposed = true; observer?.disconnect(); echo?.dispose(); socket?.close(); term?.dispose();
+      termRef.current = null; resizeRef.current = null;
+    };
+  }, [sessionId, tab.id, tab.target, remote]);
 
   useEffect(() => {
     if (!active) return;
-    const raf = window.requestAnimationFrame(() => {
+    const raf = requestAnimationFrame(() => {
       resizeRef.current?.();
-      if (!window.matchMedia?.("(pointer: coarse)").matches) {
-        if (draftInput.current) draftInput.current.focus(); else termRef.current?.focus();
-      }
+      if (!window.matchMedia?.("(pointer: coarse)").matches) termRef.current?.focus();
     });
-    return () => window.cancelAnimationFrame(raf);
+    return () => cancelAnimationFrame(raf);
   }, [active]);
 
-  // Focus locally only when the user explicitly opens the editor at an idle prompt.
-  useEffect(() => {
-    if (active && localInput && draftInput.current) draftInput.current.focus({ preventScroll: true });
-  }, [localInput, active]);
-
-  if (fallbackMsg) {
-    return (
-      <div
-        className={`${
-          active ? "flex" : "hidden"
-        } h-full items-center justify-center px-4 text-xs font-mono text-ink-muted`}
-      >
-        {fallbackMsg}
-      </div>
-    );
-  }
-
-  return (
-    <div className={active ? "flex h-full min-h-0 flex-col" : "hidden"}>
-      <div
-        ref={hostRef}
-        data-testid={`xterm-pane-${tab.id}`}
-        onContextMenuCapture={(event) => {
-          const terminal = termRef.current;
-          if (!terminal) return;
-          event.preventDefault();
-          event.stopPropagation();
-          const selection = terminal.getSelection();
-          openMenu(contextMenuLocation(event, event.currentTarget), [
-            { label: "Copy", icon: Copy, disabled: !selection, action: () => void copyPlainText(selection).catch(reportInAppError) },
-            {
-              label: "Paste", icon: Clipboard, disabled: terminal.options.disableStdin,
-              action: () => void readClipboard().then((text) => {
-                if (!text || termRef.current !== terminal || terminal.options.disableStdin) return;
-                terminal.focus();
-                terminal.paste(text);
-              }).catch(reportInAppError),
-            },
-          ]);
-        }}
-        className="min-h-0 w-full flex-1 px-2 py-1.5"
-      />
-      {active && localInput && atPrompt && tab.status === "open" && <form className="flex shrink-0 items-center gap-2 border-t border-line bg-panel px-3 py-2"
-        onSubmit={event => {
-          event.preventDefault();
-          const socket = socketRef.current;
-          if (!draft || !atPrompt || socket?.readyState !== WebSocket.OPEN || termRef.current?.buffer.active.type === "alternate") return;
-          if (/[\u0000-\u001f\u007f]/.test(draft)) { reportInAppError(new Error("Enter one command line.")); return; }
-          socket.send(JSON.stringify({ type: "input", data: draft + "\r" }));
-          setDraft(""); setAtPrompt(false); termRef.current?.focus();
-        }}>
-        <span className="font-mono text-brand-ink" aria-hidden="true">$</span>
-        <input ref={draftInput} type="text" aria-label="Local command line" value={draft}
-          placeholder="Type locally, then run…" className="min-w-0 flex-1 bg-transparent font-mono text-sm focus:outline-none"
-          onChange={event => setDraft(event.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false}
-          onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) event.preventDefault(); }} />
-        <button className="settings-button" disabled={!draft}><CornerDownLeft size={14} />Run</button>
-      </form>}
-      {active && contextMenu}
-    </div>
-  );
+  return <div className={active ? "relative flex h-full min-h-0 flex-col" : "hidden"}>
+    {failure && <p role="alert" className="p-3 text-sm text-ink-muted">{failure}</p>}
+    {(!rendered || tab.status === "connecting") && !failure && <div className="pointer-events-none absolute inset-x-3 top-2 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
+    <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="min-h-0 w-full flex-1 px-2 py-1.5"
+      onContextMenuCapture={e => {
+        const terminal = termRef.current; if (!terminal) return;
+        e.preventDefault(); e.stopPropagation();
+        const selection = terminal.getSelection();
+        openMenu(contextMenuLocation(e, e.currentTarget), [
+          { label: "Copy", icon: Copy, disabled: !selection, action: () => void copyPlainText(selection).catch(reportInAppError) },
+          { label: "Paste", icon: Clipboard, disabled: terminal.options.disableStdin, action: () => void readClipboard().then(text => {
+            if (text && terminal === termRef.current && !terminal.options.disableStdin) { terminal.focus(); terminal.paste(text); }
+          }).catch(reportInAppError) },
+        ]);
+      }} />
+    {active && contextMenu}
+  </div>;
 }
 
 export const WebShellPane = memo(function WebShellPane({
@@ -336,7 +226,6 @@ export const WebShellPane = memo(function WebShellPane({
     theme: state.theme,
   })));
   const remote = useAppStore(s => s.remoteAccess);
-  const [localInput, setLocalInput] = useState(false);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const seqRef = useRef(1);
   const workspaceLabel = shared ? "Workspace" : "Integration";
@@ -476,9 +365,6 @@ export const WebShellPane = memo(function WebShellPane({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {remote && activeTab?.promptAware && <button type="button" className="settings-button" aria-pressed={localInput}
-            title="Edit a command locally at the Bash prompt and send it in one round trip"
-            onClick={() => setLocalInput(on => !on)}><Keyboard size={14} />Local input</button>}
           <span
             className="hidden lg:inline text-[10.5px] font-mono text-ink-muted truncate max-w-[260px]"
             title={targetLabel}
@@ -496,8 +382,7 @@ export const WebShellPane = memo(function WebShellPane({
             tab={tab}
             active={visible && tab.id === activeTab?.id}
             theme={theme}
-            localInput={remote && localInput}
-            onPromptDetected={id => setTabs(items => items.map(t => t.id === id ? { ...t, promptAware: true } : t))}
+            remote={remote}
             onCwdChange={(tabId, cwd) => setTabs((prev) => prev.map(
               (item) => item.id === tabId && item.cwd !== cwd ? { ...item, cwd } : item
             ))}

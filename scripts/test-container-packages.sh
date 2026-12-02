@@ -38,6 +38,8 @@ start() {
   test -n "$token"
 }
 start
+docker exec "$container" uv --version
+docker exec "$container" uvx --version
 for binary in codex claude agy codex-acp claude-agent-acp; do
   pinned=$(docker image inspect --format "{{index .Config.Labels \"io.meta-harness.$binary\"}}" "$image")
   if [[ "$binary" == *-acp ]]; then

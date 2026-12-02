@@ -1,12 +1,13 @@
 import { DownloadLink } from "./FileDownload";
-import { lazy, Suspense, useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { sessionFileUrl } from "../../api/client";
 import { useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
+import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
 
-const WebShellPane = lazy(async () => ({ default: (await import("../chat/WebShellPane")).WebShellPane }));
+const warmTerminal = () => { void preloadTerminal().catch(() => undefined); };
 const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, shell: Terminal };
 const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-md p-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink sm:px-2";
 
@@ -53,6 +54,16 @@ export function WorkspaceTabs({ children, navigation }: {
     selectedTab.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active?.id]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
+  const canOpenShell = !!activeSession && activeSession.archived_at == null;
+  useEffect(() => {
+    if (!canOpenShell || (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    if (window.requestIdleCallback) {
+      const id = window.requestIdleCallback(warmTerminal, { timeout: 3000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(warmTerminal, 1200);
+    return () => window.clearTimeout(id);
+  }, [canOpenShell]);
   const collapsed = navigation?.collapsed ?? dockedCollapsed;
   const stat = sessionDiff?.diff_stat;
   const showDiff = activeSession?.isolation_mode === "worktree_per_member" &&
@@ -134,7 +145,7 @@ export function WorkspaceTabs({ children, navigation }: {
             </button>
           )}
           {activeSession && activeSession.archived_at == null && !sessionLoading && (
-            <button type="button" aria-label="Open shell" title="Open shell (Ctrl+`)" className={actionClass} onClick={openShellTab}>
+            <button type="button" aria-label="Open shell" title="Open shell (Ctrl+`)" className={actionClass} onPointerEnter={warmTerminal} onFocus={warmTerminal} onClick={openShellTab}>
               <Terminal className="h-3.5 w-3.5" /><span className="hidden md:inline">Shell</span>
             </button>
           )}
@@ -180,11 +191,9 @@ export function WorkspaceTabs({ children, navigation }: {
               className="min-h-0 w-full flex-1 border-0 bg-white" />
           )}
           {tab.kind === "shell" && (
-            <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading terminal…</p>}>
               <WebShellPane sessionId={tab.sessionId} visible={visible} shared={tab.shared}
                 defaultCwd={tab.defaultCwd} members={activeSession?.id === tab.sessionId ? members : tab.members}
                 onEmpty={() => closeTab(tab.id)} />
-            </Suspense>
           )}
         </section>
       );

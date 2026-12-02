@@ -122,7 +122,11 @@ fn resolve_project_root(
         .store
         .get_project(pid)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-    Ok(Some(PathBuf::from(proj.root_path)))
+    state
+        .switch
+        .project_directory(&proj.root_path)
+        .map(Some)
+        .map_err(map_skill_switch_err)
 }
 
 pub async fn list_skills(
@@ -714,6 +718,16 @@ pub(crate) fn parse_git_skill_source(
     if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
         return Err("Enter a valid Git repository URL or GitHub owner/repo.".into());
     }
+    if url.contains("://") {
+        let parsed = reqwest::Url::parse(url).map_err(|_| "Invalid Git URL.")?;
+        if parsed.password().is_some()
+            || (parsed.scheme() != "ssh" && !parsed.username().is_empty())
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err("Use a repository URL without credentials, query parameters or fragments. Configure private access with Git credentials or SSH.".into());
+        }
+    }
 
     let clean_subpath = |raw: &str| -> Result<Option<String>, String> {
         let trimmed = raw.trim().trim_matches('/');
@@ -813,6 +827,7 @@ async fn clone_git_repo(
     })?;
     let mut cmd = Command::new(git_exe);
     cmd.args(git_args)
+        .env("GIT_ALLOW_PROTOCOL", "https:http:ssh")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

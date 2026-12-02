@@ -72,6 +72,14 @@ impl SwitchEngine {
                 let previous_path = member.worktree_path.as_deref().map(Path::new);
                 let (branch, cwd) = match previous_path {
                     Some(path) if path != source_path => {
+                        self.validate_stored_checkout(
+                            path,
+                            &mh_acp::worktree::member_worktree_path(
+                                &root,
+                                source_id,
+                                &member.handle,
+                            ),
+                        )?;
                         let sha = clean_worktree_head(path).await?;
                         let worktree =
                             ensure_member_worktree(&root, &id, &integration.branch, &member.handle)

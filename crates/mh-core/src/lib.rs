@@ -6,6 +6,7 @@ pub mod error;
 pub mod mention;
 pub mod outbound_proxy;
 pub mod paths;
+pub mod scoped_file;
 pub mod skills;
 pub mod tokens;
 

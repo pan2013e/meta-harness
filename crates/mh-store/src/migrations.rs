@@ -379,5 +379,25 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
             COMMIT;",
         )?;
     }
+    if current_ver < 14 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN in_recents INTEGER NOT NULL DEFAULT 1;
+             CREATE TABLE remembered_devices (
+                 token_hash TEXT PRIMARY KEY,
+                 pairing_scope TEXT NOT NULL,
+                 device_id TEXT UNIQUE NOT NULL,
+                 authority TEXT NOT NULL,
+                 browser TEXT NOT NULL,
+                 os TEXT NOT NULL,
+                 location TEXT,
+                 created_at INTEGER NOT NULL,
+                 last_seen_at INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL
+             );
+             INSERT INTO schema_migrations (version) VALUES (14);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

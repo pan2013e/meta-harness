@@ -1,7 +1,7 @@
 ARG BASE_REGISTRY=docker.io/library
-FROM ${BASE_REGISTRY}/node:24-bookworm-slim AS node
+FROM ${BASE_REGISTRY}/node:24-trixie-slim AS node
 
-FROM ${BASE_REGISTRY}/rust:bookworm AS backend
+FROM ${BASE_REGISTRY}/rust:trixie AS backend
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
@@ -16,7 +16,7 @@ RUN node scripts/build.mjs --cli-only
 
 FROM node AS runtime
 ARG EXTRA_APT_PACKAGES=""
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y --no-install-recommends \
     bash build-essential ca-certificates cmake curl git jq less openssh-client openssl \
     libsecret-1-0 pipx pkg-config python3 python3-venv ripgrep tar unzip \
     ${EXTRA_APT_PACKAGES} && rm -rf /var/lib/apt/lists/*
@@ -33,9 +33,15 @@ COPY deploy/packages.json /usr/local/share/meta-harness/deployment/deploy/
 COPY deploy/tailscale/serve.json /usr/local/share/meta-harness/deployment/deploy/tailscale/
 COPY scripts/share-workspace.mjs scripts/update-container.mjs /usr/local/share/meta-harness/deployment/scripts/
 COPY docs/REMOTE.md /usr/local/share/meta-harness/deployment/docs/
-ARG UV_VERSION=0.13.10
-RUN python3 -m venv /opt/uv && /opt/uv/bin/pip install --no-cache-dir "uv==$UV_VERSION" && \
-    ln -s /opt/uv/bin/uv /usr/local/bin/uv && ln -s /opt/uv/bin/uvx /usr/local/bin/uvx
+ARG UV_VERSION=0.13.12
+ARG UV_AMD64_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+ARG UV_ARM64_SHA256=33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc
+RUN case "$(dpkg --print-architecture)" in \
+        amd64) arch=x86_64; sha="$UV_AMD64_SHA256" ;; arm64) arch=aarch64; sha="$UV_ARM64_SHA256" ;; *) exit 1 ;; esac && \
+    release="uv-$arch-unknown-linux-gnu" && \
+    curl -fsSL "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/$release.tar.gz" -o /tmp/uv.tgz && \
+    echo "$sha  /tmp/uv.tgz" | sha256sum -c - && \
+    tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 "$release/uv" "$release/uvx" && rm /tmp/uv.tgz
 # Defaults for source builds. Release builds supply a single vendor snapshot for both architectures.
 ARG AGY_VERSION=1.5.22
 ARG AGY_AMD64_URL=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/linux-x64/cli_linux_x64.tar.gz

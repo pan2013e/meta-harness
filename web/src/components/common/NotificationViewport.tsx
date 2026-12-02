@@ -31,7 +31,7 @@ function NotificationToast({ item }: { item: InAppNotification }) {
 
   return (
     <div
-      className={`pointer-events-auto flex items-start gap-3 rounded-lg border border-line-strong bg-elevated p-3 text-sm text-ink shadow-xl motion-safe:transition-opacity motion-safe:duration-200 ${fading ? "opacity-0" : ""}`}
+      className={`notification-toast pointer-events-auto flex items-start gap-3 rounded-lg border border-line-strong bg-elevated p-3 text-sm text-ink shadow-xl motion-safe:transition-opacity motion-safe:duration-200 ${fading ? "opacity-0" : ""}`}
       onMouseEnter={() => { setHovering(true); setFading(false); }}
       onMouseLeave={() => setHovering(false)}
       onFocus={() => { setFocused(true); setFading(false); }}
@@ -76,7 +76,7 @@ export function NotificationViewport() {
   if (items.length === 0) return null;
   return createPortal(
     <aside aria-label="In-app notifications"
-      className={`${host === document.body ? "fixed" : "absolute"} pointer-events-none bottom-4 right-4 z-[100] flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2`}>
+      className={`notifications ${host === document.body ? "fixed" : "in-dialog absolute"} pointer-events-none bottom-4 right-4 z-[100] flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2`}>
       {items.map((item) => <NotificationToast key={item.id} item={item} />)}
     </aside>,
     host,

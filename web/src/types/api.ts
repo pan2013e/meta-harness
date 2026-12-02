@@ -58,6 +58,7 @@ export type TrajectoryEventKind =
 export type PromoteMode = "merge" | "squash" | "patch";
 
 export interface Project {
+  in_recents?: boolean;
   id: string;
   name: string;
   root_path: string;
@@ -545,6 +546,9 @@ export type WsEvent =
   | { type: "memory.fact_updated"; fact: ProjectFact }
   | { type: "activity.notification"; id: string; session_id: string; member_handle: string; kind: ActivityNotificationKind }
   | { type: "session.updated"; session: Session }
+  | { type: "session.deleted"; session_id: string }
+  | { type: "projects.changed" }
+  | { type: "session.roster_changed"; session_id: string }
   | { type: "context.updated"; session_id: string; report: SessionContextReport };
 export interface AppUpdateCheck {
   status: "unsupported" | "no_release" | "current" | "missing_asset" | "available";

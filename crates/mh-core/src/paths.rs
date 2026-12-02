@@ -149,24 +149,8 @@ pub fn is_path_within(candidate: &Path, root: &Path) -> bool {
         return false;
     };
 
-    #[cfg(windows)]
-    {
-        let c = norm_candidate.to_string_lossy().to_ascii_lowercase();
-        let r = norm_root.to_string_lossy().to_ascii_lowercase();
-        let c_trimmed = c.trim_end_matches(['\\', '/']);
-        let r_trimmed = r.trim_end_matches(['\\', '/']);
-        if c_trimmed == r_trimmed {
-            return true;
-        }
-        let prefix = format!("{r_trimmed}\\");
-        let prefix_slash = format!("{r_trimmed}/");
-        c_trimmed.starts_with(&prefix) || c_trimmed.starts_with(&prefix_slash)
-    }
-
-    #[cfg(not(windows))]
-    {
-        norm_candidate.starts_with(&norm_root)
-    }
+    // Canonical paths use on-disk component names, including on case-sensitive NTFS directories.
+    norm_candidate.starts_with(&norm_root)
 }
 
 #[cfg(test)]

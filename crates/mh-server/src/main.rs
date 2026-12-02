@@ -293,6 +293,13 @@ async fn run(
     };
 
     let store = Store::open(&paths.db_path())?;
+    if auth.workspace_root.is_some() {
+        let stable_token =
+            !use_saved_token || std::env::var("MH_PERSIST_PAIRING_TOKEN").is_ok_and(|v| v == "1");
+        auth.restore_remembered_devices(store.clone(), stable_token)?;
+        auth.configure_login_proxies(&std::env::var("MH_TRUSTED_PROXIES").unwrap_or_default())
+            .context("MH_TRUSTED_PROXIES must contain comma-separated proxy CIDRs")?;
+    }
     let quota = Arc::new(QuotaTracker::new());
     for (id, acfg) in &cfg.adapters {
         quota.configure_launch_profile(id, acfg).await;
@@ -316,7 +323,7 @@ async fn run(
     let self_exe = std::env::current_exe()?;
     let bridge_token = generate_random_hex_token();
 
-    let switch = SwitchEngine::new_with_paths(
+    let switch = SwitchEngine::new_with_workspace_root(
         cfg,
         store,
         Arc::clone(&supervisor),
@@ -325,6 +332,7 @@ async fn run(
         String::new(),
         bridge_token,
         paths,
+        auth.workspace_root.clone(),
     );
 
     let proxy_health_task = tokio::spawn(mh_server::proxy_health::run_periodically());
@@ -383,7 +391,7 @@ async fn run(
         warn!("could not open browser automatically: {e}");
     }
 
-    let app = build_router(state);
+    let app = build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let shutdown = shutdown_signal(tray_shutdown, cli.desktop_child);
     let result = if let Some(tls) = tls {
         let handle = axum_server::Handle::new();
@@ -393,7 +401,7 @@ async fn run(
             shutdown.await;
             handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
         });
-        let result = server.serve(app.into_make_service()).await;
+        let result = server.serve(app).await;
         signal.abort();
         result
     } else {

@@ -117,7 +117,7 @@ pub async fn list_fs(
         && let Some(root) = &state.auth.workspace_root
     {
         return Ok(Json(
-            json!({"current":"", "parent":null, "entries":[{"name":"Shared workspace", "path":root,
+            json!({"root":root, "current":"", "parent":null, "entries":[{"name":"Shared workspace", "path":root,
             "is_dir":true,"is_git_repo":root.join(".git").exists()}]}),
         ));
     }
@@ -255,6 +255,62 @@ pub async fn list_fs(
         "parent": parent,
         "entries": entries,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateFolderRequest {
+    parent: String,
+    name: String,
+}
+
+pub async fn create_fs_folder(
+    State(state): State<AppState>,
+    Json(body): Json<CreateFolderRequest>,
+) -> ApiResult<Value> {
+    let name = body.name.trim();
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', ':'])
+        || (cfg!(windows) && name.ends_with('.'))
+        || name.chars().any(char::is_control)
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Enter a valid folder name.",
+        ));
+    }
+    let parent = selected_folder(&state, &body.parent)?;
+    let parent = if state.auth.workspace_root.is_some() {
+        parent
+    } else {
+        normalize_path(&parent)
+            .ok()
+            .filter(|path| path.is_dir())
+            .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "Choose an existing parent folder."))?
+    };
+    let path = parent.join(name);
+    let created = tokio::task::spawn_blocking(move || {
+        mh_core::scoped_file::create_dir(&path)?;
+        Ok::<_, std::io::Error>(path)
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let path = created.map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => err_resp(
+            StatusCode::CONFLICT,
+            "A file or folder with that name already exists.",
+        ),
+        std::io::ErrorKind::PermissionDenied => {
+            err_resp(StatusCode::FORBIDDEN, "Cannot create a folder here.")
+        }
+        _ => err_resp(
+            StatusCode::BAD_REQUEST,
+            format!("Could not create the folder. {error}"),
+        ),
+    })?;
+    Ok(Json(
+        json!({ "path": dunce::simplified(&path).to_string_lossy() }),
+    ))
 }
 
 pub async fn pick_fs_folder() -> ApiResult<Value> {

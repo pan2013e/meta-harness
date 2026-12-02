@@ -388,6 +388,25 @@ describe("Opening project folders", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("creates a folder in the shared workspace and selects it for opening", async () => {
+    const path = "/workspace/New project";
+    const list = vi.spyOn(api, "listFs")
+      .mockResolvedValueOnce({ root: "/workspace", current: "", parent: null, entries: [] })
+      .mockResolvedValueOnce({ root: "/workspace", current: path, parent: "/workspace", entries: [] });
+    const create = vi.spyOn(api, "createFolder").mockResolvedValue({ path });
+    const open = vi.fn().mockResolvedValue(undefined);
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={open} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New folder" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "New folder name" }), { target: { value: "New project" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => expect(list.mock.calls[1]?.[0]).toBe(path));
+    expect(create).toHaveBeenCalledWith("/workspace", "New project", expect.any(AbortSignal));
+    await screen.findByText(`Target: ${path}`);
+    fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
+    expect(open).toHaveBeenCalledWith(path, expect.any(AbortSignal));
+  });
+
   it("selects the opened project without reloading the project list", async () => {
     const project = { id: "p_1", name: "workspace", root_path: "/workspace", is_git_repo: false, created_at: 0, last_opened_at: 1 };
     const refresh = vi.spyOn(api, "listProjects");

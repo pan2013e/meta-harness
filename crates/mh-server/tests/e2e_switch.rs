@@ -1929,6 +1929,35 @@ async fn paired_browser_enrolls_and_logs_in_with_a_one_use_passkey_challenge() {
     let folders: Value = list().send().await.unwrap().json().await.unwrap();
     assert_eq!(folders["entries"].as_array().unwrap().len(), 1);
     assert_eq!(folders["entries"][0]["path"], json!(root));
+    let mkdir = || {
+        client
+            .post(format!("{base}/api/fs/mkdir"))
+            .header(header::COOKIE, &new_cookie)
+    };
+    let created: Value = mkdir()
+        .json(&json!({"parent":root,"name":"New project"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created["path"], json!(root.join("New project")));
+    assert!(root.join("New project").is_dir());
+    for (parent, name, expected) in [
+        (root.as_path(), "New project", StatusCode::CONFLICT),
+        (root.as_path(), "../escape", StatusCode::BAD_REQUEST),
+        (root.parent().unwrap(), "escape", StatusCode::FORBIDDEN),
+    ] {
+        let response = mkdir()
+            .json(&json!({"parent":parent,"name":name}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+    }
     assert_eq!(
         list()
             .query(&[("path", root.parent().unwrap())])

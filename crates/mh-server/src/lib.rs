@@ -103,6 +103,7 @@ pub fn build_router(state: AppState) -> Router {
             post(passkeys::login_finish).layer(DefaultBodyLimit::max(128 * 1024)),
         )
         .route("/api/fs/list", get(routes::list_fs))
+        .route("/api/fs/mkdir", post(routes::create_fs_folder))
         .route("/api/fs/pick-folder", post(routes::pick_fs_folder))
         .route("/api/adapters", get(routes::list_adapters))
         .route(

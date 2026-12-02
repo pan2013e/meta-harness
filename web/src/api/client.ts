@@ -253,6 +253,10 @@ export const api = {
       `/api/fs/list${path ? `?path=${encodeURIComponent(path)}` : ""}`,
       { signal },
     ),
+  createFolder: (parent: string, name: string, signal: AbortSignal) =>
+    apiFetch<{ path: string }>("/api/fs/mkdir", {
+      method: "POST", body: JSON.stringify({ parent, name }), signal,
+    }),
   listAdapters: (refresh = false, summary = false) =>
     apiFetch<{
       adapters: Record<string, AdapterConfig>;

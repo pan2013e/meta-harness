@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { SignIn } from "./components/SignIn";
 import { Loader2 } from "lucide-react";
@@ -6,15 +6,16 @@ import { ChatPane } from "./components/chat/ChatPane";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
 import { InputContextMenu } from "./components/common/InputContextMenu";
 import { NotificationViewport } from "./components/common/NotificationViewport";
-import { DiffReviewModal } from "./components/modals/DiffReviewModal";
-import { FolderPickerModal } from "./components/modals/FolderPickerModal";
-import { MemoryModal } from "./components/modals/MemoryModal";
-import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
 import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
+
+const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
+const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
+const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
+const SettingsDialog = lazy(() => import("./components/modals/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
 
 const STARTUP_LABELS: Record<StartupTask, string> = {
   workspace: "Opening workspace",
@@ -171,15 +172,17 @@ function AppContent() {
       </div>
 
       <FileDownloadDialog />
-      {folderModalOpen && (
-        <FolderPickerModal
-          onClose={() => setFolderModalOpen(false)}
-          onSelect={(path, signal) => createAndSelectProject(path, undefined, signal)}
-        />
-      )}
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
-      {memoryModalOpen && <MemoryModal onClose={() => setMemoryModalOpen(false)} />}
-      {diffModalOpen && <DiffReviewModal onClose={() => setDiffModalOpen(false)} />}
+      <Suspense fallback={<div role="status" className="absolute right-4 top-14 z-50 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-ink-muted shadow-lg">Opening panel…</div>}>
+        {folderModalOpen && (
+          <FolderPickerModal
+            onClose={() => setFolderModalOpen(false)}
+            onSelect={(path, signal) => createAndSelectProject(path, undefined, signal)}
+          />
+        )}
+        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+        {memoryModalOpen && <MemoryModal onClose={() => setMemoryModalOpen(false)} />}
+        {diffModalOpen && <DiffReviewModal onClose={() => setDiffModalOpen(false)} />}
+      </Suspense>
     </div>
   );
 }

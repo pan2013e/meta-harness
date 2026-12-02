@@ -1553,9 +1553,10 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
         .await
         .unwrap();
     assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+    let client_message_id = uuid::Uuid::new_v4();
     let response: Value = http
         .post(&messages)
-        .json(&json!({"content":"/compact", "images":[{"mime_type":"image/png", "data":pixels}]}))
+        .json(&json!({"content":"/compact", "client_message_id":client_message_id, "images":[{"mime_type":"image/png", "data":pixels}]}))
         .send()
         .await
         .unwrap()
@@ -1566,6 +1567,10 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
         .unwrap();
     let id = response["message"]["id"].as_str().unwrap();
     assert_eq!(response["message"]["content"], "");
+    assert_eq!(
+        response["message"]["metadata"]["client_message_id"],
+        json!(client_message_id)
+    );
     assert!(
         switch
             .store
@@ -2157,6 +2162,34 @@ async fn lan_auth_guard_enforces_bearer_token() {
         .await
         .unwrap();
     assert_eq!(paired_projects.status(), reqwest::StatusCode::OK);
+    let bootstrap_url = format!("{base_url}/api/auth/status?view=workspace");
+    let guest: Value = http
+        .get(&bootstrap_url)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(guest["authenticated"], false);
+    assert!(guest.get("workspace").is_none());
+    let authenticated = http
+        .get(&bootstrap_url)
+        .header(reqwest::header::COOKIE, session_cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        authenticated.headers()[reqwest::header::CACHE_CONTROL],
+        "private, no-store"
+    );
+    let bootstrap: Value = authenticated.json().await.unwrap();
+    assert_eq!(bootstrap["authenticated"], true);
+    assert!(bootstrap["workspace"]["projects"].is_array());
+    assert!(bootstrap["workspace"]["sessions"].is_array());
+    assert!(bootstrap["workspace"]["probes"].is_array());
     let blocked_origin = http
         .get(&projects_url)
         .header(reqwest::header::COOKIE, session_cookie)
@@ -2329,8 +2362,9 @@ async fn wait_for_curated_executor(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
+    // Windows Git subprocess startup can outlast a short deadline during concurrent integration.
     assert!(
-        tokio::time::timeout(Duration::from_secs(15), completed)
+        tokio::time::timeout(Duration::from_secs(60), completed)
             .await
             .is_ok(),
         "timed out waiting for @{handle}'s completed turn and curated job in chain {chain}"

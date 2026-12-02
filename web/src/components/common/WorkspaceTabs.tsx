@@ -54,16 +54,6 @@ export function WorkspaceTabs({ children, navigation }: {
     selectedTab.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active?.id]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
-  const canOpenShell = !!activeSession && activeSession.archived_at == null;
-  useEffect(() => {
-    if (!canOpenShell || (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return;
-    if (window.requestIdleCallback) {
-      const id = window.requestIdleCallback(warmTerminal, { timeout: 3000 });
-      return () => window.cancelIdleCallback(id);
-    }
-    const id = window.setTimeout(warmTerminal, 1200);
-    return () => window.clearTimeout(id);
-  }, [canOpenShell]);
   const collapsed = navigation?.collapsed ?? dockedCollapsed;
   const stat = sessionDiff?.diff_stat;
   const showDiff = activeSession?.isolation_mode === "worktree_per_member" &&

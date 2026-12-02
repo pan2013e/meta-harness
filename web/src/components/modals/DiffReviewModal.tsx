@@ -88,7 +88,7 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
 
   return (
     <ModalDialog label={"Review Changes"} className="max-w-5xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
-      <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden h-[84dvh]">
+      <div className="flex h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         {/* Header */}
         <header className="@container relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-elevated/60 px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">

@@ -31,13 +31,14 @@ test -s "$deployment/docs/REMOTE.md"
 
 start() {
   container=$(docker run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
-    -v "$volume:/home/node" -e MH_REMOTE_TRANSPORT=published-https -p 127.0.0.1::4410 "$image")
+    -v "$volume:/home/node" -e MH_REMOTE_TRANSPORT=published-https -p 127.0.0.1::4410 "$@" "$image")
   base="https://$(docker port "$container" 4410/tcp)"
   curl -kfsS --retry 20 --retry-all-errors --retry-delay 1 "$base/api/auth/status" | jq -e '.required and .remote and (.authenticated | not)'
   token=$(docker logs "$container" 2>&1 | sed -nE 's/.*#token=([a-f0-9]+).*/\1/p' | tail -1)
   test -n "$token"
 }
-start
+# Mask the normal catalog path to exercise recovery from a missing legacy bind.
+start --tmpfs /etc/meta-harness:mode=0755
 docker exec "$container" uv --version
 docker exec "$container" uvx --version
 for binary in codex claude agy codex-acp claude-agent-acp; do

@@ -384,6 +384,13 @@ pub struct AuthStatusResponse {
     pub required: bool,
     pub authenticated: bool,
     pub remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+pub struct AuthStatusQuery {
+    view: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -393,12 +400,23 @@ pub struct AuthSessionRequest {
     device: DeviceOptions,
 }
 
-pub async fn auth_status(State(state): State<AppState>, req: Request) -> Json<AuthStatusResponse> {
-    Json(AuthStatusResponse {
+pub async fn auth_status(
+    State(state): State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<AuthStatusQuery>,
+    req: Request,
+) -> crate::routes::ApiResult<AuthStatusResponse> {
+    let authenticated = state.auth.authenticated(&req);
+    let workspace = if authenticated && query.view.as_deref() == Some("workspace") {
+        Some(crate::routes::workspace_bootstrap(&state).await?)
+    } else {
+        None
+    };
+    Ok(Json(AuthStatusResponse {
         required: state.auth.required,
         remote: state.auth.workspace_root.is_some(),
-        authenticated: state.auth.authenticated(&req),
-    })
+        authenticated,
+        workspace,
+    }))
 }
 
 pub async fn create_auth_session(

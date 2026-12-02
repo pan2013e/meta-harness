@@ -317,6 +317,7 @@ export interface ModelSelection {
 }
 
 export interface MessageOptions {
+  client_message_id?: string;
   model?: string | null;
   effort?: string | null;
   recipient_overrides?: Record<string, ModelSelection>;

@@ -178,7 +178,7 @@ export function FolderPickerModal({
 
   return (
     <ModalDialog label={pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
-      <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden">
+      <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-elevated/60">
           <div className="flex items-center gap-2.5">

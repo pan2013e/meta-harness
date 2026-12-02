@@ -239,15 +239,39 @@ pub async fn repository_root(dir: &Path) -> Result<PathBuf, AcpError> {
     Ok(dunce::canonicalize(path)?)
 }
 
-pub async fn init_git_repo(project_root: &Path) -> Result<RepoStatus, AcpError> {
+async fn init_git_directory(project_root: &Path) -> Result<bool, AcpError> {
     let (ok, _, err) = run_git(project_root, &["init", "-b", "main"]).await?;
     if !ok {
         let (ok2, _, err2) = run_git(project_root, &["init"]).await?;
         if !ok2 {
             return Err(AcpError::Git(format!("git init failed: {err} / {err2}")));
         }
-        let _ = run_git(project_root, &["checkout", "-b", "main"]).await;
+        return Ok(run_git(project_root, &["checkout", "-b", "main"])
+            .await
+            .is_ok_and(|(ok, _, _)| ok));
     }
+    Ok(true)
+}
+
+async fn commit_initial_repository(project_root: &Path) -> Result<(), AcpError> {
+    let (ok, _, error) = run_git_with_author(
+        project_root,
+        &[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "chore: initialize repository",
+        ],
+    )
+    .await?;
+    if !ok {
+        return Err(AcpError::Git(format!("initial commit failed: {error}")));
+    }
+    Ok(())
+}
+
+pub async fn init_git_repo(project_root: &Path) -> Result<RepoStatus, AcpError> {
+    init_git_directory(project_root).await?;
 
     // Ensure `.meta-harness/` is excluded before committing
     ensure_git_exclude(project_root).await?;
@@ -260,22 +284,42 @@ pub async fn init_git_repo(project_root: &Path) -> Result<RepoStatus, AcpError> 
                 "could not stage the initial files: {error}"
             )));
         }
-        let (c_ok, _, c_err) = run_git_with_author(
-            project_root,
-            &[
-                "commit",
-                "--allow-empty",
-                "-m",
-                "chore: initialize repository",
-            ],
-        )
-        .await?;
-        if !c_ok {
-            return Err(AcpError::Git(format!("initial commit failed: {c_err}")));
-        }
+        commit_initial_repository(project_root).await?;
     }
 
     Ok(inspect_repo(project_root).await)
+}
+
+/// Initialize a freshly allocated, empty Quick Session directory.
+pub async fn initialize_quick_session(
+    project_root: &Path,
+    session_id: &str,
+    isolated: bool,
+) -> Result<Option<IntegrationWorktree>, AcpError> {
+    let main = init_git_directory(project_root).await?;
+    ensure_git_exclude(project_root).await?;
+    commit_initial_repository(project_root).await?;
+    if !isolated {
+        return Ok(None);
+    }
+    let status = if main {
+        let (ok, sha, error) = run_git(project_root, &["rev-parse", "HEAD"]).await?;
+        if !ok || sha.is_empty() {
+            return Err(AcpError::Git(format!(
+                "could not read the initialized HEAD: {error}"
+            )));
+        }
+        (Some("main".into()), sha)
+    } else {
+        let status = inspect_repo(project_root).await;
+        let sha = status
+            .head_sha
+            .ok_or_else(|| AcpError::Git("repository still has no HEAD commit".into()))?;
+        (status.head_branch, sha)
+    };
+    create_reserved_integration(project_root, session_id, Some(status))
+        .await
+        .map(Some)
 }
 
 async fn ensure_git_exclude(project_root: &Path) -> Result<(), AcpError> {
@@ -323,18 +367,26 @@ pub async fn ensure_session_integration_worktree(
     project_root: &Path,
     session_id: &str,
 ) -> Result<IntegrationWorktree, AcpError> {
-    setup_integration_worktree(project_root, session_id, false).await
+    setup_integration_worktree(project_root, session_id, false, None).await
 }
 
 pub async fn create_session_integration_worktree(
     project_root: &Path,
     session_id: &str,
 ) -> Result<IntegrationWorktree, AcpError> {
+    create_reserved_integration(project_root, session_id, None).await
+}
+
+async fn create_reserved_integration(
+    project_root: &Path,
+    session_id: &str,
+    base: Option<(Option<String>, String)>,
+) -> Result<IntegrationWorktree, AcpError> {
     let dir = session_worktree_dir(project_root, session_id);
     tokio::fs::create_dir_all(project_root.join(".meta-harness/worktrees")).await?;
     // Reserve this session ID without adopting another session's files or archived branch.
     tokio::fs::create_dir(&dir).await?;
-    let result = setup_integration_worktree(project_root, session_id, true).await;
+    let result = setup_integration_worktree(project_root, session_id, true, base).await;
     if result.is_err() {
         let _ = tokio::fs::remove_dir(&dir).await;
     }
@@ -345,38 +397,44 @@ async fn setup_integration_worktree(
     project_root: &Path,
     session_id: &str,
     fresh: bool,
+    base: Option<(Option<String>, String)>,
 ) -> Result<IntegrationWorktree, AcpError> {
-    let status = inspect_repo(project_root).await;
-    if !status.is_git_repo {
-        return Err(AcpError::Git(
-            "project is not a git repository; initialize git or use shared folder mode".into(),
-        ));
-    }
-    let base_sha = match status.head_sha {
-        Some(sha) => sha,
-        None => {
-            let (ok, _, err) = run_git_with_author(
-                project_root,
-                &[
-                    "commit",
-                    "--only",
-                    "--allow-empty",
-                    "-m",
-                    "chore: initial empty base commit",
-                ],
-            )
-            .await?;
-            if !ok {
-                return Err(AcpError::Git(format!("failed to create base HEAD: {err}")));
-            }
-            inspect_repo(project_root)
-                .await
-                .head_sha
-                .ok_or_else(|| AcpError::Git("repository still has no HEAD commit".into()))?
+    let (base_branch, base_sha) = if let Some(base) = base {
+        base
+    } else {
+        let status = inspect_repo(project_root).await;
+        if !status.is_git_repo {
+            return Err(AcpError::Git(
+                "project is not a git repository; initialize git or use shared folder mode".into(),
+            ));
         }
-    };
+        let base_sha = match status.head_sha {
+            Some(sha) => sha,
+            None => {
+                let (ok, _, err) = run_git_with_author(
+                    project_root,
+                    &[
+                        "commit",
+                        "--only",
+                        "--allow-empty",
+                        "-m",
+                        "chore: initial empty base commit",
+                    ],
+                )
+                .await?;
+                if !ok {
+                    return Err(AcpError::Git(format!("failed to create base HEAD: {err}")));
+                }
+                inspect_repo(project_root)
+                    .await
+                    .head_sha
+                    .ok_or_else(|| AcpError::Git("repository still has no HEAD commit".into()))?
+            }
+        };
 
-    ensure_git_exclude(project_root).await?;
+        ensure_git_exclude(project_root).await?;
+        (status.head_branch, base_sha)
+    };
 
     let sid = sanitize_ref_component(session_id);
     let branch = format!("mh/{sid}/integration");
@@ -412,7 +470,7 @@ async fn setup_integration_worktree(
     Ok(IntegrationWorktree {
         branch,
         path: dunce::canonicalize(&wt_path).unwrap_or(wt_path),
-        base_branch: status.head_branch,
+        base_branch,
         base_commit_sha: base_sha,
     })
 }

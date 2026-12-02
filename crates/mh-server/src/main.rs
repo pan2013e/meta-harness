@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -42,6 +43,9 @@ struct Cli {
     config: Option<PathBuf>,
     #[arg(long, global = true)]
     data_dir: Option<PathBuf>,
+    /// Stop the backend if its resident memory exceeds this many MiB.
+    #[arg(long, global = true)]
+    max_backend_memory_mib: Option<NonZeroU32>,
     /// Server-side outbound proxy URL for Meta-Harness and its harnesses.
     #[arg(long, global = true)]
     proxy: Option<String>,
@@ -224,6 +228,8 @@ async fn run(
         )
         .init();
 
+    let memory_limit = backend_memory_limit(cli.max_backend_memory_mib)?;
+    check_backend_memory(memory_limit)?;
     let mut paths = AppPaths::resolve();
     if let Some(dd) = cli.data_dir {
         paths.data_dir = dd;
@@ -371,6 +377,7 @@ async fn run(
     }
     let display_url = display_url.as_str().to_string();
 
+    check_backend_memory(memory_limit)?;
     info!("Meta-Harness listening on {scheme}://{local_addr}");
     if cli.desktop_child {
         use std::io::Write;
@@ -393,28 +400,80 @@ async fn run(
 
     let app = build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
     let shutdown = shutdown_signal(tray_shutdown, cli.desktop_child);
-    let result = if let Some(tls) = tls {
-        let handle = axum_server::Handle::new();
-        let server =
-            axum_server::from_tcp_rustls(listener.into_std()?, tls)?.handle(handle.clone());
-        let signal = tokio::spawn(async move {
-            shutdown.await;
-            handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
-        });
-        let result = server.serve(app).await;
-        signal.abort();
-        result
-    } else {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown)
-            .await
+    let serving = async {
+        if let Some(tls) = tls {
+            let handle = axum_server::Handle::new();
+            let server =
+                axum_server::from_tcp_rustls(listener.into_std()?, tls)?.handle(handle.clone());
+            let signal = tokio::spawn(async move {
+                shutdown.await;
+                handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+            });
+            let result = server.serve(app).await;
+            signal.abort();
+            result
+        } else {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown)
+                .await
+        }
+    };
+    let result = tokio::select! {
+        result = serving => result.map_err(anyhow::Error::from),
+        error = watch_backend_memory(memory_limit) => Err(error),
     };
 
     info!("shutting down ACP child processes...");
     supervisor.shutdown_all().await;
     bridge_task.abort();
     proxy_health_task.abort();
-    Ok(result?)
+    result
+}
+
+fn backend_memory_limit(cli: Option<NonZeroU32>) -> anyhow::Result<Option<NonZeroU32>> {
+    if cli.is_some() {
+        return Ok(cli);
+    }
+    match std::env::var("MH_MAX_BACKEND_MEMORY_MIB") {
+        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) => {
+            Ok(Some(value.trim().parse().context(
+                "MH_MAX_BACKEND_MEMORY_MIB must be a positive integer",
+            )?))
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error).context("Could not read MH_MAX_BACKEND_MEMORY_MIB"),
+    }
+}
+
+fn check_backend_memory(limit: Option<NonZeroU32>) -> anyhow::Result<()> {
+    if let Some(limit) = limit {
+        let bytes = memory_stats::memory_stats()
+            .context("Could not measure backend resident memory")?
+            .physical_mem as u64;
+        let mib = u64::from(limit.get());
+        anyhow::ensure!(
+            bytes <= mib * 1024 * 1024,
+            "Backend resident memory ({:.1} MiB) exceeded the configured {mib} MiB limit",
+            bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
+    Ok(())
+}
+
+async fn watch_backend_memory(limit: Option<NonZeroU32>) -> anyhow::Error {
+    if limit.is_none() {
+        return std::future::pending().await;
+    }
+    let mut samples = tokio::time::interval(std::time::Duration::from_secs(1));
+    samples.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        samples.tick().await;
+        if let Err(error) = check_backend_memory(limit) {
+            warn!(%error, "Stopping the backend under its RAM guard");
+            return error;
+        }
+    }
 }
 
 async fn shutdown_signal(tray: Option<oneshot::Receiver<()>>, desktop_child: bool) {
@@ -472,6 +531,8 @@ mod tests {
             "--no-open",
             "--auth-token",
             "test-token",
+            "--max-backend-memory-mib",
+            "512",
             "serve",
             "--config",
             "custom.toml",
@@ -483,10 +544,27 @@ mod tests {
         assert!(cli.no_open);
         assert_eq!(cli.auth_token.as_deref(), Some("test-token"));
         assert_eq!(
+            cli.max_backend_memory_mib.map(std::num::NonZeroU32::get),
+            Some(512)
+        );
+        assert_eq!(
             cli.config.as_deref(),
             Some(std::path::Path::new("custom.toml"))
         );
         assert_eq!(cli.data_dir.as_deref(), Some(std::path::Path::new("data")));
+    }
+
+    #[test]
+    fn configured_ram_guard_rejects_an_exceeded_limit() {
+        assert!(Cli::try_parse_from(["meta-harness", "--max-backend-memory-mib", "0"]).is_err());
+        let limit = std::num::NonZeroU32::new(1);
+        assert!(
+            super::check_backend_memory(limit)
+                .unwrap_err()
+                .to_string()
+                .contains("exceeded")
+        );
+        assert!(super::check_backend_memory(None).is_ok());
     }
 
     #[tokio::test]

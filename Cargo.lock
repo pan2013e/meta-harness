@@ -2723,8 +2723,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "memory-stats"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c73f5c649995a115e1a0220b35e4df0a1294500477f97a91d0660fb5abeb574a"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "mh-acp"
-version = "0.20.2"
+version = "0.21.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2750,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "0.20.2"
+version = "0.21.0"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -2773,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "mh-server"
-version = "0.20.2"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2785,6 +2795,7 @@ dependencies = [
  "hex",
  "ipnet",
  "libc",
+ "memory-stats",
  "mh-acp",
  "mh-core",
  "mh-store",
@@ -2819,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "0.20.2"
+version = "0.21.0"
 dependencies = [
  "chrono",
  "libc",
@@ -2834,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "mh-switch"
-version = "0.20.2"
+version = "0.21.0"
 dependencies = [
  "async-trait",
  "chrono",

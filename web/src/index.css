@@ -372,6 +372,12 @@ body { margin: 0; }
   inset: var(--workspace-top, 0px) 0 auto;
   height: var(--workspace-height, 100dvh);
 }
+:root[data-workspace-viewport] dialog:modal {
+  inset-block-start: calc(var(--workspace-top, 0px) + env(safe-area-inset-top));
+  inset-block-end: calc(max(0px, 100% - var(--workspace-top, 0px) - var(--workspace-height, 100dvh)) + env(safe-area-inset-bottom));
+  max-height: calc(var(--workspace-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 1rem);
+  overflow-y: auto;
+}
 .workspace-menu { max-height: min(65dvh, 32rem); }
 .terminal-prediction { position: absolute; z-index: 3; pointer-events: none; white-space: pre; color: var(--mh-ink-soft); background: var(--mh-inset); border-right: 1px solid var(--mh-ink); }
 .workspace-menu-action { display: flex; flex-shrink: 0; align-items: center; gap: .65rem; width: 100%; padding: .6rem .7rem; border-radius: .5rem; font-size: .875rem; }

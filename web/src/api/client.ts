@@ -44,6 +44,36 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly retryAfter: number = 0) { super(message); }
 }
 
+export interface AdapterListing {
+  adapters: Record<string, AdapterConfig>;
+  catalogs?: Record<string, AdapterModelCatalog>;
+  probes?: AdapterProbeStatus[] | null;
+  defaults?: Record<string, AdapterModelPref>;
+  global_personas?: GlobalPersona[];
+  saved_profiles?: string[];
+}
+
+export interface ChatSnapshot {
+  session: Session;
+  members: SessionMember[];
+  messages?: ChatMessage[];
+  permission_rules: PermissionRule[];
+  statuses: Record<string, [MemberStatus, string | null]>;
+  pending_permissions: PendingPermissionView[];
+  hop_paused?: { chain_id: string; hops_used: number; max_hops: number; pending_targets: string[] } | null;
+  discovered_options?: Record<string, DiscoveredConfigOption[]>;
+  context?: SessionContextReport | null;
+}
+
+export interface WorkspaceBootstrap {
+  projects: Project[];
+  project_id: string | null;
+  sessions: Session[];
+  chat: ChatSnapshot | null;
+  adapters: AdapterListing;
+  probes: AdapterProbeStatus[];
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type") && init?.body) {
@@ -211,8 +241,10 @@ export const api = {
     apiFetch<AppUpdateCheck>(`/api/update?kind=${kind}`),
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
     apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
-  authStatus: () =>
-    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean }>("/api/auth/status"),
+  authStatus: (workspace = false) =>
+    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; workspace?: WorkspaceBootstrap }>(
+      workspace ? "/api/auth/status?view=workspace" : "/api/auth/status"
+    ),
   createAuthSession: (token: string, device?: DeviceOptions) =>
     apiFetch<{ authenticated: boolean }>("/api/auth/session", {
       method: "POST",
@@ -258,14 +290,7 @@ export const api = {
       method: "POST", body: JSON.stringify({ parent, name }), signal,
     }),
   listAdapters: (refresh = false, summary = false) =>
-    apiFetch<{
-      adapters: Record<string, AdapterConfig>;
-      catalogs?: Record<string, AdapterModelCatalog>;
-      probes?: AdapterProbeStatus[] | null;
-      defaults?: Record<string, AdapterModelPref>;
-      global_personas?: GlobalPersona[];
-      saved_profiles?: string[];
-    }>(summary ? "/api/adapters?summary=true" : refresh ? "/api/adapters?refresh=true" : "/api/adapters"),
+    apiFetch<AdapterListing>(summary ? "/api/adapters?summary=true" : refresh ? "/api/adapters?refresh=true" : "/api/adapters"),
   updateAdapterDefaults: (
     adapterId: string,
     payload: {
@@ -449,17 +474,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   getSession: (sessionId: string, signal?: AbortSignal) =>
-    apiFetch<{
-      session: Session;
-      members: SessionMember[];
-      messages?: ChatMessage[];
-      permission_rules: PermissionRule[];
-      statuses: Record<string, [MemberStatus, string | null]>;
-      pending_permissions: PendingPermissionView[];
-      hop_paused?: { chain_id: string; hops_used: number; max_hops: number; pending_targets: string[] } | null;
-      discovered_options?: Record<string, DiscoveredConfigOption[]>;
-      context?: SessionContextReport | null;
-    }>(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat`, { signal }),
+    apiFetch<ChatSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat`, { signal }),
   sessionReference: (sessionId: string) =>
     apiFetch<Pick<Session, "id" | "title" | "project_id">>(`/api/sessions/${encodeURIComponent(sessionId)}/reference`),
   patchSession: (
@@ -557,6 +572,7 @@ export const api = {
           ...(opts?.effort ? { effort: opts.effort } : {}),
           ...(opts?.recipient_overrides ? { recipient_overrides: opts.recipient_overrides } : {}),
           ...(opts?.images?.length ? { images: opts.images } : {}),
+          ...(opts?.client_message_id ? { client_message_id: opts.client_message_id } : {}),
         }),
       }
     ),

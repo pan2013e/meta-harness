@@ -3,12 +3,13 @@ import { ChevronsUpDown, CircleUserRound, LogOut, Settings2 } from "lucide-react
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
-import { useAppStore } from "../../store/useAppStore";
+import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import { QuotaSnapshotSummary } from "../common/Badges";
 
 export function WorkspaceMenu() {
-  const { quotas, probes, adapters, remote, settings } = useAppStore(useShallow(s => ({
+  const { quotas, probes, adapters, remote, settings, refreshHarnessProbes } = useAppStore(useShallow(s => ({
     quotas: s.quotas, probes: s.probes, adapters: s.adapters, remote: s.remoteAccess, settings: s.setSettingsOpen,
+    refreshHarnessProbes: s.refreshHarnessProbes,
   })));
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -17,15 +18,16 @@ export function WorkspaceMenu() {
   const firstAction = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
+    if (remote) void refreshHarnessProbes().catch(() => undefined);
     firstAction.current?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
-  const rows = Object.values(quotas).filter(q => q.source !== "unavailable" ||
-    probes.some(p => p.adapter_id === q.adapter_id && p.installed));
+  }, [open, remote, refreshHarnessProbes]);
+  const rows = Object.values(quotas).filter(q => (!remote && q.source !== "unavailable") ||
+    probes.some(p => p.adapter_id === q.adapter_id && chatAdapterAvailable(p, remote)));
   return <div ref={root} className="relative shrink-0 border-t border-line p-2" onKeyDown={e => {
     if (open && e.key === "Escape") {
       e.preventDefault(); e.stopPropagation(); setOpen(false); trigger.current?.focus();

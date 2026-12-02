@@ -397,6 +397,7 @@ impl SwitchEngine {
             TurnModelSelection::default(),
             HashMap::new(),
             Vec::new(),
+            None,
         )
         .await
     }
@@ -408,6 +409,7 @@ impl SwitchEngine {
         defaults: TurnModelSelection,
         recipient_overrides: HashMap<String, TurnModelSelection>,
         images: Vec<ChatImage>,
+        client_message_id: Option<uuid::Uuid>,
     ) -> Result<ChatMessage, SwitchError> {
         if content.trim().is_empty() && images.is_empty() {
             return Err(SwitchError::Validation(
@@ -549,7 +551,8 @@ impl SwitchEngine {
                     kind: MessageKind::Text,
                     content: content.clone(),
                     turn_id: None,
-                    metadata: json!({}),
+                    metadata: client_message_id
+                        .map_or_else(|| json!({}), |id| json!({ "client_message_id": id })),
                 },
                 &images,
             )?;

@@ -42,15 +42,15 @@ import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
 
 const allSections = [
+  ["harnesses", "Harnesses & Models", Terminal],
+  ["personas", "Global Personas", UserPlus],
+  ["skills", "Skills", Sparkles],
+  ["session", "Session", Sliders],
   ["appearance", "Appearance", Palette],
   ["notifications", "Notifications", Bell],
-  ["harnesses", "Harnesses & Models", Terminal],
-  ["skills", "Skills", Sparkles],
-  ["personas", "Global Personas", UserPlus],
-  ["session", "Session", Sliders],
+  ["network", "Network", Globe],
   ["authentication", "Authentication", KeyRound],
   ["packages", "Packages", Package],
-  ["network", "Network", Globe],
   ["storage", "Storage & Data", HardDrive],
   ["about", "About", Info],
 ] as const satisfies ReadonlyArray<[SettingsSection, string, typeof X]>;
@@ -293,7 +293,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <ModalDialog label="Settings" className="h-[min(82dvh,680px)] max-w-4xl rounded-2xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.82),680px)] max-w-4xl rounded-2xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3.5 sm:px-6 shrink-0 bg-elevated/40">

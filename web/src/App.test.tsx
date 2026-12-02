@@ -38,6 +38,12 @@ const testSession: Session = {
   permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
 };
 
+const cachedChatMessage: ChatMessage = {
+  id: "cached-chat-message", seq: 1, session_id: "cached-chat", chain_id: "chain", parent_msg_id: null,
+  sender_kind: "user", sender_id: "user", recipients: [], kind: "text", content: "Already loaded",
+  turn_id: null, metadata: {}, created_at: 0,
+};
+
 if (!HTMLDialogElement.prototype.showModal) {
   HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   HTMLDialogElement.prototype.close = function () {
@@ -86,26 +92,66 @@ it("requires a detected sign-in in the Docker composer", () => {
   expect(serializeMentionDom(editor)).toBe("Keep this draft");
 });
 
-it("fits the workspace to the iOS keyboard even when resize follows focus late", () => {
+it("updates the workspace on the first keyboard frame for the composer and text fields", () => {
   vi.useFakeTimers();
   vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("iPhone");
   const viewport = Object.assign(new EventTarget(), { height: 810, offsetTop: 0, scale: 1 });
   vi.stubGlobal("visualViewport", viewport);
   vi.stubGlobal("matchMedia", vi.fn(() => Object.assign(new EventTarget(), { matches: false })));
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => window.setTimeout(() => callback(performance.now()), 16));
+  vi.stubGlobal("cancelAnimationFrame", (frame: number) => window.clearTimeout(frame));
   useAppStore.setState({ bootstrapping: false, init: vi.fn().mockResolvedValue(undefined) });
-  render(<App />);
+  render(<><App /><input aria-label="Text field" /></>);
   const style = document.documentElement.style;
   expect(style.getPropertyValue("--workspace-height")).toBe("810px");
 
   fireEvent.focus(screen.getByRole("textbox", { name: "Message group chat" }));
   Object.assign(viewport, { height: 386, offsetTop: 26, scale: 1.001 });
-  act(() => vi.advanceTimersByTime(350));
+  act(() => vi.advanceTimersByTime(16));
   expect(style.getPropertyValue("--workspace-height")).toBe("386px");
   expect(style.getPropertyValue("--workspace-top")).toBe("26px");
 
   Object.assign(viewport, { height: 810, offsetTop: 0, scale: 1 });
   viewport.dispatchEvent(new Event("resize"));
   expect(style.getPropertyValue("--workspace-height")).toBe("810px");
+
+  const field = screen.getByRole("textbox", { name: "Text field" });
+  const reveal = vi.fn();
+  Object.defineProperty(field, "scrollIntoView", { value: reveal });
+  act(() => field.focus());
+  Object.assign(viewport, { height: 400 });
+  act(() => vi.advanceTimersByTime(16));
+  expect(style.getPropertyValue("--workspace-height")).toBe("400px");
+  expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+});
+
+it("opens the mention picker before the shared sign-in refresh completes", async () => {
+  const codex = { adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f",
+    installed: true, resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [] };
+  const claude = { ...codex, adapter_id: "claude", display_name: "Claude Code" };
+  let finish!: () => void;
+  const probe = vi.spyOn(api, "probeAdapters").mockImplementation(() => new Promise((resolve) => {
+    finish = () => resolve({ probes: [codex, { ...claude, auth_detected: false, auth_hint: "Sign in" }] });
+  }));
+  useAppStore.setState({ remoteAccess: true, probes: [codex, claude] });
+  render(<Composer />);
+  const editor = screen.getByRole("textbox", { name: "Message group chat" });
+  act(() => editor.focus());
+  editor.textContent = "@";
+  const selection = window.getSelection();
+  const range = document.createRange();
+  range.setStart(editor.firstChild!, 1);
+  range.collapse(true);
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  fireEvent.input(editor);
+
+  expect(screen.getByRole("button", { name: /@codex/ })).toBeTruthy();
+  const refreshing = useAppStore.getState().refreshHarnessProbes();
+  await act(async () => { finish(); await refreshing; });
+  expect(probe).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: /@codex/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /@claude/ })).toBeNull();
 });
 
 it.each(["direct", "codex"])("restores an unsent answer and keeps a %s question in one turn step", async (shape) => {
@@ -625,6 +671,27 @@ it("keeps text typed during the first send in the newly created chat", async () 
   expect(drafts[welcomeKey].text).toBe("");
 });
 
+it("shows a pending first message during workspace setup and restores a failed draft", async () => {
+  useAppStore.setState({ probes: [{
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [],
+  }] });
+  let fail!: (error: Error) => void;
+  vi.spyOn(api, "createStandaloneSession").mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const post = vi.spyOn(api, "postMessage");
+  render(<ChatPane />);
+  const editor = screen.getByRole("textbox", { name: "Message group chat" });
+  editor.textContent = "First prompt";
+  fireEvent.input(editor);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(screen.getByText("Preparing workspace…")).toBeTruthy();
+  expect(screen.getByText("First prompt")).toBeTruthy();
+  expect(post).not.toHaveBeenCalled();
+  await act(async () => fail(new Error("Workspace creation failed")));
+  expect(screen.queryByText("Preparing workspace…")).toBeNull();
+  expect(serializeMentionDom(editor)).toBe("First prompt");
+});
+
 describe("Chat approvals and image inputs", () => {
   it("only resolves approval shortcuts from the visible chat", () => {
     const resolvePermission = vi.fn().mockResolvedValue(undefined);
@@ -719,6 +786,28 @@ describe("Chat approvals and image inputs", () => {
 });
 
 describe("Startup and file previews", () => {
+  it("uses the authenticated workspace snapshot without serial list or chat requests", async () => {
+    const session = { ...testSession, id: "bootstrap-chat" };
+    const auth = vi.spyOn(api, "authStatus").mockResolvedValue({
+      required: true, authenticated: true, workspace: {
+        projects: [], project_id: null, sessions: [session], adapters: { adapters: {} }, probes: [],
+        chat: { session, members: [], messages: [], statuses: {}, permission_rules: [], pending_permissions: [] },
+      },
+    });
+    const projects = vi.spyOn(api, "listProjects");
+    const sessions = vi.spyOn(api, "listStandaloneSessions");
+    const chat = vi.spyOn(api, "getSession");
+    vi.spyOn(WsHubClient.prototype, "connect").mockImplementation(() => undefined);
+    vi.spyOn(api, "listAdapters").mockResolvedValue({ adapters: {} });
+    vi.spyOn(api, "listQuotas").mockResolvedValue({ quotas: [] });
+    await useAppStore.getState().init();
+    expect(auth).toHaveBeenCalledExactlyOnceWith(true);
+    expect(useAppStore.getState().activeSession?.id).toBe(session.id);
+    expect(projects).not.toHaveBeenCalled();
+    expect(sessions).not.toHaveBeenCalled();
+    expect(chat).not.toHaveBeenCalled();
+  });
+
   it("exchanges a pairing fragment after removing credentials from the browser URL", async () => {
     const original = window.location.href;
     window.history.replaceState({}, "", "/?layout=wide#token=pairing-fixture");
@@ -950,6 +1039,31 @@ describe("Session navigation", () => {
     expect(screen.getByRole("button", { name: "second" })).toBeTruthy();
     expect(screen.queryByText("Loading session…")).toBeNull();
     expect(vi.mocked(api.getSessionDiffSummary).mock.calls).toEqual([["previous"], ["second"]]);
+  });
+
+  it("keeps a recent transcript visible while switching back under a slow connection", async () => {
+    const snapshot = {
+      session: { ...testSession, id: cachedChatMessage.session_id }, members: [], messages: [cachedChatMessage],
+      statuses: {}, permission_rules: [], pending_permissions: [],
+    };
+    const getSession = vi.spyOn(api, "getSession").mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ ...snapshot, session: { ...testSession, id: "other-chat" }, messages: [] });
+    vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [] });
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
+    const select = useAppStore.getState().selectSession;
+    await select(snapshot.session.id);
+    await select("other-chat");
+    let response!: (value: typeof snapshot) => void;
+    getSession.mockImplementationOnce(() => new Promise((resolve) => { response = resolve; }));
+    render(<ChatPane />);
+    let switching!: Promise<void>;
+    act(() => { switching = select(snapshot.session.id); });
+    expect(useAppStore.getState().messages).toEqual([cachedChatMessage]);
+    expect(screen.getByText("Refreshing chat…")).toBeTruthy();
+    expect(screen.queryByText("Loading session…")).toBeNull();
+    await act(async () => { response(snapshot); await switching; });
+    expect(screen.queryByText("Refreshing chat…")).toBeNull();
+    expect(getSession).toHaveBeenCalledTimes(3);
   });
 
   it("applies session and trajectory subscriptions queued during the socket handshake", () => {
@@ -2554,19 +2668,27 @@ it("removes a recent project without navigating out of its open chat", async () 
   expect(useAppStore.getState().sessions).toEqual([chat]);
 });
 
-it("opens quota previews and remote logout from the workspace menu", () => {
-  useAppStore.setState({ remoteAccess: true, quotas: { codex: {
+it("opens quota previews for signed-in harnesses and remote logout from the workspace menu", async () => {
+  const codex = { adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f",
+    installed: true, resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [] };
+  const claude = { ...codex, adapter_id: "claude", display_name: "Claude Code", auth_detected: false };
+  const probes = [codex, claude];
+  const probe = vi.spyOn(api, "probeAdapters").mockResolvedValue({ probes });
+  const quota = {
     adapter_id: "codex", plan_label: "Test plan", window_5h_remaining_pct: 64, window_5h_resets_at: null,
     weekly_remaining_pct: null, weekly_resets_at: null, local_5h_tokens_est: 0, rate_limited_until: null,
-    exact_probe_opt_in: true, source: "live_probe", updated_at: 1,
-  } } });
+    exact_probe_opt_in: true, source: "live_probe" as const, updated_at: 1,
+  };
+  useAppStore.setState({ remoteAccess: true, probes, quotas: { codex: quota, claude: { ...quota, adapter_id: "claude" } } });
   render(<Sidebar />);
   fireEvent.click(screen.getByRole("button", { name: "Usage and settings" }));
   expect(screen.getByRole("heading", { name: "Subscription usage" })).toBeTruthy();
   expect(screen.getByText("64%")).toBeTruthy();
+  expect(screen.queryByText("Claude Code")).toBeNull();
   expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("button", { name: "Settings" }), { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+  await waitFor(() => expect(probe).toHaveBeenCalledOnce());
 });
 
 it("suppresses background browser menus and retains custom text-field actions", () => {

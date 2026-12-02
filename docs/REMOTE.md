@@ -129,6 +129,10 @@ Harness sign-in and inference use different provider endpoints. If Codex sign-in
 
 If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the deployment’s `.env` to a proxy URL reachable from the container, such as `http://host.docker.internal:7890` on Docker Desktop when that host already serves a proxy on port 7890. Recreate `app` using the same Compose files you used to deploy it. Meta-Harness applies the proxy to provider checks and harness subprocesses. Confirm the proxy status in **Settings → Network**, then send a test turn to Codex.
 
+## Backend RAM guard
+
+To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` to the deployment’s `.env` and recreate `app`. Choose a positive whole number in MiB. The backend checks its resident memory before reporting readiness and once per second afterward, and exits with an error if a sample exceeds the limit. Leave the value empty to disable the guard. To cap total memory across the backend, agents, and terminal processes, set a separate container memory limit in Docker Compose.
+
 ## Reverse proxy on the Docker host
 
 Run `docker compose -f compose.yaml up --no-build -d` to use the base configuration. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` in `.env` to change the host port. The image alone defaults to a loopback listener.
@@ -149,7 +153,7 @@ node scripts/update-container.mjs X.Y.Z
 
 For a deployment created before this helper shipped, or to apply custom Compose changes, use the manual procedure below.
 
-Copy the new release's deployment files into a separate directory first. Replace unmodified stock Compose files with the versions shipped with the new image, and review any local changes to the Compose files or `deploy/packages.json` before copying them over. Keep the existing deployment directory, project name and local settings in `.env`, then update `MH_IMAGE` to the new version. This preserves the workspace and runtime volumes.
+Copy the new release's deployment files into a separate directory first. Replace unmodified stock Compose files with the versions shipped with the new image. Review local Compose settings and carry forward the [package allowlist override](#install-development-tools) if you use a custom catalog. Keep the existing deployment directory, project name and local settings in `.env`, then update `MH_IMAGE` to the new version. This preserves the workspace and runtime volumes.
 
 Pull the images and recreate the active services with the same Compose files and profiles used at startup.
 
@@ -198,7 +202,23 @@ In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`.
 
 The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), Bubblewrap (`bwrap`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx and ripgrep. In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rsync, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.
 
-To extend the Settings catalog, edit `deploy/packages.json` on the Docker host. Each entry specifies a conda-forge package name and one command it provides, for example `{"name":"zoxide","executable":"zoxide"}`. Use packages published for the deployment architecture. Compose mounts the catalog read-only. Recreate the app after replacing the file so the bind mount points to the new file, then reopen Settings.
+The image supplies the default package allowlist. To use your own list, edit the `deploy/packages.json` file from the release bundle and include this Compose override alongside your existing Compose files. Each entry specifies a conda-forge package name and the executable it provides, such as `{"name":"zoxide","executable":"zoxide"}`. Choose packages published for your deployment architecture.
+
+```yaml
+services:
+  app:
+    environment:
+      MH_PACKAGE_ALLOWLIST: /etc/meta-harness/custom-packages.json
+    volumes:
+      - type: bind
+        source: ./deploy/packages.json
+        target: /etc/meta-harness/custom-packages.json
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+An explicitly configured allowlist must be readable and valid. Deployments that still use the legacy mount at `/etc/meta-harness/packages.json` use the mounted list when present and the bundled list if the path disappears. Recreate the app with the active Compose files and profiles after replacing the host file so the mount picks up the replacement.
 
 The web shell also supports ordinary user installs with `uv tool install ruff` and `npm install -g typescript`. For project libraries, use `uv add` or `npm install` in the project directory. These commands run with the paired user's container permissions.
 

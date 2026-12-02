@@ -1,4 +1,11 @@
-use std::{collections::HashSet, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    io,
+    path::{Path as FsPath, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Extension, Json, Router,
@@ -17,6 +24,7 @@ use crate::{
 };
 
 const CATALOG: &str = "/etc/meta-harness/packages.json";
+const BUNDLED_CATALOG: &str = "/usr/local/share/meta-harness/deployment/deploy/packages.json";
 const PIXI: &str = "/usr/local/bin/pixi";
 const PIXI_HOME: &str = "/home/node/.pixi";
 
@@ -92,10 +100,16 @@ async fn catalog(state: &AppState) -> Result<Vec<Package>, ApiError> {
             "Package installation requires the remote container.",
         ));
     }
-    let raw = tokio::fs::read(CATALOG).await.map_err(|_| {
+    let explicit = std::env::var_os("MH_PACKAGE_ALLOWLIST").filter(|path| !path.is_empty());
+    let path = explicit
+        .as_deref()
+        .map_or_else(|| FsPath::new(CATALOG), FsPath::new);
+    let bundled = explicit.is_none().then_some(FsPath::new(BUNDLED_CATALOG));
+    let raw = read_catalog(path, bundled).await.map_err(|error| {
+        tracing::warn!(path = %path.display(), ?bundled, %error, "Could not read the package allowlist");
         err_resp(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Cannot read the package allowlist.",
+            "Cannot read the package allowlist. Check the Docker allowlist mount.",
         )
     })?;
     parse_catalog(&raw).ok_or_else(|| {
@@ -104,6 +118,15 @@ async fn catalog(state: &AppState) -> Result<Vec<Package>, ApiError> {
             "Invalid package allowlist. Check package names and executable names.",
         )
     })
+}
+
+async fn read_catalog(path: &FsPath, bundled: Option<&FsPath>) -> io::Result<Vec<u8>> {
+    match (tokio::fs::read(path).await, bundled) {
+        (Err(error), Some(bundled)) if error.kind() == io::ErrorKind::NotFound => {
+            tokio::fs::read(bundled).await
+        }
+        (result, _) => result,
+    }
 }
 
 async fn status(
@@ -205,6 +228,31 @@ async fn install_with_pixi(pkg: &Package) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn missing_legacy_bind_uses_bundled_catalog_but_explicit_override_stays_required() {
+        let root = tempfile::tempdir().unwrap();
+        let mounted = root.path().join("packages.json");
+        let bundle = root.path().join("bundled.json");
+        let defaults = br#"[{"name":"fzf","executable":"fzf"}]"#;
+        let custom = br#"[{"name":"jq","executable":"jq"}]"#;
+        std::fs::write(&bundle, defaults).unwrap();
+
+        assert_eq!(
+            read_catalog(&mounted, Some(&bundle)).await.unwrap(),
+            defaults
+        );
+        assert_eq!(
+            read_catalog(&mounted, None).await.unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        std::fs::create_dir(&mounted).unwrap();
+        assert!(read_catalog(&mounted, Some(&bundle)).await.is_err());
+        std::fs::remove_dir(&mounted).unwrap();
+        std::fs::write(&mounted, custom).unwrap();
+        assert_eq!(read_catalog(&mounted, Some(&bundle)).await.unwrap(), custom);
+    }
+
     #[test]
     fn catalog_accepts_only_literal_unique_packages_and_commands() {
         assert!(

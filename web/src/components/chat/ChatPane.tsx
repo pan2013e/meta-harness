@@ -10,7 +10,7 @@ import {
   Loader2,
   MessageSquare,
 } from "lucide-react";
-import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
+import { chatAdapterAvailable, composerDraftKey, useAppStore, type ComposerDraft } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
@@ -65,6 +65,23 @@ function SessionLoadingSkeleton() {
   );
 }
 
+function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pending"]> }) {
+  return (
+    <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col items-end gap-1 px-4 py-2 sm:px-6">
+      <div className="max-h-36 max-w-[90%] overflow-auto rounded-2xl border border-line bg-elevated px-4 py-2 text-sm text-ink">
+        {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
+        {message.imageCount > 0 && (
+          <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "image" : "images"}</p>
+        )}
+      </div>
+      <p role="status" className="flex items-center gap-1.5 text-xs text-ink-muted">
+        <Loader2 aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin" />
+        {message.preparing ? "Preparing workspace…" : "Sending…"}
+      </p>
+    </div>
+  );
+}
+
 export function ChatPane() {
   const {
     projects,
@@ -111,6 +128,9 @@ export function ChatPane() {
     remoteAccess: state.remoteAccess,
     memberStatuses: state.memberStatuses,
   })));
+  const pending = useAppStore((state) => state.composerDrafts[composerDraftKey(state.activeSession?.id, state.activeProjectId)]?.pending);
+  const pendingMessage = pending && !messages.some((message) => message.metadata.client_message_id === pending.id)
+    ? pending : null;
   const parentRef = useRef<HTMLDivElement | null>(null);
   const paneRef = useRef<HTMLElement | null>(null);
   const [awayFromTail, setAwayFromTail] = useState(false);
@@ -207,7 +227,7 @@ export function ChatPane() {
 
   return (
     <main ref={paneRef} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
-      {sessionLoading ? <SessionLoadingSkeleton /> : workspaceLoadError ? (
+      {sessionLoading && !activeSession ? <SessionLoadingSkeleton /> : workspaceLoadError && !activeSession ? (
         <div role="alert" className="m-auto space-y-3 px-4 text-center">
           <p className="text-sm text-ink-soft">{workspaceLoadError.message}</p>
           <button type="button" className="settings-button" onClick={() => void workspaceLoadError.retry()}>Retry</button>
@@ -349,6 +369,7 @@ export function ChatPane() {
             </div>
           </div>
 
+          {pendingMessage && <PendingMessage message={pendingMessage} />}
           <Composer
             key="welcome-composer"
             draftPreset={draftPreset?.kind === "starter" ? draftPreset : null}
@@ -357,6 +378,14 @@ export function ChatPane() {
         </div>
       ) : (
         <>
+          {workspaceLoadError ? (
+            <div role="alert" className="flex shrink-0 items-center justify-center gap-3 border-b border-line px-3 py-2 text-xs text-ink-muted">
+              {workspaceLoadError.message}
+              <button type="button" className="settings-button" onClick={() => void workspaceLoadError.retry()}>Retry</button>
+            </div>
+          ) : sessionLoading && (
+            <p role="status" className="shrink-0 px-4 py-1 text-center text-xs text-ink-muted">Refreshing chat…</p>
+          )}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}
@@ -483,12 +512,13 @@ export function ChatPane() {
             </section>
           )}
 
+          {pendingMessage && <PendingMessage message={pendingMessage} />}
           {activeSession.archived_at == null ? <Composer key={activeSession.id}
             draftPreset={draftPreset?.kind === "quote" && draftPreset.sessionId === activeSession.id ? draftPreset : null}
             onConsumePreset={clearDraftPreset} /> : (
             <div className="flex flex-wrap items-center justify-center gap-3 border-t border-line bg-panel p-3 text-xs">
               <p className="text-ink-muted">This session is archived.</p>
-              <button type="button" className="settings-button" disabled={restoringId === activeSession.id} onClick={() => {
+              <button type="button" className="settings-button" disabled={Boolean(sessionLoading || workspaceLoadError || restoringId === activeSession.id)} onClick={() => {
                 setRestoringId(activeSession.id);
                 void archiveSession(activeSession.id, false).catch(reportInAppError)
                   .finally(() => setRestoringId((id) => id === activeSession.id ? null : id));

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.21.0
+
+- Restore the bundled Docker package catalog when an old allowlist mount disappears. Use the image catalog by default for new deployments.
+- Reorder Settings to put harness and session setup first.
+- Hide signed-out Docker harnesses in subscription usage and refresh sign-in status when opening the usage menu or mention picker.
+- Adjust the composer and dialogs as soon as the mobile keyboard changes the visible viewport.
+- Load the initial workspace in one authenticated request, show recent chats while refreshing them, and give immediate feedback when sending a message.
+- Reduce Git setup for Quick Sessions and defer downloads for optional panels and the terminal until needed.
+- Allow operators to configure a backend RAM guard before startup.
+
 ## 0.20.2
 
 - Keep signed-out harnesses out of group chat and routing in Docker. Preserve their member settings and history for when they sign in again.

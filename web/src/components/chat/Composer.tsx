@@ -186,6 +186,8 @@ export const Composer = memo(function Composer({
 }) {
   const {
     activeSession,
+    sessionLoading,
+    workspaceLoadError,
     members,
     adapters,
     adapterCatalogs,
@@ -194,6 +196,7 @@ export const Composer = memo(function Composer({
     memberOptions,
     probes,
     remoteAccess,
+    refreshHarnessProbes,
     quotas,
     memberStatuses,
     sessionContext,
@@ -213,6 +216,8 @@ export const Composer = memo(function Composer({
     setError,
   } = useAppStore(useShallow((state) => ({
     activeSession: state.activeSession,
+    sessionLoading: state.sessionLoading,
+    workspaceLoadError: state.workspaceLoadError,
     members: state.members,
     adapters: state.adapters,
     adapterCatalogs: state.adapterCatalogs,
@@ -221,6 +226,7 @@ export const Composer = memo(function Composer({
     memberOptions: state.memberOptions,
     probes: state.probes,
     remoteAccess: state.remoteAccess,
+    refreshHarnessProbes: state.refreshHarnessProbes,
     quotas: state.quotas,
     memberStatuses: state.memberStatuses,
     sessionContext: state.sessionContext,
@@ -379,6 +385,11 @@ export const Composer = memo(function Composer({
     setSelectedIdx(0);
   }, [mentionQuery, slashQuery]);
 
+  const mentioning = mentionQuery !== null && !menuDismissed;
+  useEffect(() => {
+    if (remoteAccess && (mentioning || quotaOpen)) void refreshHarnessProbes().catch(() => undefined);
+  }, [remoteAccess, mentioning, quotaOpen, refreshHarnessProbes]);
+
   const [quotaClock, setQuotaClock] = useState(0);
   useEffect(() => {
     if (mentionQuery === null) return;
@@ -489,7 +500,7 @@ export const Composer = memo(function Composer({
   const compactMatch = raw.match(COMPACT_COMMAND);
   const lowerRaw = raw.toLowerCase();
   const sessionAction = compactMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
-  const canSend = Boolean(raw || images.length) && !sending && (sessionAction
+  const canSend = Boolean(raw || images.length) && !sending && !sessionLoading && !workspaceLoadError && (sessionAction
     ? activeSession !== null
     : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/new");
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
@@ -671,7 +682,7 @@ export const Composer = memo(function Composer({
   const reportedContext = activeContextBreakdown?.context_window ?? 200_000;
   const sameModel = contextModel === activeContextBreakdown?.model;
   useEffect(() => {
-    if (!raw) return;
+    if (!contextOpen || !raw) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(() => {
       void api.estimateDraftTokens(raw, contextModel, controller.signal).then(({ tokens }) => {
@@ -679,7 +690,7 @@ export const Composer = memo(function Composer({
       }).catch(() => undefined);
     }, 160);
     return () => { controller.abort(); window.clearTimeout(timeout); };
-  }, [raw, contextModel]);
+  }, [contextOpen, raw, contextModel]);
   const draftTokens = draftEstimate?.text === raw && draftEstimate.model === contextModel
     ? draftEstimate.tokens
     : Math.ceil(raw.length / 4);
@@ -704,8 +715,8 @@ export const Composer = memo(function Composer({
     }));
     const opts = Object.keys(overrides).length ? { recipient_overrides: overrides } : undefined;
     const checkSendTarget = () => {
-      const { activeSession, activeProjectId, sessionLoading } = useAppStore.getState();
-      if (sessionLoading || composerDraftKey(activeSession?.id, activeProjectId) !== draftKey) {
+      const { activeSession, activeProjectId, sessionLoading, workspaceLoadError } = useAppStore.getState();
+      if (sessionLoading || workspaceLoadError || composerDraftKey(activeSession?.id, activeProjectId) !== draftKey) {
         throw new Error("The session changed before the message could be sent. Your draft is still in the original session.");
       }
     };
@@ -756,8 +767,8 @@ export const Composer = memo(function Composer({
       return;
     }
 
-    setText("");
-    setSending(true);
+    updateComposerDraft(draftKey, () => ({ text: "", sending: true,
+      pending: { id: crypto.randomUUID(), content: raw, imageCount: images.length, preparing: !activeSession } }));
     try {
       const attachments = images.length ? await Promise.all(images.map(({ file }) => encodeImage(file))) : [];
       checkSendTarget();
@@ -769,12 +780,13 @@ export const Composer = memo(function Composer({
       restoreDraft();
       setError(error instanceof Error ? error.message : String(error));
     } finally {
-      setSending(false);
+      updateComposerDraft(draftKey, () => ({ sending: false, pending: undefined }));
     }
   };
 
   const handlePolicyChange = async (policy: PermissionPolicy) => {
     setPermOpen(false);
+    if (sessionLoading || workspaceLoadError) return;
     if (!activeSession) {
       setPendingPermissionPolicy(policy);
       return;
@@ -1209,6 +1221,7 @@ export const Composer = memo(function Composer({
                         <button
                           key={value}
                           type="button"
+                          disabled={Boolean(sessionLoading || workspaceLoadError)}
                           onClick={() => void handlePolicyChange(value)}
                           className={`w-full px-2.5 py-1.5 rounded-lg text-left transition-colors ${
                             currentPolicy === value

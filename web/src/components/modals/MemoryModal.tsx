@@ -76,7 +76,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
 
   return (
     <ModalDialog label={"Project Memory"} className="max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
-      <div className="flex max-h-[84dvh] min-h-0 flex-col overflow-hidden">
+      <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         <header className="px-5 py-4 border-b border-line bg-elevated/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">

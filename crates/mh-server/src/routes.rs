@@ -575,15 +575,70 @@ pub async fn list_projects(
     State(state): State<AppState>,
     Query(query): Query<RecentProjectsQuery>,
 ) -> ApiResult<Value> {
+    Ok(Json(
+        json!({ "projects": visible_projects(&state, query.include_hidden)? }),
+    ))
+}
+
+fn visible_projects(
+    state: &AppState,
+    include_hidden: bool,
+) -> Result<Vec<mh_core::Project>, (StatusCode, Json<Value>)> {
     let store = &state.switch.store;
-    let mut projects = if query.include_hidden {
+    let mut projects = if include_hidden {
         store.list_projects()
     } else {
         store.recent_projects()
     }
     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     projects.retain(|project| state.switch.project_directory(&project.root_path).is_ok());
-    Ok(Json(json!({ "projects": projects })))
+    Ok(projects)
+}
+
+pub(crate) async fn workspace_bootstrap(
+    state: &AppState,
+) -> Result<Value, (StatusCode, Json<Value>)> {
+    let projects = visible_projects(state, true)?;
+    let project = projects
+        .iter()
+        .find(|project| project.in_recents)
+        .map(|project| project.id.as_str());
+    let sessions = state
+        .switch
+        .store
+        .list_sessions(project, true)
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let chat = if let Some(session) = sessions
+        .iter()
+        .find(|session| session.archived_at.is_none())
+    {
+        // A session disappearing during startup can be reconciled after the socket opens.
+        get_session(
+            State(state.clone()),
+            AxumPath(session.id.clone()),
+            Query(SessionDetailQuery {
+                view: Some("chat".into()),
+            }),
+        )
+        .await
+        .ok()
+        .map(|Json(detail)| detail)
+    } else {
+        None
+    };
+    let Json(adapters) = list_adapters(
+        State(state.clone()),
+        Query(AdapterListQuery {
+            summary: true,
+            refresh: false,
+        }),
+    )
+    .await?;
+    let cfg = state.switch.config.read().await.clone();
+    let probes = state.switch.supervisor.adapter_probe_status(&cfg).await;
+    Ok(
+        json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes}),
+    )
 }
 
 pub async fn forget_recent_project(
@@ -872,14 +927,6 @@ async fn create_session_workspace(
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         let path = workspace.path().to_path_buf();
         let git = which::which("git").is_ok();
-        if git {
-            init_git_repo(&path).await.map_err(|e| {
-                err_resp(
-                    StatusCode::CONFLICT,
-                    format!("Could not initialize the Quick Session repository: {e}"),
-                )
-            })?;
-        }
         managed_workspace = Some(workspace);
         (path, git)
     };
@@ -992,7 +1039,16 @@ async fn create_session_workspace(
                 && IsolationMode::parse(&cfg.git.isolation_mode) == IsolationMode::WorktreePerMember
         }
     };
-    let integration = if want_worktree {
+    let integration = if managed_workspace.is_some() && git_workspace {
+        mh_acp::worktree::initialize_quick_session(&root_path, &sid, want_worktree)
+            .await
+            .map_err(|error| {
+                err_resp(
+                    StatusCode::CONFLICT,
+                    format!("Could not prepare the Quick Session repository: {error}"),
+                )
+            })?
+    } else if want_worktree {
         if !git_workspace {
             return Err(err_resp(
                 StatusCode::CONFLICT,
@@ -1777,6 +1833,7 @@ pub async fn answer_question(
 #[derive(Deserialize)]
 pub struct PostMessageRequest {
     pub content: String,
+    pub client_message_id: Option<uuid::Uuid>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -1815,6 +1872,7 @@ pub async fn post_message(
             },
             body.recipient_overrides,
             images,
+            body.client_message_id,
         )
         .await
         .map_err(map_switch_err)?;

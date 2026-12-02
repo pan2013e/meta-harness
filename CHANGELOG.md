@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix Mutagen agent installation in freshly created share helpers on Debian 13.
+
 ## 0.18.2
 
 - Remove projects from recents and reopen their chat histories. Session creation, deletion and project changes reach other open browsers and reconcile after reconnecting.

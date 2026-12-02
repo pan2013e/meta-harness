@@ -28,6 +28,9 @@ services:
     image: ${MH_IMAGE:-meta-harness:local}
     user: node
     init: true
+    environment:
+      HOME: /var/lib/meta-harness-share
+    working_dir: /var/lib/meta-harness-share
     command: ["sleep", "infinity"]
     network_mode: none
     cap_drop: [ALL]

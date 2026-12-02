@@ -69,7 +69,9 @@ LABEL io.meta-harness.agy="$AGY_VERSION" io.meta-harness.codex="$CODEX_VERSION" 
 COPY --from=backend /build/dist/cli/meta-harness /usr/local/bin/meta-harness
 COPY deploy/web-shell.bash /usr/local/share/meta-harness/web-shell.bash
 COPY deploy/remote-entrypoint.sh /usr/local/bin/mh-remote
-RUN chmod 755 /usr/local/bin/mh-remote && install -d -o node -g node /workspace
+# Mutagen runs chown as root with only CAP_CHOWN, so its home must be searchable.
+RUN chmod 755 /usr/local/bin/mh-remote && install -d -o node -g node /workspace && \
+    install -d -m 0710 -o node -g root /var/lib/meta-harness-share
 ENV LANG=C.UTF-8 \
     SHELL=/bin/bash \
     HOME=/home/node \

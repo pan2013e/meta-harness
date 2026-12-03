@@ -234,6 +234,31 @@ samp,
     @apply inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50;
   }
 
+  .terminal-toolbar-button {
+    @apply inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-md px-1.5 text-xs hover:bg-hover hover:text-ink disabled:opacity-40;
+  }
+
+  .terminal-touch-keyboard {
+    max-height: min(48dvh, calc(var(--workspace-height, 100dvh) * 0.48));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    user-select: none;
+  }
+
+  .terminal-key {
+    @apply flex min-w-0 items-center justify-center rounded-md border border-line bg-elevated px-0.5 font-mono text-sm text-ink active:bg-brand-soft aria-pressed:bg-brand-soft aria-pressed:text-brand-ink disabled:opacity-45;
+    height: clamp(1.35rem, 6.75dvh, 2.05rem);
+  }
+
+  .terminal-key-special {
+    @apply shrink-0 px-2 text-[11px];
+    height: clamp(1.35rem, 5dvh, 1.8rem);
+  }
+
+  .terminal-key-modifier {
+    @apply w-10 shrink-0 bg-inset text-xs;
+  }
+
   .context-help-button {
     @apply inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-hover hover:text-ink aria-expanded:bg-brand-soft aria-expanded:text-brand-ink;
     touch-action: manipulation;

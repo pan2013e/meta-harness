@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebShellPane } from "./WebShellPane";
 import { WorkspaceTabs } from "../common/WorkspaceTabs";
@@ -18,20 +18,24 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    readonly textarea = document.createElement("textarea");
+    modes = { applicationCursorKeysMode: false };
+    private handleData?: (data: string) => void;
     parser = { registerOscHandler: terminalClipboard.registerOsc };
     buffer = { active: { type: "normal", baseY: 0, viewportY: 0, cursorX: 4, cursorY: 2 } };
     getSelection = terminalClipboard.getSelection;
     hasSelection = terminalClipboard.hasSelection;
     paste = terminalClipboard.paste;
     loadAddon = vi.fn();
-    open(host: HTMLElement) { const screen = document.createElement("div"); screen.className = "xterm-screen"; host.append(screen); }
+    open(host: HTMLElement) { const screen = document.createElement("div"); screen.className = "xterm-screen"; host.append(screen, this.textarea); }
     onScroll = vi.fn();
     onSelectionChange = vi.fn();
     attachCustomKeyEventHandler = terminalClipboard.registerKey;
     focus = vi.fn();
     write = terminalClipboard.write;
     dispose = vi.fn();
-    onData = (cb: (data: string) => void) => { terminalClipboard.registerData(cb); return { dispose: vi.fn() }; };
+    onData = (cb: (data: string) => void) => { this.handleData = cb; terminalClipboard.registerData(cb); return { dispose: vi.fn() }; };
+    input(data: string) { this.handleData?.(data); }
 
     constructor(public options: { disableStdin: boolean }) {}
   },
@@ -68,6 +72,44 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   useAppStore.setState(useAppStore.getInitialState(), true);
+});
+
+it("puts clipboard and OS-specific shortcut controls in the terminal tab toolbar", async () => {
+  renderShell();
+  await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalledOnce());
+  const [socket] = TestTerminalSocket.instances;
+  act(() => { socket.onopen?.(); socket.emit({ type: "ready", terminal: "pty", os: "windows" }); });
+  const toolbar = screen.getByRole("group", { name: "Terminal controls" });
+  expect(within(toolbar).getByRole("button", { name: "Paste into terminal" })).toBeTruthy();
+  expect(toolbar.closest("header")?.contains(screen.getByRole("button", { name: "Workspace" }))).toBe(true);
+  fireEvent.click(within(toolbar).getByRole("button", { name: "Terminal shortcuts" }));
+  const menu = screen.getByRole("menu", { name: "Terminal actions" });
+  expect(within(menu).queryByRole("menuitem", { name: /Ctrl\+D/ })).toBeNull();
+  fireEvent.click(within(menu).getByRole("menuitem", { name: /Ctrl\+←/ }));
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "input", data: "\x1b[1;5D" }));
+});
+
+it("uses an in-app touch keyboard with Linux shortcuts even when browser and shell OS differ", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query === "(pointer: coarse)" })));
+  renderShell();
+  await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalledOnce());
+  const [socket] = TestTerminalSocket.instances;
+  act(() => { socket.onopen?.(); socket.emit({ type: "ready", terminal: "pty", os: "linux" }); });
+  expect(screen.getByTestId("xterm-pane-tab_1").querySelector("textarea")?.getAttribute("inputmode")).toBe("none");
+  const toggle = screen.getByRole("button", { name: "Toggle terminal keyboard" });
+  fireEvent.click(toggle);
+  const keyboard = screen.getByRole("region", { name: "In-app terminal keyboard" });
+  const special = within(keyboard).getByRole("group", { name: "Terminal special keys" });
+  fireEvent.click(within(special).getByRole("button", { name: /Ctrl\+A/ }));
+  fireEvent.click(within(special).getByRole("button", { name: "Ctrl" }));
+  fireEvent.click(within(keyboard).getByRole("button", { name: "c" }));
+  fireEvent.click(within(keyboard).getByRole("button", { name: "Numbers and symbols" }));
+  fireEvent.click(within(keyboard).getByRole("button", { name: "9" }));
+  fireEvent.click(within(keyboard).getByRole("button", { name: "Enter" }));
+  expect(socket.send.mock.calls.map(([value]) => JSON.parse(value)).filter(frame => frame.type === "input").map(frame => frame.data))
+    .toEqual(["\x01", "\x03", "9", "\r"]);
+  fireEvent.click(toggle);
+  expect(screen.queryByRole("region", { name: "In-app terminal keyboard" })).toBeNull();
 });
 
 it("reattaches the same terminal and starts a fresh shell in the same tab after expiry", async () => {

@@ -136,6 +136,90 @@ async fn run_git(dir: &Path, args: &[&str]) -> Result<(bool, String, String), Ac
     Ok((output.status.success(), stdout, stderr))
 }
 
+pub struct CloneOptions<'a> {
+    pub branch: Option<&'a str>,
+    pub shallow: bool,
+    pub allow_local: bool,
+    pub timeout: std::time::Duration,
+}
+
+pub async fn clone_repository(
+    source: &str,
+    destination: &Path,
+    options: CloneOptions<'_>,
+) -> Result<(), AcpError> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let (executable, launcher_args) = crate::platform::resolve_command("git", &[])?;
+    let mut command = tokio::process::Command::new(executable);
+    command.args(launcher_args).args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "clone",
+        "--no-local",
+        "--no-recurse-submodules",
+    ]);
+    if options.shallow {
+        command.args(["--depth", "1"]);
+    }
+    if let Some(branch) = options.branch.filter(|branch| !branch.is_empty()) {
+        command.args(["--branch", branch]);
+    }
+    command
+        .args(["--", source])
+        .arg(dunce::simplified(destination))
+        .env(
+            "GIT_ALLOW_PROTOCOL",
+            if options.allow_local {
+                "https:http:ssh:file"
+            } else {
+                "https:http:ssh"
+            },
+        )
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    crate::platform::prepare_isolated_command(&mut command);
+    let mut child = command.spawn()?;
+    let mut guard = crate::platform::ProcessTreeGuard::attach(&child);
+    let child_stderr = child.stderr.take();
+    let read_error = async {
+        let mut error = Vec::new();
+        if let Some(mut stderr) = child_stderr {
+            (&mut stderr).take(8192).read_to_end(&mut error).await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+        }
+        Ok::<_, std::io::Error>(error)
+    };
+    let (status, stderr) = match tokio::time::timeout(options.timeout, async {
+        tokio::try_join!(child.wait(), read_error)
+    })
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => {
+            guard.kill_tree();
+            let _ = child.kill().await;
+            return Err(AcpError::Timeout("Cloning the repository".into()));
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let error = String::from_utf8_lossy(&stderr);
+    let error = error.trim();
+    Err(AcpError::Git(if error.is_empty() {
+        "Could not clone the repository.".into()
+    } else {
+        error.to_owned()
+    }))
+}
+
 async fn run_git_with_author(
     dir: &Path,
     args: &[&str],

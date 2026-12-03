@@ -1,9 +1,10 @@
 import { useShallow } from "zustand/react/shallow";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { PromptEcho } from "./promptEcho";
 import { LoadingRows } from "../common/LoadingRows";
 import type { Terminal as XTerm } from "@xterm/xterm";
-import { Clipboard, Copy, Loader2, Plus, RotateCw, X } from "lucide-react";
+import { Clipboard, Copy, Keyboard, Loader2, Plus, RotateCw, X } from "lucide-react";
 import { closePty, ptyWsUrl } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
 import { useAppStore } from "../../store/useAppStore";
@@ -11,6 +12,8 @@ import type { SessionMember, ThemeId } from "../../types/api";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { ModalDialog } from "../modals/ModalDialog";
 import { terminalDirectory, workspacePathLabel } from "./terminalPaths";
+import { TerminalKeyboard } from "./TerminalKeyboard";
+import { interruptKey, terminalKeyLabel, terminalShortcuts, type TerminalKey } from "./terminalKeys";
 
 interface TerminalTab {
   id: string;
@@ -58,8 +61,9 @@ export const preloadTerminal = () => import("./terminalRenderer");
 const HEARTBEAT_TIMEOUT_MS = 45_000;
 const RECONNECT_WINDOW_MS = 120_000;
 
-function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange, onCwdChange }: {
+function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touchKeyboard, onStatusChange, onCwdChange }: {
   sessionId: string; tab: TerminalTab; active: boolean; theme: ThemeId; remote: boolean;
+  toolbar: HTMLDivElement | null; touchKeyboard: boolean;
   onStatusChange: (id: string, status: TerminalTab["status"]) => void;
   onCwdChange: (id: string, cwd: string) => void;
 }) {
@@ -71,12 +75,27 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
   const [failure, setFailure] = useState("");
   const [notice, setNotice] = useState("");
   const [rendered, setRendered] = useState(false);
+  const [shellOs, setShellOs] = useState<string>();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [clipboard, setClipboard] = useState<{ kind: "copy"; text: string } | { kind: "paste"; text: string; socket: WebSocket } | null>(null);
   const { openMenu, contextMenu } = useContextMenu("Terminal actions");
-  const latest = useRef({ theme, active, onStatusChange, onCwdChange });
-  latest.current = { theme, active, onStatusChange, onCwdChange };
+  const latest = useRef({ theme, active, touchKeyboard, onStatusChange, onCwdChange });
+  latest.current = { theme, active, touchKeyboard, onStatusChange, onCwdChange };
   useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(theme); }, [theme]);
+  useEffect(() => { termRef.current?.textarea?.setAttribute("inputmode", touchKeyboard ? "none" : "text"); }, [touchKeyboard]);
+
+  const canType = tab.status === "open" && rendered;
+  const keyboardVisible = touchKeyboard && keyboardOpen;
+  const sendText = (data: string) => {
+    const terminal = termRef.current;
+    if (!terminal || interactiveSocket.current?.readyState !== WebSocket.OPEN) return;
+    terminal.input(data, true);
+    if (!touchKeyboard) terminal.focus();
+  };
+  const sendKey = (key: TerminalKey) => sendText(
+    termRef.current?.modes?.applicationCursorKeysMode ? key.applicationData ?? key.data : key.data,
+  );
 
   const copy = useCallback(async (selection: string) => {
     if (!selection) return;
@@ -192,11 +211,12 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
       };
       connection.onmessage = ev => {
         if (!current()) return;
-        let frame: { type?: string; data?: string; path?: string; terminal?: string; message?: string; seq?: number };
+        let frame: { type?: string; data?: string; path?: string; terminal?: string; message?: string; seq?: number; os?: string };
         try { frame = JSON.parse(String(ev.data)); } catch { return; }
         if (terminalId || frame?.type === "heartbeat" || frame?.type === "ready") watchConnection();
         if (frame?.type === "ready" && typeof frame.terminal === "string") {
           terminalId = frame.terminal;
+          if (typeof frame.os === "string") setShellOs(frame.os);
           reconnectStarted = null; attempts = 0;
           setInteractive(connection);
           status("open");
@@ -236,6 +256,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
         });
         termRef.current = term = terminal;
         const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host);
+        if (latest.current.touchKeyboard) terminal.textarea?.setAttribute("inputmode", "none");
         terminal.onSelectionChange(() => setHasSelection(terminal.hasSelection()));
         terminal.attachCustomKeyEventHandler(event => {
           if (event.type !== "keydown" || event.altKey || !(event.ctrlKey || event.metaKey)) return true;
@@ -322,30 +343,40 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
   }, [active]);
 
   return <div className={active ? "relative flex h-full min-h-0 flex-col" : "hidden"}>
-    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-2 py-0.5 text-xs text-ink-muted">
-      <div className="flex min-w-0 items-center gap-1.5">
-        {notice && <span role="status" className="truncate">{notice}</span>}
-        {tab.status === "reconnecting" && <Loader2 aria-hidden="true" className="h-3 w-3 shrink-0 motion-safe:animate-spin" />}
+    {active && toolbar && createPortal(<>
+        {notice && <span role="status" className="sr-only">{notice}</span>}
+        {tab.status === "reconnecting" && <Loader2 aria-hidden="true" className="mx-1 h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />}
         {tab.status === "closed" && !failure && <button type="button" onClick={() => retryRef.current?.()}
-          className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-brand-ink hover:bg-hover">
-          <RotateCw aria-hidden="true" className="h-3 w-3" /> Reconnect
+          aria-label="Reconnect" title={notice || "Reconnect"} className="terminal-toolbar-button text-brand-ink">
+          <RotateCw aria-hidden="true" className="h-3.5 w-3.5" /><span className="hidden lg:inline">Reconnect</span>
         </button>}
-      </div>
-      <div className="ml-auto flex shrink-0 items-center gap-1">
+        {!touchKeyboard && <button type="button" aria-label={terminalKeyLabel(interruptKey)} title={terminalKeyLabel(interruptKey)}
+          className="terminal-toolbar-button hidden lg:inline-flex" disabled={!canType} onClick={() => sendKey(interruptKey)}>Ctrl+C</button>}
+        <button type="button" aria-label={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"}
+          title={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"} disabled={!canType}
+          aria-expanded={touchKeyboard ? keyboardVisible : undefined} aria-haspopup={touchKeyboard ? undefined : "menu"}
+          className="terminal-toolbar-button" onClick={event => {
+            if (touchKeyboard) setKeyboardOpen(value => !value);
+            else openMenu(contextMenuLocation(event, event.currentTarget), terminalShortcuts(shellOs).map(key => ({
+              label: terminalKeyLabel(key), icon: Keyboard, action: () => sendKey(key),
+            })));
+          }}>
+          <Keyboard aria-hidden="true" className="h-4 w-4" />
+        </button>
         <button type="button" aria-label="Copy terminal selection" title="Copy selection (Ctrl or ⌘+C)"
           disabled={!hasSelection} onClick={() => void copy(termRef.current?.getSelection() ?? "")}
-          className="rounded p-1.5 hover:bg-hover hover:text-ink disabled:opacity-40">
+          className="terminal-toolbar-button">
           <Copy aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
         <button type="button" aria-label="Paste into terminal" title="Paste (Ctrl or ⌘+V)"
-          disabled={tab.status !== "open" || !rendered} onClick={() => void pasteClipboard()}
-          className="rounded p-1.5 hover:bg-hover hover:text-ink disabled:opacity-40">
+          disabled={!canType} onClick={() => void pasteClipboard()}
+          className="terminal-toolbar-button">
           <Clipboard aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
-      </div>
-    </div>
+    </>, toolbar)}
     {failure && <p role="alert" className="p-3 text-sm text-ink-muted">{failure}</p>}
     <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="relative min-h-0 w-full flex-1 px-2 py-1.5"
+      onPointerDownCapture={event => { if (touchKeyboard && event.pointerType === "touch" && canType) setKeyboardOpen(true); }}
       onContextMenuCapture={e => {
         const terminal = termRef.current; if (!terminal) return;
         if (window.matchMedia?.("(pointer: coarse)").matches && e.target instanceof HTMLTextAreaElement) return;
@@ -356,6 +387,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, onStatusChange
           { label: "Paste", icon: Clipboard, disabled: terminal.options.disableStdin, action: () => void pasteClipboard() },
         ]);
       }} />
+    {active && keyboardVisible && <TerminalKeyboard os={shellOs} disabled={!canType} sendText={sendText} sendKey={sendKey} />}
     {(!rendered || tab.status === "connecting") && tab.status !== "closed" && !failure && <div className="pointer-events-none absolute inset-x-3 top-10 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
     {active && contextMenu}
     {active && clipboard && <ModalDialog label={clipboard.kind === "copy" ? "Copy terminal text" : "Paste terminal text"}
@@ -409,6 +441,14 @@ export const WebShellPane = memo(function WebShellPane({
     { id: "tab_1", label: workspaceLabel, target: null, status: "connecting" },
   ]);
   const [activeTabId, setActiveTabId] = useState("tab_1");
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [touchKeyboard, setTouchKeyboard] = useState(() => window.matchMedia?.("(pointer: coarse)").matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.("(pointer: coarse)");
+    const change = (event: MediaQueryListEvent) => setTouchKeyboard(event.matches);
+    query?.addEventListener?.("change", change);
+    return () => query?.removeEventListener?.("change", change);
+  }, []);
 
   const installedIds = useMemo(
     () => new Set(probes.filter((p) => p.installed).map((p) => p.adapter_id)),
@@ -445,8 +485,8 @@ export const WebShellPane = memo(function WebShellPane({
       hidden={!visible}
       className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
-      <header className="relative px-3 py-1.5 border-b border-line bg-elevated/70 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <header className="relative flex shrink-0 items-center gap-1 border-b border-line bg-elevated/70 px-1.5 sm:gap-2 sm:px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
             {tabs.map((tab) => {
               const isActive = tab.id === activeTab?.id;
@@ -459,7 +499,7 @@ export const WebShellPane = memo(function WebShellPane({
                     event.preventDefault();
                     closeTab(tab.id);
                   }}
-                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-mono transition-colors ${
+                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 text-[11px] font-mono transition-colors sm:gap-1 sm:px-2 ${
                     isActive
                       ? "bg-brand-soft border-brand/35 text-brand-ink font-medium"
                       : "bg-panel border-line text-ink-muted hover:text-ink"
@@ -469,7 +509,8 @@ export const WebShellPane = memo(function WebShellPane({
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => setActiveTabId(tab.id)}
-                    className="inline-flex items-center gap-1.5"
+                    title={tab.cwd ?? tab.label}
+                    className="inline-flex min-h-7 items-center gap-1 sm:gap-1.5"
                   >
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
@@ -480,13 +521,13 @@ export const WebShellPane = memo(function WebShellPane({
                             : "bg-warn"
                       }`}
                     />
-                    <span>{tab.label}</span>
+                    <span className="max-w-[6.5rem] truncate sm:max-w-32">{tab.label}</span>
                   </button>
                   <button
                     type="button"
                     aria-label={`Close terminal ${tab.label}`}
                     onClick={() => closeTab(tab.id)}
-                    className="ml-0.5 opacity-65 hover:opacity-100 hover:text-neg"
+                    className="grid h-7 w-5 place-items-center opacity-65 hover:opacity-100 hover:text-neg"
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
@@ -503,7 +544,7 @@ export const WebShellPane = memo(function WebShellPane({
               aria-expanded={newMenuOpen}
               title="Open another worktree terminal"
               onClick={() => setNewMenuOpen((v) => !v)}
-              className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors"
+              className="terminal-toolbar-button"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -540,13 +581,14 @@ export const WebShellPane = memo(function WebShellPane({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex shrink-0 items-center gap-1">
           <span
-            className="hidden lg:inline text-[10.5px] font-mono text-ink-muted truncate max-w-[260px]"
+            className="hidden max-w-[160px] truncate font-mono text-[10.5px] text-ink-muted 2xl:inline"
             title={targetLabel}
           >
             {workspacePathLabel(targetLabel)}
           </span>
+          <div ref={setToolbar} role="group" aria-label="Terminal controls" className="flex items-center gap-0.5 text-xs text-ink-muted sm:gap-1" />
         </div>
       </header>
 
@@ -559,6 +601,8 @@ export const WebShellPane = memo(function WebShellPane({
             active={visible && tab.id === activeTab?.id}
             theme={theme}
             remote={remote}
+            toolbar={toolbar}
+            touchKeyboard={touchKeyboard}
             onCwdChange={(tabId, cwd) => setTabs((prev) => prev.map(
               (item) => item.id === tabId && item.cwd !== cwd ? { ...item, cwd } : item
             ))}

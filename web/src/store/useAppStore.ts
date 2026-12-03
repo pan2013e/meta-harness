@@ -134,6 +134,7 @@ interface AppState {
   theme: ThemeId;
   sidebarCollapsed: boolean;
   folderModalOpen: boolean;
+  projectPickerMode: "open" | "clone";
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   memoryModalOpen: boolean;
@@ -212,7 +213,7 @@ interface AppState {
 
   setTheme: (theme: ThemeId) => void;
   toggleSidebar: () => void;
-  setFolderModalOpen: (open: boolean) => void;
+  setFolderModalOpen: (open: boolean, mode?: "open" | "clone") => void;
   setSettingsOpen: (open: boolean) => void;
   setSettingsSection: (section: SettingsSection) => void;
   setMemoryModalOpen: (open: boolean) => void;
@@ -234,6 +235,7 @@ interface AppState {
   forgetRecentProject: (id: string) => Promise<void>;
   selectProject: (projectId: string | null, sessionId?: string | null, preload?: Pick<WorkspaceBootstrap, "sessions" | "chat">) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
+  cloneAndSelectProject: (source: string, destination: string, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
   selectSession: (sessionId: string, preload?: ChatSnapshot) => Promise<void>;
@@ -423,6 +425,15 @@ export const useAppStore = create<AppState>((set, get) => {
   const reportError = (error: unknown) =>
     reportInAppError(error);
 
+  const openAddedProject = async (project: Project, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    set((state) => ({
+      projects: [project, ...state.projects.filter((existing) => existing.id !== project.id)],
+      folderModalOpen: false,
+    }));
+    await get().selectProject(project.id);
+  };
+
   const visibleSessions = (projectId: string | null, sessions: Session[]) => {
     const pending = pendingDraftSessions.get(projectId);
     return pending ? sessions.filter(({ id }) => id !== pending.id) : sessions;
@@ -535,6 +546,7 @@ export const useAppStore = create<AppState>((set, get) => {
     theme: getInitialTheme(),
     sidebarCollapsed: false,
     folderModalOpen: false,
+    projectPickerMode: "open",
     settingsOpen: false,
     settingsSection: "harnesses",
     memoryModalOpen: false,
@@ -618,7 +630,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ theme });
     },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
-    setFolderModalOpen: (open) => set({ folderModalOpen: open }),
+    setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
     setSettingsOpen: (open) => set({ settingsOpen: open, settingsSection: "harnesses" }),
     setSettingsSection: (section) => set({ settingsSection: section }),
     setMemoryModalOpen: (open) => set({ memoryModalOpen: open }),
@@ -703,7 +715,7 @@ export const useAppStore = create<AppState>((set, get) => {
     openProjectWithNativeOrModal: async () => {
       const desktop = window.metaHarnessDesktop;
       if (!desktop?.selectProjectFolder) {
-        set({ folderModalOpen: true });
+        get().setFolderModalOpen(true);
         return;
       }
       if (get().pickingFolder) return;
@@ -880,12 +892,12 @@ export const useAppStore = create<AppState>((set, get) => {
         if (timeout.aborted && !signal?.aborted) throw new Error("Opening this folder timed out. Try again.");
         throw error;
       });
-      request.throwIfAborted();
-      set((state) => ({
-        projects: [project, ...state.projects.filter((existing) => existing.id !== project.id)],
-        folderModalOpen: false,
-      }));
-      await get().selectProject(project.id);
+      await openAddedProject(project, request);
+    },
+
+    cloneAndSelectProject: async (source, destination, signal) => {
+      const { project } = await api.cloneProject(source, destination, signal);
+      await openAddedProject(project, signal);
     },
 
     gitInitActiveProject: async () => {

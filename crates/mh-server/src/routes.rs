@@ -86,14 +86,7 @@ pub(crate) fn selected_folder(
     let Some(root) = &state.auth.workspace_root else {
         return Ok(expand_user_path(raw));
     };
-    let raw = raw.trim();
-    let path = if raw == "~" {
-        root.clone()
-    } else if let Some(sub) = raw.strip_prefix("~/") {
-        root.join(sub)
-    } else {
-        PathBuf::from(raw)
-    };
+    let path = workspace_path(raw, root);
     let path = normalize_path(&path)
         .ok()
         .filter(|p| p.starts_with(root) && p.is_dir())
@@ -104,6 +97,17 @@ pub(crate) fn selected_folder(
             )
         })?;
     Ok(path)
+}
+
+pub(crate) fn workspace_path(raw: &str, root: &Path) -> PathBuf {
+    let raw = raw.trim();
+    if raw == "~" {
+        root.to_path_buf()
+    } else if let Some(sub) = raw.strip_prefix("~/") {
+        root.join(sub)
+    } else {
+        PathBuf::from(raw)
+    }
 }
 
 pub async fn list_fs(
@@ -701,32 +705,36 @@ pub async fn create_project(
     }
     let norm =
         normalize_path(&raw).map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let clean_str = dunce::simplified(&norm).to_string_lossy().into_owned();
-    let name = body
-        .name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            norm.file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.is_empty())
-                .unwrap_or(&clean_str)
-                .to_string()
-        });
     let repo = inspect_repo(&norm).await;
     if repo.is_git_repo {
         require_repository_root(&norm).await?;
     }
-    let project = state
-        .switch
-        .store
-        .upsert_project(&name, &clean_str, repo.is_git_repo)
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
+    let project = register_project(&state, &norm, body.name.as_deref(), repo.is_git_repo)?;
 
     Ok(Json(json!({
         "project": project,
         "repo_status": repo,
     })))
+}
+
+pub(crate) fn register_project(
+    state: &AppState,
+    folder: &Path,
+    name: Option<&str>,
+    git: bool,
+) -> Result<mh_core::Project, (StatusCode, Json<Value>)> {
+    let path = dunce::simplified(folder).to_string_lossy();
+    let name = name
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| folder.file_name().and_then(|part| part.to_str()))
+        .unwrap_or(&path);
+    let project = state
+        .switch
+        .store
+        .upsert_project(name, &path, git)
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
+    Ok(project)
 }
 
 pub async fn git_init_project(

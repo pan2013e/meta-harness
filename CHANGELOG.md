@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clone a Git repository into a new or empty directory from the project folder picker.
+- Combine the terminal tabs and controls into one toolbar. Add shortcuts for the shell’s OS and an in-app keyboard for touch devices.
 - Move optional explanations into responsive help bubbles across settings, the folder picker, and chat context usage.
 - Report Meta-Harness context overhead and show unattributed provider context. Render Markdown in consult questions and send the browser time zone to the turn.
 - Check and apply upstream updates to Git-installed skills. Add advanced editing and backup for supported harness configuration files.

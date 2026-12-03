@@ -531,6 +531,37 @@ describe("Opening project folders", () => {
     expect(open).toHaveBeenCalledWith(path, expect.any(AbortSignal));
   });
 
+  it("suggests a clone directory and can clone directly into the current folder", async () => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ root: "/workspace", current: "/workspace", parent: null, entries: [] });
+    const clone = vi.fn().mockRejectedValueOnce(new Error("The destination contains existing files.")).mockResolvedValueOnce(undefined);
+    const open = vi.fn();
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={open} onClone={clone} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Clone repository" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Repository URL" }), { target: { value: "https://github.com/owner/demo.git" } });
+    const destination = screen.getByRole<HTMLInputElement>("textbox", { name: "Destination folder" });
+    expect(destination.value).toBe("/workspace/demo");
+    fireEvent.click(screen.getByRole("button", { name: "Use current folder" }));
+    expect(destination.value).toBe("/workspace");
+    fireEvent.click(screen.getByRole("button", { name: "Clone & Open" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("The destination contains existing files.");
+    expect(clone).toHaveBeenCalledWith("https://github.com/owner/demo.git", "/workspace", expect.any(AbortSignal));
+    fireEvent.change(destination, { target: { value: "/workspace/custom name" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clone & Open" }));
+    expect(clone).toHaveBeenLastCalledWith("https://github.com/owner/demo.git", "/workspace/custom name", expect.any(AbortSignal));
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("opens the project returned by the clone request", async () => {
+    const project = { id: "cloned", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
+    const clone = vi.spyOn(api, "cloneProject").mockResolvedValue({ project });
+    const selectProject = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ folderModalOpen: true, projectPickerMode: "clone", selectProject });
+    await useAppStore.getState().cloneAndSelectProject("git@example.org:demo.git", project.root_path);
+    expect(clone).toHaveBeenCalledWith("git@example.org:demo.git", project.root_path, undefined);
+    expect(selectProject).toHaveBeenCalledWith(project.id);
+    expect(useAppStore.getState()).toMatchObject({ projects: [project], folderModalOpen: false });
+  });
+
   it("selects the opened project without reloading the project list", async () => {
     const project = { id: "p_1", name: "workspace", root_path: "/workspace", is_git_repo: false, created_at: 0, last_opened_at: 1 };
     const refresh = vi.spyOn(api, "listProjects");

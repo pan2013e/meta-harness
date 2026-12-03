@@ -541,7 +541,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
                     let ready = if let Some(terminal) = terminal {
                         send_json(
                             &mut attach.socket,
-                            json!({ "type": "ready", "terminal": terminal }),
+                            json!({ "type": "ready", "terminal": terminal, "os": std::env::consts::OS }),
                         )
                         .await
                     } else {

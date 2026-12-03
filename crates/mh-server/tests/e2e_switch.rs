@@ -209,6 +209,100 @@ async fn terminal_reconnect_replays_output_and_preserves_the_owned_shell() {
 }
 
 #[tokio::test]
+async fn clones_local_repository_into_new_and_existing_empty_project_folders() {
+    let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
+    let source = tmp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("README.md"), "# Clone demo\n").unwrap();
+    init_git_repo(&source).await.unwrap();
+    let existing_empty = tmp.path().join("existing-empty");
+    std::fs::create_dir(&existing_empty).unwrap();
+    let nonempty = tmp.path().join("existing-files");
+    std::fs::create_dir(&nonempty).unwrap();
+    std::fs::write(nonempty.join("README.md"), "keep this file").unwrap();
+    let client = reqwest::Client::new();
+    let clone = |source: &std::path::Path, destination: &std::path::Path| {
+        client
+            .post(format!("{base}/api/projects/clone"))
+            .json(&json!({"source": source, "destination": destination}))
+            .send()
+    };
+
+    for into in [tmp.path().join("new clone"), existing_empty] {
+        let result: Value = clone(&source, &into)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["project"]["is_git_repo"], true);
+        let readme = std::fs::read_to_string(into.join("README.md")).unwrap();
+        assert_eq!(readme.lines().collect::<Vec<_>>(), ["# Clone demo"]);
+        assert!(into.join(".git").is_dir());
+        assert!(!into.read_dir().unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".mh-clone-")
+        }));
+    }
+    assert_eq!(
+        clone(&source, &nonempty).await.unwrap().status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    assert_eq!(
+        std::fs::read_to_string(nonempty.join("README.md")).unwrap(),
+        "keep this file"
+    );
+    let invalid_source = tmp.path().join("not-a-repository");
+    std::fs::create_dir(&invalid_source).unwrap();
+    let failed_destination = tmp.path().join("failed-clone");
+    assert_eq!(
+        clone(&invalid_source, &failed_destination)
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    assert!(!failed_destination.exists());
+    assert_eq!(engine.store.recent_projects().unwrap().len(), 2);
+    server.abort();
+}
+
+#[tokio::test]
+async fn remote_clone_requires_auth_and_rejects_destinations_outside_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let (base, engine, auth, server) = start_server_with_root(true, Some(workspace.clone())).await;
+    let outside = temp.path().join("outside");
+    let client = reqwest::Client::new();
+    let request = || {
+        client.post(format!("{base}/api/projects/clone")).json(
+            &json!({"source": "https://example.invalid/owner/repo.git", "destination": outside}),
+        )
+    };
+    assert_eq!(
+        request().send().await.unwrap().status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request()
+            .bearer_auth(&auth.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::FORBIDDEN
+    );
+    assert!(!outside.exists());
+    assert!(engine.store.recent_projects().unwrap().is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn project_deletion_cleans_up_a_concurrent_fork_and_reports_preserved_files() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
     let repo = tmp.path().join("delete-project");

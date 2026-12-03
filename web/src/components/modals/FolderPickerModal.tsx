@@ -1,12 +1,13 @@
 import { ModalDialog } from "./ModalDialog";
 import { HelpBubble } from "../common/HelpBubble";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
   ChevronRight,
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  GitFork,
   Loader2,
   Search,
   X,
@@ -60,15 +61,25 @@ function splitBreadcrumbs(pathStr: string): Array<{ label: string; path: string 
 export function FolderPickerModal({
   onClose,
   onSelect,
+  onClone,
+  initialMode = "open",
   purpose = "project",
 }: {
   onClose: () => void;
   purpose?: "project" | "skill";
   onSelect: (path: string, signal: AbortSignal) => Promise<void>;
+  onClone?: (source: string, destination: string, signal: AbortSignal) => Promise<void>;
+  initialMode?: "open" | "clone";
 }) {
   const projects = useAppStore((state) => state.projects);
   const pickingSkill = purpose === "skill";
-  const pickerTitle = pickingSkill ? "Select Skill Folder" : "Open Project Folder";
+  const [mode, setMode] = useState(onClone && !pickingSkill ? initialMode : "open");
+  const cloning = mode === "clone";
+  const pickerTitle = pickingSkill ? "Select Skill Folder" : cloning ? "Clone Repository" : "Open Project Folder";
+  const cloneFormId = useId();
+  const [repository, setRepository] = useState("");
+  const [destinationDraft, setDestinationDraft] = useState<string | null>(null);
+  const [cloneError, setCloneError] = useState("");
   const [sharedRoot, setSharedRoot] = useState<string | null>(null);
   const [current, setCurrent] = useState("");
   const [parent, setParent] = useState<string | null>(null);
@@ -84,9 +95,14 @@ export function FolderPickerModal({
   const openRequest = useRef<AbortController | null>(null);
   const folderRequest = useRef<AbortController | null>(null);
   const folderParent = current || sharedRoot;
+  const repoName = repository.trim().replace(/[\\/]+$/, "").split(/[\\/:]/).at(-1)?.replace(/\.git$/i, "");
+  const separator = folderParent?.includes("\\") ? "\\" : "/";
+  const suggestedDestination = folderParent && repoName && repoName !== "." && repoName !== ".."
+    ? `${folderParent}${folderParent.endsWith(separator) ? "" : separator}${repoName}` : "";
+  const destination = stripOuterQuotes(destinationDraft ?? suggestedDestination);
 
   const load = useCallback(async (rawPath?: string) => {
-    if (folderRequest.current) return;
+    if (folderRequest.current || openRequest.current) return;
     const target = rawPath ? stripOuterQuotes(rawPath) : undefined;
     browseRequest.current?.abort();
     const request = new AbortController();
@@ -105,6 +121,8 @@ export function FolderPickerModal({
       setEntries(res.entries);
       setManualPath(res.current);
       setSelectedPath(res.current);
+      setDestinationDraft(null);
+      setCloneError("");
     } catch (e) {
       if (!request.signal.aborted) {
         const message = e instanceof Error ? e.message : String(e);
@@ -127,20 +145,37 @@ export function FolderPickerModal({
     };
   }, [load]);
 
-  const submitPath = async (raw: string) => {
-    const cleaned = stripOuterQuotes(raw);
-    if (!cleaned || openRequest.current || folderRequest.current) return;
+  const submit = async (action: (signal: AbortSignal) => Promise<void>, onError = reportInAppError) => {
+    if (openRequest.current || folderRequest.current) return;
     const request = new AbortController();
     openRequest.current = request;
     setSubmitting(true);
     try {
-      await onSelect(cleaned, request.signal);
+      await action(request.signal);
     } catch (e) {
-      if (!request.signal.aborted) reportInAppError(e);
+      if (!request.signal.aborted) onError(e);
     } finally {
       openRequest.current = null;
       if (!request.signal.aborted) setSubmitting(false);
     }
+  };
+
+  const submitPath = (raw: string) => {
+    const cleaned = stripOuterQuotes(raw);
+    if (cleaned) void submit((signal) => onSelect(cleaned, signal));
+  };
+
+  const submitClone = () => {
+    if (!onClone || !repository.trim() || !destination) return;
+    setCloneError("");
+    void submit((signal) => onClone(repository.trim(), destination, signal), (error) => {
+      setCloneError(error instanceof Error ? error.message : String(error));
+    });
+  };
+
+  const selectCloneDestination = (path: string) => {
+    setDestinationDraft(path);
+    setCloneError("");
   };
 
   const createFolder = async () => {
@@ -189,7 +224,9 @@ export function FolderPickerModal({
             <div className="flex items-center gap-1">
               <h2 className="text-sm font-semibold text-ink">{pickerTitle}</h2>
               <HelpBubble topic={pickerTitle}>
-                {pickingSkill ? "Browse directories or paste the path to a skill folder." : "Browse directories or paste the path to a local repository."}
+                {pickingSkill ? "Browse directories or paste the path to a skill folder." : cloning
+                  ? "Browse to a parent folder to suggest a new checkout path, or select an empty folder to clone into it. Cloning continues if you close the picker."
+                  : "Browse directories or paste the path to a local repository."}
               </HelpBubble>
             </div>
           </div>
@@ -217,7 +254,7 @@ export function FolderPickerModal({
                 }
               }}
               placeholder="Paste path or type ~/projects/app..."
-              className="flex-1 rounded-xl bg-inset border border-line focus:border-brand px-3 py-2 text-xs font-mono text-ink placeholder-ink-muted focus:outline-none transition-colors"
+              className="min-w-0 flex-1 rounded-xl bg-inset border border-line focus:border-brand px-3 py-2 text-xs font-mono text-ink placeholder-ink-muted focus:outline-none transition-colors"
             />
             <button
               type="button"
@@ -257,6 +294,17 @@ export function FolderPickerModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {!pickingSkill && onClone && (
+                <button type="button" className="settings-button" aria-pressed={cloning} disabled={submitting || creating}
+                  onClick={() => {
+                    if (!cloning && selectedPath && selectedPath !== current) setDestinationDraft(selectedPath);
+                    setMode(cloning ? "open" : "clone");
+                    setCloneError("");
+                  }}>
+                  {cloning ? <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /> : <GitFork aria-hidden="true" className="h-3.5 w-3.5" />}
+                  {cloning ? "Open existing folder" : "Clone repository"}
+                </button>
+              )}
               {folderParent && (
                 <button type="button" className="settings-button" aria-expanded={folderName !== null}
                   disabled={loading || creating || submitting}
@@ -278,6 +326,29 @@ export function FolderPickerModal({
               )}
             </div>
           </div>
+
+          {cloning && (
+            <form id={cloneFormId} className="space-y-2.5 rounded-xl border border-line bg-elevated/50 p-3 text-xs"
+              onSubmit={(event) => { event.preventDefault(); submitClone(); }}>
+              <label className="block space-y-1">
+                <span className="font-medium text-ink">Repository URL</span>
+                <input autoFocus type="text" value={repository} disabled={submitting} autoCapitalize="off" spellCheck={false}
+                  placeholder="https://github.com/owner/repo.git" onChange={(event) => { setRepository(event.target.value); setCloneError(""); }}
+                  className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
+              </label>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="min-w-36 flex-1 space-y-1">
+                  <span className="block font-medium text-ink">Destination folder</span>
+                  <input type="text" value={destinationDraft ?? suggestedDestination} disabled={submitting} spellCheck={false}
+                    placeholder="New or empty folder" onChange={(event) => selectCloneDestination(event.target.value)}
+                    className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
+                </label>
+                <button type="button" className="settings-button" disabled={!folderParent || loading || submitting}
+                  onClick={() => { if (folderParent) selectCloneDestination(folderParent); }}>Use current folder</button>
+              </div>
+              {cloneError && <p role="alert" className="break-words text-neg">{cloneError}</p>}
+            </form>
+          )}
 
           {folderName !== null && (
             <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
@@ -302,7 +373,7 @@ export function FolderPickerModal({
                   key={p.id}
                   type="button"
                   onClick={() => {
-                    if (pickingSkill) void load(p.root_path);
+                    if (pickingSkill || cloning) void load(p.root_path);
                     else void submitPath(p.root_path);
                   }}
                   title={p.root_path}
@@ -336,7 +407,7 @@ export function FolderPickerModal({
             ) : visibleEntries.length === 0 ? (
               <div className="h-48 flex items-center justify-center text-xs text-ink-muted px-4 text-center">
                 {entries.length === 0
-                  ? 'No subdirectories here — click "Open Project" below to use this folder.'
+                  ? cloning ? "No subdirectories here. You can use this folder as the destination." : 'No subdirectories here — click "Open Project" below to use this folder.'
                   : "No folders match your filter."}
               </div>
             ) : (
@@ -348,6 +419,7 @@ export function FolderPickerModal({
                     onClick={() => {
                       setSelectedPath(entry.path);
                       setManualPath(entry.path);
+                      if (cloning && !submitting) selectCloneDestination(entry.path);
                     }}
                     onDoubleClick={() => void load(entry.path)}
                     className={`group w-full px-3.5 py-2 text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors ${
@@ -369,7 +441,7 @@ export function FolderPickerModal({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
+                      {!cloning && <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -379,7 +451,7 @@ export function FolderPickerModal({
                         className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-1 rounded-md bg-brand hover:bg-brand-hover text-[11px] text-white font-medium transition-opacity"
                       >
                         Open
-                      </button>
+                      </button>}
                       <button
                         type="button"
                         title="Open folder contents"
@@ -402,25 +474,27 @@ export function FolderPickerModal({
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-line bg-elevated/50 flex items-center justify-between gap-3">
-          <span className="text-[11px] font-mono text-ink-muted truncate">
-            {effectiveTarget ? `Target: ${effectiveTarget}` : "Select a folder above or paste path"}
+          <span className={`${cloning ? "hidden sm:block " : ""}truncate font-mono text-[11px] text-ink-muted`}>
+            {cloning ? (destination ? `Target: ${destination}` : "Use a new or empty folder")
+              : effectiveTarget ? `Target: ${effectiveTarget}` : "Select a folder above or paste path"}
           </span>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={onClose}
               className="px-3.5 py-1.5 rounded-lg text-xs text-ink-soft hover:text-ink hover:bg-hover transition-colors"
             >
-              Cancel
+              {cloning && submitting ? "Close" : "Cancel"}
             </button>
             <button
-              type="button"
-              disabled={!effectiveTarget || submitting || creating}
-              onClick={() => void submitPath(effectiveTarget)}
+              type={cloning ? "submit" : "button"}
+              form={cloning ? cloneFormId : undefined}
+              disabled={(cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
+              onClick={cloning ? undefined : () => void submitPath(effectiveTarget)}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{pickingSkill ? (submitting ? "Installing..." : "Install Skill") : (submitting ? "Opening..." : "Open Project")}</span>
+              <span>{cloning ? (submitting ? "Cloning…" : "Clone & Open") : pickingSkill ? (submitting ? "Installing..." : "Install Skill") : (submitting ? "Opening..." : "Open Project")}</span>
             </button>
           </div>
         </div>

@@ -6,6 +6,7 @@ mod notices;
 mod packages;
 mod passkeys;
 mod port_preview;
+mod project_clone;
 pub mod proxy_health;
 pub mod pty;
 pub mod release;
@@ -195,6 +196,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/projects",
             get(routes::list_projects).post(routes::create_project),
         )
+        .route("/api/projects/clone", post(project_clone::clone_project))
         .route("/api/projects/{id}", delete(routes::delete_project))
         .route(
             "/api/projects/{id}/recent",

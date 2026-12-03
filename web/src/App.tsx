@@ -46,6 +46,7 @@ function AppContent() {
     startupPhase,
     startupTasks,
     folderModalOpen,
+    projectPickerMode,
     settingsOpen,
     memoryModalOpen,
     diffModalOpen,
@@ -54,6 +55,7 @@ function AppContent() {
     setMemoryModalOpen,
     setDiffModalOpen,
     createAndSelectProject,
+    cloneAndSelectProject,
     toggleSidebar,
     init,
   } = useAppStore(useShallow((state) => ({
@@ -65,6 +67,7 @@ function AppContent() {
     startupPhase: state.startupPhase,
     startupTasks: state.startupTasks,
     folderModalOpen: state.folderModalOpen,
+    projectPickerMode: state.projectPickerMode,
     settingsOpen: state.settingsOpen,
     memoryModalOpen: state.memoryModalOpen,
     diffModalOpen: state.diffModalOpen,
@@ -73,6 +76,7 @@ function AppContent() {
     setMemoryModalOpen: state.setMemoryModalOpen,
     setDiffModalOpen: state.setDiffModalOpen,
     createAndSelectProject: state.createAndSelectProject,
+    cloneAndSelectProject: state.cloneAndSelectProject,
     toggleSidebar: state.toggleSidebar,
     init: state.init,
   })));
@@ -175,8 +179,11 @@ function AppContent() {
       <Suspense fallback={<div role="status" className="absolute right-4 top-14 z-50 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-ink-muted shadow-lg">Opening panel…</div>}>
         {folderModalOpen && (
           <FolderPickerModal
+            key={projectPickerMode}
+            initialMode={projectPickerMode}
             onClose={() => setFolderModalOpen(false)}
             onSelect={(path, signal) => createAndSelectProject(path, undefined, signal)}
+            onClone={cloneAndSelectProject}
           />
         )}
         {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}

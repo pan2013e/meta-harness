@@ -43,6 +43,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     sidebarCollapsed,
     toggleSidebar,
     openProjectWithNativeOrModal,
+    setFolderModalOpen,
     pickingFolder,
     deletingSessionIds,
     selectProject,
@@ -65,6 +66,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     sidebarCollapsed: state.sidebarCollapsed,
     toggleSidebar: state.toggleSidebar,
     openProjectWithNativeOrModal: state.openProjectWithNativeOrModal,
+    setFolderModalOpen: state.setFolderModalOpen,
     pickingFolder: state.pickingFolder,
     deletingSessionIds: state.deletingSessionIds,
     selectProject: state.selectProject,
@@ -212,16 +214,25 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           <span className="text-[10.5px] uppercase tracking-wider font-semibold text-ink-muted">
             Project
           </span>
-          <button
-            type="button"
-            disabled={pickingFolder}
-            aria-busy={pickingFolder || undefined}
-            onClick={() => void openProjectWithNativeOrModal()}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
-          >
-            {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />}
-            <span>Open</span>
-          </button>
+          <div className="flex items-center gap-1">
+            {window.metaHarnessDesktop?.selectProjectFolder && (
+              <button type="button" aria-label="Clone repository" title="Clone repository" disabled={pickingFolder}
+                onClick={() => setFolderModalOpen(true, "clone")}
+                className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40">
+                <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={pickingFolder}
+              aria-busy={pickingFolder || undefined}
+              onClick={() => void openProjectWithNativeOrModal()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
+            >
+              {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />}
+              <span>Open</span>
+            </button>
+          </div>
         </div>
 
         <div className="relative">

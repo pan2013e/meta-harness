@@ -6,6 +6,8 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 
 ## 1. Workspaces: Projects vs. Quick Sessions
 
+To start from a Git URL, choose **Clone repository** in the project folder picker. Enter the URL and choose a new or empty destination. **Use current folder** clones directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes. On desktop, the project switcher offers **Clone repository** alongside the native folder picker.
+
 Meta-Harness supports three workspace modes from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
@@ -123,6 +125,7 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 - **Interactive PTY:** Runs PowerShell / `$SHELL` with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
 - **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live PTY for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
 - **Per-Worktree Tabs:** Click `+` in the terminal tab bar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
+- **Terminal keys:** The keyboard button shares the tab bar with Copy and Paste. On desktop, it opens shortcuts for the OS running the shell. On touch devices, it toggles the in-app keyboard, with special keys and shortcuts in its top strip. Tap the terminal to open the keyboard while a shell is connected.
 
 ---
 

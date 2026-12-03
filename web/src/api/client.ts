@@ -449,6 +449,10 @@ export const api = {
       body: JSON.stringify({ root_path, name }),
       signal,
     }),
+  cloneProject: (source: string, destination: string, signal?: AbortSignal) =>
+    apiFetch<{ project: Project }>("/api/projects/clone", {
+      method: "POST", body: JSON.stringify({ source, destination }), signal,
+    }),
   gitInitProject: (projectId: string) =>
     apiFetch<{ project: Project }>(
       `/api/projects/${encodeURIComponent(projectId)}/git-init`,

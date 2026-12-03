@@ -6,6 +6,7 @@ import {
   FolderGit2,
   FolderOpen,
   GitBranch,
+  GitFork,
   Layers,
   Loader2,
   MessageSquare,
@@ -332,6 +333,14 @@ export function ChatPane() {
                           <FolderOpen className="w-3.5 h-3.5" />
                           <span>Open folder…</span>
                         </button>
+                        {window.metaHarnessDesktop?.selectProjectFolder && (
+                          <button type="button" onClick={() => {
+                            setProjPickerOpen(false);
+                            useAppStore.getState().setFolderModalOpen(true, "clone");
+                          }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-brand-ink hover:bg-hover">
+                            <GitFork aria-hidden="true" className="h-3.5 w-3.5" /> Clone repository…
+                          </button>
+                        )}
                       </div>
                     </>
                   )}

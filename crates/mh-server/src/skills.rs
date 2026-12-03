@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
 use axum::{
@@ -9,12 +8,6 @@ use axum::{
     extract::{Path as AxumPath, Query, State},
     http::StatusCode,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
-
-use mh_acp::{ProcessTreeGuard, prepare_isolated_command, resolve_command};
 use mh_core::{
     MAX_SKILL_FILE_BYTES, SkillSource, SkillSummary, ensure_skill_frontmatter, is_path_within,
     normalize_path, parse_skill_markdown, resolve_skill_file, sanitize_skill_slug, scan_skill_dir,
@@ -24,6 +17,8 @@ use mh_switch::{
     BUILTIN_META_HARNESS_DOCS_ID, SwitchError, project_skill_state_key,
     read_skill_file_from_summary, reset_builtin_skill,
 };
+use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::{
     AppState,
@@ -1007,86 +1002,27 @@ async fn clone_git_repo(
     branch: Option<&str>,
     dest: &Path,
 ) -> Result<(), (StatusCode, Json<Value>)> {
-    let mut args = [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "clone",
-        "--no-recurse-submodules",
-        "--depth",
-        "1",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect::<Vec<_>>();
-    if let Some(br) = branch.filter(|s| !s.is_empty()) {
-        args.push("--branch".into());
-        args.push(br.to_string());
-    }
-    args.push("--".into());
-    args.push(clone_url.to_string());
-    args.push(dunce::simplified(dest).to_string_lossy().into_owned());
-
-    let (git_exe, git_args) = resolve_command("git", &args).map_err(|e| {
-        err_resp(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("git unavailable: {e}"),
-        )
-    })?;
-    let mut cmd = Command::new(git_exe);
-    cmd.args(git_args)
-        .env("GIT_ALLOW_PROTOCOL", "https:http:ssh")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    prepare_isolated_command(&mut cmd);
-
-    let mut child = cmd.spawn().map_err(|e| {
-        err_resp(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to spawn git: {e}"),
-        )
-    })?;
-    let _guard = ProcessTreeGuard::attach(&child);
-    let mut stderr = child.stderr.take();
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        if let Some(ref mut stream) = stderr {
-            let mut take = stream.take(8192);
-            let _ = take.read_to_end(&mut buf).await;
+    mh_acp::worktree::clone_repository(
+        clone_url,
+        dest,
+        mh_acp::worktree::CloneOptions {
+            branch,
+            shallow: true,
+            allow_local: false,
+            timeout: Duration::from_secs(60),
+        },
+    )
+    .await
+    .map_err(|error| match error {
+        mh_acp::AcpError::Timeout(_) => err_resp(
+            StatusCode::GATEWAY_TIMEOUT,
+            "git clone timed out after 60 seconds.",
+        ),
+        mh_acp::AcpError::Io(_) | mh_acp::AcpError::CommandNotFound(_) => {
+            err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
         }
-        String::from_utf8_lossy(&buf).into_owned()
-    });
-
-    let wait_res = tokio::time::timeout(Duration::from_secs(60), child.wait()).await;
-    let status = match wait_res {
-        Ok(Ok(st)) => st,
-        Ok(Err(e)) => {
-            return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
-        }
-        Err(_) => {
-            let _ = child.kill().await;
-            return Err(err_resp(
-                StatusCode::GATEWAY_TIMEOUT,
-                "git clone timed out after 60 seconds.",
-            ));
-        }
-    };
-    let err_out = stderr_task.await.unwrap_or_default();
-    if !status.success() {
-        let msg = err_out.trim();
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            if msg.is_empty() {
-                "git clone failed".to_string()
-            } else {
-                format!("git clone failed: {msg}")
-            },
-        ));
-    }
-    Ok(())
+        error => err_resp(StatusCode::BAD_REQUEST, error.to_string()),
+    })
 }
 
 #[cfg(test)]

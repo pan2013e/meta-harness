@@ -470,6 +470,13 @@ impl SwitchEngine {
         })
     }
 
+    fn workspace_environment(&self, cwd: &Path) -> Vec<(String, String)> {
+        let mut env = self.preview_environment();
+        if let Some((_, capability)) = mh_acp::virtual_worktrees::monitor_hook(cwd) {
+            env.push(("MH_VFS_MONITOR_TOKEN".into(), capability));
+        }
+        env
+    }
     pub fn resolve_session_repo_root(&self, session: &Session) -> Result<PathBuf, SwitchError> {
         let root = if let Some(ref pid) = session.project_id {
             self.project_directory(&self.store.get_project(pid)?.root_path)?
@@ -2320,7 +2327,7 @@ impl SwitchEngine {
                     .and_then(|id| mh_acp::resume_profile_session(profile_dir.as_deref(), id)),
                 startup_deadline: Some(startup_deadline),
                 startup_cancel: Some(cancellation.clone()),
-                extra_env: self.preview_environment(),
+                extra_env: self.workspace_environment(&work_cwd),
                 mcp_bridge_spec: mcp_spec,
                 // Some ACP adapters cache tools/list at ACP session setup.
                 orchestrator_mcp_tools: has_mcp_bridge && is_orchestrator_context,
@@ -4228,6 +4235,7 @@ mod prompt_and_tool_scope_tests {
             forked_from: None,
             check_command_override: None,
             last_check_status: None,
+            workspace_backend_override: None,
             archived_at: None,
             created_at: 0,
             updated_at: 0,
@@ -4343,9 +4351,9 @@ impl TurnCounters {
 #[async_trait]
 impl BrokerCallbacks for SwitchCallbacks {
     fn terminal_environment(&self) -> Vec<(String, String)> {
-        self.engine
-            .upgrade()
-            .map_or_else(Vec::new, |engine| engine.preview_environment())
+        self.engine.upgrade().map_or_else(Vec::new, |engine| {
+            engine.workspace_environment(&self.worktree)
+        })
     }
 
     fn supports_questions(&self) -> bool {

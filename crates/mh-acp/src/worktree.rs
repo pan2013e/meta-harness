@@ -15,6 +15,12 @@ pub struct CowWorktreeOptions<'a> {
     pub seed_dirs: &'a [String],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum WorkspaceBackend<'a> {
+    Native(CowWorktreeOptions<'a>),
+    Vfs(&'a crate::virtual_worktrees::VfsWorktreeOptions),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStatus {
     pub is_git_repo: bool,
@@ -115,12 +121,17 @@ fn workspace_git_with_config(
     command.arg("-C").arg(dunce::simplified(dir)).args([
         "-c",
         "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
         // Dirty checks protect files before worktree cleanup, regardless of the user's display preference.
         "-c",
         "status.showUntrackedFiles=normal",
     ]);
+    if let Some((hook, token)) = crate::virtual_worktrees::monitor_hook(dir) {
+        command
+            .args(["-c", &format!("core.fsmonitor={hook}")])
+            .env("MH_VFS_MONITOR_TOKEN", token);
+    } else {
+        command.args(["-c", "core.fsmonitor=false"]);
+    }
     for setting in config {
         command.args(["-c", setting]);
     }
@@ -389,6 +400,21 @@ pub async fn initialize_quick_session(
     session_id: &str,
     isolated: bool,
 ) -> Result<Option<IntegrationWorktree>, AcpError> {
+    initialize_quick_session_with_backend(
+        project_root,
+        session_id,
+        isolated,
+        WorkspaceBackend::Native(CowWorktreeOptions::default()),
+    )
+    .await
+}
+
+pub async fn initialize_quick_session_with_backend(
+    project_root: &Path,
+    session_id: &str,
+    isolated: bool,
+    backend: WorkspaceBackend<'_>,
+) -> Result<Option<IntegrationWorktree>, AcpError> {
     let main = init_git_directory(project_root).await?;
     ensure_git_exclude(project_root).await?;
     commit_initial_repository(project_root).await?;
@@ -410,14 +436,9 @@ pub async fn initialize_quick_session(
             .ok_or_else(|| AcpError::Git("repository still has no HEAD commit".into()))?;
         (status.head_branch, sha)
     };
-    create_reserved_integration(
-        project_root,
-        session_id,
-        Some(status),
-        CowWorktreeOptions::default(),
-    )
-    .await
-    .map(Some)
+    create_reserved_integration(project_root, session_id, Some(status), backend)
+        .await
+        .map(Some)
 }
 
 async fn ensure_git_exclude(project_root: &Path) -> Result<(), AcpError> {
@@ -473,7 +494,15 @@ pub async fn ensure_integration_with_cow(
     session_id: &str,
     cow: CowWorktreeOptions<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
-    setup_integration_worktree(project_root, session_id, false, None, cow).await
+    ensure_integration_with_backend(project_root, session_id, WorkspaceBackend::Native(cow)).await
+}
+
+pub async fn ensure_integration_with_backend(
+    project_root: &Path,
+    session_id: &str,
+    backend: WorkspaceBackend<'_>,
+) -> Result<IntegrationWorktree, AcpError> {
+    setup_integration_worktree(project_root, session_id, false, None, backend).await
 }
 
 pub async fn create_session_integration_worktree(
@@ -488,20 +517,28 @@ pub async fn create_integration_with_cow(
     session_id: &str,
     cow: CowWorktreeOptions<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
-    create_reserved_integration(project_root, session_id, None, cow).await
+    create_integration_with_backend(project_root, session_id, WorkspaceBackend::Native(cow)).await
+}
+
+pub async fn create_integration_with_backend(
+    project_root: &Path,
+    session_id: &str,
+    backend: WorkspaceBackend<'_>,
+) -> Result<IntegrationWorktree, AcpError> {
+    create_reserved_integration(project_root, session_id, None, backend).await
 }
 
 async fn create_reserved_integration(
     project_root: &Path,
     session_id: &str,
     base: Option<(Option<String>, String)>,
-    cow: CowWorktreeOptions<'_>,
+    backend: WorkspaceBackend<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
     let dir = session_worktree_dir(project_root, session_id);
     tokio::fs::create_dir_all(project_root.join(".meta-harness/worktrees")).await?;
     // Reserve this session ID without adopting another session's files or archived branch.
     tokio::fs::create_dir(&dir).await?;
-    let result = setup_integration_worktree(project_root, session_id, true, base, cow).await;
+    let result = setup_integration_worktree(project_root, session_id, true, base, backend).await;
     if result.is_err() {
         let _ = tokio::fs::remove_dir(&dir).await;
     }
@@ -513,7 +550,7 @@ async fn setup_integration_worktree(
     session_id: &str,
     fresh: bool,
     base: Option<(Option<String>, String)>,
-    cow: CowWorktreeOptions<'_>,
+    backend: WorkspaceBackend<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
     let (base_branch, base_sha) = if let Some(base) = base {
         base
@@ -556,6 +593,9 @@ async fn setup_integration_worktree(
     let branch = format!("mh/{sid}/integration");
     let wt_path = integration_worktree_path(project_root, session_id);
 
+    if !fresh && wt_path.join(".git").is_file() {
+        restore_workspace_backend(project_root, &wt_path, &branch, backend).await?;
+    }
     if fresh || !wt_path.join(".git").exists() {
         if let Some(parent) = wt_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -570,8 +610,15 @@ async fn setup_integration_worktree(
             // The empty old value makes this an exclusive creation even across app processes.
             git_change(project_root, &["update-ref", &branch_ref, &base_sha, ""]).await?;
         }
-        if let Err(error) =
-            add_worktree(project_root, project_root, &wt_path, &wt_str, &branch, cow).await
+        if let Err(error) = add_worktree(
+            project_root,
+            project_root,
+            &wt_path,
+            &wt_str,
+            &branch,
+            backend,
+        )
+        .await
         {
             if !branch_exists
                 && let Err(cleanup) =
@@ -613,7 +660,7 @@ pub async fn discard_new_integration_worktree(
     Ok(())
 }
 
-async fn git_change(root: &Path, args: &[&str]) -> Result<(), AcpError> {
+pub(crate) async fn git_change(root: &Path, args: &[&str]) -> Result<(), AcpError> {
     let (ok, _, detail) = run_git(root, args).await?;
     if ok {
         Ok(())
@@ -661,11 +708,31 @@ pub async fn ensure_member_with_cow(
     handle: &str,
     cow: CowWorktreeOptions<'_>,
 ) -> Result<MemberWorktree, AcpError> {
+    ensure_member_with_backend(
+        project_root,
+        session_id,
+        integration_branch,
+        handle,
+        WorkspaceBackend::Native(cow),
+    )
+    .await
+}
+
+pub async fn ensure_member_with_backend(
+    project_root: &Path,
+    session_id: &str,
+    integration_branch: &str,
+    handle: &str,
+    backend: WorkspaceBackend<'_>,
+) -> Result<MemberWorktree, AcpError> {
     let sid = sanitize_ref_component(session_id);
     let h = sanitize_ref_component(handle);
     let branch = format!("mh/{sid}/exec-{h}");
     let wt_path = member_worktree_path(project_root, session_id, handle);
 
+    if wt_path.join(".git").is_file() {
+        restore_workspace_backend(project_root, &wt_path, &branch, backend).await?;
+    }
     if !wt_path.join(".git").exists() {
         if let Some(parent) = wt_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -686,8 +753,15 @@ pub async fn ensure_member_with_cow(
             Some(base)
         };
         let integration = integration_worktree_path(project_root, session_id);
-        if let Err(error) =
-            add_worktree(project_root, &integration, &wt_path, &wt_str, &branch, cow).await
+        if let Err(error) = add_worktree(
+            project_root,
+            &integration,
+            &wt_path,
+            &wt_str,
+            &branch,
+            backend,
+        )
+        .await
         {
             if let Some(base) = branch_base
                 && let Err(cleanup) =
@@ -718,8 +792,34 @@ async fn add_worktree(
     path: &Path,
     path_arg: &str,
     branch: &str,
-    options: CowWorktreeOptions<'_>,
+    backend: WorkspaceBackend<'_>,
 ) -> Result<(), AcpError> {
+    let options = match backend {
+        WorkspaceBackend::Native(options) => {
+            crate::virtual_worktrees::forget_backing(path)?;
+            options
+        }
+        WorkspaceBackend::Vfs(options) => {
+            let status = mh_vfs::probe_vfs_driver();
+            if !status.available {
+                return Err(crate::virtual_worktrees::vfs_error(
+                    mh_vfs::VfsError::Unavailable(status.detail.into()),
+                ));
+            }
+            git_change(
+                root,
+                &["worktree", "add", "--no-checkout", path_arg, branch],
+            )
+            .await?;
+            if let Err(error) =
+                crate::virtual_worktrees::mount_existing(root, path, branch, options).await
+            {
+                git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
+                return Err(error);
+            }
+            return Ok(());
+        }
+    };
     if !options.enabled || !cow::available_on(root) {
         return git_change(root, &["worktree", "add", path_arg, branch]).await;
     }
@@ -781,6 +881,50 @@ async fn add_worktree(
     Ok(())
 }
 
+async fn restore_workspace_backend(
+    root: &Path,
+    path: &Path,
+    branch: &str,
+    backend: WorkspaceBackend<'_>,
+) -> Result<(), AcpError> {
+    let marker = crate::virtual_worktrees::marker(path).is_some_and(|marker| marker.is_file());
+    let mount = crate::virtual_worktrees::workspace(path).is_some();
+    let path_arg = dunce::simplified(path).to_string_lossy();
+    match backend {
+        WorkspaceBackend::Vfs(_) if mount => {}
+        WorkspaceBackend::Vfs(options) if marker => {
+            crate::virtual_worktrees::mount_existing(root, path, branch, options).await?;
+        }
+        WorkspaceBackend::Vfs(_) => {
+            let status = mh_vfs::probe_vfs_driver();
+            if !status.available {
+                return Err(crate::virtual_worktrees::vfs_error(
+                    mh_vfs::VfsError::Unavailable(status.detail.into()),
+                ));
+            }
+            clean_worktree_head(path).await?;
+            git_change(root, &["worktree", "remove", &path_arg]).await?;
+        }
+        WorkspaceBackend::Native(_) if mount => {
+            clean_worktree_head(path).await?;
+            crate::virtual_worktrees::unmount(path).await?;
+            git_change(root, &["worktree", "remove", "--force", &path_arg]).await?;
+        }
+        WorkspaceBackend::Native(_) if marker => {
+            // A stopped virtual mount leaves an otherwise empty backing checkout.
+            // Refuse to discard work written directly into that backing directory.
+            let mut entries = tokio::fs::read_dir(path).await?;
+            while let Some(entry) = entries.next_entry().await? {
+                if entry.file_name() != ".git" {
+                    return Err(AcpError::Git("The backing checkout contains changes. Restore the virtual backend before switching.".into()));
+                }
+            }
+            git_change(root, &["worktree", "remove", "--force", &path_arg]).await?;
+        }
+        WorkspaceBackend::Native(_) => {}
+    }
+    Ok(())
+}
 fn seed_worktree(root: &Path, preferred: Option<&Path>, target: &Path, seeds: &[String]) {
     for relative in seeds {
         let dest = target.join(relative);
@@ -831,7 +975,11 @@ pub async fn dehydrate_merged_worktree(
         }
     }
     let path_arg = dunce::simplified(path).to_string_lossy();
-    git_change(root, &["worktree", "remove", &path_arg]).await?;
+    if crate::virtual_worktrees::unmount(path).await? {
+        git_change(root, &["worktree", "remove", "--force", &path_arg]).await?;
+    } else {
+        git_change(root, &["worktree", "remove", &path_arg]).await?;
+    }
     Ok(true)
 }
 
@@ -858,6 +1006,11 @@ pub async fn sync_member_worktree(
                 "Could not sync the member worktree: {error}"
             )));
         }
+    }
+    if crate::virtual_worktrees::workspace(member_wt).is_some()
+        && let Some(head) = get_head_sha(member_wt).await
+    {
+        crate::virtual_worktrees::advance_current(member_wt, &head).await?;
     }
     Ok(())
 }
@@ -928,6 +1081,7 @@ pub async fn integrate_member_turn(
         let merged_sha = get_head_sha(integration_wt).await.ok_or_else(|| {
             AcpError::Git("Could not read the integration commit after merging.".into())
         })?;
+        crate::virtual_worktrees::advance_current(integration_wt, &merged_sha).await?;
         let (diff_stat, touched_files) =
             compute_numstat_between(integration_wt, &before_merge, &merged_sha).await;
         return Ok(MergeOutcome::Clean {
@@ -1187,7 +1341,16 @@ pub async fn commit_worktree_if_dirty(
             "Finish or abort the in-progress merge before saving workspace changes.".into(),
         ));
     }
-    let (ok, dirty, err) = run_git(wt_path, &["status", "--porcelain"]).await?;
+    let virtual_workspace = crate::virtual_worktrees::workspace(wt_path);
+    let (ok, dirty, err) = if virtual_workspace.is_some() {
+        (
+            true,
+            "virtual filesystem tracks edits".to_owned(),
+            String::new(),
+        )
+    } else {
+        run_git(wt_path, &["status", "--porcelain"]).await?
+    };
     if !ok {
         return Err(AcpError::Git(format!(
             "git status failed in {}: {err}",
@@ -1201,10 +1364,20 @@ pub async fn commit_worktree_if_dirty(
     ensure_git_exclude(wt_path).await?;
     let prev_sha = get_head_sha(wt_path).await;
 
-    let (add_ok, _, add_err) = run_git(wt_path, &["add", "-A"]).await?;
-    if !add_ok {
-        return Err(AcpError::Git(format!("git add failed: {add_err}")));
-    }
+    let staged = if let Some(workspace) = &virtual_workspace {
+        let paths = stage_virtual_changes(wt_path, workspace).await?;
+        if git_output(wt_path, &["diff", "--cached", "--quiet"])
+            .await?
+            .status
+            .success()
+        {
+            return Ok(None);
+        }
+        paths
+    } else {
+        git_change(wt_path, &["add", "-A"]).await?;
+        Vec::new()
+    };
 
     let short_sum: String = summary
         .lines()
@@ -1229,6 +1402,14 @@ pub async fn commit_worktree_if_dirty(
     }
 
     let new_sha = get_head_sha(wt_path).await.unwrap_or_default();
+    if let Some(workspace) = &virtual_workspace
+        && !new_sha.is_empty()
+    {
+        workspace
+            .advance(&new_sha, &staged)
+            .await
+            .map_err(crate::virtual_worktrees::vfs_error)?;
+    }
     let (stat, files) = if let Some(prev) = prev_sha.as_deref()
         && !new_sha.is_empty()
     {
@@ -1238,6 +1419,86 @@ pub async fn commit_worktree_if_dirty(
     };
 
     Ok(Some((new_sha, stat, files)))
+}
+
+async fn stage_virtual_changes(
+    path: &Path,
+    workspace: &mh_vfs::VirtualWorkspace,
+) -> Result<Vec<mh_vfs::RelPath>, AcpError> {
+    let paths = workspace
+        .dirty_paths()
+        .into_iter()
+        .filter(|path| {
+            !workspace
+                .lookup(path)
+                .is_ok_and(|entry| entry.kind == mh_vfs::EntryKind::Directory)
+        })
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        return Ok(paths);
+    }
+    let encode = |paths: &[mh_vfs::RelPath]| {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_str().as_bytes());
+            input.push(0);
+        }
+        input
+    };
+    let input = encode(&paths);
+    let ignored = git_with_stdin(path, &["check-ignore", "-z", "--stdin"], &input).await?;
+    if !matches!(ignored.status.code(), Some(0 | 1)) {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&ignored.stderr).into_owned(),
+        ));
+    }
+    let ignored = ignored
+        .stdout
+        .split(|&byte| byte == 0)
+        .collect::<std::collections::HashSet<_>>();
+    let paths = paths
+        .into_iter()
+        .filter(|path| !ignored.contains(path.as_str().as_bytes()))
+        .collect::<Vec<_>>();
+    if !paths.is_empty() {
+        let output = git_with_stdin(
+            path,
+            &["update-index", "-z", "--add", "--remove", "--stdin"],
+            &encode(&paths),
+        )
+        .await?;
+        if !output.status.success() {
+            return Err(AcpError::Git(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+    }
+    Ok(paths)
+}
+
+async fn git_with_stdin(
+    path: &Path,
+    args: &[&str],
+    input: &[u8],
+) -> Result<std::process::Output, AcpError> {
+    use tokio::io::AsyncWriteExt;
+    let mut command = workspace_git(path, args);
+    crate::platform::prepare_isolated_command(&mut command);
+    command
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn()?;
+    let _tree = crate::platform::ProcessTreeGuard::attach(&child);
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AcpError::Git("Git did not open stdin.".into()))?;
+    let (output, ()) = tokio::try_join!(child.wait_with_output(), async move {
+        stdin.write_all(input).await?;
+        stdin.shutdown().await
+    })?;
+    Ok(output)
 }
 
 /// Saves every checkout before archiving, including shells opened without an ACP turn.
@@ -1302,7 +1563,7 @@ fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
     (stat, files)
 }
 
-async fn git_value(root: &Path, args: &[&str]) -> Result<String, AcpError> {
+pub(crate) async fn git_value(root: &Path, args: &[&str]) -> Result<String, AcpError> {
     let (ok, value, error) = run_git(root, args).await?;
     if ok {
         Ok(value)
@@ -1809,6 +2070,7 @@ pub async fn prune_session_worktree_checkouts(
                     let p = entry.path();
                     let kind = entry.file_type().await?;
                     if kind.is_dir() && p.join(".git").is_file() {
+                        crate::virtual_worktrees::unmount(&p).await?;
                         let p_str = dunce::simplified(&p).to_string_lossy().into_owned();
                         let _ =
                             run_git(project_root, &["worktree", "remove", "--force", &p_str]).await;
@@ -1818,6 +2080,16 @@ pub async fn prune_session_worktree_checkouts(
                         tokio::fs::remove_file(p).await?;
                     }
                 }
+            }
+            let upper = session_wt_dir.join(".vfs-upper");
+            if let Ok(info) = tokio::fs::symlink_metadata(&upper).await
+                && info.is_dir()
+                && !info.file_type().is_symlink()
+                && dunce::canonicalize(&upper)?
+                    == dunce::canonicalize(&session_wt_dir)?.join(".vfs-upper")
+                && !crate::virtual_worktrees::any_mounted_under(&session_wt_dir)
+            {
+                tokio::fs::remove_dir_all(&upper).await?;
             }
             if tokio::fs::remove_dir(&session_wt_dir).await.is_ok() || !session_wt_dir.exists() {
                 break;

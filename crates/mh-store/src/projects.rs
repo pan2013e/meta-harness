@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension, params};
 
-use mh_core::Project;
+use mh_core::{Project, WorkspaceBackendKind};
 
 use crate::{Store, StoreError, from_json_column, now_millis};
 
@@ -8,9 +8,10 @@ use crate::{Store, StoreError, from_json_column, now_millis};
 pub struct PatchProjectParams {
     pub check_command: Option<Option<String>>,
     pub cow_seed_dirs: Option<Vec<String>>,
+    pub workspace_backend: Option<WorkspaceBackendKind>,
 }
 
-const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json";
+const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend";
 
 impl Store {
     pub fn upsert_project(
@@ -60,6 +61,7 @@ impl Store {
             last_opened_at: now,
             check_command: None,
             cow_seed_dirs: Vec::new(),
+            workspace_backend: WorkspaceBackendKind::Native,
         })
     }
 
@@ -119,14 +121,16 @@ impl Store {
                 &format!(
                     "UPDATE projects SET
                 check_command = CASE WHEN ?2 THEN ?3 ELSE check_command END,
-                cow_seed_dirs_json = COALESCE(?4, cow_seed_dirs_json)
+                cow_seed_dirs_json = COALESCE(?4, cow_seed_dirs_json),
+                workspace_backend = COALESCE(?5, workspace_backend)
              WHERE id = ?1 RETURNING {PROJECT_COLUMNS}"
                 ),
                 params![
                     id,
                     patch.check_command.is_some(),
                     patch.check_command.flatten(),
-                    cow_seeds
+                    cow_seeds,
+                    patch.workspace_backend.map(WorkspaceBackendKind::as_str)
                 ],
                 map_project_row,
             )
@@ -174,6 +178,7 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         last_opened_at: row.get(5)?,
         check_command: row.get(7)?,
         cow_seed_dirs: from_json_column(row.get_ref(8)?.as_str()?, 8)?,
+        workspace_backend: WorkspaceBackendKind::parse(row.get_ref(9)?.as_str()?),
     })
 }
 

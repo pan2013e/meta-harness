@@ -35,6 +35,7 @@ use auth::{AuthConfig, auth_status, create_auth_session, require_user_auth};
 #[derive(RustEmbed)]
 #[folder = "../../web/dist"]
 pub struct WebAssets;
+pub mod vfs_monitor;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -83,6 +84,7 @@ pub fn build_router(state: AppState) -> Router {
             get(port_preview::open),
         )
         .route("/api/health", get(routes::health))
+        .route("/api/vfs/status", get(routes::vfs_status))
         .route(
             "/api/ping",
             axum::routing::head(
@@ -409,5 +411,6 @@ pub fn build_router(state: AppState) -> Router {
 pub fn build_bridge_router(state: AppState) -> Router {
     Router::new()
         .route("/internal/mcp", post(routes::internal_mcp_handler))
+        .route("/internal/vfs/{mount}", post(vfs_monitor::query))
         .with_state(state)
 }

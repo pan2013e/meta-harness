@@ -1,4 +1,6 @@
 import type {
+  WorkspaceBackend,
+  VfsDriverStatus,
   AccessScope,
   AppUpdateCheck,
   AdapterConfig,
@@ -451,7 +453,8 @@ export const api = {
     ),
 
   listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects?include_hidden=true"),
-  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[] }) =>
+  vfsStatus: () => apiFetch<{ status: VfsDriverStatus }>("/api/vfs/status"),
+  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend }) =>
     apiFetch<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
       method: "PATCH", body: JSON.stringify(payload),
     }),
@@ -528,6 +531,7 @@ export const api = {
       pinned?: boolean;
       guidance_mode?: Session["guidance_mode"];
       check_command_override?: string | null;
+      workspace_backend_override?: WorkspaceBackend | null;
     }
   ) =>
     apiFetch<{ session: Session; harness_warnings?: string[] }>(

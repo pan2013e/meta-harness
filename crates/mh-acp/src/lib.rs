@@ -20,6 +20,7 @@ pub mod quota;
 pub mod supervisor;
 mod trajectory;
 mod turn_activity;
+pub mod virtual_worktrees;
 mod worker_process;
 pub mod worktree;
 

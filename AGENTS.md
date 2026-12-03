@@ -16,6 +16,7 @@ Every design decision must uphold these core specifications (finalized during de
    - Git-backed sessions use a dedicated integration worktree and branch (`mh/<session_id>/integration`) and lazily created executor worktrees (`mh/<session_id>/exec-<handle>`). Keep the primary checkout untouched until explicit promotion with merge, squash, or patch. Non-Git folders offer Git initialization and use serialized shared-folder mode when isolation is unavailable. Quick Sessions initialize a managed repository when Git is available.
    - **Clean merges first.** The Git broker commits executor edits and integrates clean changes without an LLM call. On conflict, the executor gets a resolution turn in its own checkout before orchestrator fallback. Sync idle peers after configured post-merge checks pass.
    - Clone tracked worktree files with native copy-on-write when possible and use Git checkout on other filesystems. Store seed directories and check commands in SQLite. Accept changes to those settings through the authenticated API. Dehydrate only clean checkouts and recreate them at their recorded paths.
+   - Keep native Git worktrees as the default. Virtual worktrees use an on-demand Git blob cache and a per-checkout writable overlay. Query dirty paths through the authenticated loopback fsmonitor and release mounts before removing their checkouts.
 2. **Adapter vs. Session Member Separation**:
    - Distinguish **`HarnessAdapter`** (CLI binary + ACP driver + **shared subscription quota bucket**, e.g., `codex`, `claude`, `antigravity`) from **`SessionMember`** (handle `@claude`, role `orchestrator` vs `executor`, optional persona prompt, dedicated worktree).
    - The harness brand chosen as **Orchestrator** (operating in the session integration worktree) can **also** spawn/dispatch coding tasks to an executor member of the same harness brand (in its own executor worktree), drawing from the same adapter quota pool, and users can add custom-named personas (`@codex-reviewer`).
@@ -100,6 +101,8 @@ Keep crates decoupled with strict unidirectional dependencies:
 mh-core       (domain DTOs, mention parsing, wait-for graph, paths & scoped file access, configuration, token estimation)
   ▲
 mh-store      (SQLite + FTS5 schema, migrations, sessions, members, messages, trajectories, episodic memory)
+  ▲
+mh-vfs        (TreeSource, blob cache, sparse overlay, filesystem drivers)
   ▲
 mh-acp        (ACP stdio supervisor, Git worktree broker, worktree-smart permissions, multi-tier quota probes)
   ▲

@@ -230,6 +230,7 @@ pub fn enable_for_workers() -> io::Result<()> {
         .join()
         .map_err(|_| io::Error::other("Signal scope check failed"))??;
     let _ = WORKER_RULESET.set(rule);
+    mh_core::process::set_child_process_policy(guard_command);
     Ok(())
 }
 

@@ -86,6 +86,15 @@ enum Commands {
         #[arg(long)]
         caller: String,
     },
+    #[command(hide = true)]
+    VfsFsmonitor {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        mount: String,
+        version: u8,
+        since: String,
+    },
     /// Check for and install the latest published standalone release.
     Update {
         /// Check the release feed without replacing the executable.
@@ -178,11 +187,20 @@ fn main() -> anyhow::Result<()> {
             std::env::remove_var("MH_DESKTOP_NETWORK_SETTINGS");
         }
     }
-    if !matches!(cli.command, Some(Commands::McpBridge { .. })) {
+    if !matches!(
+        cli.command,
+        Some(Commands::McpBridge { .. } | Commands::VfsFsmonitor { .. })
+    ) {
         mh_server::proxy_health::initialize(cli.proxy.as_deref(), desktop_network_settings)
             .map_err(anyhow::Error::msg)?;
     }
-    let runtime = tokio::runtime::Runtime::new()?;
+    let runtime = if matches!(cli.command, Some(Commands::VfsFsmonitor { .. })) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+    } else {
+        tokio::runtime::Runtime::new()?
+    };
     #[cfg(any(windows, target_os = "macos"))]
     if !cfg!(debug_assertions)
         && !cli.no_tray
@@ -201,11 +219,26 @@ async fn run(
 ) -> anyhow::Result<()> {
     if !matches!(
         cli.command,
-        Some(Commands::McpBridge { .. } | Commands::Install { .. } | Commands::Uninstall { .. })
+        Some(
+            Commands::McpBridge { .. }
+                | Commands::VfsFsmonitor { .. }
+                | Commands::Install { .. }
+                | Commands::Uninstall { .. }
+        )
     ) {
         mh_server::proxy_health::check_at_startup(cli.desktop_child).await;
     }
     match &cli.command {
+        Some(Commands::VfsFsmonitor {
+            url,
+            mount,
+            version,
+            since,
+        }) => {
+            return mh_server::vfs_monitor::run(url, mount, *version, since)
+                .await
+                .map_err(Into::into);
+        }
         Some(Commands::Update { check }) => return mh_server::release::update_cli(*check).await,
         Some(Commands::Install { bin_dir }) => {
             return mh_server::release::install_cli(bin_dir.clone());
@@ -439,6 +472,7 @@ async fn run(
 
     info!("shutting down ACP child processes...");
     supervisor.shutdown_all().await;
+    mh_acp::virtual_worktrees::unmount_all().await;
     bridge_task.abort();
     proxy_health_task.abort();
     result

@@ -140,6 +140,8 @@ After restarting the container, interrupted streaming replies offer **Resume**. 
 
 Git worktrees can use native reflinks when the workspace filesystem supports them. Post-merge checks run inside the container’s integration checkout. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
+Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
+
 ## Preview a demo running in the container
 
 Turn this on only for remote Docker deployments. Native CLI and desktop users can open the regular localhost URL directly.

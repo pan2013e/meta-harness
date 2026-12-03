@@ -16,10 +16,37 @@ pub struct Project {
     pub check_command: Option<String>,
     #[serde(default)]
     pub cow_seed_dirs: Vec<String>,
+    #[serde(default)]
+    pub workspace_backend: WorkspaceBackendKind,
 }
 
 fn initially_recent() -> bool {
     true
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceBackendKind {
+    #[default]
+    Native,
+    Vfs,
+}
+
+impl WorkspaceBackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Vfs => "vfs",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        if value == "vfs" {
+            Self::Vfs
+        } else {
+            Self::Native
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +127,8 @@ pub struct Session {
     pub check_command_override: Option<String>,
     #[serde(default)]
     pub last_check_status: Option<GitCheckStatus>,
+    #[serde(default)]
+    pub workspace_backend_override: Option<WorkspaceBackendKind>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -599,6 +628,8 @@ pub struct StorageSummary {
     pub archived_sessions_count: u32,
     pub archived_bytes: u64,
     pub cache_and_orphans_bytes: u64,
+    #[serde(default)]
+    pub blob_cache_bytes: u64,
     pub orphan_dirs_count: u32,
     pub data_dir: String,
     pub workspaces_dir: String,

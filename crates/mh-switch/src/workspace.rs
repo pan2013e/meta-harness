@@ -7,11 +7,11 @@ use mh_acp::{
     MemberWorktree,
     supervisor::IdleMemberObserver,
     worktree::{
-        CowWorktreeOptions, dehydrate_merged_worktree, ensure_integration_with_cow,
-        ensure_member_with_cow, member_worktree_path,
+        CowWorktreeOptions, WorkspaceBackend, dehydrate_merged_worktree,
+        ensure_integration_with_backend, ensure_member_with_backend, member_worktree_path,
     },
 };
-use mh_core::{IsolationMode, Session};
+use mh_core::{IsolationMode, Session, WorkspaceBackendKind};
 
 use crate::{SwitchEngine, SwitchError};
 
@@ -30,6 +30,48 @@ impl IdleMemberObserver for WorkspaceReaper {
 }
 
 impl SwitchEngine {
+    pub fn workspace_backend_kind(
+        &self,
+        session: &Session,
+    ) -> Result<WorkspaceBackendKind, SwitchError> {
+        if let Some(kind) = session.workspace_backend_override {
+            return Ok(kind);
+        }
+        Ok(match session.project_id.as_deref() {
+            Some(id) => self.store.get_project(id)?.workspace_backend,
+            None => WorkspaceBackendKind::Native,
+        })
+    }
+
+    pub async fn vfs_options(
+        &self,
+        session_id: &str,
+        checkout: &str,
+    ) -> Result<mh_acp::virtual_worktrees::VfsWorktreeOptions, SwitchError> {
+        let base = self.internal_mcp_url.read().await;
+        let monitor_url = base
+            .strip_suffix("/internal/mcp")
+            .map(|prefix| format!("{prefix}/internal/vfs"))
+            .ok_or_else(|| {
+                SwitchError::Validation(
+                    "The local virtual filesystem listener is unavailable.".into(),
+                )
+            })?;
+        Ok(mh_acp::virtual_worktrees::VfsWorktreeOptions {
+            data_dir: self.app_paths.data_dir.clone(),
+            self_exe: self.self_exe.clone(),
+            monitor_url,
+            secret: self.member_bridge_token(session_id, &format!("vfs:{checkout}")),
+            seed_dirs: self
+                .store
+                .get_session(session_id)
+                .ok()
+                .map(|session| self.cow_seeds(&session))
+                .transpose()?
+                .unwrap_or_default(),
+        })
+    }
+
     pub(crate) async fn worker_fs_policy(
         &self,
         session: &Session,
@@ -108,21 +150,38 @@ impl SwitchEngine {
         if current.archived_at.is_some() {
             return Err(SwitchError::Cancelled);
         }
+        let kind = self.workspace_backend_kind(&current)?;
         if let (Some(branch), Some(path)) =
             (&current.integration_branch, &current.integration_wt_path)
-            && Path::new(path).join(".git").is_file()
         {
-            return Ok((branch.clone(), PathBuf::from(path)));
+            let path = Path::new(path);
+            let mounted = mh_acp::virtual_worktrees::workspace(path).is_some();
+            if path.join(".git").is_file()
+                && ((kind == WorkspaceBackendKind::Vfs && mounted)
+                    || (kind == WorkspaceBackendKind::Native
+                        && !mounted
+                        && !mh_acp::virtual_worktrees::has_virtual_backing(path)))
+            {
+                return Ok((branch.clone(), path.to_owned()));
+            }
         }
         let seeds = self.cow_seeds(&current)?;
         let enabled = self.config.read().await.git.enable_os_cow_reflinks;
-        let checkout = ensure_integration_with_cow(
+        let vfs = if kind == WorkspaceBackendKind::Vfs {
+            Some(self.vfs_options(&current.id, "_integration").await?)
+        } else {
+            None
+        };
+        let checkout = ensure_integration_with_backend(
             root,
             &current.id,
-            CowWorktreeOptions {
-                enabled,
-                seed_dirs: &seeds,
-            },
+            vfs.as_ref().map_or(
+                WorkspaceBackend::Native(CowWorktreeOptions {
+                    enabled,
+                    seed_dirs: &seeds,
+                }),
+                WorkspaceBackend::Vfs,
+            ),
         )
         .await?;
         let checkout_path = dunce::simplified(&checkout.path).to_string_lossy();
@@ -153,15 +212,23 @@ impl SwitchEngine {
         self.validate_managed_path(&member_worktree_path(root, &session.id, handle))?;
         let seeds = self.cow_seeds(session)?;
         let enabled = self.config.read().await.git.enable_os_cow_reflinks;
-        Ok(ensure_member_with_cow(
+        let vfs = if self.workspace_backend_kind(session)? == WorkspaceBackendKind::Vfs {
+            Some(self.vfs_options(&session.id, handle).await?)
+        } else {
+            None
+        };
+        Ok(ensure_member_with_backend(
             root,
             &session.id,
             integration_branch,
             handle,
-            CowWorktreeOptions {
-                enabled,
-                seed_dirs: &seeds,
-            },
+            vfs.as_ref().map_or(
+                WorkspaceBackend::Native(CowWorktreeOptions {
+                    enabled,
+                    seed_dirs: &seeds,
+                }),
+                WorkspaceBackend::Vfs,
+            ),
         )
         .await?)
     }

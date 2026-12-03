@@ -96,6 +96,7 @@ sequenceDiagram
 5. **Native copy-on-write.** When the source is clean and matches the target commit, Meta-Harness can clone tracked files using Linux reflinks, macOS clonefile, or Windows ReFS block cloning. Otherwise Git materializes the checkout. Projects may list dependency directories to seed by copy-on-write on supported filesystems.
 6. **Idle checkouts.** Hibernation removes a clean executor checkout once its commits are integrated. After 72 hours by default, the server can also remove a clean integration checkout for an idle session with no open Web Shell. Branches and paths remain available. Opening the workspace recreates its checkout.
 7. **Integration conflicts and checks.** The broker aborts its conflicting integration merge and gives the executor one resolution turn in its own worktree. An unresolved executor attempt falls back to the orchestrator when available. A saved post-merge command runs in the integration checkout, with superseded checks cancelled. Idle worktrees sync after the current check passes. **Fix** requests an explicit turn for a failed check.
+8. **Virtual worktrees.** A project can choose the virtual backend and an isolated Git session can override it. The backend loads Git manifests and fetches file contents on demand through a shared blob cache. A sparse overlay stores writes and deletions. Per-worktree Git fsmonitor configuration queries a loopback endpoint using a mount-scoped credential. Release the mount before Git removes its checkout.
 
 ### Review cost on large projects
 
@@ -277,6 +278,8 @@ The web client opens `GET /api/sessions/{id}?view=chat` for session metadata and
 The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared Rust DTOs](../crates/mh-core/src/domain.rs) and the [web API client](../web/src/api/client.ts) describe payloads.
 
 `PATCH /api/projects/{id}` saves `check_command` and `cow_seed_dirs`. `PATCH /api/sessions/{id}` saves `check_command_override`, where `null` inherits the project command and an empty string disables it. The session exposes `last_check_status` and sends updates as `git.check_updated`. `POST /api/sessions/{id}/check-fix` accepts the current failed `commit_sha`.
+
+`GET /api/vfs/status` reports the local filesystem driver and setup information. `PATCH /api/projects/{id}` accepts `workspace_backend` and `PATCH /api/sessions/{id}` accepts `workspace_backend_override`. `GET /api/storage` includes `blob_cache_bytes`. Clearing caches keeps blobs pinned by a mounted workspace.
 
 | Area | Routes and behavior |
 | :--- | :--- |

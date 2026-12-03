@@ -2,7 +2,8 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
-import type { Project, Session } from "../../types/api";
+import type { Project, Session, WorkspaceBackend } from "../../types/api";
+import { WorkspaceBackendPicker } from "./WorkspaceBackendPicker";
 
 const input = "block w-full rounded-lg border border-line-strong bg-elevated px-3 py-2 text-xs text-ink";
 const action = "rounded-lg border border-line bg-elevated px-3 py-2 text-xs font-medium text-ink disabled:opacity-50";
@@ -23,6 +24,17 @@ export function SessionGitSettings({ session }: { session: Session }) {
       setSaving(false);
     }
   };
+  const changeBackend = async (backend: WorkspaceBackend | null) => {
+    setSaving(true);
+    try {
+      const { session: updated } = await api.patchSession(session.id, { workspace_backend_override: backend });
+      useAppStore.getState().handleWsEvent({ type: "session.updated", session: updated });
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      setSaving(false);
+    }
+  };
   return <section className="space-y-2">
     <h3 className="settings-heading">Session post-merge check</h3>
     <form className="space-y-3 rounded-xl border border-line bg-panel p-4"
@@ -33,6 +45,9 @@ export function SessionGitSettings({ session }: { session: Session }) {
       </label>
       <p className="text-xs text-ink-muted">The check runs in the integration worktree. Save a blank command to disable it for this session.</p>
       {session.last_check_status && <p className="text-xs text-ink-soft" role="status">{session.last_check_status.summary}</p>}
+      <WorkspaceBackendPicker label="Session workspace backend" value={session.workspace_backend_override ?? null}
+        onChange={(value) => void changeBackend(value)}
+        inherit disabled={saving} />
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={action} disabled={saving}>Save session check</button>
         {session.project_id && <button type="button" className={action} disabled={saving}
@@ -46,12 +61,14 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const [command, setCommand] = useState(project.check_command ?? "");
   const [directories, setDirectories] = useState(project.cow_seed_dirs?.join("\n") ?? "");
   const [saving, setSaving] = useState(false);
+  const [backend, setBackend] = useState<WorkspaceBackend>(project.workspace_backend ?? "native");
   const save = async () => {
     setSaving(true);
     try {
       const result = await api.patchProject(project.id, {
         check_command: command.trim() || null,
         cow_seed_dirs: directories.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
+        ...(backend !== (project.workspace_backend ?? "native") && { workspace_backend: backend }),
       });
       setCommand(result.project.check_command ?? "");
       setDirectories(result.project.cow_seed_dirs?.join("\n") ?? "");
@@ -75,6 +92,8 @@ export function ProjectGitSettings({ project }: { project: Project }) {
         <textarea className={input} rows={3} value={directories} onChange={(event) => setDirectories(event.currentTarget.value)} />
       </label>
       <p className="text-xs text-ink-muted">Enter one workspace-relative directory per line. Seeding requires filesystem support.</p>
+      <WorkspaceBackendPicker label="Project workspace backend" value={backend}
+        onChange={(value) => setBackend(value ?? "native")} disabled={saving} />
       <button type="submit" className={action} disabled={saving}>Save project worktree settings</button>
     </form>
   </section>;

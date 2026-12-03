@@ -3729,6 +3729,168 @@ async fn hibernated_executor_reopens_the_same_checkout_and_acp_session() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let status: Value = http
+        .get(format!("{base}/api/vfs/status"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    if status["status"]["available"] != true {
+        assert!(
+            status["status"]["detail"]
+                .as_str()
+                .is_some_and(|detail| !detail.is_empty())
+        );
+        server.abort();
+        return;
+    }
+    let root = temp.path().join("virtual-project");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("tracked.txt"), "primary").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("VFS", root.to_str().unwrap(), true)
+        .unwrap();
+    let project_url = format!("{base}/api/projects/{}", project.id);
+    http.patch(&project_url)
+        .json(&json!({"workspace_backend":"vfs"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let created: Value = http
+        .post(format!("{project_url}/sessions"))
+        .json(&json!({"title":"Virtual worktree", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let checkout =
+        std::path::PathBuf::from(created["session"]["integration_wt_path"].as_str().unwrap());
+    assert!(mh_acp::virtual_worktrees::workspace(&checkout).is_some());
+    let (hook, capability) = mh_acp::virtual_worktrees::monitor_hook(&checkout).unwrap();
+    let mount_id = hook.split_whitespace().last().unwrap();
+    let monitor = format!("{base}/internal/vfs/{mount_id}");
+    let denied = http
+        .post(&monitor)
+        .json(&json!({"since":"invalid"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let initial = http
+        .post(&monitor)
+        .bearer_auth(&capability)
+        .json(&json!({"since":"invalid"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let cursor = std::str::from_utf8(initial.split(|&byte| byte == 0).next().unwrap()).unwrap();
+    let mut git = tokio::process::Command::new(which::which("git").unwrap());
+    mh_acp::prepare_isolated_command(&mut git);
+    let child = git
+        .current_dir(&checkout)
+        .args(["status", "--porcelain"])
+        .env("MH_VFS_MONITOR_TOKEN", &capability)
+        .env("GIT_TRACE", "1")
+        .kill_on_drop(true)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _tree = mh_acp::ProcessTreeGuard::attach(&child);
+    let result = child.wait_with_output().await.unwrap();
+    let trace = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{trace}");
+    assert!(result.stdout.is_empty(), "{:?}", result.stdout);
+    assert!(trace.contains("vfs-fsmonitor"), "{trace}");
+    assert!(!trace.contains("failed to run"), "{trace}");
+
+    engine
+        .execute_member_turn(
+            sid,
+            "vfs-edit",
+            task_for(
+                "codex",
+                r#"[MOCK:WRITE path="tracked.txt" content="virtual edit"]"#,
+            ),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::fs::read_to_string(checkout.join("tracked.txt"))
+            .await
+            .unwrap(),
+        "virtual edit"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(root.join("tracked.txt"))
+            .await
+            .unwrap(),
+        "primary"
+    );
+    assert!(
+        mh_acp::virtual_worktrees::workspace(&checkout)
+            .unwrap()
+            .dirty_paths()
+            .is_empty()
+    );
+    let delta = http
+        .post(&monitor)
+        .bearer_auth(&capability)
+        .json(&json!({"since":cursor}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(
+        delta
+            .split(|&byte| byte == 0)
+            .skip(1)
+            .any(|path| path == b"tracked.txt")
+    );
+    http.patch(format!("{base}/api/sessions/{sid}"))
+        .json(&json!({"archived":true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(!checkout.exists());
+    assert!(mh_acp::virtual_worktrees::workspace(&checkout).is_none());
+    let registered = root.join(".git/worktrees");
+    if registered.is_dir() {
+        assert!(std::fs::read_dir(registered).unwrap().next().is_none());
+    }
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn persona_scopes_disallow_broker_and_direct_writes() {
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;

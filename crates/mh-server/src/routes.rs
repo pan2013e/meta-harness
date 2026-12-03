@@ -16,9 +16,8 @@ use serde_json::{Value, json};
 
 use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
 use mh_acp::{
-    checkpoint_session_worktrees, commit_worktree_if_dirty, ensure_session_integration_worktree,
-    get_session_diff, init_git_repo, inspect_repo, prune_session_worktree_checkouts,
-    prune_session_worktrees, sync_member_worktree,
+    checkpoint_session_worktrees, commit_worktree_if_dirty, get_session_diff, init_git_repo,
+    inspect_repo, prune_session_worktree_checkouts, prune_session_worktrees, sync_member_worktree,
 };
 use mh_core::{
     ChatImage, ChatImageInput, DiffStat, GuidanceMode, IsolationMode, MemberRole, MemberStatus,
@@ -912,7 +911,8 @@ async fn create_session_workspace(
     let cfg = state.switch.config.read().await.clone();
     let sid = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
     let managed_workspace;
-    let (root_path, git_workspace, cow_seed_dirs) = if let Some(ref pid) = project_id {
+    let (root_path, git_workspace, cow_seed_dirs, backend_kind) = if let Some(ref pid) = project_id
+    {
         let proj = state
             .switch
             .store
@@ -931,7 +931,7 @@ async fn create_session_workspace(
         let git =
             proj.is_git_repo || path.join(".git").exists() || inspect_repo(&path).await.is_git_repo;
         managed_workspace = None;
-        (path, git, proj.cow_seed_dirs)
+        (path, git, proj.cow_seed_dirs, proj.workspace_backend)
     } else {
         let parent = &state.switch.app_paths.workspaces_dir;
         tokio::fs::create_dir_all(parent)
@@ -946,7 +946,7 @@ async fn create_session_workspace(
         let path = workspace.path().to_path_buf();
         let git = which::which("git").is_ok();
         managed_workspace = Some(workspace);
-        (path, git, Vec::new())
+        (path, git, Vec::new(), mh_core::WorkspaceBackendKind::Native)
     };
 
     let ready = state.switch.chat_adapter_ids(&cfg).await;
@@ -1084,14 +1084,30 @@ async fn create_session_workspace(
         if project_id.is_some() {
             require_repository_root(&root_path).await?;
         }
+        let virtual_options = if backend_kind == mh_core::WorkspaceBackendKind::Vfs {
+            let mut options = state
+                .switch
+                .vfs_options(&sid, "_integration")
+                .await
+                .map_err(map_switch_err)?;
+            options.seed_dirs = cow_seed_dirs.clone();
+            Some(options)
+        } else {
+            None
+        };
         Some(
-            mh_acp::worktree::create_integration_with_cow(
+            mh_acp::worktree::create_integration_with_backend(
                 &root_path,
                 &sid,
-                mh_acp::worktree::CowWorktreeOptions {
-                    enabled: cfg.git.enable_os_cow_reflinks,
-                    seed_dirs: &cow_seed_dirs,
-                },
+                virtual_options.as_ref().map_or(
+                    mh_acp::worktree::WorkspaceBackend::Native(
+                        mh_acp::worktree::CowWorktreeOptions {
+                            enabled: cfg.git.enable_os_cow_reflinks,
+                            seed_dirs: &cow_seed_dirs,
+                        },
+                    ),
+                    mh_acp::worktree::WorkspaceBackend::Vfs,
+                ),
             )
             .await
             .map_err(|e| {
@@ -1278,6 +1294,8 @@ pub struct PatchSessionRequest {
     pub guidance_mode: Option<GuidanceMode>,
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub check_command_override: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
+    pub workspace_backend_override: Option<Option<mh_core::WorkspaceBackendKind>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1285,6 +1303,30 @@ pub struct PatchProjectRequest {
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub check_command: Option<Option<String>>,
     pub cow_seed_dirs: Option<Vec<String>>,
+    pub workspace_backend: Option<mh_core::WorkspaceBackendKind>,
+}
+
+pub async fn vfs_status() -> Json<Value> {
+    Json(json!({"status":mh_acp::virtual_worktrees::probe_vfs_driver()}))
+}
+
+fn validate_vfs_backend(
+    kind: Option<mh_core::WorkspaceBackendKind>,
+    git: bool,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if kind == Some(mh_core::WorkspaceBackendKind::Vfs) {
+        if !git {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Virtual worktrees require an isolated Git workspace.",
+            ));
+        }
+        let status = mh_acp::virtual_worktrees::probe_vfs_driver();
+        if !status.available {
+            return Err(err_resp(StatusCode::CONFLICT, status.detail));
+        }
+    }
+    Ok(())
 }
 
 fn validate_check_command(
@@ -1317,6 +1359,7 @@ pub async fn patch_project(
         .switch
         .project_directory(&project.root_path)
         .map_err(map_switch_err)?;
+    validate_vfs_backend(body.workspace_backend, project.is_git_repo)?;
     let cow_seed_dirs = body
         .cow_seed_dirs
         .as_deref()
@@ -1331,6 +1374,7 @@ pub async fn patch_project(
             PatchProjectParams {
                 check_command: validate_check_command(body.check_command)?,
                 cow_seed_dirs,
+                workspace_backend: body.workspace_backend,
             },
         )
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -1338,9 +1382,10 @@ pub async fn patch_project(
     Ok(Json(json!({"project":project})))
 }
 
-fn deserialize_orchestrator_patch<'de, D>(value: D) -> Result<Option<Option<String>>, D::Error>
+fn deserialize_orchestrator_patch<'de, D, T>(value: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
     Option::deserialize(value).map(Some)
 }
@@ -1396,6 +1441,10 @@ pub async fn patch_session(
         .get_session(&session_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
 
+    validate_vfs_backend(
+        body.workspace_backend_override.flatten(),
+        existing.isolation_mode == IsolationMode::WorktreePerMember,
+    )?;
     let mut archived_at_patch: Option<Option<i64>> = None;
     if let Some(archive) = body.archived {
         if archive && existing.archived_at.is_none() {
@@ -1428,9 +1477,36 @@ pub async fn patch_session(
                     .switch
                     .resolve_session_repo_root(&existing)
                     .map_err(map_switch_err)?;
-                let int = ensure_session_integration_worktree(&repo_root, &session_id)
-                    .await
-                    .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+                let mut restored = existing.clone();
+                if let Some(kind) = body.workspace_backend_override {
+                    restored.workspace_backend_override = kind;
+                }
+                let vfs = if state
+                    .switch
+                    .workspace_backend_kind(&restored)
+                    .map_err(map_switch_err)?
+                    == mh_core::WorkspaceBackendKind::Vfs
+                {
+                    Some(
+                        state
+                            .switch
+                            .vfs_options(&session_id, "_integration")
+                            .await
+                            .map_err(map_switch_err)?,
+                    )
+                } else {
+                    None
+                };
+                let int = mh_acp::worktree::ensure_integration_with_backend(
+                    &repo_root,
+                    &session_id,
+                    vfs.as_ref().map_or(
+                        mh_acp::worktree::WorkspaceBackend::Native(Default::default()),
+                        mh_acp::worktree::WorkspaceBackend::Vfs,
+                    ),
+                )
+                .await
+                .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
                 let int_wt = dunce::simplified(&int.path).to_string_lossy().into_owned();
                 state
                     .switch
@@ -1470,6 +1546,7 @@ pub async fn patch_session(
             pinned: body.pinned,
             guidance_mode: body.guidance_mode,
             check_command_override,
+            workspace_backend_override: body.workspace_backend_override,
         },
     );
     if matches!(archived_at_patch, Some(Some(_))) && patched.is_err() {
@@ -2867,6 +2944,12 @@ async fn dir_size_bytes(root: PathBuf) -> u64 {
         }
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
+            if dir.file_name().is_some_and(|name| {
+                name == "_integration" || name.to_string_lossy().starts_with("_exec_")
+            }) && mh_acp::virtual_worktrees::workspace(&dir).is_some()
+            {
+                continue;
+            }
             let Ok(rd) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -3004,6 +3087,11 @@ async fn compute_storage_summary(
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
         .saturating_add(cache_and_orphans_bytes);
+    let blob_cache_bytes = if scan == StorageScan::Archived {
+        0
+    } else {
+        dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs")).await
+    };
 
     Ok(StorageSummary {
         total_bytes,
@@ -3015,6 +3103,7 @@ async fn compute_storage_summary(
         archived_sessions_count: sessions.values().filter(|&&archived| archived).count() as u32,
         archived_bytes,
         cache_and_orphans_bytes,
+        blob_cache_bytes,
         orphan_dirs_count,
         data_dir: dunce::simplified(&switch.app_paths.data_dir)
             .to_string_lossy()
@@ -3137,6 +3226,15 @@ pub async fn cleanup_storage_handler(
             }
         }
         for sub in ["cache", "logs"] {
+            if sub == "cache"
+                && state.switch.app_paths.data_dir.join("cache/blobs").is_dir()
+                && !mh_acp::virtual_worktrees::clear_blob_cache(&state.switch.app_paths.data_dir)
+                    .map_err(|error| {
+                        err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                    })?
+            {
+                continue;
+            }
             let dir = state.switch.app_paths.data_dir.join(sub);
             if dir.exists() {
                 let _ = tokio::fs::remove_dir_all(&dir).await;

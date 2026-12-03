@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, params};
 
 use mh_core::{
     AccessScopeSpec, GitCheckStatus, GuidanceMode, IsolationMode, MemberRole, PermissionPolicy,
-    PermissionRule, Session, SessionMember,
+    PermissionRule, Session, SessionMember, WorkspaceBackendKind,
 };
 
 use crate::{Store, StoreError, from_json_column, now_millis, read_access_scope};
@@ -35,6 +35,7 @@ pub struct PatchSessionParams {
     pub pinned: Option<bool>,
     pub guidance_mode: Option<GuidanceMode>,
     pub check_command_override: Option<Option<String>>,
+    pub workspace_backend_override: Option<Option<WorkspaceBackendKind>>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,7 +161,7 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override
                  FROM sessions WHERE project_id = ?1{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -172,7 +173,7 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override
                  FROM sessions WHERE project_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
@@ -203,7 +204,7 @@ impl Store {
                     integration_branch, integration_wt_path, isolation_mode,
                     orchestrator_member, confirm_before_dispatch, max_hops,
                     permission_policy, working_summary, archived_at, created_at, updated_at,
-                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json
+                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override
              FROM sessions{where_clause} ORDER BY updated_at DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -249,14 +250,18 @@ impl Store {
         if let Some(command) = patch.check_command_override {
             current.check_command_override = command;
         }
+        if let Some(backend) = patch.workspace_backend_override {
+            current.workspace_backend_override = backend;
+        }
         current.updated_at = now_millis();
 
         tx.execute(
             "UPDATE sessions
              SET title = ?1, orchestrator_member = ?2, confirm_before_dispatch = ?3,
                  max_hops = ?4, permission_policy = ?5, working_summary = ?6, archived_at = ?7,
-                 updated_at = ?8, pinned = ?9, guidance_mode = ?10, check_command_override = ?11
-             WHERE id = ?12",
+                 updated_at = ?8, pinned = ?9, guidance_mode = ?10, check_command_override = ?11,
+                 workspace_backend_override = ?12
+             WHERE id = ?13",
             params![
                 current.title,
                 current.orchestrator_member,
@@ -269,6 +274,9 @@ impl Store {
                 current.pinned,
                 current.guidance_mode.as_str(),
                 current.check_command_override,
+                current
+                    .workspace_backend_override
+                    .map(WorkspaceBackendKind::as_str),
                 id,
             ],
         )?;
@@ -304,11 +312,11 @@ impl Store {
                 id, project_id, title, base_branch, base_commit_sha, integration_branch,
                 integration_wt_path, isolation_mode, orchestrator_member, confirm_before_dispatch,
                 max_hops, permission_policy, working_summary, created_at, updated_at, guidance_mode, forked_from,
-                check_command_override
+                check_command_override, workspace_backend_override
              )
              SELECT ?2, project_id, title || ' (fork)', base_branch, base_commit_sha, ?3, ?4,
                     isolation_mode, orchestrator_member, confirm_before_dispatch, max_hops,
-                    permission_policy, working_summary, ?5, ?5, guidance_mode, id, check_command_override
+                    permission_policy, working_summary, ?5, ?5, guidance_mode, id, check_command_override, workspace_backend_override
              FROM sessions WHERE id = ?1",
             params![source, id, integration_branch, integration_path, now_millis()],
         )?;
@@ -766,7 +774,7 @@ fn read_session(conn: &rusqlite::Connection, id: &str) -> Result<Session, StoreE
                 integration_branch, integration_wt_path, isolation_mode,
                 orchestrator_member, confirm_before_dispatch, max_hops,
                 permission_policy, working_summary, archived_at, created_at, updated_at,
-                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json
+                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override
          FROM sessions WHERE id = ?1",
         [id],
         map_session_row,
@@ -802,6 +810,10 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
             .as_deref()
             .map(|value| from_json_column(value, 20))
             .transpose()?,
+        workspace_backend_override: row
+            .get::<_, Option<String>>(21)?
+            .as_deref()
+            .map(WorkspaceBackendKind::parse),
     })
 }
 

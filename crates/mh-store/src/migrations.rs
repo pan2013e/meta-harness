@@ -172,7 +172,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
 }
 
 pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
-    apply_migrations_through(conn, 18)
+    apply_migrations_through(conn, 19)
 }
 
 fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<(), StoreError> {
@@ -451,6 +451,15 @@ fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<()
              COMMIT;",
         )?;
     }
+    if current_ver < 19 && latest_version >= 19 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN workspace_backend TEXT NOT NULL DEFAULT 'native';
+             ALTER TABLE sessions ADD COLUMN workspace_backend_override TEXT DEFAULT NULL;
+             INSERT INTO schema_migrations (version) VALUES (19);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -459,6 +468,56 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn v19_upgrades_legacy_projects_to_the_native_backend() {
+        use mh_core::WorkspaceBackendKind;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v18.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 18).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects (id,name,root_path,created_at,last_opened_at) VALUES ('p','Old','/old',1,2);
+                 INSERT INTO sessions (id,project_id,title,created_at,updated_at) VALUES ('s','p','Old',1,2);",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.get_project("p").unwrap().workspace_backend,
+            WorkspaceBackendKind::Native
+        );
+        assert_eq!(
+            store.get_session("s").unwrap().workspace_backend_override,
+            None
+        );
+        store
+            .patch_project(
+                "p",
+                PatchProjectParams {
+                    workspace_backend: Some(WorkspaceBackendKind::Vfs),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .patch_session(
+                "s",
+                PatchSessionParams {
+                    workspace_backend_override: Some(Some(WorkspaceBackendKind::Native)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store.get_project("p").unwrap().workspace_backend,
+            WorkspaceBackendKind::Vfs
+        );
+        assert_eq!(
+            store.get_session("s").unwrap().workspace_backend_override,
+            Some(WorkspaceBackendKind::Native)
+        );
+    }
 
     #[test]
     fn v17_preserves_existing_sessions_and_round_trips_workspace_settings() {
@@ -496,6 +555,7 @@ mod tests {
                 PatchProjectParams {
                     check_command: Some(Some("cargo check".into())),
                     cow_seed_dirs: Some(vec!["node_modules".into(), ".venv".into()]),
+                    workspace_backend: None,
                 },
             )
             .unwrap();

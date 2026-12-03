@@ -19,6 +19,7 @@ thiserror = { workspace = true }
 dunce = { workspace = true }
 dirs = { workspace = true }
 globset = { workspace = true }
+tokio = { workspace = true }
 url = "2"
 uuid = { workspace = true }
 
@@ -26,4 +27,4 @@ uuid = { workspace = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }

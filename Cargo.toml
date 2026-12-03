@@ -3,19 +3,21 @@ resolver = "2"
 members = [
     "crates/mh-core",
     "crates/mh-store",
+    "crates/mh-vfs",
     "crates/mh-acp",
     "crates/mh-switch",
     "crates/mh-server",
 ]
 
 [workspace.package]
-version = "0.26.0"
+version = "0.27.0"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
 mh-core = { path = "crates/mh-core" }
 mh-store = { path = "crates/mh-store" }
+mh-vfs = { path = "crates/mh-vfs" }
 mh-acp = { path = "crates/mh-acp" }
 mh-switch = { path = "crates/mh-switch" }
 

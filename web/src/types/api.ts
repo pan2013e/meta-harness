@@ -67,7 +67,11 @@ export interface Project {
   last_opened_at: number;
   check_command?: string | null;
   cow_seed_dirs?: string[];
+  workspace_backend?: WorkspaceBackend;
 }
+
+export type WorkspaceBackend = "native" | "vfs";
+export interface VfsDriverStatus { driver: string; available: boolean; detail: string }
 
 export type GuidanceMode = "queue" | "interrupt";
 
@@ -91,6 +95,7 @@ export interface Session {
   forked_from?: string | null;
   check_command_override?: string | null;
   last_check_status?: GitCheckStatus | null;
+  workspace_backend_override?: WorkspaceBackend | null;
   created_at: number;
   updated_at: number;
 }
@@ -302,6 +307,7 @@ export interface StorageSummary {
   archived_sessions_count: number;
   archived_bytes: number;
   cache_and_orphans_bytes: number;
+  blob_cache_bytes?: number;
   orphan_dirs_count: number;
   data_dir: string;
   workspaces_dir: string;

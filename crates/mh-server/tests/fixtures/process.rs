@@ -33,6 +33,14 @@ enum Commands {
         #[arg(long)]
         caller: String,
     },
+    VfsFsmonitor {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        mount: String,
+        version: u8,
+        since: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -100,5 +108,13 @@ async fn main() -> anyhow::Result<()> {
             session,
             caller,
         } => mh_server::mcp_bridge::run_mcp_bridge(url, session, caller).await,
+        Commands::VfsFsmonitor {
+            url,
+            mount,
+            version,
+            since,
+        } => mh_server::vfs_monitor::run(&url, &mount, version, &since)
+            .await
+            .map_err(Into::into),
     }
 }

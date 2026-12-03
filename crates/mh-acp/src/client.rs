@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
 use tracing::{debug, warn};
 
@@ -26,6 +28,18 @@ use crate::protocol::{
 };
 use crate::trajectory::{TrajectoryUpdate, parse_tool_update, push_update};
 use crate::worker_process::{self, WorkerProcess};
+
+const MAX_ACP_FRAME_BYTES: usize = 32 * 1024 * 1024;
+const MAX_STDERR_LINE_BYTES: usize = 8 * 1024;
+
+async fn read_line_chunk(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<usize> {
+    line.clear();
+    reader.take(limit as u64 + 1).read_until(b'\n', line).await
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct PromptTextOutput {
@@ -211,13 +225,29 @@ impl AcpClient {
         if let Some(err_stream) = stderr {
             let tail_clone = Arc::clone(&stderr_tail);
             tokio::spawn(async move {
-                let mut lines = BufReader::new(err_stream).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let mut q = tail_clone.lock().await;
-                    if q.len() >= 100 {
-                        q.pop_front();
+                let mut reader = BufReader::new(err_stream);
+                let mut bytes = Vec::new();
+                let mut discarding = false;
+                while let Ok(read) =
+                    read_line_chunk(&mut reader, &mut bytes, MAX_STDERR_LINE_BYTES).await
+                    && read != 0
+                {
+                    let complete = bytes.ends_with(b"\n") || read <= MAX_STDERR_LINE_BYTES;
+                    if !discarding {
+                        bytes.truncate(MAX_STDERR_LINE_BYTES);
+                        let mut line = String::from_utf8_lossy(&bytes)
+                            .trim_end_matches(['\r', '\n'])
+                            .to_owned();
+                        if !complete {
+                            line.push_str(" [truncated]");
+                        }
+                        let mut q = tail_clone.lock().await;
+                        if q.len() >= 100 {
+                            q.pop_front();
+                        }
+                        q.push_back(line);
                     }
-                    q.push_back(line);
+                    discarding = !complete;
                 }
             });
         }
@@ -265,7 +295,8 @@ impl AcpClient {
             let weak_for_reader = weak.clone();
             let pending_for_reader = Arc::clone(&pending);
             let reader_task = tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
                 let exited = async {
                     #[cfg(target_os = "linux")]
                     if let Some(lifetime) = scoped_lifetime {
@@ -279,18 +310,32 @@ impl AcpClient {
                     let next = tokio::select! {
                         // Drain any final ACP output already queued before observing the exit.
                         biased;
-                        line = lines.next_line() => line,
+                        read = read_line_chunk(&mut reader, &mut line, MAX_ACP_FRAME_BYTES) => read,
                         _ = &mut exited => break,
                     };
-                    let Ok(Some(line)) = next else {
+                    let Ok(read) = next else {
                         break;
+                    };
+                    if read == 0 {
+                        break;
+                    }
+                    if read > MAX_ACP_FRAME_BYTES {
+                        warn!(
+                            limit = MAX_ACP_FRAME_BYTES,
+                            "ACP worker sent an oversized message"
+                        );
+                        break;
+                    }
+                    let Ok(line) = std::str::from_utf8(&line) else {
+                        debug!(bytes = read, "Ignoring non-UTF-8 ACP output");
+                        continue;
                     };
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
                     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                        debug!("ignoring non-JSON line from ACP stdout: {trimmed}");
+                        debug!(bytes = read, "Ignoring non-JSON ACP output");
                         continue;
                     };
                     if val.get("method").is_some() && val.get("id").is_some() {

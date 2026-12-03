@@ -1876,24 +1876,34 @@ pub async fn post_message(
         .map(ChatImage::decode)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error))?;
-    let msg = state
-        .switch
-        .handle_user_message_with_overrides(
-            &session_id,
-            body.content,
-            TurnModelSelection {
-                model: body.model,
-                effort: body.effort,
-            },
-            body.recipient_overrides,
-            images,
-            mh_switch::UserMessageContext {
-                id: body.client_message_id,
-                time_zone: body.client_time_zone,
-            },
+    // An accepted send must finish routing even if the browser loses its HTTP response.
+    let msg = tokio::spawn(async move {
+        state
+            .switch
+            .handle_user_message_with_overrides(
+                &session_id,
+                body.content,
+                TurnModelSelection {
+                    model: body.model,
+                    effort: body.effort,
+                },
+                body.recipient_overrides,
+                images,
+                mh_switch::UserMessageContext {
+                    id: body.client_message_id,
+                    time_zone: body.client_time_zone,
+                },
+            )
+            .await
+    })
+    .await
+    .map_err(|_| {
+        err_resp(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not process the message",
         )
-        .await
-        .map_err(map_switch_err)?;
+    })?
+    .map_err(map_switch_err)?;
     Ok(Json(json!({ "message": msg })))
 }
 
@@ -2152,7 +2162,6 @@ pub(crate) async fn read_session_worktree_file(
             return (StatusCode::NOT_FOUND, "file is outside the preview scope").into_response();
         }
     }
-    const PREVIEW_LIMIT: u64 = 24 * 1024 * 1024;
     let Ok(Ok(file)) =
         tokio::task::spawn_blocking(move || mh_core::scoped_file::open_read(&candidate)).await
     else {
@@ -2166,14 +2175,26 @@ pub(crate) async fn read_session_worktree_file(
         return (StatusCode::NOT_FOUND, "file not found").into_response();
     }
     let size = metadata.len();
-    let preview = !matches!(access, FileAccess::Download);
-    if preview && size > PREVIEW_LIMIT {
+    let limit = match access {
+        FileAccess::Download => None,
+        FileAccess::Preview
+            if !mime.starts_with("text/html")
+                && !mime.starts_with("image/")
+                && mime != "application/pdf" =>
+        {
+            // The workspace renders other file types through its 1 MiB text viewer.
+            Some(1024 * 1024)
+        }
+        FileAccess::Preview | FileAccess::SharedPreview { .. } => Some(24 * 1024 * 1024),
+    };
+    if limit.is_some_and(|limit| size > limit) {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
             "File is too large to preview.",
         )
             .into_response();
     }
+    let preview = limit.is_some();
     let content_policy = if preview && mime.starts_with("text/html") {
         "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
     } else {

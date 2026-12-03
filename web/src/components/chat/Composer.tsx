@@ -768,15 +768,25 @@ export const Composer = memo(function Composer({
       return;
     }
 
-    updateComposerDraft(draftKey, () => ({ text: "", sending: true,
-      pending: { id: crypto.randomUUID(), content: raw, imageCount: images.length, preparing: !activeSession } }));
+    const retry = useAppStore.getState().composerDrafts[draftKey]?.retry;
+    const overridesKey = JSON.stringify(overrides);
+    const imageUrls = images.map(({ url }) => url);
+    const id = retry?.content === raw && retry.overrides === overridesKey &&
+      retry.imageUrls.length === imageUrls.length &&
+      retry.imageUrls.every((url, index) => url === imageUrls[index])
+      ? retry.id : crypto.randomUUID();
+    updateComposerDraft(draftKey, () => ({
+      text: "", sending: true,
+      pending: { id, content: raw, imageCount: images.length, preparing: !activeSession },
+      retry: { id, content: raw, overrides: overridesKey, imageUrls },
+    }));
     try {
       const attachments = images.length ? await Promise.all(images.map(({ file }) => encodeImage(file))) : [];
       checkSendTarget();
       await sendMessage(raw, attachments.length ? { ...opts, images: attachments } : opts);
       clearSentQuotes();
       for (const { url } of images) URL.revokeObjectURL(url);
-      updateComposerDraft(draftKey, (draft) => ({ images: draft.images.filter((image) => !images.includes(image)) }));
+      updateComposerDraft(draftKey, (draft) => ({ retry: undefined, images: draft.images.filter((image) => !images.includes(image)) }));
     } catch (error) {
       restoreDraft();
       setError(error instanceof Error ? error.message : String(error));

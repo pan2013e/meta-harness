@@ -801,6 +801,32 @@ it("shows a pending first message during workspace setup and restores a failed d
   expect(serializeMentionDom(editor)).toBe("First prompt");
 });
 
+it("reuses the message ID when retrying a draft after losing the response", async () => {
+  useAppStore.setState({ probes: [{
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "codex-acp", auth_detected: true, auth_hint: "Signed in", strengths: [],
+  }] });
+  const create = vi.spyOn(api, "createStandaloneSession").mockResolvedValue({ session: testSession, members: [] });
+  const post = vi.spyOn(api, "postMessage").mockRejectedValue(new TypeError("Connection dropped"));
+  render(<ChatPane />);
+  const editor = screen.getByRole("textbox", { name: "Message group chat" });
+  editor.textContent = "Retry this message";
+  fireEvent.input(editor);
+  const send = () => fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  send();
+  await waitFor(() => {
+    expect(post).toHaveBeenCalledOnce();
+    expect(serializeMentionDom(editor)).toBe("Retry this message");
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(false);
+  });
+  send();
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  const id = post.mock.calls[0][2]?.client_message_id;
+  expect(id).toBeTruthy();
+  expect(post.mock.calls[1][2]?.client_message_id).toBe(id);
+  expect(create).toHaveBeenCalledOnce();
+});
+
 describe("Chat approvals and image inputs", () => {
   it("only resolves approval shortcuts from the visible chat", () => {
     const resolvePermission = vi.fn().mockResolvedValue(undefined);
@@ -846,11 +872,17 @@ describe("Chat approvals and image inputs", () => {
     await waitFor(() => expect(screen.queryByRole("img", { name: file.name })).toBeNull());
   });
 
-  it("removes a permission card as soon as the server accepts the decision", async () => {
+  it.each([
+    { button: /Allow Once/, optionId: "once", pattern: undefined },
+    { button: /for Session/, optionId: "always", pattern: '["git",["status"]]' },
+  ])("submits $optionId approval and removes the resolved card", async ({ button, optionId, pattern }) => {
     const prompt: PendingPermissionView = {
       request_id: "permission", session_id: "session", member_handle: "codex", turn_id: "turn",
-      title: "Approve command", detail: "Command details", tool_kind: "terminal", suggested_pattern: null,
-      options: [{ option_id: "once", label: "Allow once", kind: "allow_once" }], created_at: 0,
+      title: "Approve command", detail: "Command details", tool_kind: "terminal", suggested_pattern: '["git",["status"]]',
+      options: [
+        { option_id: "once", label: "Allow once", kind: "allow_once" },
+        { option_id: "always", label: "Allow for session", kind: "allow_always" },
+      ], created_at: 0,
     };
     useAppStore.setState({
       activeSession: {
@@ -861,14 +893,15 @@ describe("Chat approvals and image inputs", () => {
       },
       pendingPermissions: [prompt],
     });
-    vi.spyOn(api, "resolvePermission").mockResolvedValue({ resolved: true });
+    const resolve = vi.spyOn(api, "resolvePermission").mockResolvedValue({ resolved: true });
     const card: ChatMessage = {
       id: "card", seq: 1, session_id: "session", chain_id: "chain", parent_msg_id: null, sender_kind: "system",
       sender_id: "codex", recipients: [], kind: "permission_card", content: prompt.title, turn_id: "turn",
       metadata: { ...prompt }, created_at: 0,
     };
     render(<MessageRow message={card} consultReplies={[]} />);
-    fireEvent.click(screen.getByRole("button", { name: /Allow Once/ }));
+    fireEvent.click(screen.getByRole("button", { name: button }));
+    expect(resolve).toHaveBeenCalledWith("session", "permission", optionId, pattern);
     await waitFor(() => expect(screen.queryByText(/Permission Required/)).toBeNull());
   });
 

@@ -275,7 +275,7 @@ impl Store {
         let mut current_bytes = 0;
         let mut has_more = false;
         for row in rows {
-            let ev = row?;
+            let mut ev = row?;
             let include = match detail {
                 TrajectoryDetailLevel::Summary => false,
                 TrajectoryDetailLevel::ToolCalls => matches!(
@@ -295,7 +295,7 @@ impl Store {
                 continue;
             }
             let sz = serde_json::to_string(&ev)?.len();
-            if current_bytes != 0 && current_bytes + sz > budget {
+            if current_bytes != 0 && sz > budget - current_bytes {
                 if current_page == page {
                     has_more = true;
                     break;
@@ -303,8 +303,14 @@ impl Store {
                 current_page += 1;
                 current_bytes = 0;
             }
-            current_bytes += sz;
+            current_bytes += sz.min(budget);
             if current_page == page {
+                if sz > budget {
+                    ev.payload = serde_json::json!({
+                        "omitted": "Event exceeds the trajectory page byte limit.",
+                        "original_event_bytes": sz,
+                    });
+                }
                 events.push(ev);
             }
         }

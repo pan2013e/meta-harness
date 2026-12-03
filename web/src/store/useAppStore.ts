@@ -48,6 +48,7 @@ export interface ComposerDraft {
   modelOverrides: Record<string, ModelSelection>;
   sending: boolean;
   pending?: { id: string; content: string; imageCount: number; preparing: boolean };
+  retry?: { id: string; content: string; overrides: string; imageUrls: string[] };
 }
 
 interface QuestionDraft {

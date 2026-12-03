@@ -91,6 +91,12 @@ pub enum TurnPurpose {
     },
 }
 
+enum TurnContext {
+    FollowUp,
+    UserMessage(String),
+    Resume(String),
+}
+
 fn turn_instructions(
     handle: &str,
     is_orchestrator: bool,
@@ -186,6 +192,7 @@ pub struct SessionRuntime {
     pub git_merge_lock: Mutex<()>,
     pub lifecycle_lock: Mutex<()>,
     shared_cwd_lock: Mutex<()>,
+    client_message_locks: Mutex<HashMap<uuid::Uuid, std::sync::Weak<Mutex<()>>>>,
     pub member_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub wait_for_graph: Mutex<WaitForGraph>,
     pub chains: Mutex<HashMap<String, ChainState>>,
@@ -208,6 +215,7 @@ impl Default for SessionRuntime {
             git_merge_lock: Mutex::new(()),
             lifecycle_lock: Mutex::new(()),
             shared_cwd_lock: Mutex::new(()),
+            client_message_locks: Mutex::default(),
             member_locks: Mutex::new(HashMap::new()),
             wait_for_graph: Mutex::new(WaitForGraph::new()),
             chains: Mutex::new(HashMap::new()),
@@ -514,13 +522,37 @@ impl SwitchEngine {
             ));
         }
         let session = self.store.get_session(session_id)?;
+        let rt = self.runtime(session_id).await;
+        let _client_message_guard = if let Some(id) = client_context.id {
+            let lock = {
+                let mut locks = rt.client_message_locks.lock().await;
+                locks.retain(|_, lock| lock.strong_count() > 0);
+                let entry = locks.entry(id).or_default();
+                entry.upgrade().unwrap_or_else(|| {
+                    let lock = Arc::new(Mutex::new(()));
+                    *entry = Arc::downgrade(&lock);
+                    lock
+                })
+            };
+            let guard = lock.lock_owned().await;
+            if let Some(message) = self.store.get_client_message(session_id, id)? {
+                return Ok(message);
+            }
+            Some(guard)
+        } else {
+            None
+        };
         if session.archived_at.is_some() {
             return Err(SwitchError::Validation(
                 "Restore the session before sending a message.".into(),
             ));
         }
         let (compact_first, content) = match compact_command_body(&content) {
-            Some("") if images.is_empty() => return self.compact_session(session_id).await,
+            Some("") if images.is_empty() => {
+                return self
+                    .compact_session_with_id(session_id, client_context.id)
+                    .await;
+            }
             Some(body) => (true, body.to_owned()),
             None => (false, content),
         };
@@ -555,7 +587,6 @@ impl SwitchEngine {
             .orchestrator_member
             .as_ref()
             .filter(|handle| available.contains(*handle));
-        let rt = self.runtime(session_id).await;
         if routing.needs_intent {
             let cancel_epoch = *rt.cancel_epoch.read().await;
             let candidates: Vec<_> = parsed
@@ -778,8 +809,11 @@ impl SwitchEngine {
             let engine = Arc::clone(self);
             let sid = session_id.to_string();
             let cid = chain_id.clone();
+            let context = TurnContext::UserMessage(user_msg.id.clone());
             tokio::spawn(async move {
-                let _ = engine.execute_member_turn(&sid, &cid, task, purpose).await;
+                let _ = engine
+                    .execute_member_turn_with_context(&sid, &cid, task, purpose, context)
+                    .await;
             });
         }
 
@@ -920,7 +954,7 @@ impl SwitchEngine {
                     &chain_id,
                     task,
                     purpose,
-                    Some(original_chain),
+                    TurnContext::Resume(original_chain),
                 )
                 .await
                 && matches!(
@@ -1528,7 +1562,9 @@ impl SwitchEngine {
             .ok_or_else(|| SwitchError::Validation("unknown permission option".into()))?;
         let allowed = option.kind.starts_with("allow");
         if let Some(ref pat) = allow_pattern {
-            if !allowed || view.suggested_pattern.is_none() || pat.trim().is_empty() {
+            if option.kind != "allow_always"
+                || view.suggested_pattern.as_deref() != Some(pat.as_str())
+            {
                 return Err(SwitchError::Validation("invalid permission pattern".into()));
             }
             self.store
@@ -1611,7 +1647,13 @@ impl SwitchEngine {
         task: DispatchTaskSpec,
         purpose: TurnPurpose,
     ) -> BoxTurnFuture<'a> {
-        self.execute_member_turn_with_context(session_id, chain_id, task, purpose, None)
+        self.execute_member_turn_with_context(
+            session_id,
+            chain_id,
+            task,
+            purpose,
+            TurnContext::FollowUp,
+        )
     }
 
     fn execute_member_turn_with_context<'a>(
@@ -1620,7 +1662,7 @@ impl SwitchEngine {
         chain_id: &'a str,
         task: DispatchTaskSpec,
         purpose: TurnPurpose,
-        original_chain: Option<String>,
+        context: TurnContext,
     ) -> BoxTurnFuture<'a> {
         Box::pin(async move {
             let rt = self.runtime(session_id).await;
@@ -1775,7 +1817,11 @@ impl SwitchEngine {
                 .list_session_skills(&session, Some(&work_cwd))
                 .unwrap_or_default();
             let skill_read_roots = crate::skills::session_skill_read_roots(&session_skills);
-            let context_chain = original_chain.as_deref().unwrap_or(chain_id);
+            let original_chain = match &context {
+                TurnContext::Resume(chain) => Some(chain.as_str()),
+                _ => None,
+            };
+            let context_chain = original_chain.unwrap_or(chain_id);
             let images = if matches!(
                 purpose,
                 TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage
@@ -2030,7 +2076,7 @@ impl SwitchEngine {
 
             // Build token-conscious delta prompt
             let fresh_context = new_acp_sid != member.acp_session_id;
-            let unseen = if fresh_context {
+            let mut unseen = if fresh_context {
                 self.store.list_messages(session_id, None, 50)
             } else {
                 self.store
@@ -2041,6 +2087,10 @@ impl SwitchEngine {
                 .last()
                 .map(|m| m.seq)
                 .unwrap_or(member.last_seen_msg_seq);
+            if let TurnContext::UserMessage(message_id) = &context {
+                // The brief already carries this message. Keep its sequence in the cursor.
+                unseen.retain(|message| &message.id != message_id);
+            }
 
             let brief = if original_chain.is_some() {
                 format!(
@@ -3201,6 +3251,14 @@ impl SwitchEngine {
     }
 
     pub async fn compact_session(&self, session_id: &str) -> Result<ChatMessage, SwitchError> {
+        self.compact_session_with_id(session_id, None).await
+    }
+
+    async fn compact_session_with_id(
+        &self,
+        session_id: &str,
+        client_message_id: Option<uuid::Uuid>,
+    ) -> Result<ChatMessage, SwitchError> {
         let rt = self.runtime(session_id).await;
         let _lifecycle = rt.lifecycle_lock.lock().await;
         let session = self.store.get_session(session_id)?;
@@ -3278,7 +3336,7 @@ impl SwitchEngine {
             content: "Context compacted — active harness sessions reset with a concise summary."
                 .into(),
             turn_id: None,
-            metadata: json!({ "compacted_context": true }),
+            metadata: json!({ "compacted_context": true, "client_message_id": client_message_id }),
         })?;
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: notice.clone(),

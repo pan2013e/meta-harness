@@ -439,7 +439,14 @@ mod tests {
                         TrajectoryEventKind::Thought,
                         json!({"text": "z".repeat(2048)}),
                     ),
-                    (TrajectoryEventKind::Diff, json!({"diff": "x".repeat(2048)})),
+                    (
+                        TrajectoryEventKind::Diff,
+                        json!({"diff": "界".repeat(16_384)}),
+                    ),
+                    (
+                        TrajectoryEventKind::Diff,
+                        json!({"diff": "Small following event"}),
+                    ),
                 ],
             )
             .unwrap();
@@ -453,8 +460,21 @@ mod tests {
             .read_trajectory_paginated(&traj.turn_id, TrajectoryDetailLevel::Diffs, 1, 1024)
             .unwrap();
         assert_eq!(second.events.len(), 1);
-        assert_eq!(second.events[0].payload["diff"], "x".repeat(2048));
-        assert!(!second.has_more);
+        let oversized = &second.events[0];
+        assert!(oversized.payload["omitted"].is_string());
+        assert!(oversized.payload["original_event_bytes"].as_u64().unwrap() > 48 * 1024);
+        assert!(serde_json::to_vec(oversized).unwrap().len() < 1024);
+        assert!(second.has_more);
+        let stored = store
+            .get_trajectory_event(&traj.turn_id, oversized.id)
+            .unwrap();
+        assert_eq!(stored.payload["diff"], "界".repeat(16_384));
+        let third = store
+            .read_trajectory_paginated(&traj.turn_id, TrajectoryDetailLevel::Diffs, 2, 1024)
+            .unwrap();
+        assert_eq!(third.events.len(), 1);
+        assert_eq!(third.events[0].payload["diff"], "Small following event");
+        assert!(!third.has_more);
 
         store
             .record_curated_job(RecordEpisodicJobParams {

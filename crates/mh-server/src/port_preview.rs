@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{future::Future, net::SocketAddr, time::Duration};
 
 use axum::{
     body::Body,
@@ -6,6 +6,8 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header, uri::Authority},
     response::{Html, IntoResponse, Response},
 };
+use futures_util::StreamExt;
+use http_body_util::{BodyStream, StreamBody};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
@@ -221,6 +223,16 @@ fn grant_active(state: &AppState, port: u16, authority: &Authority, grant: &str)
     )
 }
 
+async fn wait_for_grant_end(state: AppState, port: u16, authority: Authority, grant: String) {
+    while grant_active(&state, port, &authority, &grant) {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
+fn stop_body_when(body: Body, stop: impl Future<Output = ()> + Send + 'static) -> Body {
+    Body::new(StreamBody::new(BodyStream::new(body).take_until(stop)))
+}
+
 fn session_open(state: &AppState, id: &str) -> bool {
     state
         .switch
@@ -351,6 +363,8 @@ async fn proxy(
             return unavailable();
         };
         let outgoing = hyper::upgrade::on(&mut response);
+        let grant_end =
+            wait_for_grant_end(state.clone(), port, authority.clone(), path.grant.clone());
         tokio::spawn(async move {
             let (Ok(incoming), Ok(outgoing)) = tokio::join!(incoming, outgoing) else {
                 return;
@@ -358,11 +372,7 @@ async fn proxy(
             let (mut incoming, mut outgoing) = (TokioIo::new(incoming), TokioIo::new(outgoing));
             tokio::select! {
                 _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing) => {},
-                _ = async {
-                    while grant_active(&state, port, &authority, &path.grant) {
-                        tokio::time::sleep(Duration::from_secs(10)).await;
-                    }
-                } => {},
+                _ = grant_end => {},
             }
         });
     }
@@ -389,8 +399,12 @@ async fn proxy(
         .to_ascii_lowercase();
     let (mut parts, body) = response.into_parts();
     let body = Body::new(body);
-    if head || upgraded || !rewrite::supported(&mime) {
+    if head || upgraded {
         return sandboxed(Response::from_parts(parts, body));
+    }
+    let grant_end = wait_for_grant_end(state, port, authority, path.grant);
+    if !rewrite::supported(&mime) {
+        return sandboxed(Response::from_parts(parts, stop_body_when(body, grant_end)));
     }
     if parts.headers.contains_key(header::CONTENT_ENCODING) {
         return upstream_error(
@@ -420,7 +434,10 @@ async fn proxy(
     if let Ok(content_type) = HeaderValue::from_str(&format!("{mime}; charset=utf-8")) {
         parts.headers.insert(header::CONTENT_TYPE, content_type);
     }
-    sandboxed(Response::from_parts(parts, Body::from(rewritten)))
+    sandboxed(Response::from_parts(
+        parts,
+        stop_body_when(Body::from(rewritten), grant_end),
+    ))
 }
 
 fn upstream_error(message: &'static str) -> Response {
@@ -487,8 +504,30 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn preview_body_stops_during_an_idle_stream_when_authorization_ends() {
+        use axum::body::Bytes;
+
+        let first =
+            futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"first"))]);
+        let idle = futures_util::stream::pending();
+        let (end, revoked) = tokio::sync::oneshot::channel();
+        let body = Body::from_stream(first.chain(idle));
+        let mut stream = stop_body_when(body, async {
+            let _ = revoked.await;
+        })
+        .into_data_stream();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "first");
+        end.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), stream.next())
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn proxy_requires_a_live_login_and_cannot_forward_reserved_ports() {
-        use futures_util::StreamExt;
         use mh_core::{AppConfig, AppPaths, IsolationMode, PermissionPolicy};
         use mh_store::{Store, sessions::CreateSessionParams};
         use std::sync::Arc;

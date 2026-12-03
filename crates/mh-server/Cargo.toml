@@ -35,6 +35,8 @@ uuid = { workspace = true }
 hex = { workspace = true }
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+futures-util = "0.3"
 lol_html = "3"
 regex = "1"
 ring = "0.17"
@@ -69,7 +71,6 @@ libc = "0.2"
 winresource = "0.1"
 
 [dev-dependencies]
-futures-util = "0.3"
 rusqlite = { workspace = true }
 tokio-tungstenite = "0.29"
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }

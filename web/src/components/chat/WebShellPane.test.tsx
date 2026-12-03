@@ -112,6 +112,23 @@ it("uses an in-app touch keyboard with Linux shortcuts even when browser and she
   expect(screen.queryByRole("region", { name: "In-app terminal keyboard" })).toBeNull();
 });
 
+it("can reconnect when the socket opens but the terminal never responds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    renderShell();
+    await act(async () => {});
+    const [socket] = TestTerminalSocket.instances;
+    act(() => socket.onopen?.());
+    expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+
+    act(() => vi.advanceTimersByTime(45_000));
+    expect(socket.close).toHaveBeenCalledOnce();
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("reattaches the same terminal and starts a fresh shell in the same tab after expiry", async () => {
   const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", fetch);

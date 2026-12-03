@@ -2840,7 +2840,7 @@ dependencies = [
 
 [[package]]
 name = "mh-acp"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2866,7 +2866,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -2889,7 +2889,7 @@ dependencies = [
 
 [[package]]
 name = "mh-server"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -2899,6 +2899,7 @@ dependencies = [
  "dunce",
  "futures-util",
  "hex",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "ipnet",
@@ -2941,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "chrono",
  "libc",
@@ -2956,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "mh-switch"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "async-trait",
  "chrono",

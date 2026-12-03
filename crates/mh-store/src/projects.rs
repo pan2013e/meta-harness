@@ -109,11 +109,17 @@ impl Store {
     }
 
     pub fn delete_project(&self, id: &str) -> Result<(), StoreError> {
-        let conn = self.conn()?;
-        let changed = conn.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let changed = tx.execute("DELETE FROM projects WHERE id = ?1", params![id])?;
         if changed == 0 {
             return Err(StoreError::NotFound(format!("project {id}")));
         }
+        tx.execute(
+            "DELETE FROM episodic_jobs_fts WHERE project_id = ?1",
+            params![id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 }
@@ -135,6 +141,44 @@ mod tests {
     use super::*;
     use crate::{CreateSessionParams, NewMessageParams};
     use mh_core::{IsolationMode, MessageKind, PermissionPolicy, SenderKind};
+
+    #[test]
+    fn deleting_a_project_removes_its_memory_search_index() {
+        use crate::memory::RecordEpisodicJobParams;
+        let store = Store::open_in_memory().unwrap();
+        let deleted = store.upsert_project("First", "/first", false).unwrap();
+        let kept = store.upsert_project("Second", "/second", false).unwrap();
+        for (project, note) in [(&deleted, "first note"), (&kept, "second note")] {
+            store
+                .record_curated_job(RecordEpisodicJobParams {
+                    project_id: project.id.clone(),
+                    session_id: None,
+                    turn_id: None,
+                    member_handle: "codex".into(),
+                    adapter_id: "codex".into(),
+                    model: None,
+                    effort: None,
+                    task_brief: note.into(),
+                    curated_summary: note.into(),
+                    touched_modules: Vec::new(),
+                    outcome: "completed".into(),
+                    curated_by: "codex".into(),
+                    pinned: false,
+                })
+                .unwrap();
+        }
+        store.delete_project(&deleted.id).unwrap();
+        let conn = store.conn().unwrap();
+        let indexed: Vec<String> = conn
+            .prepare("SELECT task_brief FROM episodic_jobs_fts")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(indexed, ["second note"]);
+    }
+
     #[test]
     fn forgetting_and_reopening_a_project_retains_its_transcript() {
         let store = Store::open_in_memory().unwrap();

@@ -419,8 +419,7 @@ function PermissionInlineCard({
   const [resolving, setResolving] = useState(false);
   const allow = prompt.options.find((option) => option.kind === "allow_once");
   const deny = prompt.options.find((option) => option.kind === "reject_once");
-  const patternOption =
-    allow ?? prompt.options.find((option) => option.kind === "allow_always");
+  const patternOption = prompt.options.find((option) => option.kind === "allow_always");
   const resolve = (optionId: string, pattern?: string) => {
     setResolving(true);
     void resolvePermission(sessionId, prompt.request_id, optionId, pattern)

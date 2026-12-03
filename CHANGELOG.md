@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.24.1
+
+- Retry interrupted sends without dispatching a second turn. Keep the terminal startup watchdog active until the shell responds.
+- Match remembered approvals to the exact command, recheck access on active demo streams, and remove deleted project memory from the search index.
+- Reject oversized text previews before downloading them, limit ACP frame sizes, and reduce repeated or oversized context sent to agents.
 - Keep detached Docker demo servers controllable by the same session member after its ACP worker hibernates.
 - Show Codex View Image results in expanded trajectories. Introduce Meta-Harness in the first ACP message and include the current agent role and caller on each turn.
 - Bundle basic Linux network, process, and file utilities in Docker. Open forwarded demos in workspace tabs and report which stage of a loopback preview failed.

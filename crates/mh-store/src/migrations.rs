@@ -411,5 +411,17 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
              COMMIT;",
         )?;
     }
+    if current_ver < 16 {
+        conn.execute_batch(
+            "BEGIN;
+             DELETE FROM episodic_jobs_fts
+             WHERE NOT EXISTS (SELECT 1 FROM episodic_jobs WHERE id = episodic_jobs_fts.job_id);
+             CREATE INDEX idx_messages_client_id ON messages(
+                 session_id, CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.client_message_id') END
+             ) WHERE (CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.client_message_id') END) IS NOT NULL;
+             INSERT INTO schema_migrations (version) VALUES (16);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

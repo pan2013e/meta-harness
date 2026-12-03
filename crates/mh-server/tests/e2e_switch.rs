@@ -1654,18 +1654,22 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
         .unwrap();
     assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
     let client_message_id = uuid::Uuid::new_v4();
-    let response: Value = http
-        .post(&messages)
-        .json(&json!({"content":"/compact", "client_message_id":client_message_id, "client_time_zone":"Asia/Singapore", "images":[{"mime_type":"image/png", "data":pixels}]}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let payload = json!({"content":"/compact", "client_message_id":client_message_id, "client_time_zone":"Asia/Singapore", "images":[{"mime_type":"image/png", "data":pixels}]});
+    let send = || async {
+        http.post(&messages)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (response, retried) = tokio::join!(send(), send());
     let id = response["message"]["id"].as_str().unwrap();
+    assert_eq!(retried["message"]["id"], id);
     assert_eq!(response["message"]["content"], "");
     assert_eq!(
         switch
@@ -2344,6 +2348,11 @@ async fn preview_grants_and_mcp_credentials_are_scoped() {
     )
     .unwrap();
     std::fs::write(workspace.join("notes.txt"), "Synthetic non-preview file").unwrap();
+    let log_size = 1024 * 1024 + 1;
+    std::fs::File::create(workspace.join("build.log"))
+        .unwrap()
+        .set_len(log_size)
+        .unwrap();
     std::fs::write(
         workspace.join("site/test.svg"),
         "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
@@ -2351,6 +2360,26 @@ async fn preview_grants_and_mcp_credentials_are_scoped() {
     .unwrap();
 
     let file_url = format!("{base_url}/api/sessions/{session}/files");
+    let log = format!("{file_url}/build.log");
+    assert_eq!(
+        http.get(format!("{log}?preview=true"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE
+    );
+    let download = http
+        .head(log)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        download.headers()[reqwest::header::CONTENT_LENGTH],
+        log_size.to_string()
+    );
     let entry = http
         .head(format!("{file_url}/site/index.html?preview=true"))
         .send()

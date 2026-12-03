@@ -203,7 +203,6 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
       const current = () => !disposed && socket === connection;
       connection.onopen = () => {
         if (!current() || resuming) return;
-        window.clearTimeout(heartbeatTimer);
         openedPreviously = true;
         setInteractive(connection);
         status("open");

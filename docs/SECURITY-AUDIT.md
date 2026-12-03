@@ -1,14 +1,44 @@
-# Web security audit · 0.18.2
+# Security audit
+
+## December 4, 2026 · 0.24.0 source review
+
+Scope includes the five Rust crates, the React client and its REST and WebSocket traffic, the Electron launcher, the container and deployment scripts, and the CI and release workflows. The review traced authentication and access revocation, ACP permissions and subprocess ownership, worktree and preview file access, SQLite storage, and the packaging and update paths. The Rust and TypeScript review checked request ownership across asynchronous boundaries, lifecycle cleanup, bounded I/O, state and rendering costs, and prompt assembly. The source baseline was `daa0272`.
+
+| Area | Finding | Change |
+| --- | --- | --- |
+| Remembered command approvals | An approval request could carry a client-supplied rule key different from the pending invocation. The session button also preferred the one-time option. | Remembering a rule requires the session approval option and the exact key generated for the pending command. The UI uses that option. |
+| Port preview revocation | A long HTTP response could continue after its signed preview grant became invalid. WebSocket previews already rechecked their grants. | Both HTTP bodies and upgraded connections recheck the session, grant, and login at least every ten seconds while active. |
+| Project deletion | The FTS5 index kept copies of deleted project briefs and summaries after its source rows were removed. | The deletion transaction removes the project's search rows. A migration removes old orphaned rows. This is logical deletion, with the same file and backup retention as the rest of SQLite. |
+| ACP transport | A single stdout or stderr line had no read size limit, and diagnostic logging could print unparsed stdout. | The reader caps a JSON-RPC frame at 32 MiB, clips each retained stderr line to 8 KiB of input, and logs only the size of discarded non-JSON output. |
+| File preview on slow links | The text viewer downloaded up to 24 MiB before enforcing its 1 MiB display limit. | The preview route rejects oversized text before sending it. Downloads and the existing limits for HTML previews, images, and PDFs keep their normal paths. |
+| Terminal on slow links | An upgraded socket with a stalled shell could disable its startup watchdog. | The watchdog keeps running across WebSocket upgrade and rearms on server frames. |
+| Message retries | A lost acknowledgement could lead the browser to submit an already accepted draft as a new turn. | Retrying the same draft reuses its message ID. The service serializes requests with that ID within the session, returns the stored result, and completes accepted routing independently of the HTTP connection. |
+| Model context | Direct replies could receive the initiating message both in the task and in the chat transcript. A single oversized trajectory event could also exceed the peer page budget. | Direct turns include the initiating text in the task and still advance the history cursor. Peer trajectory pages report omitted oversized events and retain the original record for the workspace UI. |
+
+### Open findings
+
+- An already-open web terminal can outlive its session's archive or deletion when another client misses the UI close. Opening and reattaching through the normal entry point require an active session. Closing all existing terminal processes before worktree cleanup needs coordination between the PTY registry and the session lifecycle.
+- Reopening an active turn can refetch its complete trajectory while it is collapsed. The active-session WebSocket forwards detailed events, and an expanded turn renders its step list in full. Bounded snapshots and cursor-based detail loading would reduce transfer and rendering costs for long turns.
+- Session runtimes and completed chain records can remain in memory for the life of the service. Reclamation needs to account for in-flight, queued, and paused work.
+
+### Evidence and limits
+
+- GPT‑6.2 Astra High performed a read-only source review across the repository. Local deterministic tests cover preview access and cutoff, message retries, terminal startup, project-memory deletion, trajectory budget and pagination, and other ordinary workflows. This review did not measure paid model inference or throughput on a production slow link.
+- Both application npm lockfiles returned zero matches in `npm audit`. An [OSV batch query](https://google.github.io/osv.dev/api/#batched-query) of 608 locked Rust registry entries returned three unmaintained-package notices. [`chrono`](https://rustsec.org/advisories/RUSTSEC-2026-0543.html) · [`number_prefix`](https://rustsec.org/advisories/RUSTSEC-2025-0119.html) · [`paste`](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
+- The container audit script checks the OSV-Scanner binary against a pinned SHA-256 digest before execution. Both Linux architecture digests matched the upstream release inventory. [OSV-Scanner release assets](https://github.com/google/osv-scanner/releases/expanded_assets/v2.7.1)
+- Local checks used Windows and fixtures. This pass did not build and rescan the container images, exercise the Microsoft Store package, or validate a running reverse proxy. The earlier container advisory counts below apply to the releases identified there.
+
+## December 2, 2026 · 0.18.2 release audit
 
 Reviewed December 2, 2026. The scope is the native CLI's browser interface and the Linux container's remote browser interface, including their shared Rust service, embedded frontend, ACP broker, WebSockets and release inputs.
 
-## Who is trusted
+### Who is trusted
 
 The native CLI listens on loopback and serves local clients. On a shared machine, other OS accounts that can connect to its loopback port can also use a tokenless service, including its shell. Use tokenless mode on a trusted single-user host. An explicit access token is available, and its command line, pairing URL and logs must be private. A separately isolated authenticated deployment is appropriate when local accounts are mutually untrusted. The container authenticates remote clients and exposes the shared project volume and managed Quick Session workspaces. Its default Compose configuration publishes the host port on loopback. The operator owns HTTPS termination, proxy configuration and the choice of host mounts.
 
 A paired device represents the workspace owner. Shells, development tools and local harness profiles run with the container runtime account. Code given an unrestricted shell can access files available to that account, including persistent application state. Use a separate deployment and runtime volume for a different trust group. Host files made available through a custom bind mount inherit the permissions of that mount. [Deployment and volume configuration](REMOTE.md)
 
-## Findings and fixes
+### Findings and fixes
 
 | Area | Finding | Release behavior |
 | --- | --- | --- |
@@ -22,7 +52,7 @@ A paired device represents the workspace owner. Shells, development tools and lo
 
 The SQLite advisory matters here because Meta-Harness uses WAL mode. The advisory applies to the bundled SQLite library. The JavaScript findings included the web archive library and desktop packaging dependencies. [RustSec SQLite advisory](https://rustsec.org/advisories/RUSTSEC-2026-0459.html) · [fflate advisory](https://github.com/advisories/GHSA-px8p-9vwx-vf98)
 
-## Evidence and limits
+### Evidence and limits
 
 - The route review followed the native bind, Host, Origin and Fetch Metadata checks, public route exceptions, pairing, WebAuthn, cookie scope, device revocation and WebSocket lifetimes. It also covered folder selection, file downloads, previews, PTY and command launch, the internal MCP listener, Git skill imports, the package allowlist and update-mode checks.
 - Local deterministic tests exercise temporary workspaces, retained chat history, origin and session scope, remembered login expiry and revocation, private-file handling, bounded output and deployment-specific routes. The container release smoke tests exercise the real image under a read-only root filesystem, dropped capabilities and the Linux signal boundary.
@@ -31,7 +61,7 @@ The SQLite advisory matters here because Meta-Harness uses WAL mode. The advisor
 - The release workflow keeps the full per-architecture image and npm reports as Actions artifacts named `image-audit-amd64` and `image-audit-arm64`. A package match requires review against the distro patch level, vendor build and code path. Opaque vendor binaries can contain dependencies that inventory tools cannot identify. [Release workflow](../.github/workflows/release-build.yml) · [OSV-Scanner](https://github.com/google/osv-scanner)
 - The audit covers the application and its release artifacts. A running operator's Mac, reverse proxy, TLS settings, and private keys require separate deployment verification.
 
-## Container findings reviewed before publication
+### Container findings reviewed before publication
 
 Both native container builds passed the non-publishing release workflow. Their inventories agreed on the counts below. The reviewed candidate was `a312668`. The follow-up patch normalized the Windows test fixture’s temporary workspace in the same way as production. Publication preserves each builder’s provenance and compares the selected native manifest digests. The tagged build repeats the scans and smoke tests. [Release candidate evidence](https://github.com/pan2013e/meta-harness/actions/runs/46876635335)
 

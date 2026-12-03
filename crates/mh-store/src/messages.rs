@@ -21,6 +21,22 @@ pub struct NewMessageParams {
 }
 
 impl Store {
+    pub fn get_client_message(
+        &self,
+        session_id: &str,
+        client_id: uuid::Uuid,
+    ) -> Result<Option<ChatMessage>, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                    sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at
+             FROM messages WHERE session_id = ?1
+             AND (CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.client_message_id') END) = ?2
+             ORDER BY seq LIMIT 1",
+            params![session_id, client_id.to_string()],
+            map_message_row,
+        ).optional()?)
+    }
+
     pub fn append_message(&self, msg: NewMessageParams) -> Result<ChatMessage, StoreError> {
         self.append_message_with_images(msg, &[])
     }

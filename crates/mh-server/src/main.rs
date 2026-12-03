@@ -343,15 +343,18 @@ async fn run(
 
     let proxy_health_task = tokio::spawn(mh_server::proxy_health::run_periodically());
 
+    // The internal capability endpoint stays on a separate loopback listener.
+    let bridge_listener = TcpListener::bind("127.0.0.1:0").await?;
+    let bridge_addr = bridge_listener.local_addr()?;
+    auth.configure_port_previews(local_addr.port(), bridge_addr.port())
+        .map_err(anyhow::Error::msg)?;
+    switch.configure_preview_ports(auth.preview_ports_environment());
     let state = AppState {
         switch: Arc::clone(&switch),
         auth: auth.clone(),
         harness_jobs: Default::default(),
     };
 
-    // The internal capability endpoint stays on a separate loopback listener.
-    let bridge_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let bridge_addr = bridge_listener.local_addr()?;
     let bridge_router = build_bridge_router(state.clone());
     let bridge_task = tokio::spawn(async move {
         if let Err(error) = axum::serve(bridge_listener, bridge_router).await {

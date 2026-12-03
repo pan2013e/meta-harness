@@ -536,28 +536,30 @@ pub async fn ensure_member_worktree(
             tokio::fs::create_dir_all(parent).await?;
         }
         let wt_str = dunce::simplified(&wt_path).to_string_lossy().into_owned();
-        let branch_ref = format!("refs/heads/{branch}");
-        let (branch_exists, _, _) = run_git(
+        let (mut ok, _, mut err) = run_git(
             project_root,
-            &["show-ref", "--verify", "--quiet", &branch_ref],
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch,
+                &wt_str,
+                integration_branch,
+            ],
         )
         .await?;
-        let (ok, _, err) = if branch_exists {
-            run_git(project_root, &["worktree", "add", &wt_str, &branch]).await?
-        } else {
-            run_git(
+        if !ok {
+            let branch_ref = format!("refs/heads/{branch}");
+            let (branch_exists, _, _) = run_git(
                 project_root,
-                &[
-                    "worktree",
-                    "add",
-                    "-b",
-                    &branch,
-                    &wt_str,
-                    integration_branch,
-                ],
+                &["show-ref", "--verify", "--quiet", &branch_ref],
             )
-            .await?
-        };
+            .await?;
+            if branch_exists {
+                (ok, _, err) =
+                    run_git(project_root, &["worktree", "add", &wt_str, &branch]).await?;
+            }
+        }
         if !ok {
             return Err(AcpError::Git(format!(
                 "failed to create member worktree for {handle}: {err}"

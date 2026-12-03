@@ -1523,6 +1523,20 @@ describe("UI primitives", () => {
     expect(link?.getAttribute("href")).toBe("/api/sessions/s_1/files/index.html");
   });
 
+  it("renders consult questions and forwards only the enabled demo links", () => {
+    useAppStore.setState({ previewPortRanges: [{ start: 9998, end: 10000 }] });
+    render(<MessageRow consultReplies={[]} message={{
+      ...cachedChatMessage, kind: "consult_thread", sender_kind: "member", sender_id: "codex",
+      metadata: { target: "claude" }, content: "**Round two**\n\n- Open `http://localhost:9999/demo?a=1#result`.\n- [Backend](http://localhost:4410/).\n- Try localhost:9999/x.",
+    }} />);
+    expect(screen.getByText("Round two").tagName).toBe("STRONG");
+    expect(screen.getByRole("link", { name: "http://localhost:9999/demo?a=1#result" }).getAttribute("href"))
+      .toBe("/api/sessions/cached-chat/ports/9999/open?path=%2Fdemo%3Fa%3D1%23result");
+    expect(screen.getByRole("link", { name: "localhost:9999/x" }).getAttribute("href"))
+      .toBe("/api/sessions/cached-chat/ports/9999/open?path=%2Fx");
+    expect(screen.getByRole("link", { name: "Backend" }).getAttribute("href")).toBe("http://localhost:4410/");
+  });
+
   it("preserves the nested lists, headings, and mixed inline markup in Antigravity replies", () => {
     const markdown = [
       "#### Merged Changes (`abc..def`)",
@@ -2036,7 +2050,7 @@ describe("UI primitives", () => {
       members: [{
         handle: "codex", adapter_id: "codex", model: "gpt-6.2-sol",
         used_tokens: 17_000, context_window: 475_000, is_exact: true,
-        system_and_persona_tokens: 280, memory_and_telemetry_tokens: 80,
+        system_and_persona_tokens: 280, meta_harness_tokens: 500, memory_and_telemetry_tokens: 80,
         chat_history_tokens: 223, agent_and_tool_tokens: 10,
       }],
     } });
@@ -2044,7 +2058,9 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Context usage" }));
     expect(screen.getByText("17k / 475k")).toBeTruthy();
     expect(screen.getByText("System & Persona")).toBeTruthy();
-    expect(screen.getByText("Estimated breakdown · Total and window from the harness")).toBeTruthy();
+    expect(screen.getByText("Meta-Harness")).toBeTruthy();
+    expect(screen.getByText("Unattributed harness context")).toBeTruthy();
+    expect(screen.getByText("Category estimates use visible context. The harness reports the total and window.")).toBeTruthy();
   });
 
   it("follows mentions in the model menu and keeps effort overrides scoped to the recipient", async () => {

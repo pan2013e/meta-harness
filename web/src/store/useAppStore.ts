@@ -16,6 +16,7 @@ import type {
   ModelSelection,
   NotificationPreferences,
   PendingPermissionView,
+  PreviewPortRange,
   PermissionPolicy,
   PermissionRule,
   Project,
@@ -122,6 +123,7 @@ interface HopPausedBanner {
 
 interface AppState {
   remoteAccess: boolean;
+  previewPortRanges: PreviewPortRange[];
   authRequired: boolean;
   authenticated: boolean;
   bootstrapping: boolean;
@@ -522,6 +524,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
   return {
     remoteAccess: false,
+    previewPortRanges: [],
     authRequired: false,
     authenticated: true,
     bootstrapping: true,
@@ -746,7 +749,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }
 
         const auth = await api.authStatus(true);
-        set({ remoteAccess: auth.remote === true });
+        set({ remoteAccess: auth.remote === true, previewPortRanges: auth.preview_port_ranges ?? [] });
         if (auth.required && !auth.authenticated) {
           set({
             authRequired: true,
@@ -773,7 +776,7 @@ export const useAppStore = create<AppState>((set, get) => {
           () => { void reconcile().catch(reportError); },
           () => {
             recentChats.clear();
-            set({ authenticated: false, authRequired: true });
+            set({ authenticated: false, authRequired: true, previewPortRanges: [] });
             notifyInApp("Session ended. Sign in again.", "warning");
           }
         );

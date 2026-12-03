@@ -449,30 +449,233 @@ pub async fn install_skill_from_git(
         parse_git_skill_source(&body.url, body.subpath.as_deref())
             .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
-    let temp_guard = TempDirGuard::create("mh_skill_git")?;
-    clone_git_repo(&clone_url, branch.as_deref(), &temp_guard.path).await?;
-
-    let scan_root = if let Some(ref sub) = url_subpath {
-        let candidate = temp_guard.path.join(sub);
-        if !is_path_within(&candidate, &temp_guard.path) || !candidate.is_dir() {
-            return Err(err_resp(
-                StatusCode::BAD_REQUEST,
-                format!("Subpath '{sub}' was not found inside the cloned repository."),
-            ));
-        }
-        candidate
-    } else {
-        temp_guard.path.clone()
-    };
+    let (_checkout, scan_root) =
+        checkout_skill_source(&clone_url, branch.as_deref(), url_subpath.as_deref()).await?;
 
     let origin = if let Some(sub) = url_subpath {
         format!("{} ({sub})", body.url.trim())
+    } else if branch.is_some() {
+        body.url.trim().to_string()
     } else {
         clone_url
     };
     let _mutation = state.switch.skill_mutations.lock().await;
     let installed = import_skills_from_root(&state, &scan_root, SkillSource::Git, &origin)?;
     Ok(Json(json!({ "installed": installed })))
+}
+
+const GIT_SKILL_BASELINE: &str = ".mh-git-upstream";
+
+async fn checkout_skill_source(
+    url: &str,
+    branch: Option<&str>,
+    subpath: Option<&str>,
+) -> Result<(TempDirGuard, PathBuf), (StatusCode, Json<Value>)> {
+    let checkout = TempDirGuard::create("mh_skill_git")?;
+    clone_git_repo(url, branch, &checkout.path).await?;
+    let root = subpath.map_or_else(|| checkout.path.clone(), |path| checkout.path.join(path));
+    if !root.is_dir() || !is_path_within(&root, &checkout.path) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "The skill subpath was not found inside the cloned repository.",
+        ));
+    }
+    Ok((checkout, root))
+}
+
+#[derive(Deserialize)]
+pub struct ApplyGitUpdate {
+    installed_hash: String,
+    upstream_hash: String,
+}
+
+pub async fn check_git_skill_update(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Value> {
+    git_skill_update(&state, &id, None).await
+}
+
+pub async fn apply_git_skill_update(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(expected): Json<ApplyGitUpdate>,
+) -> ApiResult<Value> {
+    git_skill_update(&state, &id, Some(expected)).await
+}
+
+async fn git_skill_update(
+    state: &AppState,
+    id: &str,
+    expected: Option<ApplyGitUpdate>,
+) -> ApiResult<Value> {
+    let bad_request = |message: String| err_resp(StatusCode::BAD_REQUEST, message);
+    let io_error =
+        |error: std::io::Error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string());
+    let conflict = || {
+        err_resp(
+            StatusCode::CONFLICT,
+            "The skill or its source changed. Check for updates again.",
+        )
+    };
+    let id = sanitize_skill_slug(id).map_err(bad_request)?;
+    let load = || {
+        state
+            .switch
+            .store
+            .get_skill_state(&id)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .filter(|row| row.source == SkillSource::Git)
+            .and_then(|row| row.origin)
+            .ok_or_else(|| {
+                err_resp(
+                    StatusCode::NOT_FOUND,
+                    "This skill has no Git import source.",
+                )
+            })
+    };
+    let origin = load()?;
+    let (raw, subpath) = origin
+        .strip_suffix(')')
+        .and_then(|value| value.rsplit_once(" ("))
+        .map_or((origin.as_str(), None), |(url, subpath)| {
+            (url, Some(subpath))
+        });
+    let (url, branch, subpath) = parse_git_skill_source(raw, subpath).map_err(bad_request)?;
+    let (_checkout, root) =
+        checkout_skill_source(&url, branch.as_deref(), subpath.as_deref()).await?;
+    let mut matching = discover_candidate_skill_dirs(&root)
+        .into_iter()
+        .filter(|dir| {
+            let fallback = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("skill");
+            scan_skill_dir(dir, fallback).is_ok_and(|(meta, _, _)| meta.slug == id)
+        });
+    let source = matching.next().ok_or_else(|| {
+        err_resp(
+            StatusCode::NOT_FOUND,
+            "The upstream repository no longer contains this skill.",
+        )
+    })?;
+    if matching.next().is_some() {
+        return Err(conflict());
+    }
+
+    let skills_root = state.switch.app_paths.skills_dir();
+    let dest = skills_root.join(&id);
+    let _mutation = state.switch.skill_mutations.lock().await;
+    if load()? != origin
+        || !is_path_within(&dest, &skills_root)
+        || !std::fs::symlink_metadata(&dest).is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(conflict());
+    }
+    let staging = TempDirGuard::create_in(&skills_root, ".skill-update")?;
+    let replacement = staging.path.join("next");
+    copy_skill_tree(&source, &source, &replacement, 0, &mut 0, &mut 0).map_err(bad_request)?;
+    let upstream_hash = skill_package_hash(&replacement).map_err(io_error)?;
+    let installed_hash = skill_package_hash(&dest).map_err(io_error)?;
+    let baseline = mh_core::scoped_file::open_read(&dest.join(GIT_SKILL_BASELINE))
+        .ok()
+        .and_then(|file| {
+            use std::io::Read;
+            let mut result = String::new();
+            file.take(65).read_to_string(&mut result).ok()?;
+            (result.len() == 64).then_some(result)
+        });
+    let available = baseline.as_ref().unwrap_or(&installed_hash) != &upstream_hash;
+    if let Some(expected) = expected {
+        if !available
+            || expected.installed_hash != installed_hash
+            || expected.upstream_hash != upstream_hash
+        {
+            return Err(conflict());
+        }
+        std::fs::write(replacement.join(GIT_SKILL_BASELINE), &upstream_hash).map_err(io_error)?;
+        let backup = staging.path.join("previous");
+        std::fs::rename(&dest, &backup).map_err(io_error)?;
+        if let Err(error) = std::fs::rename(&replacement, &dest) {
+            if let Err(restore) = std::fs::rename(&backup, &dest) {
+                let recovery = staging.path.display().to_string();
+                std::mem::forget(staging);
+                return Err(err_resp(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Could not restore the previous skill from {recovery}: {restore}"),
+                ));
+            }
+            return Err(io_error(error));
+        }
+        return Ok(Json(json!({"updated": true})));
+    }
+    Ok(Json(
+        json!({"available": available, "installed_hash": installed_hash, "upstream_hash": upstream_hash,
+        "local_changes": baseline.as_ref() != Some(&installed_hash)}),
+    ))
+}
+
+fn skill_package_hash(root: &Path) -> std::io::Result<String> {
+    fn visit(
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        size: &mut u64,
+        count: &mut usize,
+        hash: &mut ring::digest::Context,
+    ) -> std::io::Result<()> {
+        use std::io::{Error, Read};
+        if depth > 6 {
+            return Err(Error::other(
+                "Skill package exceeds the directory depth limit.",
+            ));
+        }
+        let mut entries = std::fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                visit(root, &path, depth + 1, size, count, hash)?;
+            }
+            if kind.is_file() {
+                *count += 1;
+                let mut file = mh_core::scoped_file::open_read(&path)?;
+                let len = file.metadata()?.len();
+                *size = size.saturating_add(len);
+                if *count > 200 || *size > 20 * 1024 * 1024 {
+                    return Err(Error::other(
+                        "Skill package exceeds the file or size limit.",
+                    ));
+                }
+                let relative = path
+                    .strip_prefix(root)
+                    .map_err(Error::other)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                hash.update(&(relative.len() as u64).to_be_bytes());
+                hash.update(relative.as_bytes());
+                hash.update(&len.to_be_bytes());
+                let mut data = Vec::new();
+                file.by_ref().take(len + 1).read_to_end(&mut data)?;
+                if data.len() as u64 != len {
+                    return Err(Error::other(
+                        "A skill file changed while it was being read.",
+                    ));
+                }
+                hash.update(&data);
+            }
+        }
+        Ok(())
+    }
+    let root = dunce::canonicalize(root)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    visit(&root, &root, 0, &mut 0, &mut 0, &mut hash)?;
+    Ok(hex::encode(hash.finish().as_ref()))
 }
 
 fn import_skills_from_root(
@@ -535,6 +738,12 @@ fn import_skills_from_root(
         )
         .map_err(|err| err_resp(StatusCode::BAD_REQUEST, err))?;
         scan_skill_dir(&staged_dir, &slug).map_err(|err| err_resp(StatusCode::BAD_REQUEST, err))?;
+        if source == SkillSource::Git {
+            let hash = skill_package_hash(&staged_dir)
+                .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+            std::fs::write(staged_dir.join(GIT_SKILL_BASELINE), hash)
+                .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        }
         rows.push(SkillStateRow {
             state_key: slug,
             source,
@@ -883,6 +1092,19 @@ async fn clone_git_repo(
 #[cfg(test)]
 mod tests {
     use super::parse_git_skill_source;
+
+    #[test]
+    fn git_skill_fingerprint_tracks_binary_support_files_without_the_update_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "---\nname: demo\n---\n").unwrap();
+        let support = dir.path().join("example.bin");
+        std::fs::write(&support, [0, 255, 4]).unwrap();
+        let installed = super::skill_package_hash(dir.path()).unwrap();
+        std::fs::write(dir.path().join(super::GIT_SKILL_BASELINE), &installed).unwrap();
+        assert_eq!(super::skill_package_hash(dir.path()).unwrap(), installed);
+        std::fs::write(&support, [0, 254, 4]).unwrap();
+        assert_ne!(super::skill_package_hash(dir.path()).unwrap(), installed);
+    }
 
     #[test]
     fn parses_github_tree_and_shorthand_urls() {

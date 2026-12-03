@@ -83,19 +83,42 @@ impl Store {
     }
 
     pub fn import_preferences(&self, prefs: &AppPreferences) -> Result<(), StoreError> {
+        self.import_preferences_and_mark_configs(Some(prefs), &[])
+    }
+
+    pub fn harness_config_edited(&self, id: &str, path: &str) -> Result<bool, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM edited_harness_configs WHERE adapter_id = ?1 AND path = ?2)",
+            params![id, path], |row| row.get(0),
+        )?)
+    }
+
+    pub fn import_preferences_and_mark_configs(
+        &self,
+        prefs: Option<&AppPreferences>,
+        files: &[(String, String)],
+    ) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        for persona in &prefs.global_personas {
-            write_persona(&tx, persona)?;
+        if let Some(prefs) = prefs {
+            for persona in &prefs.global_personas {
+                write_persona(&tx, persona)?;
+            }
+            for pref in &prefs.adapter_defaults {
+                memory::write_model_pref(&tx, pref)?;
+            }
+            for pref in &prefs.quota_preferences {
+                memory::write_quota_pref(&tx, pref)?;
+            }
+            if let Some(notifications) = prefs.notifications {
+                write_notifications(&tx, notifications)?;
+            }
         }
-        for pref in &prefs.adapter_defaults {
-            memory::write_model_pref(&tx, pref)?;
-        }
-        for pref in &prefs.quota_preferences {
-            memory::write_quota_pref(&tx, pref)?;
-        }
-        if let Some(notifications) = prefs.notifications {
-            write_notifications(&tx, notifications)?;
+        for (id, path) in files {
+            tx.execute(
+                "INSERT OR IGNORE INTO edited_harness_configs VALUES (?1, ?2)",
+                params![id, path],
+            )?;
         }
         tx.commit()?;
         Ok(())

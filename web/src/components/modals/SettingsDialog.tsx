@@ -28,6 +28,7 @@ import { chatAdapterAvailable, useAppStore, type SettingsSection } from "../../s
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
+import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
 import { SettingsBackup } from "./SettingsBackup";
@@ -661,6 +662,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
                         />
 
+                        {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
+
                         {quota && (
                           <div className="border-t border-line pt-3">
                             <QuotaSnapshotSummary quota={quota} />
@@ -759,8 +762,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         {uninstalledProbes.map((probe) => (
                           <div
                             key={probe.adapter_id}
-                            className="flex items-start justify-between gap-3 rounded-xl border border-line bg-inset/60 p-3 text-xs"
+                            className="space-y-2 rounded-xl border border-line bg-inset/60 p-3 text-xs"
                           >
+                            <div className="flex items-start justify-between gap-3">
                             <div className="flex items-start gap-2.5 min-w-0">
                               <HarnessAvatar
                                 handle={probe.adapter_id}
@@ -779,6 +783,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                             <span className="rounded-full bg-elevated px-2 py-0.5 text-[10.5px] text-ink-muted shrink-0">
                               Not Installed
                             </span>
+                            </div>
+                            {adapters[probe.adapter_id]?.config_file_editable && <HarnessConfigEditor adapterId={probe.adapter_id} />}
                           </div>
                         ))}
                       </div>

@@ -1346,9 +1346,10 @@ export const Composer = memo(function Composer({
                         <ContextBreakdownBar
                           segments={contextSegments}
                           contextWindow={contextWindow}
+                          reportedTotal={reportedUsage ? contextTotalWithDraft : undefined}
                         />
                         <p className="text-[11px] text-ink-muted">
-                          {reportedUsage ? "Estimated breakdown · Total and window from the harness" : "Estimated context and model window"}
+                          {reportedUsage ? "Category estimates use visible context. The harness reports the total and window." : "Estimated context and model window"}
                         </p>
                       </div>
                     </>
@@ -1459,6 +1460,13 @@ function contextUsageSegments(breakdown: MemberContextBreakdown, draftTokens: nu
       color: "bg-sky-500",
     },
   ];
+  if (breakdown.meta_harness_tokens) {
+    segments.splice(1, 0, { label: "Meta-Harness", tokens: breakdown.meta_harness_tokens, color: "bg-violet-400" });
+  }
+  if (breakdown.is_exact) {
+    const remaining = breakdown.used_tokens - segments.reduce((sum, segment) => sum + segment.tokens, 0);
+    if (remaining > 0) segments.push({ label: "Unattributed harness context", tokens: remaining, color: "bg-ink-muted" });
+  }
   if (draftTokens > 0) {
     segments.push({ label: "Draft (estimated)", tokens: draftTokens, color: "bg-fuchsia-500" });
   }
@@ -1468,21 +1476,22 @@ function contextUsageSegments(breakdown: MemberContextBreakdown, draftTokens: nu
 function ContextBreakdownBar({
   segments,
   contextWindow,
+  reportedTotal,
 }: {
   segments: ReturnType<typeof contextUsageSegments>;
   contextWindow: number;
+  reportedTotal?: number;
 }) {
-  const denom = Math.max(
-    contextWindow,
-    segments.reduce((sum, s) => sum + s.tokens, 0),
-    1
-  );
+  const estimatedTotal = segments.reduce((sum, segment) => sum + segment.tokens, 0);
+  const chartTotal = Math.min(estimatedTotal, reportedTotal ?? estimatedTotal);
+  const denom = Math.max(contextWindow, chartTotal, 1);
+  const scale = estimatedTotal ? chartTotal / estimatedTotal : 0;
 
   return (
     <div className="space-y-2.5">
       <div className="h-2 w-full rounded-full bg-inset overflow-hidden border border-line flex">
         {segments.map((s) => {
-          const widthPct = (s.tokens / denom) * 100;
+          const widthPct = (s.tokens * scale / denom) * 100;
           if (widthPct <= 0) return null;
           return (
             <div
@@ -1494,6 +1503,7 @@ function ContextBreakdownBar({
           );
         })}
       </div>
+      {chartTotal < estimatedTotal && <p className="text-[11px] text-ink-muted">The estimates exceed the reported usage. The bar is scaled to the reported total.</p>}
 
       <div className="space-y-1 text-[11px]">
         {segments.map((s) => (

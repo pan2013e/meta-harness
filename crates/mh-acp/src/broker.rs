@@ -32,6 +32,10 @@ pub enum PermissionResolution {
 
 #[async_trait]
 pub trait BrokerCallbacks: Send + Sync {
+    fn terminal_environment(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
     fn supports_questions(&self) -> bool {
         false
     }
@@ -390,6 +394,7 @@ impl WorkspaceBroker {
         for ev in &params.env {
             cmd.env(&ev.name, &ev.value);
         }
+        cmd.envs(self.callbacks().await.terminal_environment());
         prepare_isolated_command(&mut cmd);
 
         let mut child = cmd.spawn()?;

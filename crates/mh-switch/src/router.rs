@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -36,6 +36,42 @@ use crate::orchestrator::{
 pub type BoxTurnFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<(String, String), SwitchError>> + Send + 'a>,
 >;
+
+const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
+
+#[derive(Default)]
+pub struct UserMessageContext {
+    pub id: Option<uuid::Uuid>,
+    pub time_zone: Option<String>,
+}
+
+fn client_time_zone(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_alphabetic()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-".contains(&byte))
+        && value.split('/').all(|part| !part.is_empty())
+}
+
+struct PromptScope<'a> {
+    skills: &'a [SkillSummary],
+    time_zone: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct PromptOverhead {
+    mechanisms: String,
+    telemetry: String,
+}
+
+#[derive(Default, Clone)]
+struct PromptAccounting {
+    native_session: Option<String>,
+    overhead: u64,
+    telemetry: u64,
+}
 
 #[derive(Debug, Clone)]
 pub enum TurnPurpose {
@@ -116,6 +152,7 @@ pub struct SessionRuntime {
     pub cancel_epoch: RwLock<u64>,
     cancel_signal: watch::Sender<u64>,
     active_turn_cancellations: Mutex<HashMap<String, watch::Sender<u64>>>,
+    prompt_accounting: RwLock<HashMap<String, PromptAccounting>>,
 }
 
 impl Default for SessionRuntime {
@@ -137,6 +174,7 @@ impl Default for SessionRuntime {
             cancel_epoch: RwLock::new(0),
             cancel_signal: watch::channel(0).0,
             active_turn_cancellations: Mutex::default(),
+            prompt_accounting: RwLock::default(),
         }
     }
 }
@@ -152,6 +190,7 @@ pub struct SwitchEngine {
     bridge_token: String,
     pub app_paths: AppPaths,
     remote_project_root: Option<PathBuf>,
+    preview_ports: OnceLock<String>,
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
@@ -228,9 +267,20 @@ impl SwitchEngine {
             bridge_token,
             app_paths,
             remote_project_root,
+            preview_ports: OnceLock::new(),
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
             runtimes: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub fn configure_preview_ports(&self, ports: String) {
+        let _ = self.preview_ports.set(ports);
+    }
+
+    fn preview_environment(&self) -> Vec<(String, String)> {
+        self.preview_ports.get().map_or_else(Vec::new, |ports| {
+            vec![("MH_PORT_PREVIEW_PORTS".into(), ports.clone())]
         })
     }
 
@@ -397,7 +447,7 @@ impl SwitchEngine {
             TurnModelSelection::default(),
             HashMap::new(),
             Vec::new(),
-            None,
+            UserMessageContext::default(),
         )
         .await
     }
@@ -409,7 +459,7 @@ impl SwitchEngine {
         defaults: TurnModelSelection,
         recipient_overrides: HashMap<String, TurnModelSelection>,
         images: Vec<ChatImage>,
-        client_message_id: Option<uuid::Uuid>,
+        client_context: UserMessageContext,
     ) -> Result<ChatMessage, SwitchError> {
         if content.trim().is_empty() && images.is_empty() {
             return Err(SwitchError::Validation(
@@ -551,8 +601,10 @@ impl SwitchEngine {
                     kind: MessageKind::Text,
                     content: content.clone(),
                     turn_id: None,
-                    metadata: client_message_id
-                        .map_or_else(|| json!({}), |id| json!({ "client_message_id": id })),
+                    metadata: json!({
+                        "client_message_id": client_context.id,
+                        "client_time_zone": client_context.time_zone.as_deref().filter(|value| client_time_zone(value)),
+                    }),
                 },
                 &images,
             )?;
@@ -1778,7 +1830,7 @@ impl SwitchEngine {
                     .and_then(|id| mh_acp::resume_profile_session(profile_dir.as_deref(), id)),
                 startup_deadline: Some(startup_deadline),
                 startup_cancel: Some(cancellation.clone()),
-                extra_env: Vec::new(),
+                extra_env: self.preview_environment(),
                 mcp_bridge_spec: mcp_spec,
                 rules,
             };
@@ -1794,7 +1846,7 @@ impl SwitchEngine {
                         .await
                 }
             };
-            let mut launched = launch().await;
+            let (mut launched, pre_head_sha) = tokio::join!(launch(), get_head_sha(&work_cwd));
             for delay in [Duration::from_secs(1), Duration::from_secs(3)] {
                 let Err(error) = &launched else {
                     break;
@@ -1950,14 +2002,22 @@ impl SwitchEngine {
             } else {
                 task.task_brief.clone()
             };
-            let (full_prompt, activated_skills) = self
+            let time_zone = self
+                .store
+                .chain_client_time_zone(session_id, context_chain)
+                .ok()
+                .flatten();
+            let (full_prompt, activated_skills, accounting) = self
                 .compose_prompt(
                     &session,
                     &member,
                     messages_after_compaction(&unseen),
                     &brief,
                     &purpose,
-                    &session_skills,
+                    PromptScope {
+                        skills: &session_skills,
+                        time_zone: time_zone.as_deref().filter(|value| client_time_zone(value)),
+                    },
                 )
                 .await;
             for activated in &activated_skills {
@@ -1970,7 +2030,6 @@ impl SwitchEngine {
             }
             let stream_listener = Arc::new(stream_listener);
 
-            let pre_head_sha = get_head_sha(&work_cwd).await;
             if visible_turn {
                 let epoch = rt.cancel_epoch.read().await;
                 if *epoch == epoch_at_start {
@@ -2003,6 +2062,7 @@ impl SwitchEngine {
                     }
                 } => result,
             };
+            let family = TokenizerFamily::for_model(applied_model.as_deref().or(wanted_model));
             *managed.active_turn_id.write().await = None;
             self.close_questions(session_id, Some(&turn_id)).await;
             if matches!(
@@ -2056,6 +2116,14 @@ impl SwitchEngine {
                         &member.handle,
                         max_seen_seq,
                     );
+                    let accounting = visible_turn.then(|| {
+                        tokio::task::spawn_blocking(move || {
+                            (
+                                family.estimate(&accounting.mechanisms),
+                                family.estimate(&accounting.telemetry),
+                            )
+                        })
+                    });
                     let reply_text = prompt_output.final_text;
                     let approx_tokens = ((full_prompt.len() + reply_text.len()) / 4).max(20) as u64;
                     self.quota
@@ -2115,6 +2183,20 @@ impl SwitchEngine {
                         integration_edit,
                     )
                     .await;
+                    if let Some(accounting) = accounting
+                        && let Ok((overhead, telemetry)) = accounting.await
+                    {
+                        let mut totals = rt.prompt_accounting.write().await;
+                        let recorded = totals.entry(member.handle.clone()).or_default();
+                        if recorded.native_session != new_acp_sid || new_acp_sid.is_none() {
+                            *recorded = PromptAccounting {
+                                native_session: new_acp_sid,
+                                ..Default::default()
+                            };
+                        }
+                        recorded.overhead = recorded.overhead.saturating_add(overhead);
+                        recorded.telemetry = recorded.telemetry.saturating_add(telemetry);
+                    }
                     self.publish_session_context(session_id).await;
 
                     stream_listener.notify(ActivityNotificationKind::TurnCompleted);
@@ -2229,17 +2311,27 @@ impl SwitchEngine {
         unseen: &[ChatMessage],
         task_brief: &str,
         purpose: &TurnPurpose,
-        session_skills: &[SkillSummary],
-    ) -> (String, Vec<SkillSummary>) {
+        scope: PromptScope<'_>,
+    ) -> (String, Vec<SkillSummary>, PromptOverhead) {
         let mut buf = String::new();
         let mut activated_summaries = Vec::new();
+
+        if let Some(time_zone) = scope.time_zone {
+            buf.push_str(&format!(
+                "<client_time_zone>{time_zone}</client_time_zone>\n"
+            ));
+        }
 
         if !matches!(
             purpose,
             TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
         ) {
-            buf.push_str("<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n");
+            buf.push_str(INTERACTIVE_QUESTIONS);
         }
+        let mut accounting = PromptOverhead {
+            mechanisms: buf.clone(),
+            ..Default::default()
+        };
 
         if !member.persona_prompt.trim().is_empty() {
             buf.push_str(&format!(
@@ -2257,9 +2349,10 @@ impl SwitchEngine {
 
         if !matches!(purpose, TurnPurpose::MemoryCuration { .. }) {
             let enabled_skills: Vec<&SkillSummary> =
-                session_skills.iter().filter(|s| s.enabled).collect();
+                scope.skills.iter().filter(|s| s.enabled).collect();
             let available_xml = crate::skills::format_available_skills_xml(&enabled_skills);
             if !available_xml.is_empty() {
+                accounting.mechanisms.push_str(&available_xml);
                 buf.push_str(&available_xml);
             }
 
@@ -2275,25 +2368,38 @@ impl SwitchEngine {
             }
             let activated_xml = crate::skills::format_activated_skills_xml(&preloaded);
             if !activated_xml.is_empty() {
+                accounting.mechanisms.push_str(&activated_xml);
                 buf.push_str(&activated_xml);
             }
         }
 
         if !unseen.is_empty() {
-            buf.push_str(&format!(
+            let beginning = format!(
                 "<group_chat_updates session=\"{}\" your_handle=\"@{}\">\n",
                 session.title, member.handle
-            ));
+            );
+            accounting.mechanisms.push_str(&beginning);
+            buf.push_str(&beginning);
             for m in unseen {
-                buf.push_str(&format!(
-                    "  <msg seq=\"{}\" from=\"{}\" kind=\"{}\">{}</msg>\n",
+                let prefix = format!(
+                    "  <msg seq=\"{}\" from=\"{}\" kind=\"{}\">",
                     m.seq,
                     m.sender_id,
-                    m.kind.as_str(),
-                    truncate_str(&message_context_text(m), 600)
-                ));
+                    m.kind.as_str()
+                );
+                let message = message_context_text(m);
+                let text = truncate_str(&message, 600);
+                accounting.mechanisms.push_str(&prefix);
+                if m.sender_kind == SenderKind::System {
+                    accounting.mechanisms.push_str(&text);
+                }
+                accounting.mechanisms.push_str("</msg>\n");
+                buf.push_str(&prefix);
+                buf.push_str(&text);
+                buf.push_str("</msg>\n");
             }
             buf.push_str("</group_chat_updates>\n");
+            accounting.mechanisms.push_str("</group_chat_updates>\n");
         }
 
         match purpose {
@@ -2321,6 +2427,7 @@ impl SwitchEngine {
                 )
                 .await;
                 buf.push_str(&telemetry);
+                accounting.telemetry = telemetry;
                 buf.push_str(task_brief);
             }
             TurnPurpose::ConflictResolution(conflict) => {
@@ -2331,7 +2438,7 @@ impl SwitchEngine {
             }
         }
 
-        (buf, activated_summaries)
+        (buf, activated_summaries, accounting)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2885,6 +2992,13 @@ impl SwitchEngine {
         let session = self.store.get_session(session_id)?;
         let members = self.store.list_members(session_id)?;
         let available = self.available_members(&members).await;
+        let accounting = self
+            .runtime(session_id)
+            .await
+            .prompt_accounting
+            .read()
+            .await
+            .clone();
         let mut context_members = Vec::new();
         for member in members
             .into_iter()
@@ -2944,7 +3058,7 @@ impl SwitchEngine {
                 let count = |text: &str| family.estimate(text);
                 let (system, memory, chat_history_tokens) =
                     *shared.entry(family).or_insert_with(|| {
-                        let system = count(&session.working_summary) + count(&skill_context);
+                        let system = count(&session.working_summary);
                         let memory = jobs
                             .iter()
                             .map(|job| count(&job.task_brief) + count(&job.curated_summary))
@@ -2961,21 +3075,24 @@ impl SwitchEngine {
                                 )
                             })
                             .map(|message| {
-                                count(&message.content)
-                                    + count(&message.sender_id)
-                                    + 4
-                                    + message
-                                        .metadata
-                                        .get("answer")
-                                        .map_or(0, |answer| count(&answer.to_string()))
+                                count(&truncate_str(&message_context_text(message), 600))
                             })
                             .sum::<u64>();
                         (system, memory, chat)
                     });
-                let system_and_persona_tokens = 280 + system + count(&member.persona_prompt);
+                let system_and_persona_tokens = count(&member.persona_prompt);
                 let is_orchestrator =
                     session.orchestrator_member.as_deref() == Some(member.handle.as_str());
-                let memory_and_telemetry_tokens = memory + if is_orchestrator { 320 } else { 80 };
+                let (meta_harness_tokens, telemetry) = accounting.get(&member.handle).map_or_else(
+                    || (count(INTERACTIVE_QUESTIONS) + count(&skill_context), 0),
+                    |usage| (usage.overhead, usage.telemetry),
+                );
+                let memory_and_telemetry_tokens = system
+                    + if is_orchestrator {
+                        memory.max(telemetry)
+                    } else {
+                        telemetry
+                    };
                 let agent_and_tool_tokens = trajectories
                     .iter()
                     .filter(|turn| {
@@ -2992,6 +3109,7 @@ impl SwitchEngine {
                 let (used_tokens, context_window) = reported.unwrap_or_else(|| {
                     (
                         system_and_persona_tokens
+                            + meta_harness_tokens
                             + memory_and_telemetry_tokens
                             + chat_history_tokens
                             + agent_and_tool_tokens,
@@ -3006,6 +3124,7 @@ impl SwitchEngine {
                     context_window,
                     is_exact: reported.is_some(),
                     system_and_persona_tokens,
+                    meta_harness_tokens,
                     memory_and_telemetry_tokens,
                     chat_history_tokens,
                     agent_and_tool_tokens,
@@ -3084,6 +3203,7 @@ impl SwitchEngine {
         self.cancel_all_in_session(session_id).await;
         self.store.clear_session_acp_ids(session_id)?;
         self.supervisor.reset_session_clients(session_id).await;
+        rt.prompt_accounting.write().await.clear();
 
         let notice = self.store.append_message(NewMessageParams {
             id: None,
@@ -3436,6 +3556,12 @@ impl TurnCounters {
 
 #[async_trait]
 impl BrokerCallbacks for SwitchCallbacks {
+    fn terminal_environment(&self) -> Vec<(String, String)> {
+        self.engine
+            .upgrade()
+            .map_or_else(Vec::new, |engine| engine.preview_environment())
+    }
+
     fn supports_questions(&self) -> bool {
         true
     }

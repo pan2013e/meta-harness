@@ -107,6 +107,7 @@ pub struct AuthConfig {
     throttle: throttle::LoginThrottle,
     pub(crate) ceremonies: crate::passkeys::Ceremonies,
     pub workspace_root: Option<std::path::PathBuf>,
+    pub(crate) port_preview: Option<crate::port_preview::Config>,
 }
 
 impl AuthConfig {
@@ -140,6 +141,7 @@ impl AuthConfig {
             throttle: Default::default(),
             ceremonies: Default::default(),
             workspace_root: None,
+            port_preview: None,
         })
     }
 
@@ -151,6 +153,23 @@ impl AuthConfig {
         } else {
             Deployment::NativeCli
         }
+    }
+
+    pub fn configure_port_previews(
+        &mut self,
+        app_port: u16,
+        bridge_port: u16,
+    ) -> Result<(), &'static str> {
+        if self.workspace_root.is_some() {
+            self.port_preview = crate::port_preview::Config::from_env(app_port, bridge_port)?;
+        }
+        Ok(())
+    }
+
+    pub fn preview_ports_environment(&self) -> String {
+        self.port_preview
+            .as_ref()
+            .map_or_else(String::new, crate::port_preview::Config::environment)
     }
 
     pub(crate) fn authenticated(&self, req: &Request) -> bool {
@@ -295,7 +314,7 @@ impl AuthConfig {
     }
 }
 
-fn cookie_values<'a>(
+pub(crate) fn cookie_values<'a>(
     headers: &'a header::HeaderMap,
     name: &'a str,
 ) -> impl Iterator<Item = &'a str> {
@@ -386,6 +405,8 @@ pub struct AuthStatusResponse {
     pub remote: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) preview_port_ranges: Vec<crate::port_preview::PortRange>,
 }
 
 #[derive(Deserialize)]
@@ -416,6 +437,12 @@ pub async fn auth_status(
         remote: state.auth.workspace_root.is_some(),
         authenticated,
         workspace,
+        preview_port_ranges: state
+            .auth
+            .port_preview
+            .as_ref()
+            .filter(|_| authenticated)
+            .map_or_else(Vec::new, crate::port_preview::Config::ranges),
     }))
 }
 

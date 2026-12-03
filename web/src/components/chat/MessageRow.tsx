@@ -209,7 +209,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               {status.replace("_", " ")}
             </span>
           </div>
-          <p className="text-ink">{message.content}</p>
+          <MarkdownBlock content={message.content} sessionId={message.session_id} />
           <div className="flex flex-wrap gap-1.5">
             {dispatches.map((d, idx) => (
               <span
@@ -279,7 +279,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               {consultReplies.length > 0 ? "Answered" : typeof message.metadata.consult_status === "string" ? message.metadata.consult_status : "Waiting..."}
             </span>
           </button>
-          <div className="text-ink-soft pl-5" onContextMenu={handleTextMenu}>{message.content}</div>
+          <div className="pl-5" onContextMenu={handleTextMenu}><MarkdownBlock content={message.content} sessionId={message.session_id} /></div>
           {consultExpanded &&
             consultReplies.map((r) => (
               <div

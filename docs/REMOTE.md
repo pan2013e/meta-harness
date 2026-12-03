@@ -133,6 +133,14 @@ If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the d
 
 To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` to the deployment’s `.env` and recreate `app`. Choose a positive whole number in MiB. The backend checks its resident memory before reporting readiness and once per second afterward, and exits with an error if a sample exceeds the limit. Leave the value empty to disable the guard. To cap total memory across the backend, agents, and terminal processes, set a separate container memory limit in Docker Compose.
 
+## Preview a demo running in the container
+
+Turn this on only for remote Docker deployments. Native CLI and desktop users can open the regular localhost URL directly.
+
+1. Set `MH_PORT_PREVIEW_PORTS=5173,8000-8010,9999` in the deployment’s `.env`, then recreate `app`. Use comma-separated ports and inclusive ranges. Meta-Harness excludes privileged ports, `4410`, `4411`, the configured published app port, the running backend listener, and the embedded MCP bridge port. The existing workspace hostname and reverse proxy serve the preview paths.
+2. The agent reads `MH_PORT_PREVIEW_PORTS` from its environment, starts an HTTP server on an allowed loopback port, and posts its URL, such as `http://localhost:9999/`, in chat. Agent processes and their brokered commands receive the filtered value after reserved ports are removed.
+3. Click the rewritten link while signed in. The demo opens in a sandboxed browser tab. Its access expires within 30 minutes and ends if the originating login is revoked or the chat is archived. Common root-relative assets and WebSocket-based reload work through the prefix. Apps that require browser storage, service workers, upstream login cookies, or an origin-root router may need a preview-friendly configuration.
+
 ## Reverse proxy on the Docker host
 
 Run `docker compose -f compose.yaml up --no-build -d` to use the base configuration. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` in `.env` to change the host port. The image alone defaults to a loopback listener.

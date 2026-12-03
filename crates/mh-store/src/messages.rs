@@ -145,6 +145,20 @@ impl Store {
         )?)
     }
 
+    pub fn chain_client_time_zone(
+        &self,
+        session_id: &str,
+        chain_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        self.conn()?.query_row(
+            "SELECT CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.client_time_zone') END
+             FROM messages WHERE session_id = ?1 AND chain_id = ?2 AND sender_kind = 'user'
+             ORDER BY seq LIMIT 1",
+            params![session_id, chain_id],
+            |row| row.get(0),
+        ).optional().map(Option::flatten).map_err(Into::into)
+    }
+
     pub fn resume_notice(
         &self,
         session_id: &str,

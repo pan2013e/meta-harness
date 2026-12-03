@@ -128,27 +128,33 @@ async fn terminal_reconnect_replays_output_and_preserves_the_owned_shell() {
         let (set_state, detached_output, read_state) = if cfg!(windows) {
             (
                 "$mhResume = 'shell-' + 'survived'; Write-Output ('before-' + 'drop')\r",
-                "Start-Sleep -Milliseconds 500; Write-Output ('during-' + 'drop')\r",
+                "Write-Output ('armed-' + 'drop'); Start-Sleep -Milliseconds 500; Write-Output ('during-' + 'drop')\r",
                 "Write-Output $mhResume\r",
             )
         } else {
             (
                 "mh_resume=shell-; mh_resume=${mh_resume}survived; printf '%s%s\\n' before- drop\r",
-                "sleep 0.5; printf '%s%s\\n' during- drop\r",
+                "printf '%s%s\\n' armed- drop; sleep 0.5; printf '%s%s\\n' during- drop\r",
                 "printf '%s\\n' \"$mh_resume\"\r",
             )
         };
         stage = "waiting for the shell to set a variable";
         input(&mut original, set_state).await;
         let mut output = String::new();
+        while !output.contains("before-drop") {
+            let message = frame(&mut original).await;
+            output.push_str(message["data"].as_str().unwrap_or_default());
+        }
+        input(&mut original, detached_output).await;
+        // Let the shell acknowledge the input before disconnecting, including any PTY cursor query.
+        output.clear();
         let after = loop {
             let message = frame(&mut original).await;
             output.push_str(message["data"].as_str().unwrap_or_default());
-            if output.contains("before-drop") {
+            if output.contains("armed-drop") {
                 break message["seq"].as_u64().unwrap();
             }
         };
-        input(&mut original, detached_output).await;
         drop(original);
 
         let query = format!("terminal={id}&after={after}");
@@ -1556,7 +1562,7 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
     let client_message_id = uuid::Uuid::new_v4();
     let response: Value = http
         .post(&messages)
-        .json(&json!({"content":"/compact", "client_message_id":client_message_id, "images":[{"mime_type":"image/png", "data":pixels}]}))
+        .json(&json!({"content":"/compact", "client_message_id":client_message_id, "client_time_zone":"Asia/Singapore", "images":[{"mime_type":"image/png", "data":pixels}]}))
         .send()
         .await
         .unwrap()
@@ -1567,6 +1573,14 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
         .unwrap();
     let id = response["message"]["id"].as_str().unwrap();
     assert_eq!(response["message"]["content"], "");
+    assert_eq!(
+        switch
+            .store
+            .chain_client_time_zone(session, response["message"]["chain_id"].as_str().unwrap())
+            .unwrap()
+            .as_deref(),
+        Some("Asia/Singapore")
+    );
     assert_eq!(
         response["message"]["metadata"]["client_message_id"],
         json!(client_message_id)
@@ -3818,6 +3832,8 @@ async fn orchestrator_reports_during_work_and_queues_feedback_with_separate_pers
             if messages.iter().any(|message| {
                 message.sender_id == "agy-monitor"
                     && message.content.starts_with("MCP chat_list_peers ok")
+                    && message.chain_id == second_persona.chain_id
+                    && message.metadata["turn_complete"] == true
             }) {
                 break;
             }
@@ -3841,6 +3857,53 @@ async fn orchestrator_reports_during_work_and_queues_feedback_with_separate_pers
 
     switch.supervisor.shutdown_all().await;
     srv.abort();
+}
+
+#[tokio::test]
+async fn brokered_agent_commands_receive_the_effective_preview_ports() {
+    let (base, switch, server, _temp, paths) = start_test_server_with_paths().await;
+    switch.configure_preview_ports("5173,8000-8010".into());
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"isolation_mode":"shared_cwd", "permission_policy":"full_access"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let command = if cfg!(windows) {
+        "echo %MH_PORT_PREVIEW_PORTS%>preview-ports.txt"
+    } else {
+        "echo $MH_PORT_PREVIEW_PORTS > preview-ports.txt"
+    };
+    http.post(format!("{base}/api/sessions/{sid}/messages"))
+        .json(&json!({"content": format!("@codex [MOCK:SH cmd=\"{command}\"]")}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let output = paths.standalone_session_root(sid).join("preview-ports.txt");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if tokio::fs::read_to_string(&output)
+                .await
+                .is_ok_and(|value| value.trim() == "5173,8000-8010")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    switch.supervisor.shutdown_all().await;
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -45,6 +45,44 @@ pub(crate) fn profile_home(
         .or_else(|| dirs::home_dir().map(|home| home.join(default_dir)))
 }
 
+/// Configuration files whose locations are shared with the installed CLI.
+pub fn profile_config_file(adapter: &AdapterConfig) -> Option<PathBuf> {
+    let profile = adapter.profile_dir.as_deref();
+    match adapter.quota_provider.as_str() {
+        "codex_local" => Some(profile_home(profile, "CODEX_HOME", ".codex")?.join("config.toml")),
+        "claude_local" => {
+            Some(profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude")?.join("settings.json"))
+        }
+        "google_local"
+            if is_agy(&adapter.command)
+                && !adapter.args.iter().any(|arg| {
+                    [
+                        "--gemini-dir",
+                        "--gemini_dir",
+                        "--app-data-dir",
+                        "--app_data_dir",
+                        "--cli_dir_name",
+                    ]
+                    .contains(&arg.split('=').next().unwrap_or_default())
+                }) =>
+        {
+            Some(
+                profile_home(profile, "GEMINI_HOME", ".gemini")?
+                    .join("antigravity-cli/settings.json"),
+            )
+        }
+        "google_local"
+            if Path::new(&adapter.command)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("gemini")) =>
+        {
+            Some(profile_home(profile, "GEMINI_CLI_HOME", "")?.join(".gemini/settings.json"))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn is_agy(command: &str) -> bool {
     Path::new(command)
         .file_stem()

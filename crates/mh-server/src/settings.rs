@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use axum::{
     Json,
@@ -22,6 +22,8 @@ pub struct SettingsFile {
     preferences: AppPreferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theme: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    harness_configs: BTreeMap<String, crate::harness_config::BackupConfig>,
 }
 
 pub async fn export_settings(State(state): State<AppState>) -> ApiResult<SettingsFile> {
@@ -34,6 +36,7 @@ pub async fn export_settings(State(state): State<AppState>) -> ApiResult<Setting
         version: 1,
         preferences,
         theme: None,
+        harness_configs: crate::harness_config::export(&state, &*state.switch.config.read().await)?,
     }))
 }
 
@@ -64,13 +67,10 @@ pub async fn import_settings(
     State(state): State<AppState>,
     Json(mut file): Json<SettingsFile>,
 ) -> ApiResult<SettingsFile> {
-    let config = state.switch.config.write().await;
-    file.validate(&config).map_err(invalid)?;
-    state
-        .switch
-        .store
-        .import_preferences(&file.preferences)
-        .map_err(store_error)?;
+    file.validate(&*state.switch.config.read().await)
+        .map_err(invalid)?;
+    crate::harness_config::import(&state, &file.harness_configs, &file.preferences).await?;
+    let config = state.switch.config.read().await;
     for pref in &file.preferences.quota_preferences {
         if config.adapters.contains_key(&pref.adapter_id) {
             state

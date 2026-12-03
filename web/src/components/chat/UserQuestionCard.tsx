@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
+import { MarkdownBlock } from "../common/MarkdownBlock";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
@@ -31,7 +32,7 @@ export function UserQuestionCard({ message }: { message: ChatMessage }) {
           <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 shrink-0" />
           @{message.sender_id} asks
         </header>
-        <p className="whitespace-pre-wrap break-words text-ink">{message.content}</p>
+        <MarkdownBlock content={message.content} sessionId={message.session_id} />
         <form onChange={(event) => {
           const field = event.target;
           if ((field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)

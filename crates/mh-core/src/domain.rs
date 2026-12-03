@@ -589,6 +589,8 @@ pub struct MemberContextBreakdown {
     pub context_window: u64,
     pub is_exact: bool,
     pub system_and_persona_tokens: u64,
+    #[serde(default)]
+    pub meta_harness_tokens: u64,
     pub memory_and_telemetry_tokens: u64,
     pub chat_history_tokens: u64,
     pub agent_and_tool_tokens: u64,

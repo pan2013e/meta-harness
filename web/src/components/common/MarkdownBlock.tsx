@@ -7,6 +7,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
 import { SESSION_ID } from "../../sessionReferences";
 import { SessionReference } from "./SessionReference";
+import type { PreviewPortRange } from "../../types/api";
 
 function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | null): string | null {
   let clean = rawHref.trim().split(/[?#]/, 1)[0];
@@ -60,6 +61,7 @@ export function MarkdownBlock({
   sessionId?: string | null;
 }) {
   const storeSessionId = useAppStore((s) => s.activeSession?.id ?? null);
+  const previewPorts = useAppStore((s) => s.previewPortRanges);
   const activeProjectRoot = useAppStore((s) => {
     const p = s.projects.find((item) => item.id === s.activeProjectId);
     return p?.root_path ?? null;
@@ -68,7 +70,7 @@ export function MarkdownBlock({
     s.skills.map((sk) => sk.id.toLowerCase()).join(",")
   );
   const sid = explicitSessionId !== undefined ? explicitSessionId : storeSessionId;
-  const components = useMemo(() => markdownComponents(sid, activeProjectRoot, new Set(skillSlugsKey.split(","))), [sid, activeProjectRoot, skillSlugsKey]);
+  const components = useMemo(() => markdownComponents(sid, activeProjectRoot, new Set(skillSlugsKey.split(",")), previewPorts), [sid, activeProjectRoot, skillSlugsKey, previewPorts]);
   const sections = useMemo(() => splitDetails(content), [content]);
   const renderMarkdown = (source: string) => (
     <Markdown remarkPlugins={markdownPlugins} components={components} urlTransform={linkDestination}>{source}</Markdown>
@@ -203,13 +205,20 @@ function splitDetails(text: string): MarkdownSection[] {
 function markdownComponents(
   sessionId: string | null,
   projectRoot: string | null,
-  skillSlugs: ReadonlySet<string>
+  skillSlugs: ReadonlySet<string>,
+  previewPorts: readonly PreviewPortRange[],
 ): Components {
+  const forwarded = (value: string, children: ReactNode) => {
+    const href = previewUrl(value, sessionId, previewPorts);
+    return href ? <a href={href} target="_blank" rel="noreferrer" className="text-brand-ink underline decoration-brand/40 hover:decoration-brand" title="Open forwarded demo">{children}</a> : null;
+  };
   const decorate = (children: ReactNode) =>
-    Children.map(children, (child) => typeof child === "string" ? decorateText(child, skillSlugs) : child);
+    Children.map(children, (child) => typeof child === "string" ? decorateText(child, skillSlugs, forwarded) : child);
 
   const renderLink = (href: string | undefined, children: ReactNode) => {
     if (!href) return children;
+    const preview = forwarded(href, children);
+    if (preview) return preview;
     if (/^https?:\/\//i.test(href)) {
       return (
         <a href={href} target="_blank" rel="noreferrer" className="text-brand-ink underline decoration-brand/40 hover:decoration-brand"
@@ -262,9 +271,11 @@ function markdownComponents(
     hr: () => <hr className="my-2 border-line" />,
     a: ({ href, children }) => renderLink(href, children),
     img: ({ src, alt }) => renderLink(src, alt || "Image"),
-    code: ({ children }) => typeof children === "string" && SESSION_ID.test(children) ? <SessionReference id={children} /> : (
-      <code className="rounded-md border border-line bg-elevated px-1.5 py-0.5 font-mono text-[12px] text-brand-ink">{children}</code>
-    ),
+    code: ({ children }) => {
+      if (typeof children === "string" && SESSION_ID.test(children)) return <SessionReference id={children} />;
+      const linked = typeof children === "string" ? forwarded(children, children) : null;
+      return <code className="rounded-md border border-line bg-elevated px-1.5 py-0.5 font-mono text-[12px] text-brand-ink">{linked ?? children}</code>;
+    },
     pre: ({ node, children }) => {
       const code = node?.children[0];
       if (code?.type !== "element" || code.tagName !== "code") return <pre>{children}</pre>;
@@ -285,10 +296,25 @@ function markdownComponents(
   };
 }
 
-function decorateText(text: string, skillSlugs: ReadonlySet<string>): ReactNode[] {
-  return text.split(/(\B@[a-zA-Z0-9_-]+(?:\[[a-zA-Z0-9._:-]+\])?|\B\/[a-zA-Z0-9_-]+(?=$|[\s.,!?;:])|(?<![a-zA-Z0-9_-])s_[0-9a-f]{10}(?![a-zA-Z0-9_-]))/g)
+function previewUrl(value: string, sessionId: string | null, allowedPorts: readonly PreviewPortRange[]): string | null {
+  if (!sessionId || allowedPorts.length === 0) return null;
+  const match = /^(https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)(?:[/?#]|$)/i.exec(value);
+  if (!match) return null;
+  const port = Number(match[2]);
+  if (!allowedPorts.some(({ start, end }) => start <= port && port <= end)) return null;
+  try {
+    const target = new URL(match[1] ? value : `http://${value}`);
+    const query = new URLSearchParams({ path: target.pathname + target.search + target.hash });
+    return `/api/sessions/${encodeURIComponent(sessionId)}/ports/${port}/open?${query}`;
+  } catch { return null; }
+}
+
+function decorateText(text: string, skillSlugs: ReadonlySet<string>, forwarded: (url: string, children: ReactNode) => ReactNode): ReactNode[] {
+  return text.split(/((?<![\w./@-])(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+(?:[/?#][^\s<>"'`]*[^\s<>"'`.,;!?)\]]|[/?#])?(?![\w-])|\B@[a-zA-Z0-9_-]+(?:\[[a-zA-Z0-9._:-]+\])?|\B\/[a-zA-Z0-9_-]+(?=$|[\s.,!?;:])|(?<![a-zA-Z0-9_-])s_[0-9a-f]{10}(?![a-zA-Z0-9_-]))/gi)
     .map((part, index) => {
       if (index % 2 === 0) return part;
+      const preview = forwarded(part, part);
+      if (preview) return <span key={index}>{preview}</span>;
       if (SESSION_ID.test(part)) return <SessionReference key={index} id={part} />;
       if (part.startsWith("@")) {
         return <span key={index} className="inline-block rounded-md bg-brand-soft px-1.5 py-0.2 font-mono text-[12.5px] font-medium text-brand-ink">{part}</span>;

@@ -33,6 +33,7 @@ import type {
   SettingsFile,
   SkillDetail,
   SkillSummary,
+  PreviewPortRange,
   StorageCleanupResult,
   StorageSummary,
   TrajectoryEvent,
@@ -73,6 +74,15 @@ export interface WorkspaceBootstrap {
   adapters: AdapterListing;
   probes: AdapterProbeStatus[];
 }
+
+export interface GitSkillUpdate {
+  available: boolean;
+  installed_hash: string;
+  upstream_hash: string;
+  local_changes: boolean;
+}
+
+export interface HarnessConfigDocument { path: string; content: string; revision: string }
 
 async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -242,7 +252,7 @@ export const api = {
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
     apiFetch<{ tokens: number }>("/api/context/estimate", { method: "POST", body: JSON.stringify({ text, model }), signal }),
   authStatus: (workspace = false) =>
-    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; workspace?: WorkspaceBootstrap }>(
+    apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; workspace?: WorkspaceBootstrap; preview_port_ranges?: PreviewPortRange[] }>(
       workspace ? "/api/auth/status?view=workspace" : "/api/auth/status"
     ),
   createAuthSession: (token: string, device?: DeviceOptions) =>
@@ -310,6 +320,18 @@ export const api = {
     apiFetch<NotificationPreferences>("/api/settings/notifications", { method: "PUT", body: JSON.stringify(prefs) }),
   importSettings: (document: unknown) =>
     apiFetch<SettingsFile>("/api/settings", { method: "POST", body: JSON.stringify(document) }),
+  readHarnessConfig: (id: string, signal?: AbortSignal) =>
+    apiFetch<HarnessConfigDocument>(`/api/adapters/${encodeURIComponent(id)}/config`, { signal }),
+  saveHarnessConfig: (id: string, content: string, revision: string) =>
+    apiFetch<HarnessConfigDocument>(`/api/adapters/${encodeURIComponent(id)}/config`, {
+      method: "PUT", body: JSON.stringify({ content, revision }),
+    }),
+  checkGitSkillUpdate: (id: string) =>
+    apiFetch<GitSkillUpdate>(`/api/skills/${encodeURIComponent(id)}/git-update`, { method: "POST" }),
+  applyGitSkillUpdate: (id: string, { installed_hash, upstream_hash }: GitSkillUpdate) =>
+    apiFetch<{ updated: boolean }>(`/api/skills/${encodeURIComponent(id)}/git-update`, {
+      method: "PUT", body: JSON.stringify({ installed_hash, upstream_hash }),
+    }),
   listSkills: (projectId?: string | null) =>
     apiFetch<{ skills: SkillSummary[]; skills_dir: string }>(
       `/api/skills${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`
@@ -568,6 +590,7 @@ export const api = {
         method: "POST",
         body: JSON.stringify({
           content,
+          client_time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           ...(opts?.model ? { model: opts.model } : {}),
           ...(opts?.effort ? { effort: opts.effort } : {}),
           ...(opts?.recipient_overrides ? { recipient_overrides: opts.recipient_overrides } : {}),

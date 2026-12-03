@@ -399,5 +399,17 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
              COMMIT;",
         )?;
     }
+    if current_ver < 15 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE edited_harness_configs (
+                adapter_id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                PRIMARY KEY (adapter_id, path)
+             );
+             INSERT INTO schema_migrations (version) VALUES (15);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

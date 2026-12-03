@@ -388,8 +388,14 @@ pub async fn list_adapters(
     } else {
         Some(state.switch.supervisor.adapter_probe_status(&cfg).await)
     };
+    let mut adapters = json!(cfg.adapters);
+    for (id, adapter) in &cfg.adapters {
+        if mh_acp::profile_config_file(adapter).is_some() {
+            adapters[id]["config_file_editable"] = json!(true);
+        }
+    }
     Ok(Json(json!({
-        "adapters": cfg.adapters,
+        "adapters": adapters,
         "catalogs": catalogs,
         "probes": probes,
         "defaults": defaults,
@@ -1834,6 +1840,7 @@ pub async fn answer_question(
 pub struct PostMessageRequest {
     pub content: String,
     pub client_message_id: Option<uuid::Uuid>,
+    pub client_time_zone: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -1872,7 +1879,10 @@ pub async fn post_message(
             },
             body.recipient_overrides,
             images,
-            body.client_message_id,
+            mh_switch::UserMessageContext {
+                id: body.client_message_id,
+                time_zone: body.client_time_zone,
+            },
         )
         .await
         .map_err(map_switch_err)?;

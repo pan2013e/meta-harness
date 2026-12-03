@@ -221,6 +221,7 @@ export interface AdapterConfig {
   quota_provider: string;
   exact_quota_probe_opt_in: boolean;
   profile_dir?: string | null;
+  config_file_editable?: boolean;
   characteristics: {
     strengths: string[];
     latency_tier: string;
@@ -344,7 +345,10 @@ export interface SettingsFile {
     }>;
   };
   theme?: ThemeId;
+  harness_configs?: Record<string, { content: string; separate_profile: boolean }>;
 }
+
+export interface PreviewPortRange { start: number; end: number }
 
 export interface MemberContextBreakdown {
   handle: string;
@@ -354,6 +358,7 @@ export interface MemberContextBreakdown {
   context_window: number;
   is_exact: boolean;
   system_and_persona_tokens: number;
+  meta_harness_tokens?: number;
   memory_and_telemetry_tokens: number;
   chat_history_tokens: number;
   agent_and_tool_tokens: number;

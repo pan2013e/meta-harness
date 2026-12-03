@@ -19,6 +19,7 @@ Use this skill whenever the user asks about Meta-Harness workflows, configuratio
 - **Parallel ACP + Single-Binary MCP Switch**: Harnesses communicate over ACP stdio JSON-RPC 2.0 and connect to the embedded MCP server (`meta-harness mcp-bridge`) for peer coordination (`chat_send_message`, cycle-checked `peer_consult`, `trajectory_read`, `memory_recall`, `orchestrator_dispatch`, `skill_list`, `skill_read`). Task questions use ACP session forms or `user_ask_question` and wait for your decision in chat.
 - **Agent Skills**: Standard `SKILL.md` bundles stored in `<MH_DATA_DIR>/skills/` or repo-local `.agents/skills/` are advertised to all harnesses (`<available_skills>`), invocable manually via `/skill-name` composer pills, or autonomously via `skill_list`/`skill_read` and read-only brokered file reads.
 - **Built-in Developer Tools**: Interactive PTY **WebShell** (`` Ctrl+` ``), sandboxed in-app **File Preview** (HTML, Monaco source code, images, PDF), **Project Memory** (SQLite WAL + FTS5), cumulative **Diff Review & Promote**, storage cleanup, and Web/Electron/Tray distributions.
+- **Demo URLs**: In the native CLI and desktop GUI, share the ordinary localhost address. In remote Docker, read `MH_PORT_PREVIEW_PORTS` before starting a demo. The variable contains allowed loopback ports and inclusive ranges. Start on one of those ports and post its ordinary localhost URL so Meta-Harness can open the authenticated preview on the workspace hostname.
 
 ---
 
@@ -34,7 +35,7 @@ Read the targeted reference guide under this skill's directory (via `skill_read`
 
 2. **[references/architecture-and-crates.md](references/architecture-and-crates.md)** — Repository layout, crate dependency DAG, and symbol map:
    - Strictly unidirectional Rust crates: `mh-core` -> `mh-store` -> `mh-acp` -> `mh-switch` -> `mh-server`
-   - SQLite schema and migrations (`v1`–`v14`), REST routes and `/api/ws` events
+   - SQLite schema and migrations, REST routes and `/api/ws` events
    - React 19 + TypeScript + Tailwind v4 + Zustand (`web/src/*`) and Electron launcher (`desktop/`)
 
 3. **[references/protocols-and-invariants.md](references/protocols-and-invariants.md)** — Mandatory architectural contracts (never violate):

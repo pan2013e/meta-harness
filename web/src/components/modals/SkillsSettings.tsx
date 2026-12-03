@@ -14,7 +14,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
-import { api } from "../../api/client";
+import { api, type GitSkillUpdate } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { SkillDetail, SkillSource, SkillSummary } from "../../types/api";
 import { FolderPickerModal } from "./FolderPickerModal";
@@ -68,6 +68,7 @@ export function SkillsSettings() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [draftContent, setDraftContent] = useState("");
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null);
+  const [gitUpdate, setGitUpdate] = useState<{ id: string; update: GitSkillUpdate } | null>(null);
   const detailRequest = useRef(0);
 
   const runAction = async (fn: () => Promise<void>) => {
@@ -213,6 +214,21 @@ export function SkillsSettings() {
       notifyInApp(`Uninstalled /${id}.`, "success");
     });
   };
+
+  const checkGitUpdate = (id: string) => runAction(async () => {
+    setGitUpdate(null);
+    const update = await api.checkGitSkillUpdate(id);
+    if (update.available) setGitUpdate({ id, update });
+    else notifyInApp(`/${id} is up to date with its Git source.`, "success");
+  });
+
+  const applyGitUpdate = (skill: SkillSummary, update: GitSkillUpdate) => runAction(async () => {
+    await api.applyGitSkillUpdate(skill.id, update);
+    setGitUpdate(null);
+    await refreshSkills();
+    if (expandedId === skill.id) await openDetailFile(skill);
+    notifyInApp(`Updated /${skill.id} from Git.`, "success");
+  });
 
   return (
     <section className="space-y-4 text-xs">
@@ -489,6 +505,8 @@ export function SkillsSettings() {
                 </button>
 
                 <div className="flex items-center gap-2">
+                  {skill.source === "git" && skill.origin && <button type="button" className={actionClass} disabled={busy}
+                    onClick={() => void checkGitUpdate(skill.id)}>Check for updates</button>}
                   {skill.source === "builtin" && skill.builtin_modified && (
                     <button
                       type="button"
@@ -533,6 +551,15 @@ export function SkillsSettings() {
                     ))}
                 </div>
               </div>
+              {gitUpdate?.id === skill.id && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-2">
+                  <p role="status" className="flex-1 text-ink-soft">{gitUpdate.update.local_changes
+                    ? "The Git source differs. Updating will replace the installed files and any local edits."
+                    : "A newer package is available from Git."}</p>
+                  <button type="button" className={actionClass} disabled={busy} onClick={() => setGitUpdate(null)}>Cancel</button>
+                  <button type="button" className={actionClass} disabled={busy || (isExpanded && !!detail && draftContent !== detail.content)} onClick={() => void applyGitUpdate(skill, gitUpdate.update)}>Update skill</button>
+                </div>
+              )}
 
               {isExpanded && (
                 <div className="settings-card space-y-3">

@@ -1,9 +1,11 @@
 pub mod auth;
+mod harness_config;
 pub mod harness_jobs;
 pub mod mcp_bridge;
 mod notices;
 mod packages;
 mod passkeys;
+mod port_preview;
 pub mod proxy_health;
 pub mod pty;
 pub mod release;
@@ -42,6 +44,10 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     let public_and_authed_api = Router::new()
         .merge(packages::routes())
+        .route(
+            "/api/sessions/{id}/ports/{port}/open",
+            get(port_preview::open),
+        )
         .route("/api/health", get(routes::health))
         .route(
             "/api/ping",
@@ -142,6 +148,10 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::put(skills::update_skill_content),
         )
         .route("/api/skills/{id}/reset", post(skills::reset_skill_handler))
+        .route(
+            "/api/skills/{id}/git-update",
+            post(skills::check_git_skill_update).put(skills::apply_git_skill_update),
+        )
         .route("/api/personas", post(settings::save_persona))
         .route("/api/personas/{handle}", delete(settings::delete_persona))
         .route(
@@ -149,6 +159,10 @@ pub fn build_router(state: AppState) -> Router {
             post(settings::add_persona_to_session),
         )
         .route("/api/adapters/{id}/version", get(harness_jobs::version))
+        .route(
+            "/api/adapters/{id}/config",
+            get(harness_config::read).put(harness_config::save),
+        )
         .route(
             "/api/adapters/{id}/profile",
             patch(harness_jobs::select_profile),
@@ -325,6 +339,14 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .merge(public_and_authed_api)
+        .route(
+            "/port-preview/{port}/{grant}/",
+            axum::routing::any(port_preview::forward),
+        )
+        .route(
+            "/port-preview/{port}/{grant}/{*path}",
+            axum::routing::any(port_preview::forward),
+        )
         .route(
             "/preview/{session_id}/{grant}/{*path}",
             get(web_preview::read),

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Report Meta-Harness context overhead and show unattributed provider context. Render Markdown in consult questions and send the browser time zone to the turn.
+- Check and apply upstream updates to Git-installed skills. Add advanced editing and backup for supported harness configuration files.
+- Forward explicitly enabled demo ports in remote Docker through authenticated, sandboxed previews on the workspace hostname. Accept port ranges and give agents the filtered `MH_PORT_PREVIEW_PORTS` environment value.
+- Reduce initial Git work and overlap Git inspection with ACP startup for agent personas.
+
 ## 0.21.0
 
 - Restore the bundled Docker package catalog when an old allowlist mount disappears. Use the image catalog by default for new deployments.

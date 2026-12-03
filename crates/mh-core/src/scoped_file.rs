@@ -91,6 +91,35 @@ pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
     file.write_all(content)
 }
 
+pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let (dir, name) = parent(path, true)?;
+    let temp = format!(".mh-config-{}", uuid::Uuid::new_v4().simple());
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = dir.open_with(&temp, &options)?;
+    let result = file.write_all(content).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| dir.rename(&temp, &dir, name));
+    if result.is_err() {
+        let _ = dir.remove_file(&temp);
+    }
+    result
+}
+
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    let (dir, name) = parent(path, false)?;
+    dir.remove_file(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

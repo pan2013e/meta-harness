@@ -115,7 +115,11 @@ pub(crate) fn permits_file(entry: &FilePath, file: &FilePath, mime: &str) -> boo
     .any(|prefix| mime.starts_with(prefix))
 }
 
-fn verify<'a>(session_id: &str, host: &str, token: &'a str) -> Option<(&'a str, String)> {
+pub(crate) fn verify<'a>(
+    session_id: &str,
+    host: &str,
+    token: &'a str,
+) -> Option<(&'a str, String)> {
     let (expiry, rest) = token.split_once('.')?;
     let (owner, rest) = rest.split_once('.')?;
     let (entry, tag) = rest.split_once('.')?;

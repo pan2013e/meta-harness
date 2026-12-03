@@ -28,6 +28,7 @@ import type {
   SessionMember,
 } from "../../types/api";
 import { HarnessAvatar, QuotaSnapshotSummary } from "../common/Badges";
+import { HelpBubble } from "../common/HelpBubble";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import {
   DEFAULT_SLASH_COMMANDS,
@@ -699,8 +700,8 @@ export const Composer = memo(function Composer({
   const contextWindow = Math.max(reportedUsage
     ? reportedContext : modelContextWindow(contextModel, sameModel ? reportedContext : modelFallback ?? 200_000), 1);
   const contextSegments = useMemo(() => activeContextBreakdown ? contextUsageSegments(activeContextBreakdown, draftTokens) : [], [activeContextBreakdown, draftTokens]);
-  const contextTotalWithDraft = reportedUsage ? activeContextBreakdown.used_tokens + draftTokens
-    : contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
+  const estimatedContextTotal = contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
+  const contextTotalWithDraft = reportedUsage ? activeContextBreakdown.used_tokens + draftTokens : estimatedContextTotal;
   const contextPct = Math.min(100, (contextTotalWithDraft / contextWindow) * 100);
   const quotaIds = [...new Set(recipients.map((member) => member.adapter_id))];
   const reportedQuotaUse = quotaIds.map((id) => quotaUsed(quotas[id])).filter((value): value is number => value !== null);
@@ -1317,6 +1318,12 @@ export const Composer = memo(function Composer({
                           <div className="flex items-center gap-1.5 font-semibold text-ink">
                             <Gauge className="w-3.5 h-3.5 text-brand-ink" />
                             <span>Context usage</span>
+                            <HelpBubble topic="Context usage">
+                              <p>{reportedUsage ? "Category estimates use visible context. The harness reports the total and window." : "The context usage and model window are estimates."}</p>
+                              {reportedUsage && contextTotalWithDraft < estimatedContextTotal && (
+                                <p>The estimates exceed the reported usage. The bar is scaled to the reported total.</p>
+                              )}
+                            </HelpBubble>
                           </div>
                           <span className="font-mono text-[10.5px] text-ink-muted">
                             {formatCompactTokens(reportedUsage ? activeContextBreakdown.used_tokens : contextTotalWithDraft)} /{" "}
@@ -1348,9 +1355,6 @@ export const Composer = memo(function Composer({
                           contextWindow={contextWindow}
                           reportedTotal={reportedUsage ? contextTotalWithDraft : undefined}
                         />
-                        <p className="text-[11px] text-ink-muted">
-                          {reportedUsage ? "Category estimates use visible context. The harness reports the total and window." : "Estimated context and model window"}
-                        </p>
                       </div>
                     </>
                   )}
@@ -1503,7 +1507,6 @@ function ContextBreakdownBar({
           );
         })}
       </div>
-      {chartTotal < estimatedTotal && <p className="text-[11px] text-ink-muted">The estimates exceed the reported usage. The bar is scaled to the reported total.</p>}
 
       <div className="space-y-1 text-[11px]">
         {segments.map((s) => (

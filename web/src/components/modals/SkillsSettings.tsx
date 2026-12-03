@@ -233,11 +233,7 @@ export function SkillsSettings() {
   return (
     <section className="space-y-4 text-xs">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="mt-1 text-ink-muted">
-            Installed skills are available to every harness and through{" "}
-            <code className="font-mono text-skill">/skill</code> composer commands.
-          </p>
+        <div className="min-w-0 flex-1">
           {skillsDir && (
             <p className="mt-1 truncate font-mono text-[10.5px] text-ink-muted" title={skillsDir}>
               Global directory: {skillsDir}

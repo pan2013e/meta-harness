@@ -1,4 +1,5 @@
 import { ModalDialog } from "./ModalDialog";
+import { HelpBubble } from "../common/HelpBubble";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -185,11 +186,11 @@ export function FolderPickerModal({
             <div className="w-7 h-7 rounded-lg bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">
               <FolderOpen className="w-4 h-4" />
             </div>
-            <div>
+            <div className="flex items-center gap-1">
               <h2 className="text-sm font-semibold text-ink">{pickerTitle}</h2>
-              <p className="text-[11px] text-ink-muted">
-                {pickingSkill ? "Browse directories or paste a skill folder path" : "Browse directories or paste a local repository path"}
-              </p>
+              <HelpBubble topic={pickerTitle}>
+                {pickingSkill ? "Browse directories or paste the path to a skill folder." : "Browse directories or paste the path to a local repository."}
+              </HelpBubble>
             </div>
           </div>
           <button

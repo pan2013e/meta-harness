@@ -21,6 +21,8 @@ import { SharedAntigravityUsage } from "./components/modals/SharedAntigravityUsa
 import { HarnessMaintenance } from "./components/modals/HarnessMaintenance";
 import { AboutUpdates } from "./components/modals/AboutUpdates";
 import { NetworkSettings } from "./components/modals/NetworkSettings";
+import { SettingsBackup } from "./components/modals/SettingsBackup";
+import { HelpBubble } from "./components/common/HelpBubble";
 import { PersonaModelFields } from "./components/modals/PersonaModelFields";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { cleanWorktreePath, groupTrajectoryEvents } from "./components/drawer/trajectory";
@@ -37,6 +39,82 @@ const testSession: Session = {
   orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6,
   permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
 };
+
+it("keeps backup details in a dismissible help bubble with keyboard focus", () => {
+  render(<SettingsBackup />);
+  const paragraph = /Backups include your theme/;
+  const help = screen.getByRole("button", { name: "Help for Settings backup" });
+  expect(screen.queryByText(paragraph)).toBeNull();
+  expect(screen.getByText(/Keep backups private/)).toBeTruthy();
+  fireEvent.click(help);
+  const bubble = screen.getByRole("dialog", { name: "Settings backup" });
+  expect(within(bubble).getByText(paragraph)).toBeTruthy();
+  expect(help.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(bubble);
+  fireEvent.keyDown(bubble, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "Settings backup" })).toBeNull();
+  expect(document.activeElement).toBe(help);
+  fireEvent.click(help);
+  fireEvent.pointerDown(screen.getByRole("button", { name: "Export settings" }));
+  expect(screen.queryByText(paragraph)).toBeNull();
+  expect(help.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("positions help within a narrow visual viewport and adjusts when it moves", () => {
+  const viewport = Object.assign(new EventTarget(), { width: 280, height: 360, offsetLeft: 15, offsetTop: 20 });
+  vi.stubGlobal("visualViewport", viewport);
+  const { container } = render(<HelpBubble topic="Viewport">An explanation</HelpBubble>);
+  const button = within(container).getByRole("button", { name: "Help for Viewport" });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this === button) return new DOMRect(245, 313, 28, 28);
+    return new DOMRect(0, 0, 256, 100);
+  });
+  fireEvent.click(button);
+  const bubble = screen.getByRole("dialog", { name: "Viewport" });
+  expect(bubble.style.width).toBe("256px");
+  expect(bubble.style.left).toBe("27px");
+  expect(bubble.style.top).toBe("207px");
+  act(() => {
+    viewport.width = 240;
+    viewport.offsetLeft = 33;
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  expect(bubble.style.width).toBe("216px");
+  expect(bubble.style.left).toBe("45px");
+});
+
+it("dismisses idle help based on text length and pauses while reading or using its controls", () => {
+  vi.useFakeTimers();
+  const { rerender } = render(<HelpBubble topic="Temporary help"><a href="#details">{"x".repeat(200)}</a></HelpBubble>);
+  const help = screen.getByRole("button", { name: "Help for Temporary help" });
+  fireEvent.click(help);
+  const bubble = screen.getByRole("dialog", { name: "Temporary help" });
+  act(() => vi.advanceTimersByTime(9_999));
+  expect(bubble.isConnected).toBe(true);
+  fireEvent(bubble, Object.assign(new Event("pointerenter"), { pointerType: "mouse" }));
+  act(() => vi.advanceTimersByTime(10_000));
+  expect(bubble.isConnected).toBe(true);
+  fireEvent(bubble, Object.assign(new Event("pointerleave"), { pointerType: "mouse" }));
+  act(() => within(bubble).getByRole("link").focus());
+  act(() => vi.advanceTimersByTime(10_000));
+  expect(bubble.isConnected).toBe(true);
+  act(() => bubble.focus());
+  act(() => vi.advanceTimersByTime(10_000));
+  expect(bubble.isConnected).toBe(false);
+  expect(document.activeElement).toBe(help);
+
+  rerender(<HelpBubble topic="Temporary help">{"x".repeat(600)}</HelpBubble>);
+  fireEvent.click(help);
+  act(() => vi.advanceTimersByTime(14_999));
+  expect(screen.getByRole("dialog", { name: "Temporary help" })).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(screen.queryByRole("dialog", { name: "Temporary help" })).toBeNull();
+
+  rerender(<HelpBubble topic="Temporary help">Short hint</HelpBubble>);
+  fireEvent.click(help);
+  act(() => vi.advanceTimersByTime(5_000));
+  expect(screen.queryByRole("dialog", { name: "Temporary help" })).toBeNull();
+});
 
 const cachedChatMessage: ChatMessage = {
   id: "cached-chat-message", seq: 1, session_id: "cached-chat", chain_id: "chain", parent_msg_id: null,
@@ -2060,6 +2138,8 @@ describe("UI primitives", () => {
     expect(screen.getByText("System & Persona")).toBeTruthy();
     expect(screen.getByText("Meta-Harness")).toBeTruthy();
     expect(screen.getByText("Unattributed harness context")).toBeTruthy();
+    expect(screen.queryByText(/Category estimates use visible context/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Help for Context usage" }));
     expect(screen.getByText("Category estimates use visible context. The harness reports the total and window.")).toBeTruthy();
   });
 

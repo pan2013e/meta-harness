@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type PackageStatus } from "../../api/client";
 import { Search } from "lucide-react";
 import { LoadingRows } from "../common/LoadingRows";
+import { HelpBubble } from "../common/HelpBubble";
 
 export function PackagesSettings() {
   const [status, setStatus] = useState<PackageStatus | null>(null);
@@ -39,8 +40,10 @@ export function PackagesSettings() {
   };
 
   return <section className="settings-card space-y-3 text-sm">
-    <h2 className="settings-heading">Container tools</h2>
-    <p className="text-xs text-ink-muted">Installed commands are available to shells and agents and survive container updates.</p>
+    <div className="flex items-center gap-1">
+      <h2 className="settings-heading">Container tools</h2>
+      <HelpBubble topic="Container tools">Installed commands are available to shells and agents and survive container updates.</HelpBubble>
+    </div>
     {(error || status?.error) && <p role="alert">{error || status?.error}</p>}
     {error && <button className="settings-button" onClick={() => { setError(""); setRefresh((n) => n + 1); }}>Refresh</button>}
     <label className="flex items-center gap-2 rounded-lg border border-line bg-inset px-3 focus-within:border-brand">

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Move optional explanations into responsive help bubbles across settings, the folder picker, and chat context usage.
 - Report Meta-Harness context overhead and show unattributed provider context. Render Markdown in consult questions and send the browser time zone to the turn.
 - Check and apply upstream updates to Git-installed skills. Add advanced editing and backup for supported harness configuration files.
 - Forward explicitly enabled demo ports in remote Docker through authenticated, sandboxed previews on the workspace hostname. Accept port ranges and give agents the filtered `MH_PORT_PREVIEW_PORTS` environment value.

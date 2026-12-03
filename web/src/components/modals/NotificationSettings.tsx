@@ -2,6 +2,7 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useState } from "react";
 import { browserNotificationPermission, showNotification } from "../../notifications";
 import { useAppStore } from "../../store/useAppStore";
+import { HelpBubble } from "../common/HelpBubble";
 
 const options = [
   ["approval_requests", "Approval requests"],
@@ -18,9 +19,9 @@ export function NotificationSettings() {
 
   return (
     <section className="settings-card space-y-4 text-sm">
-      <div>
+      <div className="flex items-center gap-1">
         <h3 className="settings-heading">Desktop and browser notifications</h3>
-        <p className="mt-1 text-xs text-ink-muted">Get alerts while you’re away from the relevant session.</p>
+        <HelpBubble topic="Desktop and browser notifications">Get alerts while you’re away from the session where an approval or turn update occurs.</HelpBubble>
       </div>
       <fieldset disabled={saving} className="space-y-2">
         {options.map(([key, label]) => (

@@ -1,6 +1,7 @@
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
 import { api, type OutboundProxyStatus, type ServiceLatencyReport } from "../../api/client";
+import { HelpBubble } from "../common/HelpBubble";
 
 const SERVICES = { chatgpt: "ChatGPT", gemini: "Gemini", claude: "Claude" } as const;
 
@@ -19,8 +20,10 @@ function ClientLatency() {
     return () => { mounted = false; clearTimeout(timer); request.abort(); };
   }, [attempt]);
   return <section className="settings-card flex flex-wrap items-center justify-between gap-3 text-sm">
-    <div><h2 className="settings-heading">Browser to Meta-Harness</h2>
-      <p className="mt-1 text-xs text-ink-muted">Median round trip from this browser over three requests.</p>
+    <div><div className="flex items-center gap-1">
+      <h2 className="settings-heading">Browser to Meta-Harness</h2>
+      <HelpBubble topic="Browser to Meta-Harness">The median round-trip time from this browser over three requests.</HelpBubble>
+    </div>
       <p role="status" className="mt-1 font-mono tabular-nums">{busy ? "Measuring…" : result}</p></div>
     <button className="settings-button" disabled={busy} onClick={() => { setBusy(true); setAttempt(n => n + 1); }}>Test connection</button>
   </section>;
@@ -50,9 +53,9 @@ function ServiceLatency({ generation }: { generation?: number }) {
   return (
     <section className="settings-card space-y-3 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
+        <div className="flex items-center gap-1">
           <h2 className="settings-heading">Service latency</h2>
-          <p className="mt-1 text-xs text-ink-muted">Time to response headers from the server’s current network route.</p>
+          <HelpBubble topic="Service latency">Time to receive response headers from each service using the server’s current network route.</HelpBubble>
         </div>
         <button type="button" className="settings-button" disabled={measuring && canMeasure}
           onClick={() => setAttempt((current) => current + 1)}>
@@ -149,11 +152,11 @@ export function NetworkSettings() {
     <div className="space-y-4">
     {!desktop && <ClientLatency />}
     <form className="settings-card space-y-4 text-sm" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void save(value.trim()); }}>
-      <div>
+      <div className="flex items-center gap-1">
         <h2 className="settings-heading">Outbound proxy</h2>
-        {!desktop?.saveProxy && <p className="mt-1 text-xs text-ink-muted">
+        {!desktop?.saveProxy && <HelpBubble topic="Outbound proxy">
           Set an explicit server proxy with <code>meta-harness --proxy &lt;URL&gt;</code> to enable health checks.
-        </p>}
+        </HelpBubble>}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-1 text-xs text-ink-soft">

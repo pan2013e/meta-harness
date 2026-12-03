@@ -81,10 +81,7 @@ export function GlobalPersonas() {
 
   return (
     <section className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <p className="mt-1 text-ink-muted">New sessions include personas with available harnesses. You can also add them to the current session.</p>
-        </div>
+      <div className="flex justify-end">
         <button type="button" className={actionClass} disabled={saving || !adapterIds.length}
           onClick={startCreating}>
           <Plus className="mr-1 inline h-3.5 w-3.5" /> New global persona

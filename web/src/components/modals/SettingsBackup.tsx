@@ -1,4 +1,5 @@
 import { saveGeneratedFile } from "../common/FileDownload";
+import { HelpBubble } from "../common/HelpBubble";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useState } from "react";
 import { api } from "../../api/client";
@@ -44,10 +45,15 @@ export function SettingsBackup() {
 
   return (
     <section className="settings-card space-y-3">
-      <h2 className="settings-heading">Settings backup</h2>
-      <p className="text-ink-muted">Transfer your theme, notification preferences, harness model defaults, quota preferences, and global personas. Import merges records by harness or persona handle.</p>
-      <p className="text-ink-muted">Backups include harness config files edited in Meta-Harness for the active profiles. Keep the backup private. Config files can contain tokens or commands, and importing replaces the matching files.</p>
-      <p className="text-ink-muted">Session settings live with each session. Installed skills, profile selection, authentication, and proxy settings belong to the installation.</p>
+      <div className="flex items-center gap-1">
+        <h2 className="settings-heading">Settings backup</h2>
+        <HelpBubble topic="Settings backup">
+          <p>Backups include your theme, notifications, model and quota defaults, global personas, and harness config files edited for active profiles.</p>
+          <p>Imports merge preferences by harness or persona handle and replace matching config files.</p>
+          <p>Session settings stay with each session. Skills, profile selection, authentication, and proxy settings stay with the installation.</p>
+        </HelpBubble>
+      </div>
+      <p className="text-ink-muted">Keep backups private. Harness config files can contain secrets.</p>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={buttonClass} disabled={working} onClick={() => void download()}>
           Export settings
@@ -69,6 +75,7 @@ export function SettingsBackup() {
           </>
         )}
       </div>
+      {file && <p className="text-warn">Importing can replace matching harness config files.</p>}
     </section>
   );
 }

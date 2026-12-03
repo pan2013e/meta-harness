@@ -233,6 +233,36 @@ samp,
   .settings-button {
     @apply inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50;
   }
+
+  .context-help-button {
+    @apply inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-hover hover:text-ink aria-expanded:bg-brand-soft aria-expanded:text-brand-ink;
+    touch-action: manipulation;
+  }
+
+  .context-help-bubble {
+    --help-inset-top: env(safe-area-inset-top, 0px);
+    --help-inset-right: env(safe-area-inset-right, 0px);
+    --help-inset-bottom: env(safe-area-inset-bottom, 0px);
+    --help-inset-left: env(safe-area-inset-left, 0px);
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-xl border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-[13px] leading-relaxed text-ink-soft shadow-xl outline-none;
+    overscroll-behavior: contain;
+  }
+
+  .context-help-bubble :where(a[href]) {
+    @apply text-brand-ink underline underline-offset-2;
+  }
+
+  .context-help-bubble::backdrop {
+    pointer-events: none;
+  }
+
+  .context-help-header {
+    @apply sticky top-0 mb-1.5 flex items-start justify-between gap-2 border-b border-line bg-elevated py-1;
+  }
+
+  @media (pointer: coarse) {
+    .context-help-button { @apply h-8 w-8; }
+  }
 }
 
 @layer base {

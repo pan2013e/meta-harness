@@ -5,6 +5,7 @@ import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
 import type { Session } from "../../types/api";
 import { APPROVAL_MODES } from "../common/approvalModes";
+import { HelpBubble } from "../common/HelpBubble";
 
 export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
   session: Session;
@@ -31,14 +32,14 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
       <h3 id="turn-behavior-title" className="settings-heading">Turn behavior</h3>
       <div className="@container divide-y divide-line rounded-xl border border-line bg-panel">
         <div className="grid items-center gap-3 px-4 py-3.5 @min-[32rem]:grid-cols-[minmax(0,1fr)_auto]">
-          <div>
+          <div className="flex items-center gap-1">
             <label htmlFor="session-guidance" className="block text-[13px] font-medium text-ink">Direct guidance</label>
-            <p id="session-guidance-note" className="mt-1 text-xs leading-relaxed text-ink-soft">
+            <HelpBubble topic="Direct guidance">
               For messages that begin with a busy agent’s @handle.
-            </p>
+            </HelpBubble>
           </div>
           <div className="relative">
-            <select id="session-guidance" aria-describedby="session-guidance-note" disabled={saving}
+            <select id="session-guidance" disabled={saving}
               value={session.guidance_mode ?? "queue"}
               onChange={(event) => void update({ guidance_mode: event.currentTarget.value === "interrupt" ? "interrupt" : "queue" })}
               className="w-full appearance-none rounded-lg border border-line-strong bg-elevated px-3 py-2 pr-9 text-xs font-medium text-ink">
@@ -50,14 +51,14 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
         </div>
         <div className="px-4 py-3.5">
           <div className="flex items-center justify-between gap-3">
-            <label htmlFor="session-hop-limit" className="text-[13px] font-medium text-ink">Agent hop limit</label>
+            <div className="flex items-center gap-1">
+              <label htmlFor="session-hop-limit" className="text-[13px] font-medium text-ink">Agent hop limit</label>
+              <HelpBubble topic="Agent hop limit">After this many agent-to-agent handoffs, you choose whether to continue.</HelpBubble>
+            </div>
             <output htmlFor="session-hop-limit" className="rounded-md bg-brand-soft px-2 py-0.5 font-mono text-[11px] text-brand-ink">{hops} hops</output>
           </div>
-          <p id="session-hop-note" className="mt-1 text-xs leading-relaxed text-ink-soft">
-            After this many agent-to-agent handoffs, you choose whether to continue.
-          </p>
           <input id="session-hop-limit" type="range" min={minHops} max={maxHops} value={hops}
-            aria-describedby="session-hop-note" aria-valuetext={`${hops} hops`}
+            aria-valuetext={`${hops} hops`}
             style={{ "--range-progress": `${100 * (hops - minHops) / (maxHops - minHops)}%` } as CSSProperties}
             className="session-hop-range mt-2 block w-full" onChange={(event) => onHopsChange(event.currentTarget.valueAsNumber)} />
           <div aria-hidden="true" className="flex justify-between font-mono text-[10px] text-ink-muted"><span>{minHops}</span><span>{maxHops}</span></div>
@@ -65,8 +66,9 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
       </div>
     </section>
     <fieldset className="min-w-0" disabled={saving}>
-      <legend className="settings-heading">Approval mode</legend>
-      <p className="mb-2.5 mt-1 text-xs text-ink-soft">Applies to each persona’s next turn.</p>
+      <legend className="settings-heading mb-2"><span className="inline-flex items-center gap-1">
+        Approval mode <HelpBubble topic="Approval mode">This setting applies to each persona’s next turn.</HelpBubble>
+      </span></legend>
       <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel">
         {APPROVAL_MODES.map(({ value, label, description, Icon }) => {
           const selected = session.permission_policy === value;

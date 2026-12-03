@@ -29,6 +29,7 @@ import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
+import { HelpBubble } from "../common/HelpBubble";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
 import { SettingsBackup } from "./SettingsBackup";
@@ -340,9 +341,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
           <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-5 sm:px-7 sm:py-6">
             <header className="mb-5 border-b border-line pb-4">
-              <h2 className="text-lg font-semibold tracking-tight text-ink">
-                {sections.find(([id]) => id === section)?.[1]}
-              </h2>
+              <div className="flex items-center gap-1">
+                <h2 className="text-lg font-semibold tracking-tight text-ink">
+                  {sections.find(([id]) => id === section)?.[1]}
+                </h2>
+                {section === "personas" && <HelpBubble topic="Global personas">
+                  New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
+                </HelpBubble>}
+                {section === "skills" && <HelpBubble topic="Skills">
+                  Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
+                </HelpBubble>}
+              </div>
               {section === "session" && activeSession && <p className="mt-1 truncate text-xs text-ink-soft">{activeSession.title}</p>}
             </header>
             {section === "notifications" && <NotificationSettings />}

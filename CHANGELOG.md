@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.23.0
+
 - Clone a Git repository into a new or empty directory from the project folder picker.
 - Combine the terminal tabs and controls into one toolbar. Add shortcuts for the shell’s OS and an in-app keyboard for touch devices.
 - Move optional explanations into responsive help bubbles across settings, the folder picker, and chat context usage.

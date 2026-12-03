@@ -32,6 +32,7 @@ import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { HelpBubble } from "../common/HelpBubble";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
+import { MemberAccessEditor } from "../common/AccessScopeFields";
 import { SettingsBackup } from "./SettingsBackup";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
@@ -875,6 +876,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               <PersonaModelFields label={"@" + m.handle} catalog={adapterCatalogs[m.adapter_id]}
                                 model={m.active_model} effort={m.active_effort} disabled={saving !== null}
                                 onChange={(values) => void changePersona(m.handle, values)} />
+                              <MemberAccessEditor access={m} disabled={saving !== null}
+                                onSave={(access) => updateMemberConfig(m.handle, access)} />
                             </div>
                           );
                         })}

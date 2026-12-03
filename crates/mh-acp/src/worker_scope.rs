@@ -33,6 +33,8 @@ struct Launch {
     args: Vec<String>,
     cwd: OsString,
     env: Vec<(String, String)>,
+    #[serde(default)]
+    fs_isolation: Option<crate::FsIsolationPolicy>,
 }
 
 #[doc(hidden)]
@@ -124,6 +126,18 @@ impl WorkerScope {
         cwd: PathBuf,
         extra_env: &[(String, String)],
     ) -> io::Result<ScopedIo> {
+        self.spawn_with_policy(program, args, cwd, extra_env, None)
+            .await
+    }
+
+    pub async fn spawn_with_policy(
+        &self,
+        program: &OsStr,
+        args: Vec<String>,
+        cwd: PathBuf,
+        extra_env: &[(String, String)],
+        fs_isolation: Option<&crate::FsIsolationPolicy>,
+    ) -> io::Result<ScopedIo> {
         let (stdin, child_in) = stream_pair()?;
         let (stdout, child_out) = stream_pair()?;
         let (stderr, child_err) = stream_pair()?;
@@ -136,6 +150,7 @@ impl WorkerScope {
             args,
             cwd: cwd.into_os_string(),
             env,
+            fs_isolation: fs_isolation.cloned(),
         })?;
         send_launch(
             self.0.as_raw_fd(),
@@ -294,7 +309,21 @@ struct Foreground {
 fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foreground> {
     let [stdin, stdout, stderr, lifetime] = files;
     let mut lifetime = StdStream::from(lifetime);
+    let filesystem = match request
+        .fs_isolation
+        .as_ref()
+        .map(crate::signal_scope::filesystem_ruleset)
+        .transpose()
+    {
+        Ok(ruleset) => ruleset,
+        Err(error) => {
+            eprintln!("Could not apply the worker filesystem policy: {error}");
+            let _ = lifetime.write_all(&[0]);
+            return None;
+        }
+    };
     let mut command = std::process::Command::new(request.program);
+    crate::worker_process::strip_ambient_credentials(&mut command);
     command
         .args(request.args)
         .current_dir(request.cwd)
@@ -312,6 +341,9 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
             }
             if libc::getppid() != parent {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            if let Some(filesystem) = &filesystem {
+                crate::signal_scope::enter(filesystem.as_raw_fd())?;
             }
             Ok(())
         });

@@ -61,6 +61,8 @@ To allow the **Orchestrator's harness brand to also execute coding tasks** (and 
 
 ### 2.2 Git Worktree Lifecycle & Integration Flow (`mh-acp::worktree`)
 
+A persona or dispatch can set `read_only`, `writable_paths`, and `read_only_paths`. A read-only turn reuses the integration checkout. When both persona and task have writable globs, a write must match both. Either read-only list can deny it. The broker rejects disallowed writes and the Git integration pipeline reverts out-of-scope changes before merging.
+
 ```mermaid
 sequenceDiagram
     participant U as User (Main Checkout: `main`)

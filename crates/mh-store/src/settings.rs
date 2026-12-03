@@ -51,9 +51,11 @@ impl Store {
     ) -> Result<SessionMember, StoreError> {
         let changed = self.conn()?.execute(
             "INSERT INTO session_members (session_id, handle, adapter_id, display_name, role,
-                                          persona_prompt, active_model, active_effort)
+                                          persona_prompt, active_model, active_effort, read_only,
+                                          writable_paths_json, read_only_paths_json)
              SELECT s.id, p.handle, p.adapter_id, p.display_name, 'executor',
-                    p.persona_prompt, p.active_model, p.active_effort
+                    p.persona_prompt, p.active_model, p.active_effort, p.read_only,
+                    p.writable_paths_json, p.read_only_paths_json
              FROM global_personas p CROSS JOIN sessions s
              WHERE p.handle = ?1 AND s.id = ?2 AND p.adapter_id = ?3 AND s.archived_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM session_members
@@ -146,7 +148,8 @@ fn write_notifications(
 
 fn list_personas(conn: &Connection) -> Result<Vec<GlobalPersona>, StoreError> {
     let mut stmt = conn.prepare(
-        "SELECT handle, adapter_id, display_name, persona_prompt, active_model, active_effort
+        "SELECT handle, adapter_id, display_name, persona_prompt, active_model, active_effort,
+                read_only, writable_paths_json, read_only_paths_json
          FROM global_personas ORDER BY handle",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -157,20 +160,30 @@ fn list_personas(conn: &Connection) -> Result<Vec<GlobalPersona>, StoreError> {
             persona_prompt: row.get(3)?,
             active_model: row.get(4)?,
             active_effort: row.get(5)?,
+            access: crate::read_access_scope(row, 6)?,
         })
     })?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
 fn write_persona(conn: &Connection, persona: &GlobalPersona) -> Result<(), StoreError> {
+    let access = persona
+        .access
+        .clone()
+        .validate()
+        .map_err(|error| StoreError::Conflict(error.to_string()))?;
     conn.execute(
-        "INSERT INTO global_personas (handle, adapter_id, display_name, persona_prompt, active_model, active_effort)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO global_personas (handle, adapter_id, display_name, persona_prompt, active_model, active_effort,
+                                      read_only, writable_paths_json, read_only_paths_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(handle) DO UPDATE SET adapter_id = excluded.adapter_id,
              display_name = excluded.display_name, persona_prompt = excluded.persona_prompt,
-             active_model = excluded.active_model, active_effort = excluded.active_effort",
+             active_model = excluded.active_model, active_effort = excluded.active_effort,
+             read_only = excluded.read_only, writable_paths_json = excluded.writable_paths_json,
+             read_only_paths_json = excluded.read_only_paths_json",
         params![persona.handle, persona.adapter_id, persona.display_name,
-            persona.persona_prompt, persona.active_model, persona.active_effort],
+            persona.persona_prompt, persona.active_model, persona.active_effort, access.read_only,
+            serde_json::to_string(&access.writable_paths)?, serde_json::to_string(&access.read_only_paths)?],
     )?;
     Ok(())
 }

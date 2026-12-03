@@ -61,6 +61,7 @@ struct PromptScope<'a> {
     skills: &'a [SkillSummary],
     time_zone: Option<&'a str>,
     first_message: bool,
+    access: &'a mh_core::EffectiveAccessScope,
 }
 
 #[derive(Default)]
@@ -366,7 +367,7 @@ pub struct SwitchEngine {
     pub internal_mcp_url: RwLock<String>,
     bridge_token: String,
     pub app_paths: AppPaths,
-    remote_project_root: Option<PathBuf>,
+    pub(crate) remote_project_root: Option<PathBuf>,
     preview_ports: OnceLock<String>,
     pub(crate) open_shells: OnceLock<crate::workspace::OpenShellCheck>,
     pub skill_mutations: Mutex<()>,
@@ -905,6 +906,7 @@ impl SwitchEngine {
                     };
                     vec![(
                         DispatchTaskSpec {
+                            access: Default::default(),
                             target: orch.clone(),
                             model,
                             effort,
@@ -916,6 +918,7 @@ impl SwitchEngine {
                 } else {
                     vec![(
                         DispatchTaskSpec {
+                            access: Default::default(),
                             target: recipients[0].clone(),
                             model,
                             effort,
@@ -932,6 +935,7 @@ impl SwitchEngine {
                         let TurnModelSelection { model, effort } = selection(&r);
                         (
                             DispatchTaskSpec {
+                                access: Default::default(),
                                 target: r,
                                 model,
                                 effort,
@@ -950,6 +954,7 @@ impl SwitchEngine {
                         let TurnModelSelection { model, effort } = selection(&t.handle);
                         (
                             DispatchTaskSpec {
+                                access: Default::default(),
                                 target: t.handle,
                                 model: t.model_override.or(model),
                                 effort: t.effort_override.or(effort),
@@ -1120,6 +1125,7 @@ impl SwitchEngine {
         let resume_notice_id = message.id.clone();
         tokio::spawn(async move {
             let task = DispatchTaskSpec {
+                access: Default::default(),
                 target: member.handle,
                 model: turn.model,
                 effort: turn.effort,
@@ -1217,6 +1223,7 @@ impl SwitchEngine {
         let specs: Vec<DispatchTaskSpec> = target_handles
             .into_iter()
             .map(|h| DispatchTaskSpec {
+                access: Default::default(),
                 target: h,
                 model: None,
                 effort: None,
@@ -1345,6 +1352,7 @@ impl SwitchEngine {
                 session_id,
                 chain_id,
                 DispatchTaskSpec {
+                    access: Default::default(),
                     target: target.to_string(),
                     model: None,
                     effort: None,
@@ -1447,6 +1455,9 @@ impl SwitchEngine {
         let session = self.store.get_session(session_id)?;
         for dispatch in &mut dispatches {
             dispatch.target = dispatch.target.trim().trim_start_matches('@').to_string();
+            dispatch.access = std::mem::take(&mut dispatch.access)
+                .validate()
+                .map_err(|error| SwitchError::Validation(error.to_string()))?;
         }
         self.validate_dispatch_targets(session_id, &dispatches)
             .await?;
@@ -1791,6 +1802,7 @@ impl SwitchEngine {
         let chain = chain_id.to_owned();
         tokio::spawn(async move {
             let task = DispatchTaskSpec {
+                access: Default::default(),
                 target: conflict.member_handle.clone(),
                 model: None,
                 effort: None,
@@ -1850,6 +1862,7 @@ impl SwitchEngine {
                 let _ = engine.execute_member_turn(
                     &session, &chain,
                     DispatchTaskSpec {
+                        access: Default::default(),
                         target: orchestrator.handle, model: None, effort: Some("high".into()),
                         task_brief: "Resolve the worktree merge conflict.".into(), mode: "parallel".into(),
                     },
@@ -2130,10 +2143,12 @@ impl SwitchEngine {
                 .insert(member.handle.clone(), chain_id.to_string());
 
             let is_orchestrator_context = purpose.is_orchestrator_turn();
+            let access = mh_core::EffectiveAccessScope::resolve(&member.access, &task.access)
+                .map_err(|error| SwitchError::Validation(error.to_string()))?;
             // The harness can request tools while establishing its ACP session.
             let turn_role = rt.enter_turn_role(&task.target, &purpose);
 
-            let integration_edit = if is_orchestrator_context
+            let integration_edit = if (is_orchestrator_context || access.read_only)
                 && session.isolation_mode == IsolationMode::WorktreePerMember
             {
                 let lock = rt.integration_checkout.write();
@@ -2156,13 +2171,23 @@ impl SwitchEngine {
                     &session,
                     &project_root,
                     &mut member,
-                    is_orchestrator_context,
+                    is_orchestrator_context || access.read_only,
                 )
                 .await?;
             if integration_edit.is_some() && mh_acp::worktree::worktree_has_merge(&work_cwd).await?
             {
                 return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
             }
+            let shared_scope =
+                access.read_only || session.isolation_mode == IsolationMode::SharedCwd;
+            let protected_baseline = if access.has_restrictions() && shared_scope {
+                mh_acp::worktree::clean_worktree_head(&work_cwd).await.ok()
+            } else {
+                None
+            };
+            let fs_isolation = self
+                .worker_fs_policy(&session, &project_root, &work_cwd, access.read_only)
+                .await?;
 
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
@@ -2274,6 +2299,8 @@ impl SwitchEngine {
             let startup_limit = tokio::time::Instant::now() + Duration::from_secs(60);
             let startup_deadline = deadline.map_or(startup_limit, |end| end.min(startup_limit));
             let spawn_spec = MemberSpawnSpec {
+                effective_scope: access.clone(),
+                fs_isolation,
                 session_id: session_id.to_string(),
                 member_handle: member.handle.clone(),
                 adapter_id: member.adapter_id.clone(),
@@ -2488,6 +2515,7 @@ impl SwitchEngine {
                         skills: &session_skills,
                         time_zone: time_zone.as_deref().filter(|value| client_time_zone(value)),
                         first_message: fresh_context || member.last_seen_msg_seq == 0,
+                        access: &access,
                     },
                 )
                 .await;
@@ -2590,6 +2618,48 @@ impl SwitchEngine {
                 }
             }
 
+            let scope_baseline = if shared_scope {
+                protected_baseline.as_deref()
+            } else {
+                pre_head_sha.as_deref()
+            };
+            if access.has_restrictions()
+                && let Some(baseline) = scope_baseline
+            {
+                match mh_acp::worktree::revert_out_of_scope(&work_cwd, baseline, &access).await {
+                    Ok(paths) if !paths.is_empty() => {
+                        let paths: Vec<_> = paths
+                            .iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect();
+                        if let Ok(message) = self.store.append_message(NewMessageParams {
+                            id: None,
+                            session_id: session_id.to_owned(),
+                            chain_id: chain_id.to_owned(),
+                            parent_msg_id: None,
+                            sender_kind: SenderKind::System,
+                            sender_id: "git-broker".into(),
+                            recipients: vec![member.handle.clone()],
+                            kind: MessageKind::MergeNotice,
+                            content: format!(
+                                "Reverted edits outside @{}'s write scope: {}",
+                                member.handle,
+                                paths.join(", ")
+                            ),
+                            turn_id: Some(turn_id.clone()),
+                            metadata: json!({"blocked_paths":paths}),
+                        }) {
+                            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) if prompt_res.is_ok() => prompt_res = Err(error),
+                    Err(error) => {
+                        warn!(%error, "Could not restore the workspace write scope after cancellation")
+                    }
+                }
+            }
+
             if prompt_res.is_ok()
                 && let TurnPurpose::ConflictResolution(conflict) = &purpose
             {
@@ -2687,6 +2757,7 @@ impl SwitchEngine {
                         commit_changed,
                         integration_edit,
                         &turn,
+                        access.read_only,
                     )
                     .await;
                     if let Some(accounting) = accounting
@@ -2794,6 +2865,7 @@ impl SwitchEngine {
             purpose,
             scope.first_message,
         );
+        buf.push_str(&scope.access.prompt_instructions());
         let mut activated_summaries = Vec::new();
 
         if let Some(time_zone) = scope.time_zone {
@@ -2923,9 +2995,11 @@ impl SwitchEngine {
         committed_in_turn: bool,
         integration_edit: Option<tokio::sync::RwLockWriteGuard<'_, ()>>,
         turn: &ActiveMemberTurn,
+        read_only: bool,
     ) {
         let rt = self.runtime(&session.id).await;
-        if rt.turn_cancelled(turn).await
+        if read_only
+            || rt.turn_cancelled(turn).await
             || matches!(
                 purpose,
                 TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
@@ -3217,6 +3291,7 @@ impl SwitchEngine {
                 .into_iter()
                 .filter(|t| t.handle != member.handle)
                 .map(|t| DispatchTaskSpec {
+                    access: Default::default(),
                     target: t.handle,
                     model: t.model_override,
                     effort: t.effort_override,
@@ -3302,6 +3377,7 @@ impl SwitchEngine {
                         &sid,
                         &cid,
                         DispatchTaskSpec {
+                            access: Default::default(),
                             target: orch,
                             model: None,
                             effort: Some("low".into()),
@@ -3430,6 +3506,7 @@ impl SwitchEngine {
             let sid = session.id.clone();
             let cid = chain_id.to_string();
             let next_task = DispatchTaskSpec {
+                access: Default::default(),
                 target: alt.handle,
                 model: None,
                 effort: task.effort.clone(),
@@ -3757,7 +3834,7 @@ impl SwitchEngine {
         let root = self.resolve_session_repo_root(session).ok()?;
         let cwd = match session.integration_wt_path.as_deref() {
             Some(path) => PathBuf::from(path),
-            None => root,
+            None => root.clone(),
         };
         let input = json!({ "candidates": candidates, "message": message });
         let prompt = format!(
@@ -3770,7 +3847,16 @@ impl SwitchEngine {
         );
         let output = self
             .supervisor
-            .run_ephemeral_prompt(&adapter, &cwd, Some("low"), &prompt, Duration::from_secs(8))
+            .run_ephemeral_prompt(
+                &adapter,
+                &cwd,
+                Some("low"),
+                &prompt,
+                Duration::from_secs(8),
+                self.worker_fs_policy(session, &root, &cwd, true)
+                    .await
+                    .ok()?,
+            )
             .await
             .ok()?;
         let output = output.trim();
@@ -3841,16 +3927,24 @@ impl SwitchEngine {
                  </session_title_request>",
                 truncate_str(user_prompt, 500)
             );
-            self.supervisor
-                .run_ephemeral_prompt(
-                    &adapter_cfg,
-                    &cwd,
-                    Some("low"),
-                    &prompt,
-                    Duration::from_secs(20),
-                )
+            match self
+                .worker_fs_policy(&session, &repo_root, &cwd, true)
                 .await
-                .ok()
+            {
+                Ok(policy) => self
+                    .supervisor
+                    .run_ephemeral_prompt(
+                        &adapter_cfg,
+                        &cwd,
+                        Some("low"),
+                        &prompt,
+                        Duration::from_secs(20),
+                        policy,
+                    )
+                    .await
+                    .ok(),
+                Err(_) => None,
+            }
         } else {
             None
         };

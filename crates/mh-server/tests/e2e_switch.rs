@@ -18,6 +18,7 @@ const FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn task_for(target: &str, brief: &str) -> DispatchTaskSpec {
     DispatchTaskSpec {
+        access: Default::default(),
         target: target.into(),
         model: None,
         effort: None,
@@ -653,6 +654,7 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
                 source_id,
                 "ch_fixture",
                 DispatchTaskSpec {
+                    access: Default::default(),
                     target: target.into(),
                     task_brief: "[MOCK:REPLY text=\"Before the fork\"]".into(),
                     model: None,
@@ -746,6 +748,7 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
             fork_id,
             "ch_fork_followup",
             DispatchTaskSpec {
+                access: Default::default(),
                 target: "codex".into(),
                 task_brief: "[MOCK:REPLY text=\"Only in the fork\"]".into(),
                 model: None,
@@ -769,6 +772,7 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
             fork_id,
             "fork_fresh",
             DispatchTaskSpec {
+                access: Default::default(),
                 target: "antigravity".into(),
                 task_brief: "[MOCK:REPLY text=\"Using forked history\"]".into(),
                 model: None,
@@ -1089,6 +1093,7 @@ async fn codex_transport_recovery_stays_in_steps_and_exhausted_recovery_is_resum
         std::path::Path::new(created["session"]["integration_wt_path"].as_str().unwrap());
     std::fs::write(worktree.join("mock-startup-disconnect-once"), []).unwrap();
     let task = |brief: &str| DispatchTaskSpec {
+        access: Default::default(),
         target: "codex".into(),
         model: None,
         effort: None,
@@ -1157,6 +1162,7 @@ async fn antigravity_model_diagnostic_fails_the_turn_and_retires_its_client() {
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     let sid = created["session"]["id"].as_str().unwrap();
     let task = |brief: &str| DispatchTaskSpec {
+        access: Default::default(),
         target: "antigravity".into(),
         model: None,
         effort: None,
@@ -1287,6 +1293,7 @@ async fn stop_all_releases_turn_waiting_for_a_busy_member() {
         session_id,
         "queued",
         DispatchTaskSpec {
+            access: Default::default(),
             target: "codex".into(),
             model: None,
             effort: None,
@@ -1326,6 +1333,7 @@ async fn antigravity_native_deletion_is_scoped_to_recorded_profiles_and_ids() {
         std::fs::write(root.join(id), "").unwrap();
     }
     let adapter = AdapterConfig {
+        extra_env: Default::default(),
         command: executable.to_string_lossy().into_owned(),
         args: vec!["acp".into()],
         // The current setting can change between creating and deleting a conversation.
@@ -1494,6 +1502,7 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
                 "codex",
                 "Check the work".into(),
                 vec![DispatchTaskSpec {
+                    access: Default::default(),
                     target: "claude".into(),
                     model: None,
                     effort: None,
@@ -1770,6 +1779,7 @@ fn mock_app_config() -> AppConfig {
         adapters.insert(
             id.to_string(),
             AdapterConfig {
+                extra_env: Default::default(),
                 display_name: name.into(),
                 accent_color: "#6366f1".into(),
                 enabled: true,
@@ -1909,6 +1919,7 @@ async fn internal_mcp_uses_the_current_turn_role_and_session_scope() {
                     &session,
                     "catalog-check",
                     DispatchTaskSpec {
+                        access: Default::default(),
                         target: "codex".into(),
                         model: None,
                         effort: None,
@@ -2750,6 +2761,7 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
             "antigravity",
             "Use Claude".into(),
             vec![DispatchTaskSpec {
+                access: Default::default(),
                 target: "@claude".into(),
                 model: None,
                 effort: None,
@@ -3718,6 +3730,91 @@ async fn hibernated_executor_reopens_the_same_checkout_and_acp_session() {
 }
 
 #[tokio::test]
+async fn persona_scopes_disallow_broker_and_direct_writes() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("scoped-project");
+    std::fs::create_dir_all(root.join("crates")).unwrap();
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(root.join("crates/blocked.txt"), "original").unwrap();
+    std::fs::write(root.join("web/allowed.txt"), "initial").unwrap();
+    init_git_repo(&root).await.unwrap();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let project = engine
+        .store
+        .upsert_project("Scoped writes", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let created: Value = http.post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Access scope fixture", "orchestrator_member":"codex", "permission_policy":"full_access",
+            "members":[
+                {"handle":"codex","adapter_id":"codex","read_only":true},
+                {"handle":"claude","adapter_id":"claude","writable_paths":["web/**"],"read_only_paths":["crates/**"]}
+            ]
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let integration =
+        std::path::PathBuf::from(created["session"]["integration_wt_path"].as_str().unwrap());
+    let (_, read_only) = engine
+        .execute_member_turn(
+            sid,
+            "read-only",
+            task_for("codex", "[MOCK:SCOPE_PROBE]"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert!(
+        read_only.contains("Broker blocked: true. Web write: false."),
+        "{read_only}"
+    );
+    assert!(!mh_acp::member_worktree_path(&root, sid, "codex").exists());
+    assert_eq!(
+        std::fs::read_to_string(integration.join("crates/blocked.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(integration.join("web/allowed.txt")).unwrap(),
+        "initial"
+    );
+    mh_acp::worktree::clean_worktree_head(&integration)
+        .await
+        .unwrap();
+
+    let (_, scoped) = engine
+        .execute_member_turn(
+            sid,
+            "scoped",
+            task_for("claude", "[MOCK:SCOPE_PROBE]"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert!(
+        scoped.contains("Broker blocked: true. Web write: true."),
+        "{scoped}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(integration.join("crates/blocked.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(integration.join("web/allowed.txt")).unwrap(),
+        "compliant write"
+    );
+    assert!(
+        engine
+            .store
+            .list_messages(sid, None, 30)
+            .unwrap()
+            .iter()
+            .any(|message| message.kind == MessageKind::MergeNotice
+                && message.metadata["blocked_paths"] == json!(["crates/blocked.txt"]))
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() {
     use mh_core::{GitCheckOutcome, WsEvent};
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
@@ -4060,6 +4157,7 @@ async fn timed_out_consult_retires_its_prompt_before_the_next_turn() {
         .unwrap();
     let session_id = response["session"]["id"].as_str().unwrap();
     let task = |brief: &str| DispatchTaskSpec {
+        access: Default::default(),
         target: "codex".into(),
         model: None,
         effort: None,

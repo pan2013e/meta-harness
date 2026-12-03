@@ -522,12 +522,12 @@ describe("Opening project folders", () => {
     render(<FolderPickerModal onClose={vi.fn()} onSelect={open} />);
     fireEvent.click(await screen.findByRole("button", { name: "New folder" }));
     fireEvent.change(screen.getByRole("textbox", { name: "New folder name" }), { target: { value: "New project" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Create" })); });
 
     await waitFor(() => expect(list.mock.calls[1]?.[0]).toBe(path));
     expect(create).toHaveBeenCalledWith("/workspace", "New project", expect.any(AbortSignal));
     await screen.findByText(`Target: ${path}`);
-    fireEvent.click(screen.getByRole("button", { name: "Open Project" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Project" })); });
     expect(open).toHaveBeenCalledWith(path, expect.any(AbortSignal));
   });
 
@@ -542,11 +542,11 @@ describe("Opening project folders", () => {
     expect(destination.value).toBe("/workspace/demo");
     fireEvent.click(screen.getByRole("button", { name: "Use current folder" }));
     expect(destination.value).toBe("/workspace");
-    fireEvent.click(screen.getByRole("button", { name: "Clone & Open" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
     expect((await screen.findByRole("alert")).textContent).toContain("The destination contains existing files.");
     expect(clone).toHaveBeenCalledWith("https://github.com/owner/demo.git", "/workspace", expect.any(AbortSignal));
     fireEvent.change(destination, { target: { value: "/workspace/custom name" } });
-    fireEvent.click(screen.getByRole("button", { name: "Clone & Open" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
     expect(clone).toHaveBeenLastCalledWith("https://github.com/owner/demo.git", "/workspace/custom name", expect.any(AbortSignal));
     expect(open).not.toHaveBeenCalled();
   });
@@ -1067,7 +1067,7 @@ describe("Session navigation", () => {
     expect(loadSession).not.toHaveBeenCalled();
   });
 
-  it("opens an archived transcript with a restore action and no composer", () => {
+  it("opens an archived transcript with a restore action and no composer", async () => {
     const session = { ...testSession, archived_at: 1 };
     const archiveSession = vi.fn().mockResolvedValue(undefined);
     const openSessionTab = vi.fn().mockResolvedValue(undefined);
@@ -1077,7 +1077,7 @@ describe("Session navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: session.title }));
     expect(openSessionTab).toHaveBeenCalledExactlyOnceWith(session.id);
     expect(screen.queryByRole("textbox", { name: "Message group chat" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Restore session" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Restore session" })); });
     expect(archiveSession).toHaveBeenCalledExactlyOnceWith(session.id, false);
   });
 

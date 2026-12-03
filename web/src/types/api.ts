@@ -103,7 +103,13 @@ export interface GitCheckStatus {
   last_member: string;
 }
 
-export interface SessionMember {
+export interface AccessScope {
+  read_only?: boolean;
+  writable_paths?: string[];
+  read_only_paths?: string[];
+}
+
+export interface SessionMember extends AccessScope {
   session_id: string;
   handle: string;
   adapter_id: string;
@@ -315,7 +321,7 @@ export interface AdapterModelPref {
   default_effort: string | null;
 }
 
-export interface GlobalPersona {
+export interface GlobalPersona extends AccessScope {
   handle: string;
   adapter_id: string;
   display_name: string;
@@ -455,7 +461,7 @@ export interface PendingPermissionView {
   created_at: number;
 }
 
-export interface DispatchTaskSpec {
+export interface DispatchTaskSpec extends AccessScope {
   target: string;
   model: string | null;
   effort: string | null;

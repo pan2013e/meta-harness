@@ -1,4 +1,5 @@
 import type {
+  AccessScope,
   AppUpdateCheck,
   AdapterConfig,
   AdapterModelCatalog,
@@ -583,7 +584,7 @@ export const api = {
   patchMemberConfig: (
     sessionId: string,
     handle: string,
-    payload: { active_model?: string | null; active_effort?: string | null }
+    payload: AccessScope & { active_model?: string | null; active_effort?: string | null }
   ) =>
     apiFetch<{ member: SessionMember }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/members/${encodeURIComponent(handle)}/config`,

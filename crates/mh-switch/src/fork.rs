@@ -114,7 +114,17 @@ impl SwitchEngine {
                                     member.handle
                                 ))
                             })?;
+                    let effective_scope =
+                        mh_core::EffectiveAccessScope::resolve(&member.access, &Default::default())
+                            .map_err(|error| SwitchError::Validation(error.to_string()))?;
+                    let mut fork_session = source.clone();
+                    fork_session.id.clone_from(&id);
+                    let fs_isolation = self
+                        .worker_fs_policy(&fork_session, &root, &cwd, effective_scope.read_only)
+                        .await?;
                     let spec = MemberSpawnSpec {
+                        effective_scope,
+                        fs_isolation,
                         session_id: id.clone(),
                         member_handle: member.handle.clone(),
                         adapter_id: member.adapter_id.clone(),

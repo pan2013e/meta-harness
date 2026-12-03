@@ -98,6 +98,9 @@ pub async fn save_persona(
     State(state): State<AppState>,
     Json(mut persona): Json<GlobalPersona>,
 ) -> ApiResult<Value> {
+    persona.access = std::mem::take(&mut persona.access)
+        .validate()
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
     let cfg = state.switch.config.read().await;
     normalize_persona(&mut persona, &cfg).map_err(invalid)?;
     if !cfg.adapters.contains_key(&persona.adapter_id) {

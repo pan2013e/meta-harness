@@ -90,6 +90,30 @@ pub(crate) fn is_agy(command: &str) -> bool {
         .is_some_and(|name| matches!(name.to_ascii_lowercase().as_str(), "agy" | "antigravity"))
 }
 
+pub(crate) fn worker_profile_dir(
+    adapter: &AdapterConfig,
+    command: &str,
+    extra_env: &[(String, String)],
+) -> Option<PathBuf> {
+    if let Some(dir) = &adapter.profile_dir {
+        return Some(dir.clone());
+    }
+    let (key, base, child) = match adapter.quota_provider.as_str() {
+        "codex_local" => ("CODEX_HOME", ".codex", ""),
+        "claude_local" => ("CLAUDE_CONFIG_DIR", ".claude", ""),
+        "google_local" if is_agy(command) => ("GEMINI_HOME", ".gemini", ""),
+        "google_local" => ("GEMINI_CLI_HOME", "", ".gemini"),
+        _ => return None,
+    };
+    extra_env
+        .iter()
+        .rev()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| PathBuf::from(value))
+        .or_else(|| profile_home(None, key, base))
+        .map(|base| base.join(child))
+}
+
 #[cfg(windows)]
 pub(crate) fn has_agy_keyring_entry() -> bool {
     use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredFree, CredReadW};
@@ -199,6 +223,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("Antigravity Profile");
         let adapter = AdapterConfig {
+            extra_env: Default::default(),
             quota_provider: "google_local".into(),
             profile_dir: Some(dir.clone()),
             ..Default::default()

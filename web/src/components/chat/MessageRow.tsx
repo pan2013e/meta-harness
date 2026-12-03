@@ -25,6 +25,7 @@ import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
+import { AccessScopeBadges } from "../common/AccessScopeFields";
 
 interface Props {
   message: ChatMessage;
@@ -218,12 +219,12 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           <MarkdownBlock content={message.content} sessionId={message.session_id} />
           <div className="flex flex-wrap gap-1.5">
             {dispatches.map((d, idx) => (
-              <span
-                key={idx}
-                className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-[11px] text-brand-ink"
-              >
-                @{d.target.replace(/^@+/, "")} · {d.model ?? "Auto"} / {d.effort ?? "auto"}
-              </span>
+              <div key={idx} className="flex flex-wrap items-center gap-1.5">
+                <span className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-[11px] text-brand-ink">
+                  @{d.target.replace(/^@+/, "")} · {d.model ?? "Auto"} / {d.effort ?? "auto"}
+                </span>
+                <AccessScopeBadges value={d} />
+              </div>
             ))}
           </div>
           {status === "awaiting_confirmation" && dispatchId && meta.forked_history !== true && (

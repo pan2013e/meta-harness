@@ -28,6 +28,8 @@ async fn run(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
         false,
         #[cfg(target_os = "linux")]
         scope.as_ref(),
+        #[cfg(target_os = "linux")]
+        None,
     )
     .await?;
     let (status, out, err) =

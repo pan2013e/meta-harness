@@ -66,6 +66,7 @@ pub struct AdapterConfig {
     pub quota_provider: String,
     pub exact_quota_probe_opt_in: bool,
     pub profile_dir: Option<std::path::PathBuf>,
+    pub extra_env: BTreeMap<String, String>,
     pub characteristics: AdapterCharacteristics,
 }
 
@@ -129,6 +130,7 @@ impl Default for MemoryConfig {
 impl Default for AdapterConfig {
     fn default() -> Self {
         Self {
+            extra_env: Default::default(),
             display_name: "Custom Agent".to_string(),
             accent_color: "#6366f1".to_string(),
             enabled: true,
@@ -150,6 +152,7 @@ impl Default for AppConfig {
         adapters.insert(
             "codex".to_string(),
             AdapterConfig {
+                extra_env: Default::default(),
                 display_name: "Codex".to_string(),
                 accent_color: "#10a37f".to_string(),
                 enabled: true,
@@ -177,6 +180,7 @@ impl Default for AppConfig {
         adapters.insert(
             "claude".to_string(),
             AdapterConfig {
+                extra_env: Default::default(),
                 display_name: "Claude Code".to_string(),
                 accent_color: "#d97757".to_string(),
                 enabled: true,
@@ -203,6 +207,7 @@ impl Default for AppConfig {
         adapters.insert(
             "antigravity".to_string(),
             AdapterConfig {
+                extra_env: Default::default(),
                 display_name: "Antigravity".to_string(),
                 accent_color: "#4285f4".to_string(),
                 enabled: true,

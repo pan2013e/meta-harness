@@ -41,6 +41,8 @@ pub struct MemberSpawnSpec {
     pub extra_env: Vec<(String, String)>,
     pub mcp_bridge_spec: Option<McpServerSpec>,
     pub orchestrator_mcp_tools: bool,
+    pub effective_scope: mh_core::EffectiveAccessScope,
+    pub fs_isolation: Option<crate::FsIsolationPolicy>,
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
 }
 
@@ -52,6 +54,8 @@ pub struct ManagedMemberClient {
     permission_policy: PermissionPolicy,
     approval_provider: Option<&'static str>,
     orchestrator_mcp_tools: bool,
+    effective_scope: mh_core::EffectiveAccessScope,
+    fs_isolation: Option<crate::FsIsolationPolicy>,
     adapter_id: String,
     profile_dir: Option<PathBuf>,
     proxy_generation: u64,
@@ -69,8 +73,11 @@ impl ManagedMemberClient {
         if let Some(provider) = self.approval_provider {
             tokio::time::timeout(
                 Duration::from_secs(10),
-                self.client
-                    .apply_approval_mode(provider, self.permission_policy),
+                self.client.apply_approval_mode(
+                    provider,
+                    self.permission_policy,
+                    self.effective_scope.read_only,
+                ),
             )
             .await
             .map_err(|_| AcpError::Timeout("Applying the harness approval mode".into()))??;
@@ -219,6 +226,10 @@ impl AcpSupervisor {
                 && existing.member_worktree == spec.member_worktree
                 && existing.permission_policy == spec.permission_policy
                 && existing.orchestrator_mcp_tools == spec.orchestrator_mcp_tools
+                && existing
+                    .effective_scope
+                    .same_permissions(&spec.effective_scope)
+                && existing.fs_isolation == spec.fs_isolation
                 && existing.adapter_id == spec.adapter_id
                 && existing.profile_dir == spec.adapter.profile_dir
                 && existing.proxy_generation == proxy_generation
@@ -245,8 +256,19 @@ impl AcpSupervisor {
         let (command, mut args) = resolve_adapter_command(&spec.adapter)?;
         let approval_provider =
             crate::approval::acp_provider(&spec.adapter.quota_provider, &command, &args);
-        crate::approval::apply_launch_mode(&command, &mut args, spec.permission_policy);
+        crate::approval::apply_launch_mode(
+            &command,
+            &mut args,
+            spec.permission_policy,
+            spec.effective_scope.read_only,
+        );
         let mut extra_env = spec.extra_env;
+        extra_env.extend(
+            spec.adapter
+                .extra_env
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
         if crate::profile::is_agy(&command) {
             extra_env.push(("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), "true".into()));
         }
@@ -261,10 +283,16 @@ impl AcpSupervisor {
             permission_policy: spec.permission_policy,
             active_turn_id: Arc::clone(&active_turn_id),
             rules: spec.rules,
+            effective_scope: Arc::new(RwLock::new(spec.effective_scope.clone())),
+            fs_isolation: spec.fs_isolation.clone().map(|mut policy| {
+                policy.allowed_profile_dir =
+                    crate::profile::worker_profile_dir(&spec.adapter, &command, &extra_env);
+                policy
+            }),
         };
 
         #[cfg(target_os = "linux")]
-        let scope = if fork_source.is_none() && crate::signal_scope::workers_scoped() {
+        let scope = if crate::signal_scope::workers_scoped() {
             let sessions = self.closed_sessions.read().await;
             if sessions.contains(&spec.session_id) {
                 return Err(AcpError::Cancelled);
@@ -387,6 +415,8 @@ impl AcpSupervisor {
             permission_policy: spec.permission_policy,
             approval_provider,
             orchestrator_mcp_tools: spec.orchestrator_mcp_tools,
+            effective_scope: spec.effective_scope,
+            fs_isolation: spec.fs_isolation,
             adapter_id: spec.adapter_id,
             profile_dir: spec.adapter.profile_dir,
             proxy_generation,
@@ -552,12 +582,38 @@ impl AcpSupervisor {
         effort: Option<&str>,
         prompt_text: &str,
         timeout_dur: Duration,
+        mut fs_isolation: Option<crate::FsIsolationPolicy>,
     ) -> Result<String, AcpError> {
         let (command, mut args) = resolve_adapter_command(adapter)?;
-        let mut extra_env = Vec::new();
+        let read_only = fs_isolation.is_some();
+        crate::approval::apply_launch_mode(
+            &command,
+            &mut args,
+            PermissionPolicy::RequireApproval,
+            read_only,
+        );
+        let mut extra_env: Vec<_> = adapter
+            .extra_env
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
         crate::profile::apply_profile(adapter, &command, &mut args, &mut extra_env).await?;
+        if let Some(policy) = &mut fs_isolation {
+            policy.allowed_profile_dir =
+                crate::profile::worker_profile_dir(adapter, &command, &extra_env);
+        }
+        let effective_scope = mh_core::EffectiveAccessScope::resolve(
+            &mh_core::AccessScopeSpec {
+                read_only,
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .map_err(|error| AcpError::PermissionDenied(error.to_string()))?;
         let active_turn_id = Arc::new(RwLock::new(Some("ephemeral_title".to_string())));
         let broker_ctx = MemberBrokerContext {
+            effective_scope: Arc::new(RwLock::new(effective_scope)),
+            fs_isolation,
             session_id: "ephemeral".into(),
             member_handle: "orchestrator".into(),
             project_root: cwd.to_path_buf(),
@@ -568,12 +624,34 @@ impl AcpSupervisor {
             rules: Arc::new(RwLock::new(Vec::new())),
         };
         let callbacks = Arc::new(EphemeralCallbacks);
-        let client =
-            AcpClient::spawn(&command, &args, cwd, &extra_env, broker_ctx, callbacks).await?;
+        #[cfg(target_os = "linux")]
+        let scope = crate::signal_scope::workers_scoped()
+            .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
+            .transpose()?
+            .map(Arc::new);
+        let client = AcpClient::spawn_in_scope(
+            &command,
+            &args,
+            cwd,
+            &extra_env,
+            broker_ctx,
+            callbacks,
+            #[cfg(target_os = "linux")]
+            scope.as_ref(),
+        )
+        .await?;
         let listener = Arc::new(NoopStreamListener);
         let res = tokio::time::timeout(timeout_dur, async {
             client.initialize().await?;
             client.new_session(cwd, Vec::new()).await?;
+            if read_only
+                && let Some(provider) =
+                    crate::approval::acp_provider(&adapter.quota_provider, &command, &args)
+            {
+                client
+                    .apply_approval_mode(provider, PermissionPolicy::RequireApproval, true)
+                    .await?;
+            }
             if effort.is_some() {
                 let _ = client.apply_model_and_effort(None, effort, None).await;
             }
@@ -830,6 +908,8 @@ async fn probe_agy_profile_catalog(
     crate::profile::apply_profile(adapter, command, &mut args, &mut env).await?;
     let cwd = temp.path();
     let context = MemberBrokerContext {
+        effective_scope: Default::default(),
+        fs_isolation: None,
         session_id: "catalog".into(),
         member_handle: adapter_id.into(),
         project_root: cwd.to_path_buf(),

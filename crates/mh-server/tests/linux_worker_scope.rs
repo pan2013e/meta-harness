@@ -96,3 +96,71 @@ async fn restarted_member_can_stop_its_background_process_without_crossing_scope
     drop(member);
     wait_for_exit(last).await;
 }
+
+#[tokio::test]
+async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
+    use mh_acp::FsIsolationPolicy;
+    let home = dirs::home_dir().unwrap();
+    let fixture = tempfile::tempdir_in(home).unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let workspace = root.join("workspace");
+    let data = root.join("data");
+    let profiles = root.join("profiles");
+    let mine = profiles.join("mine");
+    let sibling = profiles.join("sibling");
+    for path in [&workspace, &data, &mine, &sibling] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(workspace.join("readme"), "visible").unwrap();
+    std::fs::write(data.join("pairing-token"), "hidden").unwrap();
+    std::fs::write(sibling.join("oauth"), "hidden").unwrap();
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    let scope = WorkerScope::start(executable).unwrap();
+    let policy = FsIsolationPolicy {
+        read_only_workspace: true,
+        workspace_root: workspace.clone(),
+        writable_worktree: None,
+        git_common_dir: None,
+        allowed_profile_dir: Some(mine.clone()),
+        data_dir: data.clone(),
+        worktree_git_dir: None,
+        branch_refs_dir: None,
+        branch_logs_dir: None,
+    };
+    let mut worker = scope.spawn_with_policy(
+        "/bin/sh".as_ref(),
+        vec![
+            "-c".into(),
+            "set -e; cat readme; printf profile > \"$1\"; ! cat \"$2\"; ! cat \"$3\"; ! touch blocked".into(),
+            "fixture".into(),
+            mine.join("allowed").to_string_lossy().into_owned(),
+            data.join("pairing-token").to_string_lossy().into_owned(),
+            sibling.join("oauth").to_string_lossy().into_owned(),
+        ],
+        workspace.clone(),
+        &[("LC_ALL".into(), "C".into())],
+        Some(&policy),
+    ).await.unwrap();
+    let mut out = String::new();
+    let mut err = String::new();
+    let (_, _, status) = tokio::try_join!(
+        worker.stdout.read_to_string(&mut out),
+        worker.stderr.read_to_string(&mut err),
+        worker.child.wait(),
+    )
+    .unwrap();
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out, "visible");
+    for name in ["pairing-token", "oauth", "blocked"] {
+        assert!(
+            err.lines()
+                .any(|line| line.contains(name) && line.contains("Permission denied")),
+            "{err}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(mine.join("allowed")).unwrap(),
+        "profile"
+    );
+    assert!(!workspace.join("blocked").exists());
+}

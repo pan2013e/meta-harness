@@ -56,6 +56,8 @@ After a server restart, use **Resume** on an interrupted reply to continue its t
 
 ### Project instructions
 
+Set **Read-only**, **Writable paths**, and **Read-only paths** in the global persona editor or a session member’s **Edit workspace access** panel. Enter one workspace-relative glob per line, such as `web/**`. Read-only paths override writable paths. A read-only persona works in the session’s integration checkout without creating an executor checkout.
+
 Harnesses start from their assigned worktree or the shared workspace. Commit project instruction files so they are present in new worktrees. Codex and Antigravity CLI discover `AGENTS.md` in their workspace. Claude Code uses `CLAUDE.md`, which can import a shared file with `@AGENTS.md`. The Gemini CLI fallback uses `GEMINI.md` by default. Personal instructions and installed tools follow the selected harness profile.
 
 ### Inter-Harness Collaboration & Activity Timelines

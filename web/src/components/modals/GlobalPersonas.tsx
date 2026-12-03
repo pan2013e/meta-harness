@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import type { GlobalPersona } from "../../types/api";
 import { PersonaModelFields } from "./PersonaModelFields";
+import { AccessScopeBadges, AccessScopeFields, normalizeAccessScope } from "../common/AccessScopeFields";
 
 const fieldClass = "w-full min-w-0 rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink";
 const actionClass = "settings-button";
@@ -74,7 +75,7 @@ export function GlobalPersonas() {
       return;
     }
     await run(async () => {
-      await saveGlobalPersona({ ...editor.persona, handle });
+      await saveGlobalPersona({ ...editor.persona, ...normalizeAccessScope(editor.persona), handle });
       setEditor(null);
     });
   };
@@ -121,6 +122,7 @@ export function GlobalPersonas() {
             <textarea className={fieldClass} rows={3} value={editor.persona.persona_prompt} maxLength={16000}
               disabled={saving} onChange={(event) => updateEditor({ persona_prompt: event.target.value })} />
           </label>
+          <AccessScopeFields value={editor.persona} onChange={updateEditor} disabled={saving} />
           <div className="flex justify-end gap-2">
             <button type="button" className={actionClass} onClick={() => setEditor(null)} disabled={saving}>Cancel</button>
             <button type="submit" className="rounded-lg bg-brand px-3 py-1.5 font-medium text-white disabled:opacity-50"
@@ -164,6 +166,7 @@ export function GlobalPersonas() {
               <p className="break-words text-ink-soft">{[persona.active_model, persona.active_effort].filter(Boolean).join(" · ")}</p>
             )}
             {persona.persona_prompt && <p className="line-clamp-2 break-words text-ink-muted">{persona.persona_prompt}</p>}
+            <AccessScopeBadges value={persona} />
           </article>
         );
       })}

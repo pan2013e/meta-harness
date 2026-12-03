@@ -153,6 +153,17 @@ fn from_json_column<T: serde::de::DeserializeOwned>(
     })
 }
 
+fn read_access_scope(
+    row: &rusqlite::Row<'_>,
+    first: usize,
+) -> rusqlite::Result<mh_core::AccessScopeSpec> {
+    Ok(mh_core::AccessScopeSpec {
+        read_only: row.get::<_, i32>(first)? != 0,
+        writable_paths: from_json_column(row.get_ref(first + 1)?.as_str()?, first + 1)?,
+        read_only_paths: from_json_column(row.get_ref(first + 2)?.as_str()?, first + 2)?,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +478,7 @@ mod tests {
                 persona_prompt: String::new(),
                 worktree_branch: Some("mh/s-1/codex".into()),
                 worktree_path: Some("/tmp/demo/.meta-harness/worktrees/s-1/_exec_codex".into()),
+                access: Default::default(),
             })
             .unwrap();
 

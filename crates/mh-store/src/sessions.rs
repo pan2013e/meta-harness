@@ -1,11 +1,11 @@
 use rusqlite::{OptionalExtension, params};
 
 use mh_core::{
-    GitCheckStatus, GuidanceMode, IsolationMode, MemberRole, PermissionPolicy, PermissionRule,
-    Session, SessionMember,
+    AccessScopeSpec, GitCheckStatus, GuidanceMode, IsolationMode, MemberRole, PermissionPolicy,
+    PermissionRule, Session, SessionMember,
 };
 
-use crate::{Store, StoreError, from_json_column, now_millis};
+use crate::{Store, StoreError, from_json_column, now_millis, read_access_scope};
 
 #[derive(Debug, Clone)]
 pub struct CreateSessionParams {
@@ -47,6 +47,7 @@ pub struct UpsertMemberParams {
     pub persona_prompt: String,
     pub worktree_branch: Option<String>,
     pub worktree_path: Option<String>,
+    pub access: AccessScopeSpec,
 }
 
 pub struct CreateSessionMember {
@@ -57,6 +58,7 @@ pub struct CreateSessionMember {
     pub persona_prompt: String,
     pub active_model: Option<String>,
     pub active_effort: Option<String>,
+    pub access: AccessScopeSpec,
 }
 
 impl Store {
@@ -111,6 +113,7 @@ impl Store {
                 persona_prompt: member.persona_prompt,
                 worktree_branch: None,
                 worktree_path: None,
+                access: member.access,
             };
             Self::write_member(&tx, &row)?;
             if member.active_model.is_some() || member.active_effort.is_some() {
@@ -357,16 +360,20 @@ impl Store {
             tx.execute(
                 "INSERT INTO session_members (
                     session_id, handle, adapter_id, display_name, role, persona_prompt, worktree_branch,
-                    worktree_path, acp_session_id, active_model, active_effort, last_seen_msg_seq
+                    worktree_path, acp_session_id, active_model, active_effort, last_seen_msg_seq,
+                    read_only, writable_paths_json, read_only_paths_json
                  )
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(
                     (SELECT dst.seq FROM messages src JOIN messages dst ON dst.id = ?1 || '_' || src.id
-                     WHERE src.session_id = ?12 AND src.seq <= ?13 ORDER BY src.seq DESC LIMIT 1), 0))",
+                     WHERE src.session_id = ?12 AND src.seq <= ?13 ORDER BY src.seq DESC LIMIT 1), 0),
+                    ?14, ?15, ?16)",
                 params![
                     id, member.handle, member.adapter_id, member.display_name, member.role.as_str(),
                     member.persona_prompt, member.worktree_branch, member.worktree_path,
                     member.acp_session_id, member.active_model, member.active_effort, source,
                     member.last_seen_msg_seq,
+                    member.access.read_only, serde_json::to_string(&member.access.writable_paths)?,
+                    serde_json::to_string(&member.access.read_only_paths)?,
                 ],
             )?;
             if let Some(acp_id) = &member.acp_session_id {
@@ -499,24 +506,30 @@ impl Store {
              )
              ON CONFLICT(session_id, handle) DO NOTHING
              RETURNING session_id, handle, adapter_id, display_name, role, persona_prompt,
-                       worktree_branch, worktree_path, acp_session_id, active_model, active_effort, last_seen_msg_seq",
-            params![session_id, adapter_id, display_name], map_member_row,
-        ).optional().map_err(Into::into)
+                       worktree_branch, worktree_path, acp_session_id, active_model, active_effort,
+                       last_seen_msg_seq, read_only, writable_paths_json, read_only_paths_json",
+            params![session_id, adapter_id, display_name],
+            map_member_row,
+        )
+        .optional()
+        .map_err(Into::into)
     }
 
     fn write_member(conn: &rusqlite::Connection, m: &UpsertMemberParams) -> Result<(), StoreError> {
         conn.execute(
             "INSERT INTO session_members (
                 session_id, handle, adapter_id, display_name, role,
-                persona_prompt, worktree_branch, worktree_path
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                persona_prompt, worktree_branch, worktree_path, read_only, writable_paths_json, read_only_paths_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(session_id, handle) DO UPDATE SET
                 adapter_id = excluded.adapter_id,
                 display_name = excluded.display_name,
                 role = excluded.role,
                 persona_prompt = excluded.persona_prompt,
                 worktree_branch = COALESCE(excluded.worktree_branch, session_members.worktree_branch),
-                worktree_path = COALESCE(excluded.worktree_path, session_members.worktree_path)",
+                worktree_path = COALESCE(excluded.worktree_path, session_members.worktree_path),
+                read_only = excluded.read_only, writable_paths_json = excluded.writable_paths_json,
+                read_only_paths_json = excluded.read_only_paths_json",
             params![
                 m.session_id,
                 m.handle,
@@ -526,6 +539,9 @@ impl Store {
                 m.persona_prompt,
                 m.worktree_branch,
                 m.worktree_path,
+                m.access.read_only,
+                serde_json::to_string(&m.access.writable_paths)?,
+                serde_json::to_string(&m.access.read_only_paths)?,
             ],
         )?;
         Ok(())
@@ -544,7 +560,7 @@ impl Store {
         conn.query_row(
             "SELECT session_id, handle, adapter_id, display_name, role, persona_prompt,
                     worktree_branch, worktree_path, acp_session_id, active_model, active_effort,
-                    last_seen_msg_seq
+                    last_seen_msg_seq, read_only, writable_paths_json, read_only_paths_json
              FROM session_members WHERE session_id = ?1 AND handle = ?2",
             params![session_id, handle],
             map_member_row,
@@ -558,11 +574,31 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT session_id, handle, adapter_id, display_name, role, persona_prompt,
                     worktree_branch, worktree_path, acp_session_id, active_model, active_effort,
-                    last_seen_msg_seq
+                    last_seen_msg_seq, read_only, writable_paths_json, read_only_paths_json
              FROM session_members WHERE session_id = ?1 ORDER BY handle ASC",
         )?;
         let rows = stmt.query_map(params![session_id], map_member_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn update_member_access(
+        &self,
+        session_id: &str,
+        handle: &str,
+        access: &AccessScopeSpec,
+    ) -> Result<(), StoreError> {
+        let rows = self.conn()?.execute(
+            "UPDATE session_members SET read_only = ?3, writable_paths_json = ?4, read_only_paths_json = ?5
+             WHERE session_id = ?1 AND handle = ?2",
+            params![session_id, handle, access.read_only,
+                serde_json::to_string(&access.writable_paths)?, serde_json::to_string(&access.read_only_paths)?],
+        )?;
+        if rows == 0 {
+            return Err(StoreError::NotFound(format!(
+                "member {session_id}/{handle}"
+            )));
+        }
+        Ok(())
     }
 
     pub fn delete_member(&self, session_id: &str, handle: &str) -> Result<(), StoreError> {
@@ -783,5 +819,6 @@ fn map_member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionMember> {
         active_model: row.get(9)?,
         active_effort: row.get(10)?,
         last_seen_msg_seq: row.get(11)?,
+        access: read_access_scope(row, 12)?,
     })
 }

@@ -172,7 +172,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
 }
 
 pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
-    apply_migrations_through(conn, 17)
+    apply_migrations_through(conn, 18)
 }
 
 fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<(), StoreError> {
@@ -438,6 +438,19 @@ fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<()
              COMMIT;",
         )?;
     }
+    if current_ver < 18 && latest_version >= 18 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE global_personas ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE global_personas ADD COLUMN writable_paths_json TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE global_personas ADD COLUMN read_only_paths_json TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE session_members ADD COLUMN read_only INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE session_members ADD COLUMN writable_paths_json TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE session_members ADD COLUMN read_only_paths_json TEXT NOT NULL DEFAULT '[]';
+             INSERT INTO schema_migrations (version) VALUES (18);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -527,6 +540,54 @@ mod tests {
                 row.get::<_, i64>(0)
             })
             .unwrap();
-        assert_eq!(version, 17);
+        assert!(version >= 17);
+    }
+
+    #[test]
+    fn v18_keeps_existing_personas_and_copies_scope_to_session_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v17.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 17).unwrap();
+            conn.execute_batch(
+                "INSERT INTO global_personas (handle, adapter_id, display_name, persona_prompt)
+                 VALUES ('reviewer','codex','Reviewer','Review changes');
+                 INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Session',1,2);
+                 INSERT INTO session_members (session_id,handle,adapter_id,display_name)
+                 VALUES ('s','existing','codex','Existing');",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let mut persona = store.list_global_personas().unwrap().remove(0);
+        assert_eq!(persona.persona_prompt, "Review changes");
+        assert_eq!(persona.access, mh_core::AccessScopeSpec::default());
+        assert_eq!(
+            store.get_member("s", "existing").unwrap().access,
+            mh_core::AccessScopeSpec::default()
+        );
+        persona.access = mh_core::AccessScopeSpec {
+            read_only: true,
+            writable_paths: vec!["web/**".into()],
+            read_only_paths: vec!["crates/**".into()],
+        };
+        store.save_global_persona(&persona).unwrap();
+        let member = store
+            .add_global_persona_to_session("s", "reviewer", "codex")
+            .unwrap();
+        assert_eq!(member.access, persona.access);
+        assert_eq!(
+            store
+                .conn()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM schema_migrations WHERE version = 18",
+                    [],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
     }
 }

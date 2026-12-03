@@ -6,6 +6,7 @@
 - Recover interrupted turns and dispatch confirmations after a restart. Time out silent harnesses while keeping approval, question, and consult waits open. Reject late switch actions from stopped turns.
 - Use native copy-on-write for eligible Git worktrees and optionally seed large dependency directories. Remove idle clean checkouts and restore them at the same paths when needed.
 - Give executors the first attempt to resolve integration conflicts. Run configurable post-merge checks with a Fix action for failures.
+- Configure read-only personas and workspace-relative write scopes for members and dispatches. Read-only turns reuse the integration checkout. Linux container workers receive filesystem restrictions, and worker processes drop ambient credentials.
 
 ## 0.24.1
 

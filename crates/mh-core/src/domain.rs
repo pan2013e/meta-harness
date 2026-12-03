@@ -198,6 +198,8 @@ pub struct SessionMember {
     pub active_model: Option<String>,
     pub active_effort: Option<String>,
     pub last_seen_msg_seq: i64,
+    #[serde(flatten)]
+    pub access: crate::AccessScopeSpec,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +210,8 @@ pub struct GlobalPersona {
     pub persona_prompt: String,
     pub active_model: Option<String>,
     pub active_effort: Option<String>,
+    #[serde(flatten)]
+    pub access: crate::AccessScopeSpec,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -537,6 +541,8 @@ pub struct DispatchTaskSpec {
     pub task_brief: String,
     #[serde(default = "default_dispatch_mode")]
     pub mode: String,
+    #[serde(flatten)]
+    pub access: crate::AccessScopeSpec,
 }
 
 fn default_dispatch_mode() -> String {

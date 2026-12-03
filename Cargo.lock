@@ -1938,6 +1938,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "globset"
+version = "0.4.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0"
+dependencies = [
+ "aho-corasick",
+ "bstr",
+ "log",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "gobject-sys"
 version = "0.22.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2840,7 +2853,7 @@ dependencies = [
 
 [[package]]
 name = "mh-acp"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2866,7 +2879,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -2874,6 +2887,7 @@ dependencies = [
  "claude-tokenizer",
  "dirs 6.0.0",
  "dunce",
+ "globset",
  "libc",
  "sentencepiece-rs",
  "serde",
@@ -2889,7 +2903,7 @@ dependencies = [
 
 [[package]]
 name = "mh-server"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2942,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "chrono",
  "libc",
@@ -2957,7 +2971,7 @@ dependencies = [
 
 [[package]]
 name = "mh-switch"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "chrono",

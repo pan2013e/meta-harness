@@ -1001,6 +1001,153 @@ pub async fn get_head_sha(wt_path: &Path) -> Option<String> {
         .map(|(_, s, _)| s)
 }
 
+pub async fn scoped_git_directories(path: &Path) -> Result<(PathBuf, PathBuf), AcpError> {
+    let common = git_value(
+        path,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let git = git_value(path, &["rev-parse", "--absolute-git-dir"]).await?;
+    Ok((dunce::canonicalize(common)?, dunce::canonicalize(git)?))
+}
+
+pub async fn revert_out_of_scope(
+    cwd: &Path,
+    baseline: &str,
+    scope: &mh_core::EffectiveAccessScope,
+) -> Result<Vec<PathBuf>, AcpError> {
+    use std::collections::BTreeSet;
+    let mut blocked = BTreeSet::new();
+    let status = git_output(
+        cwd,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+        ],
+    )
+    .await?;
+    if !status.status.success() {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&status.stderr).into_owned(),
+        ));
+    }
+    for entry in status
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+    {
+        let path = entry
+            .get(3..)
+            .ok_or_else(|| AcpError::Git("Git reported an invalid status path.".into()))?;
+        let path = raw_git_path(path)?;
+        if scope.allows_write(&path).is_err() {
+            blocked.insert(path);
+        }
+    }
+    let head = git_value(cwd, &["rev-parse", "HEAD"]).await?;
+    if head != baseline {
+        let committed = git_output(
+            cwd,
+            &["diff", "--no-renames", "--name-only", "-z", baseline, &head],
+        )
+        .await?;
+        if !committed.status.success() {
+            return Err(AcpError::Git(
+                String::from_utf8_lossy(&committed.stderr).into_owned(),
+            ));
+        }
+        for entry in committed
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|entry| !entry.is_empty())
+        {
+            let path = raw_git_path(entry)?;
+            if scope.allows_write(&path).is_err() {
+                blocked.insert(path);
+            }
+        }
+    }
+    if blocked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tracked = git_output(cwd, &["ls-tree", "-r", "--name-only", "-z", baseline]).await?;
+    if !tracked.status.success() {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&tracked.stderr).into_owned(),
+        ));
+    }
+    let baseline_paths = tracked
+        .stdout
+        .split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .map(raw_git_path)
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if head != baseline {
+        git_change(cwd, &["reset", "--soft", baseline]).await?;
+    }
+    for path in &blocked {
+        let args = if baseline_paths.contains(path) {
+            vec![
+                "--literal-pathspecs",
+                "restore",
+                "--source",
+                baseline,
+                "--staged",
+                "--worktree",
+                "--",
+            ]
+        } else {
+            vec![
+                "--literal-pathspecs",
+                "rm",
+                "--cached",
+                "-f",
+                "--ignore-unmatch",
+                "--",
+            ]
+        };
+        let output = workspace_git(cwd, &args).arg(path).output().await?;
+        if !output.status.success() {
+            return Err(AcpError::Git(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        if !baseline_paths.contains(path) {
+            match mh_core::scoped_file::remove_file(&cwd.join(path)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    Ok(blocked.into_iter().collect())
+}
+
+fn raw_git_path(input: &[u8]) -> Result<PathBuf, AcpError> {
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(input))
+    };
+    #[cfg(not(unix))]
+    let path = PathBuf::from(
+        std::str::from_utf8(input).map_err(|error| AcpError::Git(error.to_string()))?,
+    );
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return Err(AcpError::Git(
+            "Git reported a nonrelative worktree path.".into(),
+        ));
+    }
+    Ok(path)
+}
+
 pub async fn clean_worktree_head(path: &Path) -> Result<String, AcpError> {
     let (ok, status, detail) = run_git(path, &["status", "--porcelain"]).await?;
     if !ok {

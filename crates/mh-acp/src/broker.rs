@@ -79,6 +79,8 @@ pub struct MemberBrokerContext {
     pub permission_policy: PermissionPolicy,
     pub active_turn_id: Arc<RwLock<Option<String>>>,
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
+    pub effective_scope: Arc<RwLock<mh_core::EffectiveAccessScope>>,
+    pub fs_isolation: Option<crate::FsIsolationPolicy>,
 }
 
 struct ManagedTerminal {
@@ -271,6 +273,7 @@ impl WorkspaceBroker {
             &self.ctx.member_worktree,
             &params.path,
         ))?;
+        self.check_file_write(&target).await?;
         let inside_member_wt = target.starts_with(&self.ctx.member_worktree);
 
         if self.ctx.permission_policy != PermissionPolicy::FullAccess && !inside_member_wt {
@@ -335,6 +338,20 @@ impl WorkspaceBroker {
         }
 
         Ok(json!({}))
+    }
+
+    async fn check_file_write(&self, target: &Path) -> Result<(), AcpError> {
+        let scope = self.ctx.effective_scope.read().await;
+        if !scope.has_restrictions() {
+            return Ok(());
+        }
+        let root = mh_core::normalize_path(&self.ctx.member_worktree)?;
+        let relative = target.strip_prefix(&root).map_err(|_| AcpError::PermissionDenied(
+            "Write outside the scoped workspace. Ask @orchestrator if a shared change is needed.".into(),
+        ))?;
+        scope
+            .allows_write(relative)
+            .map_err(|error| AcpError::PermissionDenied(error.to_string()))
     }
 
     pub async fn handle_terminal_create(
@@ -429,6 +446,8 @@ impl WorkspaceBroker {
             false,
             #[cfg(target_os = "linux")]
             scope.as_deref(),
+            #[cfg(target_os = "linux")]
+            self.ctx.fs_isolation.as_ref(),
         )
         .await?;
         let output_buf = Arc::new(Mutex::new(TerminalOutput {
@@ -598,6 +617,24 @@ impl WorkspaceBroker {
             .and_then(|v| v.as_str())
             .unwrap_or("Approve tool execution")
             .to_string();
+
+        if matches!(kind, "edit" | "write" | "fs")
+            && self.ctx.effective_scope.read().await.has_restrictions()
+        {
+            let paths = tool_call_paths(&params.tool_call);
+            if paths.is_empty() {
+                return Err(AcpError::PermissionDenied(
+                    "A scoped write request must name the files it edits. Ask @orchestrator if a shared change is needed.".into(),
+                ));
+            }
+            for path in paths {
+                let target = mh_core::normalize_for_create(&resolve_member_path(
+                    &self.ctx.member_worktree,
+                    path,
+                ))?;
+                self.check_file_write(&target).await?;
+            }
+        }
 
         if matches!(kind, "other" | "mcp")
             && let Some(tool) = params
@@ -964,6 +1001,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let broker = WorkspaceBroker::new(
             MemberBrokerContext {
+                effective_scope: Default::default(),
+                fs_isolation: None,
                 session_id: "s1".into(),
                 member_handle: "codex".into(),
                 project_root: tmp.path().into(),
@@ -1081,6 +1120,8 @@ mod tests {
 
         let broker = WorkspaceBroker::new(
             MemberBrokerContext {
+                effective_scope: Default::default(),
+                fs_isolation: None,
                 session_id: "s1".into(),
                 member_handle: "codex".into(),
                 project_root: proj,
@@ -1222,6 +1263,8 @@ mod tests {
         let active_turn = Arc::new(RwLock::new(Some("t1".into())));
         let broker = WorkspaceBroker::new(
             MemberBrokerContext {
+                effective_scope: Default::default(),
+                fs_isolation: None,
                 session_id: "s1".into(),
                 member_handle: "antigravity".into(),
                 project_root: tmp.path().into(),

@@ -6,6 +6,8 @@ The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, 
 
 ## Security model and responsibilities
 
+Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Worker launches strip ambient provider and service credentials. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`.
+
 > [!CAUTION]
 > **Exposing a remote coding workspace to the public Internet carries real risk.** Meta-Harness is built as a **single-owner workspace**, not a multi-tenant service. Before publishing it on a public hostname, review this section and the [Web security audit](SECURITY-AUDIT.md).
 

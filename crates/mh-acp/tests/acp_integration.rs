@@ -78,6 +78,7 @@ impl TurnStreamListener for CollectingListener {
 
 fn mock_adapter_config() -> AdapterConfig {
     AdapterConfig {
+        extra_env: Default::default(),
         display_name: "Mock Agent".into(),
         command: env!("CARGO_BIN_EXE_mock-acp-agent").into(),
         args: Vec::new(),
@@ -93,6 +94,7 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
         .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_mock-acp-agent"), &command).unwrap();
     let adapter = AdapterConfig {
+        extra_env: Default::default(),
         command: command.to_string_lossy().into_owned(),
         args: vec!["acp".into()],
         quota_provider: "google_local".into(),
@@ -130,6 +132,7 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
         .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_mock-acp-agent"), &command).unwrap();
     let adapter = AdapterConfig {
+        extra_env: Default::default(),
         command: command.display().to_string(),
         ..mock_adapter_config()
     };
@@ -143,6 +146,8 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
         ("session/load", Some("saved-session".into())),
     ] {
         let mut spec = MemberSpawnSpec {
+            effective_scope: Default::default(),
+            fs_isolation: None,
             session_id: "s_agy".into(),
             member_handle: "antigravity".into(),
             adapter_id: "antigravity".into(),
@@ -182,6 +187,8 @@ async fn cancellation_interrupts_a_stalled_acp_initialize() {
     let (stop, signal) = tokio::sync::watch::channel(0);
     let sup = AcpSupervisor::new(300);
     let spec = MemberSpawnSpec {
+        effective_scope: Default::default(),
+        fs_isolation: None,
         session_id: "s_acp".into(),
         member_handle: "mock".into(),
         adapter_id: "mock".into(),
@@ -243,6 +250,8 @@ async fn acp_config_options_diff_capture_and_cancel() {
     let managed = sup
         .get_or_spawn(
             MemberSpawnSpec {
+                effective_scope: Default::default(),
+                fs_isolation: None,
                 session_id: "s_acp".into(),
                 member_handle: "mock".into(),
                 adapter_id: "mock".into(),

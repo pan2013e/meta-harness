@@ -1,3 +1,4 @@
+mod access;
 mod chat_image;
 pub mod config;
 pub mod dag;
@@ -10,6 +11,7 @@ pub mod scoped_file;
 pub mod skills;
 pub mod tokens;
 
+pub use access::{AccessScopeSpec, EffectiveAccessScope, ScopeViolation};
 pub use chat_image::{
     ChatImage, ChatImageInput, MAX_CHAT_IMAGES, MAX_CHAT_REQUEST_BYTES, MAX_IMAGE_BYTES,
 };

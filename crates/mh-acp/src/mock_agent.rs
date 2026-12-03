@@ -535,6 +535,31 @@ async fn handle_prompt(
 
     let mut reply = format!("Completed on {model}:{effort}.");
 
+    if directive_text.contains("[MOCK:SCOPE_PROBE]") {
+        let denied = call_client(
+            &stdout,
+            &req_seq,
+            &pending_calls,
+            "fs/write_text_file",
+            json!({"sessionId":sid,"path":"crates/blocked.txt","content":"broker write"}),
+        )
+        .await;
+        let allowed = call_client(
+            &stdout,
+            &req_seq,
+            &pending_calls,
+            "fs/write_text_file",
+            json!({"sessionId":sid,"path":"web/allowed.txt","content":"compliant write"}),
+        )
+        .await;
+        let _ = tokio::fs::write(cwd.join("crates/blocked.txt"), "simulated direct write").await;
+        reply = format!(
+            "Broker blocked: {}. Web write: {}.",
+            denied.get("error").is_some(),
+            allowed.get("error").is_none()
+        );
+    }
+
     if let Ok(mode) = tokio::fs::read_to_string(cwd.join("fixture-resolution-mode")).await {
         let resolution = if mode.trim() == "executor"
             && let Some((_, instructions)) =

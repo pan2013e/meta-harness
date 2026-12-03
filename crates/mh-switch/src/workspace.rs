@@ -30,6 +30,45 @@ impl IdleMemberObserver for WorkspaceReaper {
 }
 
 impl SwitchEngine {
+    pub(crate) async fn worker_fs_policy(
+        &self,
+        session: &Session,
+        root: &Path,
+        cwd: &Path,
+        read_only: bool,
+    ) -> Result<Option<mh_acp::FsIsolationPolicy>, SwitchError> {
+        let Some(boundary) = &self.remote_project_root else {
+            return Ok(None);
+        };
+        let workspace_root = if root.starts_with(boundary) {
+            boundary.clone()
+        } else {
+            root.to_owned()
+        };
+        let (common, git_dir) =
+            if session.isolation_mode == IsolationMode::WorktreePerMember && !read_only {
+                let (common, git_dir) = mh_acp::worktree::scoped_git_directories(cwd).await?;
+                (Some(common), Some(git_dir))
+            } else {
+                (None, None)
+            };
+        let managed_refs =
+            PathBuf::from("refs/heads/mh").join(mh_acp::sanitize_ref_component(&session.id));
+        Ok(Some(mh_acp::FsIsolationPolicy {
+            read_only_workspace: read_only,
+            workspace_root,
+            writable_worktree: (!read_only).then(|| cwd.to_owned()),
+            branch_refs_dir: common.as_ref().map(|dir| dir.join(&managed_refs)),
+            branch_logs_dir: common
+                .as_ref()
+                .map(|dir| dir.join("logs").join(&managed_refs)),
+            git_common_dir: common,
+            allowed_profile_dir: None,
+            data_dir: self.app_paths.data_dir.clone(),
+            worktree_git_dir: git_dir,
+        }))
+    }
+
     pub fn set_open_shell_check(
         &self,
         has_open_shell: impl Fn(&str) -> bool + Send + Sync + 'static,

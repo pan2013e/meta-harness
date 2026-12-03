@@ -32,9 +32,17 @@ pub(crate) fn acp_provider(
 pub(crate) fn acp_mode_candidates(
     provider: &str,
     policy: PermissionPolicy,
+    read_only: bool,
 ) -> &'static [&'static str] {
     use PermissionPolicy::{ApproveForMe, FullAccess, RequireApproval};
 
+    if read_only {
+        return match provider {
+            "codex_local" => &["read-only"],
+            "claude_local" => &["plan", "read-only"],
+            _ => &[],
+        };
+    }
     match (provider, policy) {
         ("codex_local", ApproveForMe) => &["agent", "auto"],
         ("codex_local", FullAccess) => &["agent-full-access", "full-access"],
@@ -46,14 +54,19 @@ pub(crate) fn acp_mode_candidates(
     }
 }
 
-pub(crate) fn apply_launch_mode(command: &str, args: &mut Vec<String>, policy: PermissionPolicy) {
+pub(crate) fn apply_launch_mode(
+    command: &str,
+    args: &mut Vec<String>,
+    policy: PermissionPolicy,
+    read_only: bool,
+) {
     if crate::profile::is_agy(command) && args.first().is_some_and(|arg| arg == "acp") {
         remove_flags(
             args,
             &["--sandbox", "--dangerously-skip-permissions"],
             false,
         );
-        args.push(if policy == PermissionPolicy::FullAccess {
+        args.push(if !read_only && policy == PermissionPolicy::FullAccess {
             "--dangerously-skip-permissions".into()
         } else {
             "--sandbox".into()
@@ -67,18 +80,30 @@ pub(crate) fn apply_launch_mode(command: &str, args: &mut Vec<String>, policy: P
             .any(|arg| matches!(arg.as_str(), "--acp" | "--experimental-acp"))
     {
         remove_flags(args, &["--approval-mode"], true);
-        remove_flags(args, &["--yolo", "-y"], false);
+        remove_flags(
+            args,
+            &["--yolo", "-y", "--dangerously-skip-permissions"],
+            false,
+        );
         args.push(format!(
             "--approval-mode={}",
-            match policy {
+            match if read_only {
+                PermissionPolicy::RequireApproval
+            } else {
+                policy
+            } {
                 PermissionPolicy::RequireApproval => "default",
                 PermissionPolicy::ApproveForMe => "auto_edit",
                 PermissionPolicy::FullAccess => "yolo",
             }
         ));
-        if policy == PermissionPolicy::FullAccess {
+        if read_only || policy == PermissionPolicy::FullAccess {
             remove_flags(args, &["--sandbox", "--no-sandbox", "-s"], false);
-            args.push("--sandbox=false".into());
+            args.push(if read_only {
+                "--sandbox".into()
+            } else {
+                "--sandbox=false".into()
+            });
         }
     }
 }
@@ -109,13 +134,33 @@ mod tests {
     #[test]
     fn requested_mode_replaces_google_cli_permission_flags() {
         let mut args = vec!["acp".into(), "--dangerously-skip-permissions=true".into()];
-        apply_launch_mode("agy.exe", &mut args, PermissionPolicy::RequireApproval);
+        apply_launch_mode(
+            "agy.exe",
+            &mut args,
+            PermissionPolicy::RequireApproval,
+            false,
+        );
         assert_eq!(args, ["acp", "--sandbox"]);
-        apply_launch_mode("agy.exe", &mut args, PermissionPolicy::FullAccess);
+        apply_launch_mode("agy.exe", &mut args, PermissionPolicy::FullAccess, false);
         assert_eq!(args, ["acp", "--dangerously-skip-permissions"]);
 
         let mut args = vec!["--acp".into(), "--approval-mode".into(), "yolo".into()];
-        apply_launch_mode("gemini.cmd", &mut args, PermissionPolicy::ApproveForMe);
+        apply_launch_mode(
+            "gemini.cmd",
+            &mut args,
+            PermissionPolicy::ApproveForMe,
+            false,
+        );
         assert_eq!(args, ["--acp", "--approval-mode=auto_edit"]);
+        apply_launch_mode("gemini.cmd", &mut args, PermissionPolicy::FullAccess, true);
+        assert_eq!(args, ["--acp", "--approval-mode=default", "--sandbox"]);
+        assert_eq!(
+            acp_mode_candidates("codex_local", PermissionPolicy::FullAccess, true),
+            ["read-only"]
+        );
+        assert_eq!(
+            acp_mode_candidates("claude_local", PermissionPolicy::FullAccess, true),
+            ["plan", "read-only"]
+        );
     }
 }

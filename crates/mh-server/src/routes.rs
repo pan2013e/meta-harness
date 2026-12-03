@@ -852,6 +852,8 @@ pub struct CreateMemberInput {
     pub persona_prompt: Option<String>,
     pub active_model: Option<String>,
     pub active_effort: Option<String>,
+    #[serde(flatten)]
+    pub access: mh_core::AccessScopeSpec,
 }
 
 #[derive(Debug, Deserialize)]
@@ -948,7 +950,7 @@ async fn create_session_workspace(
     };
 
     let ready = state.switch.chat_adapter_ids(&cfg).await;
-    let member_inputs = if let Some(members) = body.members {
+    let mut member_inputs = if let Some(members) = body.members {
         if let Some(member) = members
             .iter()
             .find(|member| !ready.contains(&member.adapter_id))
@@ -969,6 +971,7 @@ async fn create_session_workspace(
                 persona_prompt: None,
                 active_model: None,
                 active_effort: None,
+                access: Default::default(),
             })
             .collect::<Vec<_>>();
         let personas = state
@@ -990,12 +993,18 @@ async fn create_session_workspace(
                     persona_prompt: Some(persona.persona_prompt),
                     active_model: persona.active_model,
                     active_effort: persona.active_effort,
+                    access: persona.access,
                 });
             }
         }
         members
     };
 
+    for member in &mut member_inputs {
+        member.access = std::mem::take(&mut member.access)
+            .validate()
+            .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    }
     let orch = body.orchestrator_member.or_else(|| {
         member_inputs
             .iter()
@@ -1043,6 +1052,7 @@ async fn create_session_workspace(
                 display_name,
                 role,
                 persona_prompt: m.persona_prompt.unwrap_or_default(),
+                access: m.access,
             }
         })
         .collect();
@@ -1557,6 +1567,9 @@ pub struct PatchMemberConfigRequest {
     pub active_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub active_effort: Option<Option<String>>,
+    pub read_only: Option<bool>,
+    pub writable_paths: Option<Vec<String>>,
+    pub read_only_paths: Option<Vec<String>>,
 }
 
 pub async fn patch_member_config(
@@ -1564,6 +1577,37 @@ pub async fn patch_member_config(
     AxumPath((session_id, handle)): AxumPath<(String, String)>,
     Json(body): Json<PatchMemberConfigRequest>,
 ) -> ApiResult<Value> {
+    let store = &state.switch.store;
+    let settings = if body.read_only.is_some()
+        || body.writable_paths.is_some()
+        || body.read_only_paths.is_some()
+    {
+        let mut access = store
+            .get_member(&session_id, &handle)
+            .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?
+            .access;
+        if let Some(value) = body.read_only {
+            access.read_only = value;
+        }
+        if let Some(value) = body.writable_paths {
+            access.writable_paths = value;
+        }
+        if let Some(value) = body.read_only_paths {
+            access.read_only_paths = value;
+        }
+        Some(
+            access
+                .validate()
+                .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?,
+        )
+    } else {
+        None
+    };
+    if let Some(access) = &settings {
+        store
+            .update_member_access(&session_id, &handle, access)
+            .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    }
     let final_member = state
         .switch
         .store
@@ -1576,6 +1620,11 @@ pub async fn patch_member_config(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
 
     let statuses = state.switch.get_member_statuses(&session_id).await;
+    if settings.is_some() {
+        let _ = state.switch.events_tx.send(WsEvent::SessionRosterChanged {
+            session_id: session_id.clone(),
+        });
+    }
     let (status, turn_id) = statuses
         .get(&handle)
         .cloned()
@@ -1741,6 +1790,10 @@ pub async fn upsert_session_member(
             persona_prompt: body.persona_prompt.unwrap_or_default(),
             worktree_branch: None,
             worktree_path: None,
+            access: body
+                .access
+                .validate()
+                .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?,
         })
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
     let member = if body.active_model.is_some() || body.active_effort.is_some() {

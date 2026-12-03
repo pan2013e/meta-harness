@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.25.0"
+version = "0.26.0"
 edition = "2024"
 license = "MIT"
 
@@ -20,6 +20,7 @@ mh-acp = { path = "crates/mh-acp" }
 mh-switch = { path = "crates/mh-switch" }
 
 tokio = { version = "1", features = ["full"] }
+globset = "0.4"
 axum = { version = "0.8", features = ["ws", "macros"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
 serde = { version = "1", features = ["derive"] }

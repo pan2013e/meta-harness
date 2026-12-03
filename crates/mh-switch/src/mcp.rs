@@ -217,7 +217,10 @@ pub fn list_switch_tools() -> Vec<Value> {
                                 "model": { "type": "string" },
                                 "effort": { "type": "string" },
                                 "task_brief": { "type": "string" },
-                                "mode": { "type": "string", "enum": ["parallel", "sequential"] }
+                                "mode": { "type": "string", "enum": ["parallel", "sequential"] },
+                                "read_only": { "type": "boolean" },
+                                "writable_paths": { "type": "array", "items": { "type": "string" } },
+                                "read_only_paths": { "type": "array", "items": { "type": "string" } }
                             },
                             "required": ["target", "task_brief"]
                         }

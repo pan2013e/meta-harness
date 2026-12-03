@@ -1327,6 +1327,7 @@ mod tests {
             .configure_adapter("antigravity", None, false, None, None)
             .await;
         let adapter = AdapterConfig {
+            extra_env: Default::default(),
             quota_provider: "google_local".into(),
             exact_quota_probe_opt_in: true,
             profile_dir: Some("profiles/antigravity".into()),

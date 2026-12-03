@@ -3,6 +3,7 @@ import { api, WsHubClient, type ChatSnapshot, type WorkspaceBootstrap } from "..
 import { showNotification } from "../notifications";
 import { notifyInApp, reportInAppError } from "../inAppNotifications";
 import type {
+  AccessScope,
   AdapterConfig,
   AdapterModelCatalog,
   AdapterModelPref,
@@ -261,7 +262,7 @@ interface AppState {
   ) => Promise<void>;
   updateMemberConfig: (
     handle: string,
-    payload: { active_model?: string | null; active_effort?: string | null }
+    payload: AccessScope & { active_model?: string | null; active_effort?: string | null }
   ) => Promise<void>;
 
   sendMessage: (

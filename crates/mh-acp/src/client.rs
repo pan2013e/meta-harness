@@ -197,6 +197,8 @@ impl AcpClient {
             true,
             #[cfg(target_os = "linux")]
             scope.map(AsRef::as_ref),
+            #[cfg(target_os = "linux")]
+            broker_ctx.fs_isolation.as_ref(),
         )
         .await?;
         let worker_process::WorkerIo {
@@ -543,8 +545,9 @@ impl AcpClient {
         &self,
         provider: &str,
         policy: PermissionPolicy,
+        read_only: bool,
     ) -> Result<(), AcpError> {
-        let candidates = crate::approval::acp_mode_candidates(provider, policy);
+        let candidates = crate::approval::acp_mode_candidates(provider, policy, read_only);
         let Some(first) = candidates.first() else {
             return Ok(());
         };

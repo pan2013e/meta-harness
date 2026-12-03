@@ -3659,6 +3659,391 @@ async fn cancellation_fences_late_mcp_mutations_and_git_updates() {
     server.abort();
 }
 
+#[tokio::test]
+async fn hibernated_executor_reopens_the_same_checkout_and_acp_session() {
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let client = reqwest::Client::new();
+    let created: Value = client
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Hibernate executor", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    engine
+        .execute_member_turn(
+            sid,
+            "first",
+            task_for("codex", r#"[MOCK:WRITE path="kept.txt" content="kept"]"#),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let initial = engine.store.get_member(sid, "codex").unwrap();
+    let path = std::path::PathBuf::from(initial.worktree_path.as_deref().unwrap());
+    assert!(path.join("kept.txt").is_file());
+    assert!(engine.supervisor.hibernate_member(sid, "codex").await);
+    assert!(
+        !path.exists(),
+        "clean integrated executor was not dehydrated"
+    );
+    assert_eq!(
+        engine.store.get_member(sid, "codex").unwrap().worktree_path,
+        initial.worktree_path
+    );
+    engine
+        .execute_member_turn(
+            sid,
+            "second",
+            task_for("codex", "Check the restored workspace"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let restored = engine.store.get_member(sid, "codex").unwrap();
+    assert!(initial.acp_session_id.is_some());
+    assert_eq!(restored.acp_session_id, initial.acp_session_id);
+    assert_eq!(restored.worktree_path, initial.worktree_path);
+    assert_eq!(
+        std::fs::read_to_string(path.join("kept.txt")).unwrap(),
+        "kept"
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() {
+    use mh_core::{GitCheckOutcome, WsEvent};
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let client = reqwest::Client::new();
+    let root = temp.path().join("check-project");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let project = engine
+        .store
+        .upsert_project("Checks", root.to_str().unwrap(), true)
+        .unwrap();
+    let project_url = format!("{base}/api/projects/{}", project.id);
+    let invalid = client
+        .patch(&project_url)
+        .json(&json!({"cow_seed_dirs":["../unsafe"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+    client
+        .patch(&project_url)
+        .json(&json!({"check_command":"exit 7", "cow_seed_dirs":[".venv"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let created: Value = client
+        .post(format!("{project_url}/sessions"))
+        .json(&json!({"title":"Post-merge check", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let session_url = format!("{base}/api/sessions/{sid}");
+    engine
+        .execute_member_turn(
+            sid,
+            "idle-peer",
+            task_for("claude", "Warm up"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let peer = std::path::PathBuf::from(
+        engine
+            .store
+            .get_member(sid, "claude")
+            .unwrap()
+            .worktree_path
+            .unwrap(),
+    );
+    let peer_start = mh_acp::get_head_sha(&peer).await.unwrap();
+    let mut events = engine.events_tx.subscribe();
+    engine
+        .execute_member_turn(
+            sid,
+            "change",
+            task_for("codex", r#"[MOCK:WRITE path="check.txt" content="first"]"#),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let failed = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.metadata["kind"] == "post_merge_check_failed"
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(failed.metadata["command"], "exit 7");
+    assert_eq!(
+        mh_acp::get_head_sha(&peer).await.as_deref(),
+        Some(peer_start.as_str())
+    );
+    let failed_sha = failed.metadata["commit_sha"].as_str().unwrap();
+    client
+        .patch(&session_url)
+        .json(&json!({"check_command_override":"exit 0"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let fix: Value = client
+        .post(format!("{session_url}/check-fix"))
+        .json(&json!({"commit_sha":failed_sha}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fix["message"]["recipients"], json!(["codex"]));
+    let duplicate = client
+        .post(format!("{session_url}/check-fix"))
+        .json(&json!({"commit_sha":failed_sha}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), reqwest::StatusCode::BAD_REQUEST);
+    engine
+        .execute_member_turn(
+            sid,
+            "fix-change",
+            task_for("codex", r#"[MOCK:WRITE path="check.txt" content="fixed"]"#),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let pass = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::GitCheckUpdated { check, .. } = events.recv().await.unwrap()
+                && check.status == GitCheckOutcome::Passed
+            {
+                break check;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while mh_acp::get_head_sha(&peer).await.as_deref() != Some(pass.commit_sha.as_str()) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(peer.join("check.txt")).unwrap(),
+        "fixed"
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn conflict_resolution_starts_with_the_executor_and_falls_back_when_needed() {
+    use mh_core::WsEvent;
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    for mode in ["executor", "orchestrator", "unresolved"] {
+        let root = temp.path().join(mode);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("fixture-resolution-mode"), mode).unwrap();
+        std::fs::write(root.join("conflict.txt"), "original").unwrap();
+        init_git_repo(&root).await.unwrap();
+        let project = engine
+            .store
+            .upsert_project(mode, root.to_str().unwrap(), true)
+            .unwrap();
+        let session: Value = http
+            .post(format!("{base}/api/projects/{}/sessions", project.id))
+            .json(&json!({"title":"Conflict fixture", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let sid = session["session"]["id"].as_str().unwrap();
+        let integration =
+            std::path::PathBuf::from(session["session"]["integration_wt_path"].as_str().unwrap());
+        if mode == "unresolved" {
+            http.patch(format!("{base}/api/sessions/{sid}"))
+                .json(&json!({"orchestrator_member":null}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+        let mut events = engine.events_tx.subscribe();
+        let executor = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            let session = sid.to_owned();
+            async move {
+                engine.execute_member_turn(&session, "conflicting", task_for("claude",
+                    r#"[MOCK:WRITE path="conflict.txt" content="executor edits"] [MOCK:ASK_USER]"#), TurnPurpose::Normal).await
+            }
+        });
+        let question = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+            loop {
+                if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                    && message.session_id == sid
+                    && message.kind == MessageKind::UserQuestion
+                {
+                    break message;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        engine
+            .execute_member_turn(
+                sid,
+                "baseline-edit",
+                task_for(
+                    "codex",
+                    r#"[MOCK:WRITE path="conflict.txt" content="integrated edits"]"#,
+                ),
+                TurnPurpose::Normal,
+            )
+            .await
+            .unwrap();
+        http.post(format!(
+            "{base}/api/sessions/{sid}/questions/{}",
+            question.id
+        ))
+        .json(&json!({"action":"decline"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        tokio::time::timeout(FIXTURE_TIMEOUT, executor)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        if mode == "executor" {
+            let message = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+                loop {
+                    if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                        && message.content == "Mock executor is resolving the conflict."
+                    {
+                        break message;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let trajectory = engine
+                .store
+                .get_trajectory(message.turn_id.as_deref().unwrap())
+                .unwrap();
+            assert!(
+                trajectory
+                    .worktree_branch
+                    .as_deref()
+                    .unwrap()
+                    .ends_with("/exec-claude")
+            );
+            tokio::time::timeout(
+                FIXTURE_TIMEOUT,
+                engine.execute_member_turn(
+                    sid,
+                    "unrelated",
+                    task_for(
+                        "antigravity",
+                        r#"[MOCK:WRITE path="unrelated.txt" content="merged during resolution"]"#,
+                    ),
+                    TurnPurpose::Normal,
+                ),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(integration.join("unrelated.txt").is_file());
+            std::fs::write(integration.parent().unwrap().join("resolution.go"), "").unwrap();
+        }
+        if mode == "unresolved" {
+            let notice = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+                loop {
+                    if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                        && message.session_id == sid
+                        && message.metadata["conflict_unresolved"] == true
+                    {
+                        break message;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(notice.metadata["target"], "claude");
+            assert_eq!(
+                std::fs::read_to_string(integration.join("conflict.txt")).unwrap(),
+                "integrated edits"
+            );
+        } else {
+            let expected = format!("{mode} resolved");
+            tokio::time::timeout(FIXTURE_TIMEOUT, async {
+                loop {
+                    if std::fs::read_to_string(integration.join("conflict.txt"))
+                        .ok()
+                        .as_deref()
+                        == Some(expected.as_str())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("conflict.txt")).unwrap(),
+            "original"
+        );
+        let attempts = engine
+            .store
+            .list_trajectories(sid, Some("claude"), 10)
+            .unwrap();
+        assert_eq!(attempts.len(), 2);
+    }
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timed_out_consult_retires_its_prompt_before_the_next_turn() {
     let (base_url, switch, srv, _tmp, _paths) = start_test_server_with_paths().await;

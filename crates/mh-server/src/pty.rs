@@ -21,7 +21,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use mh_acp::{ensure_member_worktree, member_worktree_path};
+use mh_acp::member_worktree_path;
 use mh_core::IsolationMode;
 
 use crate::{
@@ -84,6 +84,14 @@ impl PtySessions {
             slots: Arc::new(Semaphore::new(32)),
             terminals: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub(crate) fn has_session_pty(&self, session_id: &str) -> bool {
+        self.terminals.lock().map_or(true, |terminals| {
+            terminals
+                .values()
+                .any(|terminal| terminal.session_id == session_id)
+        })
     }
 
     fn find(&self, terminal: Uuid, session_id: &str, access: &SessionAccess) -> Option<PtySession> {
@@ -221,7 +229,7 @@ async fn resolve_pty_cwd(
         .switch
         .resolve_session_repo_root(&sess)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    let session_root = crate::routes::active_session_workspace(&sess, &repo_root)?;
+    let session_root = crate::routes::active_session_workspace(state, &sess).await?;
 
     if let Some(handle) = target
         .map(str::trim)
@@ -262,7 +270,9 @@ async fn resolve_pty_cwd(
                     "The member is setting up its worktree. Try again in a moment.".into(),
                 )
             })?;
-            return ensure_member_worktree(&repo_root, session_id, branch, &member.handle)
+            return state
+                .switch
+                .ensure_executor_checkout(&sess, &repo_root, branch, &member.handle)
                 .await
                 .map(|worktree| worktree.path)
                 .map_err(|e| (StatusCode::CONFLICT, e.to_string()));

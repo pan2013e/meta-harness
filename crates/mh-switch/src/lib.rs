@@ -1,9 +1,11 @@
 pub mod error;
 mod fork;
+mod git_checks;
 pub mod mcp;
 pub mod orchestrator;
 pub mod router;
 pub mod skills;
+mod workspace;
 
 pub use error::SwitchError;
 pub use mcp::{SwitchToolScope, execute_mcp_tool, list_switch_tools, list_switch_tools_for_scope};

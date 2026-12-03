@@ -2,7 +2,15 @@ use rusqlite::{OptionalExtension, params};
 
 use mh_core::Project;
 
-use crate::{Store, StoreError, now_millis};
+use crate::{Store, StoreError, from_json_column, now_millis};
+
+#[derive(Debug, Default)]
+pub struct PatchProjectParams {
+    pub check_command: Option<Option<String>>,
+    pub cow_seed_dirs: Option<Vec<String>>,
+}
+
+const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json";
 
 impl Store {
     pub fn upsert_project(
@@ -16,7 +24,7 @@ impl Store {
 
         if let Some(existing) = conn
             .query_row(
-                "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents FROM projects WHERE root_path = ?1",
+                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE root_path = ?1"),
                 params![root_path],
                 map_project_row,
             )
@@ -50,6 +58,8 @@ impl Store {
             is_git_repo,
             created_at: now,
             last_opened_at: now,
+            check_command: None,
+            cow_seed_dirs: Vec::new(),
         })
     }
 
@@ -63,11 +73,11 @@ impl Store {
 
     fn projects(&self, recent_only: bool) -> Result<Vec<Project>, StoreError> {
         let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {PROJECT_COLUMNS}
              FROM projects WHERE NOT ?1 OR in_recents = 1
-             ORDER BY last_opened_at DESC",
-        )?;
+             ORDER BY last_opened_at DESC"
+        ))?;
         let rows = stmt.query_map([recent_only], map_project_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
@@ -86,13 +96,42 @@ impl Store {
     pub fn get_project(&self, id: &str) -> Result<Project, StoreError> {
         let conn = self.conn()?;
         conn.query_row(
-            "SELECT id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents
-             FROM projects WHERE id = ?1",
+            &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
             params![id],
             map_project_row,
         )
         .optional()?
         .ok_or_else(|| StoreError::NotFound(format!("project {id}")))
+    }
+
+    pub fn patch_project(
+        &self,
+        id: &str,
+        patch: PatchProjectParams,
+    ) -> Result<Project, StoreError> {
+        let cow_seeds = patch
+            .cow_seed_dirs
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        self.conn()?
+            .query_row(
+                &format!(
+                    "UPDATE projects SET
+                check_command = CASE WHEN ?2 THEN ?3 ELSE check_command END,
+                cow_seed_dirs_json = COALESCE(?4, cow_seed_dirs_json)
+             WHERE id = ?1 RETURNING {PROJECT_COLUMNS}"
+                ),
+                params![
+                    id,
+                    patch.check_command.is_some(),
+                    patch.check_command.flatten(),
+                    cow_seeds
+                ],
+                map_project_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("project {id}")))
     }
 
     pub fn set_project_git_repo(&self, id: &str, is_git_repo: bool) -> Result<Project, StoreError> {
@@ -133,6 +172,8 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         is_git_repo: row.get::<_, i32>(3)? != 0,
         created_at: row.get(4)?,
         last_opened_at: row.get(5)?,
+        check_command: row.get(7)?,
+        cow_seed_dirs: from_json_column(row.get_ref(8)?.as_str()?, 8)?,
     })
 }
 

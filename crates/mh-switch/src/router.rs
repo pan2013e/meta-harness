@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock as SyncRwLock};
 use std::time::Duration;
 
@@ -11,9 +12,8 @@ use tracing::warn;
 use mh_acp::{
     AcpError, AcpSupervisor, BrokerCallbacks, MemberSpawnSpec, MergeOutcome, PermissionResolution,
     QuotaTracker, TurnActivity, TurnStreamListener, build_mcp_bridge_spec, builtin_adapter_catalog,
-    commit_worktree_if_dirty, ensure_member_worktree, ensure_session_integration_worktree,
-    get_head_sha, get_session_diff_summary, init_git_repo, integrate_member_turn,
-    sync_member_worktree,
+    commit_worktree_if_dirty, get_head_sha, get_session_diff_summary, init_git_repo,
+    integrate_member_turn,
 };
 use mh_core::{
     ActivityNotificationKind, AppConfig, AppPaths, ChatImage, ChatMessage, DiffStat,
@@ -81,6 +81,7 @@ pub enum TurnPurpose {
     Normal,
     AgentDispatch,
     OrchestratorTriage,
+    ExecutorConflictResolution(ConflictResolution),
     ConflictResolution(ConflictResolution),
     MemoryCuration {
         deadline: tokio::time::Instant,
@@ -121,9 +122,9 @@ fn turn_instructions(
         TurnPurpose::Normal | TurnPurpose::OrchestratorTriage => "the user".to_owned(),
         TurnPurpose::AgentDispatch => "another agent in this session".to_owned(),
         TurnPurpose::PeerConsult { caller, .. } => format!("another agent (@{caller})"),
-        TurnPurpose::ConflictResolution(_) | TurnPurpose::MemoryCuration { .. } => {
-            "Meta-Harness".to_owned()
-        }
+        TurnPurpose::ConflictResolution(_)
+        | TurnPurpose::ExecutorConflictResolution(_)
+        | TurnPurpose::MemoryCuration { .. } => "Meta-Harness".to_owned(),
     };
     let introduction = if first_message {
         META_HARNESS_INTRODUCTION
@@ -157,6 +158,8 @@ pub struct ConflictResolution {
     conflicting_files: Vec<String>,
     diff_preview: String,
     source_turn_id: String,
+    #[serde(default)]
+    integration_commit: Option<String>,
 }
 
 impl ConflictResolution {
@@ -180,6 +183,7 @@ pub struct ChainState {
     pub cancelled: bool,
     pub paused_targets: Vec<DispatchTaskSpec>,
     paused_dispatches: Vec<PendingDispatch>,
+    paused_conflicts: Vec<ConflictResolution>,
 }
 
 pub struct PendingPermissionEntry {
@@ -202,6 +206,9 @@ pub struct SessionRuntime {
     // A turn editing the integration checkout owns it exclusively. Git commands
     // use a shared reservation and serialize their index/ref updates separately.
     pub integration_checkout: RwLock<()>,
+    pub(crate) workspace_restore: Mutex<()>,
+    pub(crate) last_workspace_use: AtomicI64,
+    pub(crate) git_check: Mutex<crate::git_checks::GitCheckController>,
     pub lifecycle_lock: Mutex<()>,
     shared_cwd_lock: Mutex<()>,
     client_message_locks: Mutex<HashMap<uuid::Uuid, std::sync::Weak<Mutex<()>>>>,
@@ -228,6 +235,9 @@ impl Default for SessionRuntime {
         Self {
             git_merge_lock: Mutex::new(()),
             integration_checkout: RwLock::new(()),
+            workspace_restore: Mutex::new(()),
+            last_workspace_use: AtomicI64::new(0),
+            git_check: Mutex::default(),
             lifecycle_lock: Mutex::new(()),
             shared_cwd_lock: Mutex::new(()),
             client_message_locks: Mutex::default(),
@@ -358,6 +368,7 @@ pub struct SwitchEngine {
     pub app_paths: AppPaths,
     remote_project_root: Option<PathBuf>,
     preview_ports: OnceLock<String>,
+    pub(crate) open_shells: OnceLock<crate::workspace::OpenShellCheck>,
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
@@ -423,7 +434,7 @@ impl SwitchEngine {
     ) -> Arc<Self> {
         crate::skills::ensure_builtin_skills(&app_paths, &store);
         let (events_tx, _) = broadcast::channel(1024);
-        Arc::new(Self {
+        let engine = Arc::new(Self {
             config: RwLock::new(config),
             store,
             supervisor,
@@ -435,10 +446,17 @@ impl SwitchEngine {
             app_paths,
             remote_project_root,
             preview_ports: OnceLock::new(),
+            open_shells: OnceLock::new(),
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
             runtimes: Mutex::new(HashMap::new()),
-        })
+        });
+        engine
+            .supervisor
+            .set_idle_member_observer(Arc::new(crate::workspace::WorkspaceReaper(Arc::downgrade(
+                &engine,
+            ))));
+        engine
     }
 
     pub fn configure_preview_ports(&self, ports: String) {
@@ -852,6 +870,7 @@ impl SwitchEngine {
                 cancelled: false,
                 paused_targets: Vec::new(),
                 paused_dispatches: Vec::new(),
+                paused_conflicts: Vec::new(),
             },
         );
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
@@ -1061,7 +1080,11 @@ impl SwitchEngine {
             .map(TurnPurpose::ConflictResolution)
             .unwrap_or(TurnPurpose::OrchestratorTriage)
         } else {
-            TurnPurpose::Normal
+            serde_json::from_value::<ConflictResolution>(
+                source.metadata["executor_conflict_resolution"].clone(),
+            )
+            .map(TurnPurpose::ExecutorConflictResolution)
+            .unwrap_or(TurnPurpose::Normal)
         };
         let chain_id = format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let message = self.store.append_message(NewMessageParams {
@@ -1086,6 +1109,7 @@ impl SwitchEngine {
                 cancelled: false,
                 paused_targets: Vec::new(),
                 paused_dispatches: Vec::new(),
+                paused_conflicts: Vec::new(),
             },
         );
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
@@ -1229,7 +1253,7 @@ impl SwitchEngine {
         let chain_id = &turn.chain_id;
         self.require_active_mcp_turn(session_id, caller, Some(turn))
             .await?;
-        self.try_consume_hop(session_id, chain_id, vec![], &[])
+        self.try_consume_hop(session_id, chain_id, vec![], &[], None)
             .await?;
 
         let rt = self.runtime(session_id).await;
@@ -1555,6 +1579,7 @@ impl SwitchEngine {
                     cancelled: false,
                     paused_targets: Vec::new(),
                     paused_dispatches: Vec::new(),
+                    paused_conflicts: Vec::new(),
                 });
         }
         Ok((card, pending))
@@ -1643,7 +1668,7 @@ impl SwitchEngine {
     ) -> Result<(), SwitchError> {
         let result = async {
             self.validate_dispatch_targets(session_id, &specs).await?;
-            self.try_consume_hop(session_id, chain_id, specs.clone(), cards)
+            self.try_consume_hop(session_id, chain_id, specs.clone(), cards, None)
                 .await
         }
         .await;
@@ -1702,6 +1727,7 @@ impl SwitchEngine {
         chain_id: &str,
         pending_specs: Vec<DispatchTaskSpec>,
         cards: &[PendingDispatch],
+        conflict: Option<&ConflictResolution>,
     ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await;
         let mut chains = rt.chains.lock().await;
@@ -1712,14 +1738,19 @@ impl SwitchEngine {
             cancelled: false,
             paused_targets: Vec::new(),
             paused_dispatches: Vec::new(),
+            paused_conflicts: Vec::new(),
         });
 
         if chain.cancelled {
             return Err(SwitchError::Cancelled);
         }
         if chain.hops_used >= chain.max_hops {
-            let target_names: Vec<String> =
+            let mut target_names: Vec<String> =
                 pending_specs.iter().map(|s| s.target.clone()).collect();
+            if let Some(conflict) = conflict {
+                target_names.push(conflict.member_handle.clone());
+                chain.paused_conflicts.push(conflict.clone());
+            }
             for card in cards {
                 self.update_dispatch_status(card, "paused")?;
             }
@@ -1742,6 +1773,102 @@ impl SwitchEngine {
         Ok(())
     }
 
+    async fn schedule_executor_resolution(
+        self: &Arc<Self>,
+        session_id: &str,
+        chain_id: &str,
+        conflict: ConflictResolution,
+    ) {
+        if self
+            .try_consume_hop(session_id, chain_id, Vec::new(), &[], Some(&conflict))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let engine = Arc::clone(self);
+        let session = session_id.to_owned();
+        let chain = chain_id.to_owned();
+        tokio::spawn(async move {
+            let task = DispatchTaskSpec {
+                target: conflict.member_handle.clone(),
+                model: None,
+                effort: None,
+                task_brief: "Resolve the integration conflict in your executor worktree.".into(),
+                mode: "parallel".into(),
+            };
+            if let Err(error) = engine
+                .execute_member_turn(
+                    &session,
+                    &chain,
+                    task,
+                    TurnPurpose::ExecutorConflictResolution(conflict.clone()),
+                )
+                .await
+                && !matches!(error, SwitchError::Cancelled)
+            {
+                engine
+                    .schedule_orchestrator_resolution(&session, &chain, conflict)
+                    .await;
+            }
+        });
+    }
+
+    async fn schedule_orchestrator_resolution(
+        self: &Arc<Self>,
+        session_id: &str,
+        chain_id: &str,
+        conflict: ConflictResolution,
+    ) {
+        let Ok(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        if session.archived_at.is_some() {
+            return;
+        }
+        let runtime = self.runtime(session_id).await;
+        if runtime
+            .chains
+            .lock()
+            .await
+            .get(chain_id)
+            .is_some_and(|chain| chain.cancelled)
+        {
+            return;
+        }
+        let orchestrator = session
+            .orchestrator_member
+            .as_deref()
+            .and_then(|handle| self.store.get_member(session_id, handle).ok());
+        if let Some(orchestrator) = orchestrator
+            && self.available_members(std::slice::from_ref(&orchestrator)).await.contains(&orchestrator.handle)
+        {
+            let engine = Arc::clone(self);
+            let session = session_id.to_owned();
+            let chain = chain_id.to_owned();
+            tokio::spawn(async move {
+                let _ = engine.execute_member_turn(
+                    &session, &chain,
+                    DispatchTaskSpec {
+                        target: orchestrator.handle, model: None, effort: Some("high".into()),
+                        task_brief: "Resolve the worktree merge conflict.".into(), mode: "parallel".into(),
+                    },
+                    TurnPurpose::ConflictResolution(conflict),
+                ).await;
+            });
+        } else if let Ok(message) = self.store.append_message(NewMessageParams {
+            id: None, session_id: session_id.to_owned(), chain_id: chain_id.to_owned(),
+            parent_msg_id: None, sender_kind: SenderKind::System, sender_id: "git-broker".into(),
+            recipients: vec![conflict.member_handle.clone()], kind: MessageKind::MergeNotice,
+            content: format!("The conflict on `{}` is still open. Ask @{} to resolve it in the executor worktree or assign an orchestrator to finish the merge.", conflict.member_branch, conflict.member_handle),
+            turn_id: Some(conflict.source_turn_id),
+            metadata: json!({"conflict_unresolved":true, "member_branch":conflict.member_branch,
+                "target":conflict.member_handle, "conflicting_files":conflict.conflicting_files}),
+        }) {
+            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+        }
+    }
+
     pub async fn continue_chain(
         self: &Arc<Self>,
         session_id: &str,
@@ -1749,7 +1876,7 @@ impl SwitchEngine {
         extra_hops: u32,
     ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await;
-        let (pending_specs, cards) = {
+        let (pending_specs, cards, conflicts) = {
             let mut chains = rt.chains.lock().await;
             let chain = chains
                 .get_mut(chain_id)
@@ -1758,8 +1885,13 @@ impl SwitchEngine {
             (
                 std::mem::take(&mut chain.paused_targets),
                 std::mem::take(&mut chain.paused_dispatches),
+                std::mem::take(&mut chain.paused_conflicts),
             )
         };
+        for conflict in conflicts {
+            self.schedule_executor_resolution(session_id, chain_id, conflict)
+                .await;
+        }
         if !pending_specs.is_empty() {
             self.enqueue_dispatch_batch(session_id, chain_id, pending_specs, &cards)
                 .await?;
@@ -1815,6 +1947,7 @@ impl SwitchEngine {
 
     pub async fn cancel_all_in_session(&self, session_id: &str) {
         let rt = self.runtime(session_id).await;
+        rt.git_check.lock().await.cancel();
         {
             let mut epoch = rt.cancel_epoch.write().await;
             *epoch += 1;
@@ -1840,6 +1973,7 @@ impl SwitchEngine {
             for c in chains.values_mut() {
                 c.cancelled = true;
                 c.paused_targets.clear();
+                c.paused_conflicts.clear();
                 cards.append(&mut c.paused_dispatches);
             }
             for card in cards {
@@ -2107,6 +2241,8 @@ impl SwitchEngine {
             });
             if let TurnPurpose::ConflictResolution(conflict) = &purpose {
                 chat_metadata["conflict_resolution"] = json!(conflict);
+            } else if let TurnPurpose::ExecutorConflictResolution(conflict) = &purpose {
+                chat_metadata["executor_conflict_resolution"] = json!(conflict);
             }
             let mut stream_listener = SwitchStreamListener {
                 engine: Arc::downgrade(self),
@@ -2467,6 +2603,16 @@ impl SwitchEngine {
                     Err(error) => prompt_res = Err(error),
                 }
             }
+            if prompt_res.is_ok()
+                && let TurnPurpose::ExecutorConflictResolution(conflict) = &purpose
+                && let Some(sha) = &conflict.integration_commit
+            {
+                match mh_acp::worktree::worktree_contains_commit(&work_cwd, sha).await {
+                    Ok(true) => {}
+                    Ok(false) => prompt_res = Err(AcpError::UnresolvedMerge(sha.clone())),
+                    Err(error) => prompt_res = Err(error),
+                }
+            }
 
             match prompt_res {
                 Ok((_, prompt_output)) => {
@@ -2617,50 +2763,17 @@ impl SwitchEngine {
             return Ok((project_root.to_path_buf(), None));
         }
 
-        let int = if let (Some(br), Some(p)) = (
-            session.integration_branch.as_deref(),
-            session.integration_wt_path.as_deref(),
-        ) {
-            let path = PathBuf::from(p);
-            if path.join(".git").exists() {
-                (br.to_string(), path)
-            } else {
-                let created =
-                    ensure_session_integration_worktree(project_root, &session.id).await?;
-                let _ = self.store.update_session_git_state(
-                    &session.id,
-                    created.base_branch.as_deref(),
-                    Some(&created.base_commit_sha),
-                    Some(&created.branch),
-                    Some(dunce::simplified(&created.path).to_string_lossy().as_ref()),
-                    IsolationMode::WorktreePerMember,
-                );
-                (created.branch, created.path)
-            }
-        } else {
-            let created = ensure_session_integration_worktree(project_root, &session.id).await?;
-            let _ = self.store.update_session_git_state(
-                &session.id,
-                created.base_branch.as_deref(),
-                Some(&created.base_commit_sha),
-                Some(&created.branch),
-                Some(dunce::simplified(&created.path).to_string_lossy().as_ref()),
-                IsolationMode::WorktreePerMember,
-            );
-            (created.branch, created.path)
-        };
+        let int = self
+            .restore_integration_checkout(session, project_root)
+            .await?;
 
         if is_orchestrator_context {
             return Ok((int.1, Some(int.0)));
         }
 
-        self.validate_managed_path(&mh_acp::worktree::member_worktree_path(
-            project_root,
-            &session.id,
-            &member.handle,
-        ))?;
-        let m_wt =
-            ensure_member_worktree(project_root, &session.id, &int.0, &member.handle).await?;
+        let m_wt = self
+            .ensure_executor_checkout(session, project_root, &int.0, &member.handle)
+            .await?;
         member.worktree_branch = Some(m_wt.branch.clone());
         member.worktree_path = Some(dunce::simplified(&m_wt.path).to_string_lossy().into_owned());
         Ok((m_wt.path, Some(m_wt.branch)))
@@ -2776,6 +2889,15 @@ impl SwitchEngine {
             TurnPurpose::ConflictResolution(conflict) => {
                 buf.push_str(&conflict.prompt());
             }
+            TurnPurpose::ExecutorConflictResolution(conflict) => {
+                buf.push_str(&crate::orchestrator::build_executor_conflict_prompt(
+                    session
+                        .integration_branch
+                        .as_deref()
+                        .unwrap_or("the integration branch"),
+                    &conflict.conflicting_files,
+                ));
+            }
             _ => {
                 buf.push_str(task_brief);
             }
@@ -2855,6 +2977,17 @@ impl SwitchEngine {
                     ahead_commits: report.ahead_commits,
                     diff_stat: report.diff_stat,
                 });
+                if let Some(head) = get_head_sha(&int_wt).await {
+                    self.after_integration_commit(
+                        session,
+                        chain_id,
+                        &int_wt,
+                        int_br,
+                        head,
+                        &member.handle,
+                    )
+                    .await;
+                }
             }
         }
         drop(integration_edit);
@@ -2976,28 +3109,15 @@ impl SwitchEngine {
                         diff_stat: total_stat,
                     });
 
-                    // Fast-forward idle peer worktrees if enabled
-                    if self.config.read().await.git.sync_idle_worktrees_after_merge
-                        && let Ok(all_members) = self.store.list_members(&session.id)
-                    {
-                        for peer in all_members {
-                            if peer.handle != member.handle
-                                && let Some(p_wt) = peer.worktree_path
-                                && Path::new(&p_wt) != int_wt
-                            {
-                                let peer_lock = {
-                                    let mut locks = rt.member_locks.lock().await;
-                                    Arc::clone(locks.entry(peer.handle.clone()).or_default())
-                                };
-                                if let Ok(_idle) = peer_lock.try_lock()
-                                    && let Err(error) =
-                                        sync_member_worktree(Path::new(&p_wt), int_br).await
-                                {
-                                    warn!(member = %peer.handle, %error, "Member worktree sync stopped");
-                                }
-                            }
-                        }
-                    }
+                    self.after_integration_commit(
+                        session,
+                        chain_id,
+                        &int_wt,
+                        int_br,
+                        merged_sha,
+                        &member.handle,
+                    )
+                    .await;
                 }
                 Ok(MergeOutcome::Conflict {
                     conflicting_files,
@@ -3006,40 +3126,29 @@ impl SwitchEngine {
                     member_commit,
                 }) => {
                     conflict_triggered = true;
+                    let integration_commit = get_head_sha(&int_wt).await;
+                    drop(_merge_guard);
+                    drop(_checkout);
                     let _ = self.events_tx.send(WsEvent::GitConflictEscalated {
                         session_id: session.id.clone(),
                         member_handle: member.handle.clone(),
                         conflicting_files: conflicting_files.clone(),
                     });
-                    if let Some(orch) = session.orchestrator_member.clone() {
-                        let engine = Arc::clone(self);
-                        let sid = session.id.clone();
-                        let cid = chain_id.to_string();
-                        let tid = turn_id.to_string();
-                        let mh = member.handle.clone();
-                        tokio::spawn(async move {
-                            let _ = engine
-                                .execute_member_turn(
-                                    &sid,
-                                    &cid,
-                                    DispatchTaskSpec {
-                                        target: orch,
-                                        model: None,
-                                        effort: Some("high".into()),
-                                        task_brief: "Resolve worktree merge conflict".into(),
-                                        mode: "parallel".into(),
-                                    },
-                                    TurnPurpose::ConflictResolution(ConflictResolution {
-                                        member_handle: mh,
-                                        member_branch,
-                                        member_commit,
-                                        conflicting_files,
-                                        diff_preview,
-                                        source_turn_id: tid,
-                                    }),
-                                )
-                                .await;
-                        });
+                    let conflict = ConflictResolution {
+                        member_handle: member.handle.clone(),
+                        member_branch,
+                        member_commit,
+                        conflicting_files,
+                        diff_preview,
+                        source_turn_id: turn_id.to_owned(),
+                        integration_commit,
+                    };
+                    if matches!(purpose, TurnPurpose::ExecutorConflictResolution(_)) {
+                        self.schedule_orchestrator_resolution(&session.id, chain_id, conflict)
+                            .await;
+                    } else {
+                        self.schedule_executor_resolution(&session.id, chain_id, conflict)
+                            .await;
                     }
                 }
                 Err(e) => {
@@ -3049,6 +3158,16 @@ impl SwitchEngine {
                         format!("Could not {operation} @{}'s changes: {e}", member.handle),
                         json!({ "error": true }),
                     );
+                    if let TurnPurpose::ExecutorConflictResolution(conflict) = purpose {
+                        drop(_merge_guard);
+                        drop(_checkout);
+                        self.schedule_orchestrator_resolution(
+                            &session.id,
+                            chain_id,
+                            conflict.clone(),
+                        )
+                        .await;
+                    }
                 }
             }
         }
@@ -3084,7 +3203,12 @@ impl SwitchEngine {
             .await;
         }
 
-        if !skip_mention_routing && !matches!(purpose, TurnPurpose::ConflictResolution(_)) {
+        if !skip_mention_routing
+            && !matches!(
+                purpose,
+                TurnPurpose::ConflictResolution(_) | TurnPurpose::ExecutorConflictResolution(_)
+            )
+        {
             let members = self.store.list_members(&session.id).unwrap_or_default();
             let valid_handles: HashSet<String> = members.into_iter().map(|m| m.handle).collect();
             let parsed = parse_mentions(reply_text, &valid_handles);
@@ -4008,6 +4132,8 @@ mod prompt_and_tool_scope_tests {
             pinned: false,
             guidance_mode: GuidanceMode::Queue,
             forked_from: None,
+            check_command_override: None,
+            last_check_status: None,
             archived_at: None,
             created_at: 0,
             updated_at: 0,

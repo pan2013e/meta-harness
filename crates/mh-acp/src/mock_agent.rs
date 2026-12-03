@@ -535,6 +535,61 @@ async fn handle_prompt(
 
     let mut reply = format!("Completed on {model}:{effort}.");
 
+    if let Ok(mode) = tokio::fs::read_to_string(cwd.join("fixture-resolution-mode")).await {
+        let resolution = if mode.trim() == "executor"
+            && let Some((_, instructions)) =
+                directive_text.split_once("<executor_conflict_resolution>Merge `")
+        {
+            emit_update(
+                &stdout,
+                &sid,
+                "agent_message_chunk",
+                json!({"type":"text","text":"Mock executor is resolving the conflict."}),
+            )
+            .await;
+            if let Some(folder) = cwd.parent() {
+                let gate = folder.join("resolution.go");
+                let _ = tokio::time::timeout(Duration::from_secs(90), async {
+                    while !gate.is_file() {
+                        if state.lock().await.cancel_requested {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await;
+            }
+            instructions
+                .split_once('`')
+                .map(|(branch, _)| (branch, "executor resolved"))
+        } else if mode.trim() == "orchestrator"
+            && directive_text.contains("<merge_conflict_escalation>")
+        {
+            directive_text
+                .split_once("Merge commit `")
+                .and_then(|(_, rest)| rest.split_once('`'))
+                .map(|(commit, _)| (commit, "orchestrator resolved"))
+        } else {
+            None
+        };
+        if let Some((revision, resolution)) = resolution
+            && !state.lock().await.cancel_requested
+        {
+            let _ =
+                crate::worktree::run_git_with_author(&cwd, &["merge", "--no-edit", revision]).await;
+            if crate::worktree::worktree_has_merge(&cwd)
+                .await
+                .unwrap_or(false)
+            {
+                let _ = tokio::fs::write(cwd.join("conflict.txt"), resolution).await;
+                let _ = crate::worktree::run_git_with_author(&cwd, &["add", "--", "conflict.txt"])
+                    .await;
+                let _ = crate::worktree::run_git_with_author(&cwd, &["commit", "--no-edit"]).await;
+            }
+            reply = format!("Mock {resolution}.");
+        }
+    }
+
     if directive_text.contains("[MOCK:ASK_USER]") {
         let response = call_client(&stdout, &req_seq, &pending_calls, "elicitation/create", json!({
             "sessionId": sid, "mode":"form", "message":"Which strategy should I use?",

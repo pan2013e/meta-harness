@@ -172,6 +172,10 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
 }
 
 pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
+    apply_migrations_through(conn, 17)
+}
+
+fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<(), StoreError> {
     configure_connection(conn)?;
     conn.execute_batch(MIGRATION_V1)?;
     conn.execute(
@@ -423,5 +427,106 @@ pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
              COMMIT;",
         )?;
     }
+    if current_ver < 17 && latest_version >= 17 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN check_command TEXT DEFAULT NULL;
+             ALTER TABLE projects ADD COLUMN cow_seed_dirs_json TEXT NOT NULL DEFAULT '[]';
+             ALTER TABLE sessions ADD COLUMN check_command_override TEXT DEFAULT NULL;
+             ALTER TABLE sessions ADD COLUMN last_check_status_json TEXT DEFAULT NULL;
+             INSERT INTO schema_migrations (version) VALUES (17);
+             COMMIT;",
+        )?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
+    use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn v17_preserves_existing_sessions_and_round_trips_workspace_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v16.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 16).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects (id, name, root_path, created_at, last_opened_at)
+                 VALUES ('p', 'Original', '/original', 10, 20);
+                 INSERT INTO sessions (id, project_id, title, working_summary, created_at, updated_at)
+                 VALUES ('s', 'p', 'Session', 'Keep this summary', 30, 40);",
+            ).unwrap();
+            assert_eq!(
+                conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row
+                    .get::<_, i64>(
+                    0
+                ))
+                .unwrap(),
+                16
+            );
+        }
+        let store = Store::open(&path).unwrap();
+        let project = store.get_project("p").unwrap();
+        assert!(project.check_command.is_none());
+        assert!(project.cow_seed_dirs.is_empty());
+        let session = store.get_session("s").unwrap();
+        assert_eq!(session.working_summary, "Keep this summary");
+        assert!(session.check_command_override.is_none());
+        assert!(session.last_check_status.is_none());
+        let project = store
+            .patch_project(
+                "p",
+                PatchProjectParams {
+                    check_command: Some(Some("cargo check".into())),
+                    cow_seed_dirs: Some(vec!["node_modules".into(), ".venv".into()]),
+                },
+            )
+            .unwrap();
+        assert_eq!(project.cow_seed_dirs, ["node_modules", ".venv"]);
+        store
+            .patch_session(
+                "s",
+                PatchSessionParams {
+                    check_command_override: Some(Some("npm test".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        store
+            .set_last_git_check(
+                "s",
+                &GitCheckStatus {
+                    commit_sha: "oid".into(),
+                    status: GitCheckOutcome::Passed,
+                    summary: "passed".into(),
+                    output_excerpt: "ok".into(),
+                    last_member: "codex".into(),
+                },
+            )
+            .unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(
+            store.get_project("p").unwrap().check_command.as_deref(),
+            Some("cargo check")
+        );
+        let session = store.get_session("s").unwrap();
+        assert_eq!(session.check_command_override.as_deref(), Some("npm test"));
+        assert_eq!(
+            session.last_check_status.unwrap().status,
+            GitCheckOutcome::Passed
+        );
+        let version = store
+            .conn()
+            .unwrap()
+            .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(version, 17);
+    }
 }

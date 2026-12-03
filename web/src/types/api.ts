@@ -65,6 +65,8 @@ export interface Project {
   is_git_repo: boolean;
   created_at: number;
   last_opened_at: number;
+  check_command?: string | null;
+  cow_seed_dirs?: string[];
 }
 
 export type GuidanceMode = "queue" | "interrupt";
@@ -87,8 +89,18 @@ export interface Session {
   pinned?: boolean;
   guidance_mode?: GuidanceMode;
   forked_from?: string | null;
+  check_command_override?: string | null;
+  last_check_status?: GitCheckStatus | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface GitCheckStatus {
+  commit_sha: string;
+  status: "running" | "passed" | "failed";
+  summary: string;
+  output_excerpt: string;
+  last_member: string;
 }
 
 export interface SessionMember {
@@ -534,6 +546,7 @@ export type WsEvent =
       ahead_commits: number;
       diff_stat: DiffStat;
     }
+  | ({ type: "git.check_updated"; session_id: string } & GitCheckStatus)
   | {
       type: "git.conflict_escalated";
       session_id: string;

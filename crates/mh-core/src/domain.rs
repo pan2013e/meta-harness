@@ -12,6 +12,10 @@ pub struct Project {
     pub is_git_repo: bool,
     pub created_at: i64,
     pub last_opened_at: i64,
+    #[serde(default)]
+    pub check_command: Option<String>,
+    #[serde(default)]
+    pub cow_seed_dirs: Vec<String>,
 }
 
 fn initially_recent() -> bool {
@@ -92,8 +96,29 @@ pub struct Session {
     pub forked_from: Option<String>,
     #[serde(default)]
     pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub check_command_override: Option<String>,
+    #[serde(default)]
+    pub last_check_status: Option<GitCheckStatus>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitCheckStatus {
+    pub commit_sha: String,
+    pub status: GitCheckOutcome,
+    pub summary: String,
+    pub output_excerpt: String,
+    pub last_member: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitCheckOutcome {
+    Running,
+    Passed,
+    Failed,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -627,6 +652,12 @@ pub struct PendingPermissionView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEvent {
+    #[serde(rename = "git.check_updated")]
+    GitCheckUpdated {
+        session_id: String,
+        #[serde(flatten)]
+        check: GitCheckStatus,
+    },
     #[serde(rename = "chat.message_created")]
     ChatMessageCreated { message: ChatMessage },
     #[serde(rename = "chat.message_delta")]

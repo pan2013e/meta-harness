@@ -21,7 +21,10 @@ pub use mention::{
     ParsedMentionTarget, ParsedMentions, UserMentionRouting, parse_mentions, parse_slash_tokens,
     parse_user_mentions,
 };
-pub use paths::{AppPaths, expand_user_path, is_path_within, normalize_for_create, normalize_path};
+pub use paths::{
+    AppPaths, expand_user_path, is_path_within, normalize_cow_seed_dirs, normalize_for_create,
+    normalize_path,
+};
 pub use skills::*;
 pub use tokens::{TokenizerFamily, context_window_for_model, estimate_tokens};
 mod questions;

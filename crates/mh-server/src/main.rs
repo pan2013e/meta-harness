@@ -600,6 +600,7 @@ mod tests {
                     Err(error) => panic!("proxy did not receive the connectivity check: {error}"),
                 }
             };
+            connection.set_nonblocking(false).unwrap();
             connection
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

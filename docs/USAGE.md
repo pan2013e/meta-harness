@@ -50,6 +50,8 @@ In **Settings → Session**, set **Direct guidance** to **Queue after the curren
 
 When an unmentioned prompt reaches the **Orchestrator**, Meta-Harness supplies current subscription quota headroom, discovered model/effort catalogs, and top matches from **Project Memory** so the orchestrator can pick suitable harnesses, models, and reasoning efforts.
 
+In **Settings → Session**, project worktree settings include a default post-merge command and copy-on-write seed directories. In a Git-backed session, save a session check command to override the default, save a blank command to disable it, or choose **Use project default**. A failed check offers **Fix** in chat. The button starts an agent turn for that commit.
+
 After a server restart, use **Resume** on an interrupted reply to continue its task. Any dispatch that was still waiting for your decision keeps its **Confirm & Run** and cancel actions.
 
 ### Project instructions

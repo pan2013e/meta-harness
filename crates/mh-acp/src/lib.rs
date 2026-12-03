@@ -2,10 +2,12 @@ mod antigravity;
 mod approval;
 pub mod broker;
 pub mod client;
+pub mod cow;
 pub mod error;
 pub mod maintenance;
 pub mod mock_agent;
 pub mod platform;
+mod post_merge;
 mod profile;
 #[cfg(target_os = "linux")]
 pub mod signal_scope;
@@ -32,6 +34,7 @@ pub use platform::{
     outbound_http_builder, pick_folder_native, prepare_isolated_command, probe_executable,
     resolve_command,
 };
+pub use post_merge::run_post_merge_check;
 pub use protocol::{McpEnvVar, McpServerSpec};
 pub use quota::{AdapterProbeStatus, QuotaTracker, probe_installed_adapters};
 pub use supervisor::{

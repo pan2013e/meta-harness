@@ -43,6 +43,9 @@ pub struct GitConfig {
     pub isolation_mode: String,
     pub auto_merge_clean_turns: bool,
     pub sync_idle_worktrees_after_merge: bool,
+    pub enable_os_cow_reflinks: bool,
+    pub dehydrate_idle_executors: bool,
+    pub idle_integration_ttl_hours: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +111,9 @@ impl Default for GitConfig {
             isolation_mode: "worktree_per_member".to_string(),
             auto_merge_clean_turns: true,
             sync_idle_worktrees_after_merge: true,
+            enable_os_cow_reflinks: true,
+            dehydrate_idle_executors: true,
+            idle_integration_ttl_hours: 72,
         }
     }
 }

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -83,6 +83,11 @@ impl ManagedMemberClient {
 
 type ClientMap = HashMap<(String, String), Arc<ManagedMemberClient>>;
 
+#[async_trait]
+pub trait IdleMemberObserver: Send + Sync {
+    async fn member_hibernated(&self, session_id: &str, handle: &str);
+}
+
 #[cfg(target_os = "linux")]
 struct MemberScope {
     adapter: String,
@@ -124,6 +129,7 @@ pub struct AcpSupervisor {
     catalog_cache: Mutex<HashMap<String, CachedCatalog>>,
     adapter_activity: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     idle_ttl: Duration,
+    idle_observer: OnceLock<Arc<dyn IdleMemberObserver>>,
 }
 
 impl AcpSupervisor {
@@ -136,6 +142,7 @@ impl AcpSupervisor {
             catalog_cache: Mutex::new(HashMap::new()),
             adapter_activity: Mutex::new(HashMap::new()),
             idle_ttl: Duration::from_secs(idle_process_ttl_secs.max(30)),
+            idle_observer: OnceLock::new(),
         });
 
         let weak = Arc::downgrade(&sup);
@@ -151,6 +158,10 @@ impl AcpSupervisor {
         });
 
         sup
+    }
+
+    pub fn set_idle_member_observer(&self, observer: Arc<dyn IdleMemberObserver>) {
+        let _ = self.idle_observer.set(observer);
     }
 
     pub async fn get_or_spawn(
@@ -739,6 +750,13 @@ impl AcpSupervisor {
         self.clients.lock().await.len()
     }
 
+    pub async fn has_member_client(&self, session_id: &str, handle: &str) -> bool {
+        self.clients
+            .lock()
+            .await
+            .contains_key(&(session_id.to_owned(), handle.to_owned()))
+    }
+
     async fn reap_idle_clients(&self) {
         let mut to_shutdown = Vec::new();
         {
@@ -759,8 +777,40 @@ impl AcpSupervisor {
         }
 
         for ((sid, handle), m) in to_shutdown {
-            info!("hibernating idle ACP client {sid}/{handle}");
-            m.client.shutdown().await;
+            self.finish_hibernation(&sid, &handle, m).await;
+        }
+    }
+
+    pub async fn hibernate_member(&self, session_id: &str, member: &str) -> bool {
+        let client = {
+            let key = (session_id.to_owned(), member.to_owned());
+            let mut clients = self.clients.lock().await;
+            if let Some(client) = clients.get(&key)
+                && client.active_turn_id.read().await.is_none()
+            {
+                clients.remove(&key)
+            } else {
+                None
+            }
+        };
+        if let Some(client) = client {
+            self.finish_hibernation(session_id, member, client).await;
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn finish_hibernation(
+        &self,
+        session_id: &str,
+        handle: &str,
+        member: Arc<ManagedMemberClient>,
+    ) {
+        info!("hibernating idle ACP client {session_id}/{handle}");
+        member.client.shutdown().await;
+        if let Some(observer) = self.idle_observer.get() {
+            observer.member_hibernated(session_id, handle).await;
         }
     }
 }

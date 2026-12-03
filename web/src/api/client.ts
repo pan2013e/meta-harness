@@ -450,6 +450,10 @@ export const api = {
     ),
 
   listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects?include_hidden=true"),
+  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[] }) =>
+    apiFetch<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: "PATCH", body: JSON.stringify(payload),
+    }),
   forgetRecentProject: (id: string) => apiFetch("/api/projects/" + encodeURIComponent(id) + "/recent", { method: "DELETE" }),
   createProject: (root_path: string, name?: string, signal?: AbortSignal) =>
     apiFetch<{ project: Project }>("/api/projects", {
@@ -522,12 +526,17 @@ export const api = {
       archived?: boolean;
       pinned?: boolean;
       guidance_mode?: Session["guidance_mode"];
+      check_command_override?: string | null;
     }
   ) =>
     apiFetch<{ session: Session; harness_warnings?: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       { method: "PATCH", body: JSON.stringify(payload) }
     ),
+  requestCheckFix: (sessionId: string, commitSha: string) =>
+    apiFetch<{ message: ChatMessage }>(`/api/sessions/${encodeURIComponent(sessionId)}/check-fix`, {
+      method: "POST", body: JSON.stringify({ commit_sha: commitSha }),
+    }),
   forkSession: (sessionId: string) =>
     apiFetch<{ session: Session }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/fork`,

@@ -84,6 +84,43 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
     dir.create_dir(name)
 }
 
+pub fn create_dir_all(path: &Path) -> io::Result<()> {
+    parent(&path.join("unused"), true).map(|_| ())
+}
+
+pub fn create_new(path: &Path) -> io::Result<File> {
+    let (dir, name) = parent(path, true)?;
+    let mut options = OpenOptions::new();
+    options
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+    Ok(dir.open_with(name, &options)?.into_std())
+}
+
+#[cfg(unix)]
+pub fn symlink(target: &Path, path: &Path) -> io::Result<()> {
+    let (dir, name) = parent(path, true)?;
+    dir.symlink(target, name)
+}
+
+#[cfg(target_os = "macos")]
+pub fn clone_file(source: &File, path: &Path) -> io::Result<()> {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, io::AsRawFd},
+    };
+    let (dir, name) = parent(path, true)?;
+    let name = CString::new(name.as_bytes()).map_err(|_| invalid())?;
+    // SAFETY: Both descriptors are held by live files. The destination is a
+    // single NUL-terminated name within the opened directory.
+    if unsafe { libc::fclonefileat(source.as_raw_fd(), dir.as_raw_fd(), name.as_ptr(), 0) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
     use std::io::Write;
     let mut file = open(path, true)?;

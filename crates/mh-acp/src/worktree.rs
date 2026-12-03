@@ -4,7 +4,16 @@ use serde::{Deserialize, Serialize};
 
 use mh_core::{DiffStat, PromoteMode};
 
-use crate::AcpError;
+use crate::{
+    AcpError,
+    cow::{self, CowCloneResult},
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CowWorktreeOptions<'a> {
+    pub enabled: bool,
+    pub seed_dirs: &'a [String],
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RepoStatus {
@@ -220,7 +229,7 @@ pub async fn clone_repository(
     }))
 }
 
-async fn run_git_with_author(
+pub(crate) async fn run_git_with_author(
     dir: &Path,
     args: &[&str],
 ) -> Result<(bool, String, String), AcpError> {
@@ -401,9 +410,14 @@ pub async fn initialize_quick_session(
             .ok_or_else(|| AcpError::Git("repository still has no HEAD commit".into()))?;
         (status.head_branch, sha)
     };
-    create_reserved_integration(project_root, session_id, Some(status))
-        .await
-        .map(Some)
+    create_reserved_integration(
+        project_root,
+        session_id,
+        Some(status),
+        CowWorktreeOptions::default(),
+    )
+    .await
+    .map(Some)
 }
 
 async fn ensure_git_exclude(project_root: &Path) -> Result<(), AcpError> {
@@ -451,26 +465,43 @@ pub async fn ensure_session_integration_worktree(
     project_root: &Path,
     session_id: &str,
 ) -> Result<IntegrationWorktree, AcpError> {
-    setup_integration_worktree(project_root, session_id, false, None).await
+    ensure_integration_with_cow(project_root, session_id, CowWorktreeOptions::default()).await
+}
+
+pub async fn ensure_integration_with_cow(
+    project_root: &Path,
+    session_id: &str,
+    cow: CowWorktreeOptions<'_>,
+) -> Result<IntegrationWorktree, AcpError> {
+    setup_integration_worktree(project_root, session_id, false, None, cow).await
 }
 
 pub async fn create_session_integration_worktree(
     project_root: &Path,
     session_id: &str,
 ) -> Result<IntegrationWorktree, AcpError> {
-    create_reserved_integration(project_root, session_id, None).await
+    create_integration_with_cow(project_root, session_id, CowWorktreeOptions::default()).await
+}
+
+pub async fn create_integration_with_cow(
+    project_root: &Path,
+    session_id: &str,
+    cow: CowWorktreeOptions<'_>,
+) -> Result<IntegrationWorktree, AcpError> {
+    create_reserved_integration(project_root, session_id, None, cow).await
 }
 
 async fn create_reserved_integration(
     project_root: &Path,
     session_id: &str,
     base: Option<(Option<String>, String)>,
+    cow: CowWorktreeOptions<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
     let dir = session_worktree_dir(project_root, session_id);
     tokio::fs::create_dir_all(project_root.join(".meta-harness/worktrees")).await?;
     // Reserve this session ID without adopting another session's files or archived branch.
     tokio::fs::create_dir(&dir).await?;
-    let result = setup_integration_worktree(project_root, session_id, true, base).await;
+    let result = setup_integration_worktree(project_root, session_id, true, base, cow).await;
     if result.is_err() {
         let _ = tokio::fs::remove_dir(&dir).await;
     }
@@ -482,6 +513,7 @@ async fn setup_integration_worktree(
     session_id: &str,
     fresh: bool,
     base: Option<(Option<String>, String)>,
+    cow: CowWorktreeOptions<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
     let (base_branch, base_sha) = if let Some(base) = base {
         base
@@ -538,7 +570,9 @@ async fn setup_integration_worktree(
             // The empty old value makes this an exclusive creation even across app processes.
             git_change(project_root, &["update-ref", &branch_ref, &base_sha, ""]).await?;
         }
-        if let Err(error) = git_change(project_root, &["worktree", "add", &wt_str, &branch]).await {
+        if let Err(error) =
+            add_worktree(project_root, project_root, &wt_path, &wt_str, &branch, cow).await
+        {
             if !branch_exists
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base_sha]).await
@@ -610,6 +644,23 @@ pub async fn ensure_member_worktree(
     integration_branch: &str,
     handle: &str,
 ) -> Result<MemberWorktree, AcpError> {
+    ensure_member_with_cow(
+        project_root,
+        session_id,
+        integration_branch,
+        handle,
+        CowWorktreeOptions::default(),
+    )
+    .await
+}
+
+pub async fn ensure_member_with_cow(
+    project_root: &Path,
+    session_id: &str,
+    integration_branch: &str,
+    handle: &str,
+    cow: CowWorktreeOptions<'_>,
+) -> Result<MemberWorktree, AcpError> {
     let sid = sanitize_ref_component(session_id);
     let h = sanitize_ref_component(handle);
     let branch = format!("mh/{sid}/exec-{h}");
@@ -620,34 +671,36 @@ pub async fn ensure_member_worktree(
             tokio::fs::create_dir_all(parent).await?;
         }
         let wt_str = dunce::simplified(&wt_path).to_string_lossy().into_owned();
-        let (mut ok, _, mut err) = run_git(
+        let branch_ref = format!("refs/heads/{branch}");
+        let (exists, _, _) = run_git(
             project_root,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                &branch,
-                &wt_str,
-                integration_branch,
-            ],
+            &["show-ref", "--verify", "--quiet", &branch_ref],
         )
         .await?;
-        if !ok {
-            let branch_ref = format!("refs/heads/{branch}");
-            let (branch_exists, _, _) = run_git(
-                project_root,
-                &["show-ref", "--verify", "--quiet", &branch_ref],
-            )
-            .await?;
-            if branch_exists {
-                (ok, _, err) =
-                    run_git(project_root, &["worktree", "add", &wt_str, &branch]).await?;
+        let branch_base = if exists {
+            None
+        } else {
+            let base =
+                git_value(project_root, &["rev-parse", "--verify", integration_branch]).await?;
+            git_change(project_root, &["update-ref", &branch_ref, &base, ""]).await?;
+            Some(base)
+        };
+        let integration = integration_worktree_path(project_root, session_id);
+        if let Err(error) =
+            add_worktree(project_root, &integration, &wt_path, &wt_str, &branch, cow).await
+        {
+            if let Some(base) = branch_base
+                && let Err(cleanup) =
+                    git_change(project_root, &["update-ref", "-d", &branch_ref, &base]).await
+            {
+                return Err(AcpError::Git(format!(
+                    "{error}. Could not remove the new branch: {cleanup}"
+                )));
             }
+            return Err(error);
         }
-        if !ok {
-            return Err(AcpError::Git(format!(
-                "failed to create member worktree for {handle}: {err}"
-            )));
+        if exists {
+            let _ = sync_member_worktree(&wt_path, integration_branch).await;
         }
     } else {
         let _ = sync_member_worktree(&wt_path, integration_branch).await;
@@ -657,6 +710,129 @@ pub async fn ensure_member_worktree(
         branch,
         path: dunce::canonicalize(&wt_path).unwrap_or(wt_path),
     })
+}
+
+async fn add_worktree(
+    root: &Path,
+    clone_source: &Path,
+    path: &Path,
+    path_arg: &str,
+    branch: &str,
+    options: CowWorktreeOptions<'_>,
+) -> Result<(), AcpError> {
+    if !options.enabled || !cow::available_on(root) {
+        return git_change(root, &["worktree", "add", path_arg, branch]).await;
+    }
+    let seeds = mh_core::normalize_cow_seed_dirs(options.seed_dirs)
+        .map_err(|error| AcpError::Git(error.to_string()))?;
+    let source = dunce::canonicalize(clone_source).ok();
+    let mut tracked = None;
+    if let Some(source) = source.as_ref()
+        && let Ok(expected) = git_value(root, &["rev-parse", "--verify", branch]).await
+        && clean_worktree_head(source)
+            .await
+            .is_ok_and(|head| head == expected)
+        && let Ok(entries) = git_output(source, &["ls-files", "--cached", "-z"]).await
+        && entries.status.success()
+        && let Ok(entries) = std::str::from_utf8(&entries.stdout)
+    {
+        tracked = Some(
+            entries
+                .split_terminator('\0')
+                .map(PathBuf::from)
+                .collect::<Vec<_>>(),
+        );
+    }
+    if let (Some(paths), Some(source)) = (tracked, source.as_ref()) {
+        git_change(
+            root,
+            &["worktree", "add", "--no-checkout", path_arg, branch],
+        )
+        .await?;
+        let target = dunce::canonicalize(path)?;
+        let source = source.clone();
+        let clone =
+            tokio::task::spawn_blocking(move || cow::try_cow_clone_paths(&source, &target, &paths))
+                .await;
+        let cloned = matches!(clone, Ok(CowCloneResult::Cloned))
+            && git_change(path, &["reset", "--quiet", "HEAD"])
+                .await
+                .is_ok()
+            && git_change(path, &["update-index", "--refresh", "-q"])
+                .await
+                .is_ok()
+            && clean_worktree_head(path).await.is_ok();
+        if !cloned && let Err(error) = git_change(path, &["reset", "--hard", "HEAD"]).await {
+            git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
+            return Err(error);
+        }
+    } else {
+        git_change(root, &["worktree", "add", path_arg, branch]).await?;
+    }
+
+    if !seeds.is_empty() {
+        let root = dunce::canonicalize(root)?;
+        let target = dunce::canonicalize(path)?;
+        let _ = tokio::task::spawn_blocking(move || {
+            seed_worktree(&root, source.as_deref(), &target, &seeds)
+        })
+        .await;
+    }
+    Ok(())
+}
+
+fn seed_worktree(root: &Path, preferred: Option<&Path>, target: &Path, seeds: &[String]) {
+    for relative in seeds {
+        let dest = target.join(relative);
+        if dest.exists() {
+            continue;
+        }
+        let source = preferred.into_iter().chain([root]).find_map(|base| {
+            let path = base.join(relative);
+            dunce::canonicalize(&path).ok().filter(|resolved| {
+                resolved == &path && resolved.starts_with(root) && resolved.is_dir()
+            })
+        });
+        if let (Some(source), Some(parent)) = (source, dest.parent())
+            && mh_core::scoped_file::create_dir_all(parent).is_ok()
+            && let Ok(temp) = tempfile::tempdir_in(parent)
+            && matches!(
+                cow::try_cow_clone_tree_within(&source, temp.path(), &[], root),
+                CowCloneResult::Cloned
+            )
+            && !dest.exists()
+            && let Err(error) = std::fs::rename(temp.path(), &dest)
+        {
+            tracing::debug!(%error, "Could not publish a CoW seed directory");
+        }
+    }
+}
+
+pub async fn dehydrate_merged_worktree(
+    root: &Path,
+    path: &Path,
+    integration_ref: &str,
+) -> Result<bool, AcpError> {
+    if !path.join(".git").is_file() || clean_worktree_head(path).await.is_err() {
+        return Ok(false);
+    }
+    let check = git_output(
+        path,
+        &["merge-base", "--is-ancestor", "HEAD", integration_ref],
+    )
+    .await?;
+    match check.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(false),
+        _ => {
+            return Err(AcpError::Git(
+                String::from_utf8_lossy(&check.stderr).into_owned(),
+            ));
+        }
+    }
+    let path_arg = dunce::simplified(path).to_string_lossy();
+    git_change(root, &["worktree", "remove", &path_arg]).await?;
+    Ok(true)
 }
 
 pub async fn sync_member_worktree(

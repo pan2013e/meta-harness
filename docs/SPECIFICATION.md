@@ -77,8 +77,12 @@ sequenceDiagram
         S->>S: Merge without an LLM and sync idle peer worktrees
         S->>O: Lightweight low-effort pass -> curate Episodic Memory entry
     else Merge conflict
-        S->>O: Wake Orchestrator in `_integration` with peer trajectories + conflict markers
-        O-->>S: Resolves conflict, commits merge + curates Episodic Memory entry
+        S->>E: Resolve the conflict in the executor worktree
+        E-->>S: Commit the resolution and retry integration
+        opt Executor attempt remains unresolved
+            S->>O: Resolve in the integration worktree
+            O-->>S: Commit the integration merge
+        end
     end
     U->>S: Preview/Test in `_integration` -> Promote (FF/Merge | Squash | Patch) to `main`
 ```
@@ -87,6 +91,9 @@ sequenceDiagram
 2. **Worktree layout.** New Git projects use the repository or linked-worktree root. Checkouts live under `<repo_root>/.meta-harness/worktrees/<session_id>/`, excluded from Git through the common Git directory’s `info/exclude`. The `_integration` checkout tracks `mh/<session_id>/integration`. The `_exec_<handle>` checkouts track `mh/<session_id>/exec-<handle>` and are created on demand. With `git.auto_merge_clean_turns = false`, the broker commits executor edits on the executor branch and reports it for manual integration.
 3. **Promotion.** Merge, squash, and unstaged patch promotion use the recorded base branch and require a clean project checkout. Commit-based promotion updates the session baseline and integration worktree. Promotion holds the same integration lock as automatic merges. Review includes the primary branch, its current commit, and any blocking checkout state. The browser supplies the reviewed target SHA on promotion. Git prepares the result against the current target and guards its update against a changed HEAD, conflicting worktree content, and ignored files in the way. Quick Sessions have their own Git history.
 4. **Archive and restore.** Archiving checkpoints the worktrees and removes their checkouts while retaining session data and branches. Restoring recreates the integration checkout as needed. Deleting a session prunes its worktrees and branches.
+5. **Native copy-on-write.** When the source is clean and matches the target commit, Meta-Harness can clone tracked files using Linux reflinks, macOS clonefile, or Windows ReFS block cloning. Otherwise Git materializes the checkout. Projects may list dependency directories to seed by copy-on-write on supported filesystems.
+6. **Idle checkouts.** Hibernation removes a clean executor checkout once its commits are integrated. After 72 hours by default, the server can also remove a clean integration checkout for an idle session with no open Web Shell. Branches and paths remain available. Opening the workspace recreates its checkout.
+7. **Integration conflicts and checks.** The broker aborts its conflicting integration merge and gives the executor one resolution turn in its own worktree. An unresolved executor attempt falls back to the orchestrator when available. A saved post-merge command runs in the integration checkout, with superseded checks cancelled. Idle worktrees sync after the current check passes. **Fix** requests an explicit turn for a failed check.
 
 ### Review cost on large projects
 
@@ -266,6 +273,8 @@ The web client opens `GET /api/sessions/{id}?view=chat` for session metadata and
 ### 7.2 REST and WebSocket interfaces
 
 The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared Rust DTOs](../crates/mh-core/src/domain.rs) and the [web API client](../web/src/api/client.ts) describe payloads.
+
+`PATCH /api/projects/{id}` saves `check_command` and `cow_seed_dirs`. `PATCH /api/sessions/{id}` saves `check_command_override`, where `null` inherits the project command and an empty string disables it. The session exposes `last_check_status` and sends updates as `git.check_updated`. `POST /api/sessions/{id}/check-fix` accepts the current failed `commit_sha`.
 
 | Area | Routes and behavior |
 | :--- | :--- |

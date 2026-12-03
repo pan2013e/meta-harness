@@ -136,6 +136,8 @@ To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` 
 
 After restarting the container, interrupted streaming replies offer **Resume**. Dispatch cards awaiting confirmation keep their actions. The backend waits for the user's decision before starting recovered work.
 
+Git worktrees can use native reflinks when the workspace filesystem supports them. Post-merge checks run inside the container’s integration checkout. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
+
 ## Preview a demo running in the container
 
 Turn this on only for remote Docker deployments. Native CLI and desktop users can open the regular localhost URL directly.

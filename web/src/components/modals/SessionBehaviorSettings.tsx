@@ -6,6 +6,7 @@ import { useAppStore } from "../../store/useAppStore";
 import type { Session } from "../../types/api";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { HelpBubble } from "../common/HelpBubble";
+import { ProjectGitSettings, SessionGitSettings } from "./GitCheckSettings";
 
 export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
   session: Session;
@@ -13,6 +14,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
   onHopsChange: (value: number) => void;
 }) {
   const [saving, setSaving] = useState(false);
+  const project = useAppStore((state) => state.projects.find((item) => item.id === session.project_id));
   const minHops = Math.min(2, session.max_hops);
   const maxHops = Math.max(16, session.max_hops);
   const update = async (change: Pick<Session, "guidance_mode"> | Pick<Session, "permission_policy">) => {
@@ -87,5 +89,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
         })}
       </div>
     </fieldset>
+    {session.isolation_mode === "worktree_per_member" && <SessionGitSettings key={session.id} session={session} />}
+    {project?.is_git_repo && <ProjectGitSettings key={project.id} project={project} />}
   </>;
 }

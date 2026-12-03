@@ -35,8 +35,9 @@ pub(crate) async fn get(
         .switch
         .resolve_session_repo_root(&session)
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    let integration =
-        routes::active_session_workspace(&session, &repo).map_err(|(status, _)| status)?;
+    let integration = routes::active_session_workspace(&state, &session)
+        .await
+        .map_err(|(status, _)| status)?;
     let workspace = if session.isolation_mode == IsolationMode::WorktreePerMember
         && turn.worktree_branch != session.integration_branch
     {

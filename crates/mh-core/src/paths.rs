@@ -153,6 +153,31 @@ pub fn is_path_within(candidate: &Path, root: &Path) -> bool {
     norm_candidate.starts_with(&norm_root)
 }
 
+/// Accept only relative, portable directories and protect Git and workspace metadata.
+pub fn normalize_cow_seed_dirs(dirs: &[String]) -> Result<Vec<String>, crate::CoreError> {
+    let mut normalized = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        let path = dir.replace('\\', "/");
+        if path.split('/').any(|part| {
+            let stem = part.trim_end_matches(['.', ' ']);
+            stem.is_empty()
+                || part != stem
+                || part.contains(':')
+                || part.chars().any(char::is_control)
+                || stem.eq_ignore_ascii_case(".git")
+                || stem.eq_ignore_ascii_case(".meta-harness")
+        }) {
+            return Err(crate::CoreError::InvalidPath(format!(
+                "CoW seed directory must be a normalized relative workspace path: {dir}"
+            )));
+        }
+        if !normalized.contains(&path) {
+            normalized.push(path);
+        }
+    }
+    Ok(normalized)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

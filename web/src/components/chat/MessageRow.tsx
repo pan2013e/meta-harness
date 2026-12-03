@@ -24,6 +24,7 @@ import { MarkdownBlock } from "../common/MarkdownBlock";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
+import { PostMergeCheckCard } from "./PostMergeCheckCard";
 
 interface Props {
   message: ChatMessage;
@@ -100,6 +101,8 @@ function readTurnOutcome(message: ChatMessage) {
 }
 
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills }: Props) {
+  const failedCheckCommit = useAppStore((state) => state.activeSession?.last_check_status?.status === "failed"
+    ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useAppStore((state) => {
     const member = state.members.find((m) => m.handle === message.sender_id);
     return (member && state.adapters[member.adapter_id]?.accent_color) || "#6366f1";
@@ -168,6 +171,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   if (message.kind === "merge_notice" || message.kind === "system_notice") {
+    if (message.metadata.kind === "post_merge_check_failed") {
+      return <div className="px-4 sm:px-6"><PostMergeCheckCard message={message} currentCommit={failedCheckCommit} /></div>;
+    }
     if (outcome) {
       return <div onContextMenu={handleTextMenu} className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">{outcomeCard}{contextMenu}</div>;
     }

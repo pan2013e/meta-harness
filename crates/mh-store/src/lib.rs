@@ -140,6 +140,19 @@ pub(crate) fn now_millis() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
+fn from_json_column<T: serde::de::DeserializeOwned>(
+    source: &str,
+    index: usize,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(source).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            index,
+            rusqlite::types::Type::Text,
+            Box::new(error),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

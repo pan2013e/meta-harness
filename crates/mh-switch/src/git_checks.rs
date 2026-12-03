@@ -1,0 +1,301 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use mh_acp::{get_head_sha, run_post_merge_check, sync_member_worktree};
+use mh_core::{GitCheckOutcome, GitCheckStatus, MessageKind, SenderKind, Session, WsEvent};
+use mh_store::NewMessageParams;
+use serde_json::json;
+
+use crate::{SwitchEngine, SwitchError};
+
+#[derive(Default)]
+pub(crate) struct GitCheckController {
+    generation: u64,
+    pending: Option<tokio::task::AbortHandle>,
+    fix_requested: Option<String>,
+}
+
+impl GitCheckController {
+    pub(crate) fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(pending) = self.pending.take() {
+            pending.abort();
+        }
+    }
+}
+
+impl Drop for GitCheckController {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+struct PendingCheck {
+    session_id: String,
+    chain_id: String,
+    checkout: PathBuf,
+    branch: String,
+    command: String,
+    report: GitCheckStatus,
+}
+
+impl SwitchEngine {
+    pub(crate) async fn after_integration_commit(
+        self: &Arc<Self>,
+        session: &Session,
+        chain_id: &str,
+        checkout: &Path,
+        branch: &str,
+        commit: String,
+        member: &str,
+    ) {
+        let decision = self.effective_check_command(&session.id);
+        let Ok(command) = decision else {
+            if let Err(error) = decision {
+                tracing::warn!(%error, "Could not read post-merge check settings");
+            }
+            return;
+        };
+        let runtime = self.runtime(&session.id).await;
+        let mut controller = runtime.git_check.lock().await;
+        controller.cancel();
+        let Some(command) = command else {
+            drop(controller);
+            self.sync_idle_peers(&session.id, checkout, branch, member)
+                .await;
+            return;
+        };
+        let check = PendingCheck {
+            session_id: session.id.clone(),
+            chain_id: chain_id.to_owned(),
+            checkout: checkout.to_owned(),
+            branch: branch.to_owned(),
+            command,
+            report: GitCheckStatus {
+                commit_sha: commit,
+                status: GitCheckOutcome::Running,
+                summary: "Running the post-merge check.".into(),
+                output_excerpt: String::new(),
+                last_member: member.to_owned(),
+            },
+        };
+        let engine = Arc::clone(self);
+        let generation = controller.generation;
+        controller.pending = Some(
+            tokio::spawn(async move {
+                if let Err(error) = engine.run_git_check(check, generation).await {
+                    tracing::warn!(%error, "Could not complete the post-merge check");
+                }
+            })
+            .abort_handle(),
+        );
+    }
+
+    fn effective_check_command(&self, session_id: &str) -> Result<Option<String>, SwitchError> {
+        let session = self.store.get_session(session_id)?;
+        let command = match session.check_command_override {
+            Some(command) => Some(command),
+            None => session
+                .project_id
+                .as_deref()
+                .map(|id| {
+                    self.store
+                        .get_project(id)
+                        .map(|project| project.check_command)
+                })
+                .transpose()?
+                .flatten(),
+        };
+        Ok(command.filter(|command| !command.trim().is_empty()))
+    }
+
+    async fn run_git_check(
+        &self,
+        mut check: PendingCheck,
+        generation: u64,
+    ) -> Result<(), SwitchError> {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let runtime = self.runtime(&check.session_id).await;
+        {
+            let controller = runtime.git_check.lock().await;
+            if controller.generation != generation
+                || get_head_sha(&check.checkout).await.as_deref() != Some(&check.report.commit_sha)
+            {
+                return Ok(());
+            }
+            self.publish_git_check(&check)?;
+        }
+        // No Git lock or workspace-edit reservation is held while the check runs.
+        let outcome = run_post_merge_check(&check.checkout, &check.command).await;
+        let (status, summary, output) = match outcome {
+            Ok((0, output)) => (
+                GitCheckOutcome::Passed,
+                "Post-merge check passed.".into(),
+                output,
+            ),
+            Ok((status, output)) => (
+                GitCheckOutcome::Failed,
+                format!("Post-merge check exited with status {status}."),
+                output,
+            ),
+            Err(error) => (
+                GitCheckOutcome::Failed,
+                "Could not complete the post-merge check.".into(),
+                error.to_string(),
+            ),
+        };
+        let _checkout = runtime.integration_checkout.read().await;
+        let _git = runtime.git_merge_lock.lock().await;
+        let mut controller = runtime.git_check.lock().await;
+        if controller.generation != generation
+            || get_head_sha(&check.checkout).await.as_deref() != Some(&check.report.commit_sha)
+        {
+            return Ok(());
+        }
+        check.report.status = status;
+        check.report.summary = summary;
+        check.report.output_excerpt = output;
+        self.publish_git_check(&check)?;
+        controller.pending = None;
+        drop(controller);
+        if status == GitCheckOutcome::Passed {
+            self.sync_idle_peers(
+                &check.session_id,
+                &check.checkout,
+                &check.branch,
+                &check.report.last_member,
+            )
+            .await;
+        } else {
+            let message = self.store.append_message(NewMessageParams {
+                id: None,
+                session_id: check.session_id,
+                chain_id: check.chain_id,
+                parent_msg_id: None,
+                sender_kind: SenderKind::System,
+                sender_id: "git-broker".into(),
+                recipients: Vec::new(),
+                kind: MessageKind::MergeNotice,
+                content: check.report.summary,
+                turn_id: None,
+                metadata: json!({
+                    "kind":"post_merge_check_failed", "commit_sha":check.report.commit_sha,
+                    "last_member":check.report.last_member, "command":check.command,
+                    "output_excerpt":check.report.output_excerpt,
+                }),
+            })?;
+            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+        }
+        Ok(())
+    }
+
+    fn publish_git_check(&self, check: &PendingCheck) -> Result<(), SwitchError> {
+        self.store
+            .set_last_git_check(&check.session_id, &check.report)?;
+        let _ = self.events_tx.send(WsEvent::GitCheckUpdated {
+            session_id: check.session_id.clone(),
+            check: check.report.clone(),
+        });
+        Ok(())
+    }
+
+    async fn sync_idle_peers(
+        &self,
+        session_id: &str,
+        checkout: &Path,
+        branch: &str,
+        exclude: &str,
+    ) {
+        if !self.config.read().await.git.sync_idle_worktrees_after_merge {
+            return;
+        }
+        let Ok(members) = self.store.list_members(session_id) else {
+            return;
+        };
+        let runtime = self.runtime(session_id).await;
+        for member in members {
+            if let Some(path) = member.worktree_path.as_deref().map(Path::new)
+                && member.handle != exclude
+                && path != checkout
+                && path.join(".git").is_file()
+            {
+                let lock = Arc::clone(
+                    runtime
+                        .member_locks
+                        .lock()
+                        .await
+                        .entry(member.handle.clone())
+                        .or_default(),
+                );
+                if let Ok(_idle) = lock.try_lock()
+                    && let Err(error) = sync_member_worktree(path, branch).await
+                {
+                    tracing::warn!(%error, member = %member.handle, "Could not sync peer worktree");
+                }
+            }
+        }
+    }
+
+    pub async fn request_check_fix(
+        self: &Arc<Self>,
+        session_id: &str,
+        commit_sha: &str,
+    ) -> Result<mh_core::ChatMessage, SwitchError> {
+        let session = self.store.get_session(session_id)?;
+        let check = session
+            .last_check_status
+            .as_ref()
+            .filter(|check| {
+                check.status == GitCheckOutcome::Failed && check.commit_sha == commit_sha
+            })
+            .ok_or_else(|| {
+                SwitchError::Validation(
+                    "This check no longer describes the latest failed commit.".into(),
+                )
+            })?;
+        let workspace = self.session_workspace(&session).await?;
+        if get_head_sha(&workspace).await.as_deref() != Some(commit_sha) {
+            return Err(SwitchError::Validation(
+                "The integration branch changed since this check.".into(),
+            ));
+        }
+        let members = self.store.list_members(session_id)?;
+        let available = self.available_members(&members).await;
+        let target = if available.contains(&check.last_member) {
+            check.last_member.as_str()
+        } else if session
+            .orchestrator_member
+            .as_deref()
+            .is_some_and(|handle| available.contains(handle))
+        {
+            "orchestrator"
+        } else {
+            return Err(SwitchError::Validation(
+                "The original member and the orchestrator are unavailable.".into(),
+            ));
+        };
+        let runtime = self.runtime(session_id).await;
+        let mut controller = runtime.git_check.lock().await;
+        if controller.fix_requested.as_deref() == Some(commit_sha) {
+            return Err(SwitchError::Validation(
+                "A fix has already been requested for this check.".into(),
+            ));
+        }
+        controller.fix_requested = Some(commit_sha.to_owned());
+        drop(controller);
+        let excerpt = crate::orchestrator::truncate_str(&check.output_excerpt, 2_000);
+        let result = self.handle_user_message(session_id, format!(
+            "@{target} Fix the failed post-merge check for commit {commit_sha}. Review the latest integration changes and address the failure.\n\n{excerpt}"
+        )).await;
+        if result.is_err() {
+            let mut controller = runtime.git_check.lock().await;
+            if controller.fix_requested.as_deref() == Some(commit_sha) {
+                controller.fix_requested = None;
+            }
+        }
+        result
+    }
+}

@@ -154,6 +154,13 @@ pub struct MemoryCurationPromptInput<'a> {
     pub reply_summary: &'a str,
 }
 
+pub fn build_executor_conflict_prompt(branch: &str, paths: &[String]) -> String {
+    format!(
+        "<executor_conflict_resolution>Merge `{branch}` into your current executor branch, resolve conflicts, and commit the merge. The integration checkout is managed by Meta-Harness. Conflicting paths from the first attempt: {}.</executor_conflict_resolution>\n",
+        paths.join(", "),
+    )
+}
+
 pub fn build_memory_curation_prompt(input: MemoryCurationPromptInput<'_>) -> String {
     format!(
         "<memory_curation_request>\n\

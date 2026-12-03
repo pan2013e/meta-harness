@@ -1702,6 +1702,18 @@ export const useAppStore = create<AppState>((set, get) => {
           }
           break;
         }
+        case "git.check_updated": {
+          const { type: _type, session_id, ...check } = ev;
+          set((s) => ({
+            activeSession: s.activeSession?.id === session_id
+              ? { ...s.activeSession, last_check_status: check }
+              : s.activeSession,
+            sessions: s.sessions.map((session) => session.id === session_id
+              ? { ...session, last_check_status: check }
+              : session),
+          }));
+          break;
+        }
         case "permission.requested": {
           if (ev.prompt.session_id !== activeSid) return;
           set((s) =>

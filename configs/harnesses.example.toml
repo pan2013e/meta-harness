@@ -16,6 +16,9 @@ stream_inactivity_timeout_secs = 300
 default_permission_policy = "require_approval" # "require_approval" | "approve_for_me" | "full_access"
 
 [git]
+enable_os_cow_reflinks = true
+dehydrate_idle_executors = true
+idle_integration_ttl_hours = 72
 # Git projects use isolated worktrees by default. "shared_cwd" edits the selected folder directly.
 isolation_mode = "worktree_per_member"
 # Set false to keep executor commits on their own branches for manual integration.

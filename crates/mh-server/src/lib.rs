@@ -44,6 +44,38 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let terminals = Arc::new(pty::PtySessions::new());
+    let workspace_engine = Arc::downgrade(&state.switch);
+    let workspace_terminals = Arc::downgrade(&terminals);
+    state.switch.set_open_shell_check({
+        let terminals = workspace_terminals.clone();
+        move |id| {
+            terminals
+                .upgrade()
+                .is_some_and(|terminals| terminals.has_session_pty(id))
+        }
+    });
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            let interval = std::time::Duration::from_secs(30 * 60);
+            let start = tokio::time::Instant::now() + interval;
+            let mut ticks = tokio::time::interval_at(start, interval);
+            loop {
+                ticks.tick().await;
+                let (Some(engine), Some(terminals)) =
+                    (workspace_engine.upgrade(), workspace_terminals.upgrade())
+                else {
+                    break;
+                };
+                if let Err(error) = engine
+                    .dehydrate_idle_integrations(|id| terminals.has_session_pty(id))
+                    .await
+                {
+                    tracing::warn!(%error, "Integration dehydration scan failed");
+                }
+            }
+        });
+    }
     let public_and_authed_api = Router::new()
         .merge(packages::routes())
         .route(
@@ -198,7 +230,14 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::list_projects).post(routes::create_project),
         )
         .route("/api/projects/clone", post(project_clone::clone_project))
-        .route("/api/projects/{id}", delete(routes::delete_project))
+        .route(
+            "/api/projects/{id}",
+            delete(routes::delete_project).patch(routes::patch_project),
+        )
+        .route(
+            "/api/sessions/{id}/check-fix",
+            post(routes::request_check_fix),
+        )
         .route(
             "/api/projects/{id}/recent",
             delete(routes::forget_recent_project),
@@ -248,7 +287,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/pty",
             get(pty::session_pty_ws_handler)
                 .delete(pty::close_terminal)
-                .layer(axum::Extension(Arc::new(pty::PtySessions::new()))),
+                .layer(axum::Extension(terminals)),
         )
         .route("/api/storage", get(routes::get_storage_handler))
         .route(

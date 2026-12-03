@@ -4,6 +4,8 @@
 
 - Scope agent tool catalogs to the active turn and workspace. Preserve longer peer handoffs in prompt context and give agents a way to retrieve full messages when previews are clipped.
 - Recover interrupted turns and dispatch confirmations after a restart. Time out silent harnesses while keeping approval, question, and consult waits open. Reject late switch actions from stopped turns.
+- Use native copy-on-write for eligible Git worktrees and optionally seed large dependency directories. Remove idle clean checkouts and restore them at the same paths when needed.
+- Give executors the first attempt to resolve integration conflicts. Run configurable post-merge checks with a Fix action for failures.
 
 ## 0.24.1
 

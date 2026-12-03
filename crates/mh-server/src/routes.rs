@@ -25,7 +25,9 @@ use mh_core::{
     PermissionPolicy, PromoteMode, Session, StorageSummary, TurnModelSelection, WsEvent,
     expand_user_path, is_path_within, normalize_path,
 };
-use mh_store::{CreateSessionParams, PatchSessionParams, UpsertMemberParams};
+use mh_store::{
+    CreateSessionParams, PatchSessionParams, UpsertMemberParams, projects::PatchProjectParams,
+};
 use mh_switch::{SwitchError, execute_mcp_tool, list_switch_tools_for_scope};
 
 use crate::mcp_bridge::BridgeCallPayload;
@@ -908,7 +910,7 @@ async fn create_session_workspace(
     let cfg = state.switch.config.read().await.clone();
     let sid = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
     let managed_workspace;
-    let (root_path, git_workspace) = if let Some(ref pid) = project_id {
+    let (root_path, git_workspace, cow_seed_dirs) = if let Some(ref pid) = project_id {
         let proj = state
             .switch
             .store
@@ -927,7 +929,7 @@ async fn create_session_workspace(
         let git =
             proj.is_git_repo || path.join(".git").exists() || inspect_repo(&path).await.is_git_repo;
         managed_workspace = None;
-        (path, git)
+        (path, git, proj.cow_seed_dirs)
     } else {
         let parent = &state.switch.app_paths.workspaces_dir;
         tokio::fs::create_dir_all(parent)
@@ -942,7 +944,7 @@ async fn create_session_workspace(
         let path = workspace.path().to_path_buf();
         let git = which::which("git").is_ok();
         managed_workspace = Some(workspace);
-        (path, git)
+        (path, git, Vec::new())
     };
 
     let ready = state.switch.chat_adapter_ids(&cfg).await;
@@ -1073,14 +1075,21 @@ async fn create_session_workspace(
             require_repository_root(&root_path).await?;
         }
         Some(
-            mh_acp::worktree::create_session_integration_worktree(&root_path, &sid)
-                .await
-                .map_err(|e| {
-                    err_resp(
-                        StatusCode::CONFLICT,
-                        format!("Could not create the session's isolated Git worktree: {e}"),
-                    )
-                })?,
+            mh_acp::worktree::create_integration_with_cow(
+                &root_path,
+                &sid,
+                mh_acp::worktree::CowWorktreeOptions {
+                    enabled: cfg.git.enable_os_cow_reflinks,
+                    seed_dirs: &cow_seed_dirs,
+                },
+            )
+            .await
+            .map_err(|e| {
+                err_resp(
+                    StatusCode::CONFLICT,
+                    format!("Could not create the session's isolated Git worktree: {e}"),
+                )
+            })?,
         )
     } else {
         None
@@ -1257,6 +1266,66 @@ pub struct PatchSessionRequest {
     pub archived: Option<bool>,
     pub pinned: Option<bool>,
     pub guidance_mode: Option<GuidanceMode>,
+    #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
+    pub check_command_override: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PatchProjectRequest {
+    #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
+    pub check_command: Option<Option<String>>,
+    pub cow_seed_dirs: Option<Vec<String>>,
+}
+
+fn validate_check_command(
+    command: Option<Option<String>>,
+) -> Result<Option<Option<String>>, (StatusCode, Json<Value>)> {
+    if command
+        .as_ref()
+        .and_then(Option::as_ref)
+        .is_some_and(|command| command.contains('\0'))
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Check commands cannot contain NUL.",
+        ));
+    }
+    Ok(command.map(|command| command.map(|command| command.trim().to_owned())))
+}
+
+pub async fn patch_project(
+    State(state): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+    Json(body): Json<PatchProjectRequest>,
+) -> ApiResult<Value> {
+    let project = state
+        .switch
+        .store
+        .get_project(&project_id)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    state
+        .switch
+        .project_directory(&project.root_path)
+        .map_err(map_switch_err)?;
+    let cow_seed_dirs = body
+        .cow_seed_dirs
+        .as_deref()
+        .map(mh_core::normalize_cow_seed_dirs)
+        .transpose()
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let project = state
+        .switch
+        .store
+        .patch_project(
+            &project_id,
+            PatchProjectParams {
+                check_command: validate_check_command(body.check_command)?,
+                cow_seed_dirs,
+            },
+        )
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
+    Ok(Json(json!({"project":project})))
 }
 
 fn deserialize_orchestrator_patch<'de, D>(value: D) -> Result<Option<Option<String>>, D::Error>
@@ -1301,6 +1370,7 @@ pub async fn patch_session(
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<PatchSessionRequest>,
 ) -> ApiResult<Value> {
+    let check_command_override = validate_check_command(body.check_command_override)?;
     let runtime = state.switch.runtime(&session_id).await;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     if let Some(Some(handle)) = body.orchestrator_member.as_ref() {
@@ -1389,6 +1459,7 @@ pub async fn patch_session(
             archived_at: archived_at_patch,
             pinned: body.pinned,
             guidance_mode: body.guidance_mode,
+            check_command_override,
         },
     );
     if matches!(archived_at_patch, Some(Some(_))) && patched.is_err() {
@@ -2033,6 +2104,13 @@ pub async fn get_session_diff_handler(
         .switch
         .resolve_session_repo_root(&sess)
         .map_err(map_switch_err)?;
+    if sess.archived_at.is_none() && sess.isolation_mode == IsolationMode::WorktreePerMember {
+        state
+            .switch
+            .session_workspace(&sess)
+            .await
+            .map_err(map_switch_err)?;
+    }
     let (Some(wt), Some(br)) = (
         sess.integration_wt_path.as_deref(),
         sess.integration_branch.as_deref(),
@@ -2126,10 +2204,10 @@ pub(crate) async fn read_session_worktree_file(
     let Ok(sess) = state.switch.store.get_session(session_id) else {
         return (StatusCode::NOT_FOUND, "session not found").into_response();
     };
-    let Ok(repo_root) = state.switch.resolve_session_repo_root(&sess) else {
+    if state.switch.resolve_session_repo_root(&sess).is_err() {
         return (StatusCode::NOT_FOUND, "session workspace not found").into_response();
-    };
-    let root = match active_session_workspace(&sess, &repo_root) {
+    }
+    let root = match active_session_workspace(state, &sess).await {
         Ok(root) => root,
         Err(error) => return error.into_response(),
     };
@@ -2231,9 +2309,9 @@ pub struct SessionFileQuery {
     preview: bool,
 }
 
-pub(crate) fn active_session_workspace(
+pub(crate) async fn active_session_workspace(
+    state: &AppState,
     sess: &Session,
-    repo_root: &Path,
 ) -> Result<PathBuf, (StatusCode, String)> {
     if sess.archived_at.is_some() {
         return Err((
@@ -2241,24 +2319,14 @@ pub(crate) fn active_session_workspace(
             "Restore the session before opening its workspace.".into(),
         ));
     }
-    match sess.isolation_mode {
-        IsolationMode::SharedCwd if repo_root.is_dir() => Ok(repo_root.to_path_buf()),
-        IsolationMode::WorktreePerMember => sess
-            .integration_wt_path
-            .as_deref()
-            .map(PathBuf::from)
-            .filter(|root| root.join(".git").is_file())
-            .ok_or_else(|| {
-                (
-                    StatusCode::CONFLICT,
-                    "The session integration worktree is unavailable.".into(),
-                )
-            }),
-        _ => Err((
-            StatusCode::NOT_FOUND,
-            "The session workspace is unavailable.".into(),
-        )),
-    }
+    state
+        .switch
+        .session_workspace(sess)
+        .await
+        .map_err(|error| match error {
+            SwitchError::NotFound(_) => (StatusCode::NOT_FOUND, error.to_string()),
+            _ => (StatusCode::CONFLICT, error.to_string()),
+        })
 }
 
 #[derive(Debug, Deserialize)]
@@ -2286,11 +2354,8 @@ pub(crate) async fn run_session_preview_command(
         .store
         .get_session(&session_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-    let repo_root = state
-        .switch
-        .resolve_session_repo_root(&sess)
-        .map_err(map_switch_err)?;
-    let base_root_owned = active_session_workspace(&sess, &repo_root)
+    let base_root_owned = active_session_workspace(&state, &sess)
+        .await
         .map_err(|(status, error)| err_resp(status, error))?;
     let base_root = base_root_owned.as_path();
     let mut cwd = base_root.to_path_buf();
@@ -2404,6 +2469,24 @@ pub struct PromoteRequest {
     pub expected_target_sha: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct CheckFixRequest {
+    pub commit_sha: String,
+}
+
+pub async fn request_check_fix(
+    State(state): State<AppState>,
+    AxumPath(session_id): AxumPath<String>,
+    Json(request): Json<CheckFixRequest>,
+) -> ApiResult<Value> {
+    let message = state
+        .switch
+        .request_check_fix(&session_id, &request.commit_sha)
+        .await
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({"message":message})))
+}
+
 pub async fn promote_session_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -2460,6 +2543,11 @@ async fn promote_session_changes(
     })?;
     let base_sha = sess.base_commit_sha.as_deref().unwrap_or(base_br);
 
+    state
+        .switch
+        .session_workspace(&sess)
+        .await
+        .map_err(map_switch_err)?;
     if let Some(wt) = sess.integration_wt_path.as_deref() {
         commit_worktree_if_dirty(Path::new(wt), "session", &sess.title)
             .await

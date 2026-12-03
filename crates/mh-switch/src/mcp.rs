@@ -257,6 +257,27 @@ pub async fn execute_mcp_tool(
     if let Some(reason) = engine.tool_scope(&session, caller).await.denial(tool_name) {
         return Err(SwitchError::Validation(reason.into()));
     }
+    let active_turn = if matches!(
+        tool_name,
+        "chat_send_message"
+            | "peer_consult"
+            | "user_ask_question"
+            | "memory_record_fact"
+            | "orchestrator_dispatch"
+            | "memory_curate_job"
+    ) {
+        Some(
+            engine
+                .require_active_mcp_turn(session_id, caller, None)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let _paused = active_turn
+        .as_ref()
+        .filter(|_| matches!(tool_name, "peer_consult" | "user_ask_question"))
+        .map(|turn| turn.activity.pause());
 
     match tool_name {
         "chat_list_peers" => {
@@ -373,7 +394,13 @@ pub async fn execute_mcp_tool(
                 .unwrap_or_default();
 
             let msg = engine
-                .send_peer_message(session_id, caller, to, content)
+                .send_peer_message(
+                    session_id,
+                    caller,
+                    to,
+                    content,
+                    active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
+                )
                 .await?;
             Ok(json!({ "message_id": msg.id, "seq": msg.seq }))
         }
@@ -395,7 +422,14 @@ pub async fn execute_mcp_tool(
                 .map(str::to_string);
 
             engine
-                .run_peer_consult(session_id, caller, &target, &question, context_turn_id)
+                .run_peer_consult(
+                    session_id,
+                    caller,
+                    &target,
+                    &question,
+                    context_turn_id,
+                    active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
+                )
                 .await
         }
         "trajectory_list" => {
@@ -599,7 +633,13 @@ pub async fn execute_mcp_tool(
                 ));
             }
             let dispatch_id = engine
-                .submit_orchestrator_dispatch(session_id, caller, rationale, dispatches)
+                .submit_dispatch(
+                    session_id,
+                    caller,
+                    rationale,
+                    dispatches,
+                    active_turn.as_ref(),
+                )
                 .await?;
             Ok(json!({ "dispatch_id": dispatch_id, "status": "scheduled" }))
         }

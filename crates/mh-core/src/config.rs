@@ -28,7 +28,13 @@ pub struct SwitchConfig {
     pub max_agent_hops_per_user_turn: u32,
     pub peer_consult_timeout_secs: u64,
     pub idle_process_ttl_secs: u64,
+    #[serde(default = "default_stream_inactivity_timeout_secs")]
+    pub stream_inactivity_timeout_secs: u64,
     pub default_permission_policy: String,
+}
+
+fn default_stream_inactivity_timeout_secs() -> u64 {
+    300
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +96,7 @@ impl Default for SwitchConfig {
             max_agent_hops_per_user_turn: 6,
             peer_consult_timeout_secs: 180,
             idle_process_ttl_secs: 900,
+            stream_inactivity_timeout_secs: default_stream_inactivity_timeout_secs(),
             default_permission_policy: "require_approval".to_string(),
         }
     }

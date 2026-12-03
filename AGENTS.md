@@ -49,6 +49,7 @@ Every design decision must uphold these core specifications (finalized during de
    - Every user message initiates a `chain_id` with `max_agent_hops_per_user_turn` (default `6`). Every agent-triggered `@mention`, `chat_send_message`, or `peer_consult` decrements remaining hops; at `0`, pause routing and surface a UI confirmation banner.
    - Maintain an in-memory **Wait-For Graph** across active `peer_consult` calls: reject any consult edge `A -> B` if `B` transitively waits on `A` (returning a structured MCP tool error advising async `chat_send_message` instead).
    - Provide **Stop All** through `POST /api/sessions/{id}/cancel` to promptly signal cancellation to active ACP turns and pending `peer_consult` calls. Target under 250 ms for cancellation signaling.
+   - Fence switch mutations and post-turn Git writes against the caller's active turn and cancellation epoch. Recover interrupted turns at startup and preserve dispatch confirmations in SQLite. Start a recovered dispatch only after an explicit confirmation.
 3. **Mention Parsing Hygiene**:
    - Mask blockquotes, fenced code blocks (` ``` ... ``` `), and inline code spans (`` `...` ``) before extracting mentions or skill directives. Exclude email addresses and scoped package names from routing.
 4. **Cross-Platform Process, Git & Path Discipline** (Windows, macOS & Linux):

@@ -16,7 +16,6 @@ use tokio::process::{ChildStdout, Command};
 use tokio::sync::{Mutex, RwLock, watch};
 use tracing::{debug, info};
 
-use crate::AcpError;
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, PermissionResolution};
 use crate::client::{AcpClient, PromptTextOutput, TurnStreamListener};
 use crate::platform::{
@@ -24,6 +23,7 @@ use crate::platform::{
 };
 use crate::protocol::{McpEnvVar, McpServerSpec, PromptResult, SWITCH_MCP_SERVER_NAME};
 use crate::quota::{AdapterProbeStatus, probe_installed_adapters};
+use crate::{AcpError, TurnActivity};
 
 #[derive(Debug, Clone)]
 pub struct MemberSpawnSpec {
@@ -64,6 +64,7 @@ impl ManagedMemberClient {
         text: &str,
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
+        activity: Arc<TurnActivity>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if let Some(provider) = self.approval_provider {
             tokio::time::timeout(
@@ -75,7 +76,7 @@ impl ManagedMemberClient {
             .map_err(|_| AcpError::Timeout("Applying the harness approval mode".into()))??;
         }
         self.client
-            .prompt_with_images(turn_id, text, images, listener)
+            .prompt_with_images(turn_id, text, images, listener, activity)
             .await
     }
 }

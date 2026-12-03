@@ -112,6 +112,8 @@ A second fixture had 12,000 tracked files totaling 111.4 MiB. One clean integrat
 3. Config and data directories follow platform conventions. `MH_CONFIG_DIR`, `MH_DATA_DIR`, and `MH_WORKSPACE_DIR` override the configuration, data, and Quick Session locations. An explicit `--config` selects one required file. Otherwise the server searches `configs/harnesses.local.toml`, then `harnesses.toml` in the OS config directory. Partial built-in adapter tables inherit the launch command, quota provider, and other unspecified settings. An explicit array replaces the entire default array. If the executable changes, its arguments and fallback list default to empty.
 4. Processes idle beyond `idle_process_ttl_secs` (default 900 seconds) hibernate. Resume uses ACP `session/load` when the adapter supports it and the worktree and profile match. Fresh sessions receive a bounded transcript and the working summary.
 5. Each adapter can use a `profile_dir` relative to the data directory or an absolute path. The app can also create and switch web-managed profiles. A profile change retires the adapter's processes and invalidates its model and quota caches.
+6. The stream-inactivity watchdog retires a harness after `switch.stream_inactivity_timeout_secs` of ACP inactivity. The default is 300 seconds, and zero disables it. Permission prompts, user questions, and synchronous peer consultations pause this timer.
+7. When the server opens its database, it marks running trajectories failed and marks streaming chat segments interrupted and resumable. Dispatches interrupted during launch are marked failed. Cards awaiting confirmation can be confirmed or cancelled after restart, and each decision is claimed once in SQLite.
 
 ### 3.2 ACP Handshake, MCP Injection & `session/set_config_option`
 1. **`initialize`** -> negotiates `fs` (`readTextFile`, `writeTextFile`) and `terminal` capabilities.
@@ -166,7 +168,7 @@ In an isolated worktree session, an active harness can call `peer_consult(target
 
 ### 4.3 Switch MCP Tools Summary
 
-The canonical tool schemas are declared in [mh-switch's MCP implementation](../crates/mh-switch/src/mcp.rs). The bridge advertises and authorizes tools using the session's isolation mode, project association, and the caller's current turn role. A configured orchestrator taking an executor turn uses the executor catalog. Outside a turn, the catalog uses the session's configured orchestrator.
+The canonical tool schemas are declared in [mh-switch's MCP implementation](../crates/mh-switch/src/mcp.rs). The bridge advertises and authorizes tools using the session's isolation mode, project association, and the caller's current turn role. A configured orchestrator taking an executor turn uses the executor catalog. Outside a turn, the catalog uses the session's configured orchestrator. Mutating switch actions require an active turn in the current cancellation epoch. Post-turn Git writes recheck cancellation after acquiring the integration lock.
 
 | Tool Name | Caller | Description & UI Visibility |
 | :--- | :--- | :--- |

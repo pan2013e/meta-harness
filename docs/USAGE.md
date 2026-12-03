@@ -50,6 +50,8 @@ In **Settings → Session**, set **Direct guidance** to **Queue after the curren
 
 When an unmentioned prompt reaches the **Orchestrator**, Meta-Harness supplies current subscription quota headroom, discovered model/effort catalogs, and top matches from **Project Memory** so the orchestrator can pick suitable harnesses, models, and reasoning efforts.
 
+After a server restart, use **Resume** on an interrupted reply to continue its task. Any dispatch that was still waiting for your decision keeps its **Confirm & Run** and cancel actions.
+
 ### Project instructions
 
 Harnesses start from their assigned worktree or the shared workspace. Commit project instruction files so they are present in new worktrees. Codex and Antigravity CLI discover `AGENTS.md` in their workspace. Claude Code uses `CLAUDE.md`, which can import a shared file with `@AGENTS.md`. The Gemini CLI fallback uses `GEMINI.md` by default. Personal instructions and installed tools follow the selected harness profile.

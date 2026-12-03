@@ -8,6 +8,18 @@ use mh_core::{
 
 use crate::{Store, StoreError, now_millis};
 
+pub(crate) fn fail_running_trajectories(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<usize, StoreError> {
+    Ok(tx.execute(
+        "UPDATE turn_trajectories
+         SET status = 'failed', finished_at = ?1,
+             summary = CASE WHEN summary = '' THEN 'Interrupted by server restart.' ELSE summary END
+         WHERE status = 'running'",
+        [now_millis()],
+    )?)
+}
+
 #[derive(Debug, Clone)]
 pub struct StartTrajectoryParams {
     pub turn_id: Option<String>,

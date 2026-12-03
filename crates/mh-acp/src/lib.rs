@@ -16,6 +16,7 @@ pub mod protocol;
 pub mod quota;
 pub mod supervisor;
 mod trajectory;
+mod turn_activity;
 mod worker_process;
 pub mod worktree;
 
@@ -38,6 +39,7 @@ pub use supervisor::{
     builtin_adapter_catalog, resolve_adapter_command,
 };
 pub use trajectory::clean_worktree_display_path;
+pub use turn_activity::{ActivityPause, TurnActivity};
 pub use worktree::{
     IntegrationWorktree, MemberWorktree, MergeOutcome, PromoteResult, RepoStatus,
     SessionDiffReport, checkpoint_session_worktrees, commit_worktree_if_dirty,

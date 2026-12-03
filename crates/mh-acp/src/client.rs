@@ -16,7 +16,6 @@ use mh_core::{
     ChatImage, DiscoveredConfigOption, PermissionPolicy, PermissionRule, TrajectoryEventKind,
 };
 
-use crate::AcpError;
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, WorkspaceBroker};
 use crate::platform::resolve_command;
 use crate::protocol::{
@@ -28,6 +27,7 @@ use crate::protocol::{
 };
 use crate::trajectory::{TrajectoryUpdate, parse_tool_update, push_update};
 use crate::worker_process::{self, WorkerProcess};
+use crate::{AcpError, TurnActivity};
 
 const MAX_ACP_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STDERR_LINE_BYTES: usize = 8 * 1024;
@@ -66,6 +66,7 @@ struct TurnStreamAccumulator {
     codex_switch_calls: HashMap<String, String>,
     subagent_sessions: HashMap<String, String>,
     network_deadline: watch::Sender<Option<tokio::time::Instant>>,
+    activity: Arc<TurnActivity>,
 }
 
 fn codex_switch_call(update: &Value) -> Option<(&str, &str)> {
@@ -338,6 +339,19 @@ impl AcpClient {
                         debug!(bytes = read, "Ignoring non-JSON ACP output");
                         continue;
                     };
+                    if let Some(method) = val["method"].as_str()
+                        && (val.get("id").is_none()
+                            || method.starts_with("fs/")
+                            || method.starts_with("terminal/")
+                            || matches!(
+                                method,
+                                "session/request_permission" | "elicitation/create"
+                            ))
+                        && let Some(this) = weak_for_reader.upgrade()
+                        && let Some(stream) = this.active_stream.lock().await.as_ref()
+                    {
+                        stream.activity.record();
+                    }
                     if val.get("method").is_some() && val.get("id").is_some() {
                         // Agent -> Client Request (`fs/*`, `terminal/*`, `session/request_permission`)
                         if let Some(this) = weak_for_reader.upgrade() {
@@ -647,8 +661,14 @@ impl AcpClient {
         prompt_text: &str,
         listener: Arc<dyn TurnStreamListener>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
-        self.prompt_with_images(turn_id, prompt_text, &[], listener)
-            .await
+        self.prompt_with_images(
+            turn_id,
+            prompt_text,
+            &[],
+            listener,
+            Arc::new(TurnActivity::default()),
+        )
+        .await
     }
 
     pub async fn prompt_with_images(
@@ -657,6 +677,7 @@ impl AcpClient {
         prompt_text: &str,
         images: &[ChatImage],
         listener: Arc<dyn TurnStreamListener>,
+        activity: Arc<TurnActivity>,
     ) -> Result<(PromptResult, PromptTextOutput), AcpError> {
         if !images.is_empty()
             && self
@@ -695,6 +716,7 @@ impl AcpClient {
                 codex_switch_calls: HashMap::new(),
                 subagent_sessions: HashMap::new(),
                 network_deadline,
+                activity,
             });
         }
 

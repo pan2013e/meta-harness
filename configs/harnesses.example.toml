@@ -11,6 +11,7 @@ open_browser_on_start = true
 max_agent_hops_per_user_turn = 6
 peer_consult_timeout_secs = 180
 idle_process_ttl_secs = 900
+stream_inactivity_timeout_secs = 300
 # Require approval permits workspace edits and asks before external access and unapproved shell commands.
 default_permission_policy = "require_approval" # "require_approval" | "approve_for_me" | "full_access"
 

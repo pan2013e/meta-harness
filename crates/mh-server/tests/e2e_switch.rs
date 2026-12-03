@@ -12,6 +12,20 @@ use mh_server::{AppState, build_bridge_router, build_router};
 use mh_store::Store;
 use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 
+// These fixtures wait for a result from subprocesses. Tests of cancellation and
+// watchdog latency set their own deadlines.
+const FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn task_for(target: &str, brief: &str) -> DispatchTaskSpec {
+    DispatchTaskSpec {
+        target: target.into(),
+        model: None,
+        effort: None,
+        task_brief: brief.into(),
+        mode: "parallel".into(),
+    }
+}
+
 #[tokio::test]
 async fn terminal_reconnect_replays_output_and_preserves_the_owned_shell() {
     use futures_util::{SinkExt, StreamExt};
@@ -928,7 +942,7 @@ async fn agents_can_wait_for_native_and_mcp_answers_and_stop_cancels_questions()
             .unwrap()
             .error_for_status()
             .unwrap();
-        let question = tokio::time::timeout(Duration::from_secs(12), async {
+        let question = tokio::time::timeout(FIXTURE_TIMEOUT, async {
             loop {
                 if let Some(question) = engine
                     .store
@@ -1018,7 +1032,7 @@ async fn agents_can_wait_for_native_and_mcp_answers_and_stop_cancels_questions()
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0]["id"], question.id);
         assert_eq!(resolved[0]["metadata"]["answer"], answer["content"]);
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(FIXTURE_TIMEOUT, async {
             loop {
                 if engine
                     .store
@@ -1408,7 +1422,7 @@ async fn disabled_auto_merge_saves_executor_edits_on_its_branch() {
         .await
         .unwrap();
     let branch = format!("mh/{sid}/exec-codex");
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             let messages = switch.store.list_messages(sid, None, 20).unwrap();
             assert!(
@@ -2825,16 +2839,13 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
             .await
             .try_acquire_edge("claude", "codex")
             .unwrap();
-        let cycle_err = execute_mcp_tool(
-            &switch,
+        let (_, reply) = switch.execute_member_turn(
             &session_id,
-            "codex",
-            "peer_consult",
-            json!({ "target": "claude", "question": "Loop back?" }),
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(cycle_err, SwitchError::CycleDetected(_)));
+            consult_chain,
+            task_for("codex", r#"[MOCK:MCP tool="peer_consult" args={"target":"claude","question":"Loop back?"}]"#),
+            TurnPurpose::Normal,
+        ).await.unwrap();
+        assert!(reply.contains("consult cycle detected"), "{reply}");
         rt.wait_for_graph.lock().await.clear();
     }
 
@@ -3234,8 +3245,16 @@ async fn start_test_server_with_paths() -> (
         data_dir: base.join("data"),
         workspaces_dir: base.join("workspaces"),
     };
-    let cfg = mock_app_config();
     let store = Store::open(&paths.db_path()).unwrap();
+    let (base_url, switch, handle) = serve_test_store(paths.clone(), store).await;
+    (base_url, switch, handle, tmp, paths)
+}
+
+async fn serve_test_store(
+    paths: AppPaths,
+    store: Store,
+) -> (String, Arc<SwitchEngine>, tokio::task::JoinHandle<()>) {
+    let cfg = mock_app_config();
     let supervisor = AcpSupervisor::new(300);
     let quota = Arc::new(QuotaTracker::new());
     let exe = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mh-test-fixture"));
@@ -3271,7 +3290,373 @@ async fn start_test_server_with_paths() -> (
         let _ = axum::serve(listener, app).await;
     });
 
-    (base_url, switch, handle, tmp, paths)
+    (base_url, switch, handle)
+}
+
+#[tokio::test]
+async fn restart_keeps_dispatch_confirmation_actionable_and_resumes_only_on_request() {
+    use mh_core::{SenderKind, TurnStatus};
+    use mh_store::{NewMessageParams, StartTrajectoryParams};
+    let (base, before, server, _temp, paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({
+            "title":"Restart recovery", "isolation_mode":"shared_cwd",
+            "orchestrator_member":"codex", "confirm_before_dispatch":true,
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let dispatch = before
+        .submit_orchestrator_dispatch(
+            sid,
+            "codex",
+            "Run after confirmation".into(),
+            vec![task_for(
+                "claude",
+                r#"[MOCK:REPLY text="Confirmed after restart"]"#,
+            )],
+        )
+        .await
+        .unwrap();
+    let turn = before
+        .store
+        .start_trajectory(StartTrajectoryParams {
+            turn_id: None,
+            session_id: sid.into(),
+            member_handle: "codex".into(),
+            adapter_id: "codex".into(),
+            model: None,
+            effort: None,
+            worktree_branch: None,
+        })
+        .unwrap();
+    let segment = before.store.append_message(NewMessageParams {
+        id: None, session_id: sid.into(), chain_id: "pre-restart".into(), parent_msg_id: None,
+        sender_kind: SenderKind::Member, sender_id: "codex".into(), recipients: vec![],
+        kind: MessageKind::Text, content: "Saved progress".into(), turn_id: Some(turn.turn_id.clone()),
+        metadata: json!({"streaming":true,"resume_brief":r#"[MOCK:REPLY text="Resumed after restart"]"#}),
+    }).unwrap();
+    server.abort();
+    let _ = server.await;
+    drop(before);
+
+    let store = Store::open(&paths.db_path()).unwrap();
+    let report = store.reconcile_startup_state().unwrap();
+    assert_eq!(
+        (
+            report.failed_turns,
+            report.interrupted_messages,
+            report.failed_dispatches
+        ),
+        (1, 1, 0)
+    );
+    let (base, engine, server) = serve_test_store(paths, store).await;
+    let interrupted = engine.store.get_message(&segment.id).unwrap();
+    assert_eq!(interrupted.metadata["error"], true);
+    assert_eq!(interrupted.metadata["interrupted"], true);
+    assert_eq!(interrupted.content, "Saved progress");
+    let turns = engine.store.list_trajectories(sid, None, 10).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].status, TurnStatus::Failed);
+    assert!(turns[0].finished_at.is_some());
+    assert_eq!(engine.supervisor.active_process_count().await, 0);
+    for handle in ["codex", "claude"] {
+        assert!(
+            engine
+                .supervisor
+                .get_discovered_options(sid, handle)
+                .await
+                .is_empty()
+        );
+    }
+    let confirm = format!("{base}/api/sessions/{sid}/dispatches/{dispatch}/confirm");
+    let (first, second) = tokio::join!(http.post(&confirm).send(), http.post(&confirm).send());
+    let mut statuses = [
+        first.unwrap().status().as_u16(),
+        second.unwrap().status().as_u16(),
+    ];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 404]);
+    http.post(format!(
+        "{base}/api/sessions/{sid}/messages/{}/resume",
+        segment.id
+    ))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            let messages = engine.store.list_messages(sid, None, 20).unwrap();
+            if ["Confirmed after restart", "Resumed after restart"]
+                .iter()
+                .all(|text| {
+                    messages.iter().any(|message| {
+                        message.content == *text && message.metadata["turn_complete"] == true
+                    })
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let workers = engine
+        .store
+        .list_trajectories(sid, Some("claude"), 10)
+        .unwrap();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0].status, TurnStatus::Completed);
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn inactivity_retires_silent_turns_but_allows_human_waits() {
+    use mh_core::WsEvent;
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({
+            "title":"Watchdog", "isolation_mode":"shared_cwd", "orchestrator_member":"codex",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    engine
+        .config
+        .write()
+        .await
+        .switch
+        .stream_inactivity_timeout_secs = 1;
+    let silent = tokio::time::timeout(
+        Duration::from_secs(25),
+        engine.execute_member_turn(
+            sid,
+            "silent",
+            task_for(
+                "codex",
+                r#"[MOCK:PROGRESS text="Partial progress"] [MOCK:SLEEP ms="60000"]"#,
+            ),
+            TurnPurpose::Normal,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(
+        matches!(silent, SwitchError::Acp(mh_acp::AcpError::Timeout(detail)) if detail == "Harness stream stalled with no activity.")
+    );
+    assert!(
+        engine
+            .supervisor
+            .get_discovered_options(sid, "codex")
+            .await
+            .is_empty()
+    );
+    let messages = engine.store.list_messages(sid, None, 20).unwrap();
+    let error = messages
+        .iter()
+        .find(|message| message.metadata["error"] == true)
+        .unwrap();
+    assert_eq!(error.metadata["error_reason"], "timeout");
+    assert!(error.metadata["resume_brief"].is_string());
+
+    for (directive, is_permission) in [
+        ("[MOCK:ASK_PERMISSION]", true),
+        (
+            r#"[MOCK:MCP tool="user_ask_question" args={"question":"Continue the fixture?"}]"#,
+            false,
+        ),
+    ] {
+        let mut events = engine.events_tx.subscribe();
+        let worker = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            let sid = sid.to_owned();
+            async move {
+                engine
+                    .execute_member_turn(
+                        &sid,
+                        "waiting",
+                        task_for("codex", directive),
+                        TurnPurpose::Normal,
+                    )
+                    .await
+            }
+        });
+        let path = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match events.recv().await.unwrap() {
+                    WsEvent::PermissionRequested { prompt } if is_permission => {
+                        break format!("permissions/{}", prompt.request_id);
+                    }
+                    WsEvent::ChatMessageCreated { message }
+                        if !is_permission && message.kind == MessageKind::UserQuestion =>
+                    {
+                        break format!("questions/{}", message.id);
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        assert!(!worker.is_finished(), "a human wait triggered the watchdog");
+        let decision = if is_permission {
+            json!({"option_id":"once"})
+        } else {
+            json!({"action":"decline"})
+        };
+        http.post(format!("{base}/api/sessions/{sid}/{path}"))
+            .json(&decision)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), worker)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn cancellation_fences_late_mcp_mutations_and_git_updates() {
+    use mh_core::WsEvent;
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let repo = temp.path().join("fence-project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Fences", repo.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Fence", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let rt = engine.runtime(sid).await;
+    let git = rt.git_merge_lock.lock().await;
+    let mut events = engine.events_tx.subscribe();
+    let worker = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let sid = sid.to_owned();
+        async move {
+            engine
+                .execute_member_turn(
+                    &sid,
+                    "git-fence",
+                    task_for(
+                        "claude",
+                        r#"[MOCK:WRITE path="late.txt" content="uncommitted"]"#,
+                    ),
+                    TurnPurpose::Normal,
+                )
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.sender_id == "claude"
+                && message.metadata["turn_complete"] == true
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    http.post(format!("{base}/api/sessions/{sid}/cancel"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for (caller, tool, args) in [
+        (
+            "claude",
+            "chat_send_message",
+            json!({"content":"late send"}),
+        ),
+        (
+            "codex",
+            "orchestrator_dispatch",
+            json!({"dispatches":[task_for("claude","late dispatch")]}),
+        ),
+    ] {
+        let result: Value = http.post(format!("{base}/internal/mcp"))
+            .bearer_auth(engine.member_bridge_token(sid, caller))
+            .json(&json!({"session_id":sid, "caller":caller,"action":"call","tool_name":tool,"arguments":args}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["error"], "operation cancelled");
+    }
+    drop(git);
+    tokio::time::timeout(Duration::from_secs(20), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let session = engine.store.get_session(sid).unwrap();
+    let integration = std::path::PathBuf::from(session.integration_wt_path.unwrap());
+    let executor = std::path::PathBuf::from(
+        engine
+            .store
+            .get_member(sid, "claude")
+            .unwrap()
+            .worktree_path
+            .unwrap(),
+    );
+    assert!(executor.join("late.txt").is_file());
+    assert!(!integration.join("late.txt").exists());
+    assert_eq!(
+        mh_acp::get_head_sha(&executor).await,
+        mh_acp::get_head_sha(&integration).await
+    );
+    assert!(
+        !engine
+            .store
+            .list_messages(sid, None, 20)
+            .unwrap()
+            .iter()
+            .any(|message| message.content == "late send"
+                || message.kind == MessageKind::DispatchCard)
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3357,7 +3742,7 @@ async fn standalone_archive_compact_and_storage_cleanup_lifecycle() {
     // 1. Standalone session creation with project_id == null & isolated workspace
     let sess_resp: Value = http
         .post(format!("{base_url}/api/sessions"))
-        .json(&json!({ "orchestrator_member": "codex" }))
+        .json(&json!({ "title": "Archive and restore fixture", "orchestrator_member": "codex" }))
         .send()
         .await
         .unwrap()
@@ -3482,7 +3867,8 @@ async fn standalone_archive_compact_and_storage_cleanup_lifecycle() {
         "keep this work"
     );
 
-    // 4. Compact updates working_summary and posts compaction message
+    // 4. Wait for the restored session's merge before compacting its context.
+    let mut events = switch.events_tx.subscribe();
     http.post(format!("{base_url}/api/sessions/{sid}/messages"))
         .json(&json!({ "content": "@codex [MOCK:WRITE path=\"note.txt\" content=\"hi\\n\"]" }))
         .send()
@@ -3490,14 +3876,24 @@ async fn standalone_archive_compact_and_storage_cleanup_lifecycle() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
-    while !int_wt.join("note.txt").is_file() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "restored session did not run an ACP turn and integrate its edit"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let mh_core::WsEvent::GitBranchUpdated { session_id, .. } =
+                events.recv().await.unwrap()
+                && session_id == sid
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("restored session did not publish the integrated edit");
+    assert_eq!(
+        std::fs::read_to_string(int_wt.join("note.txt"))
+            .unwrap()
+            .trim_end(),
+        "hi"
+    );
 
     let cmp_resp: Value = http
         .post(format!("{base_url}/api/sessions/{sid}/compact"))
@@ -3910,7 +4306,7 @@ async fn delegates_body_mentions_and_keeps_intent_routing_out_of_chat() {
     assert_eq!(direct["message"]["recipients"], json!(["codex"]));
     let handoff_chain = direct["message"]["chain_id"].as_str().unwrap();
 
-    let messages = tokio::time::timeout(Duration::from_secs(25), async {
+    let messages = tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             let messages = switch.store.list_messages(sid, None, 50).unwrap();
             if messages.iter().any(|message| {
@@ -4163,7 +4559,7 @@ async fn brokered_agent_commands_receive_the_effective_preview_ports() {
     let http = reqwest::Client::new();
     let created: Value = http
         .post(format!("{base}/api/sessions"))
-        .json(&json!({"isolation_mode":"shared_cwd", "permission_policy":"full_access"}))
+        .json(&json!({"title":"Brokered preview ports", "isolation_mode":"shared_cwd", "permission_policy":"full_access"}))
         .send()
         .await
         .unwrap()
@@ -4178,27 +4574,19 @@ async fn brokered_agent_commands_receive_the_effective_preview_ports() {
     } else {
         "echo $MH_PORT_PREVIEW_PORTS > preview-ports.txt"
     };
-    http.post(format!("{base}/api/sessions/{sid}/messages"))
-        .json(&json!({"content": format!("@codex [MOCK:SH cmd=\"{command}\"]")}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
-    let output = paths.standalone_session_root(sid).join("preview-ports.txt");
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if tokio::fs::read_to_string(&output)
-                .await
-                .is_ok_and(|value| value.trim() == "5173,8000-8010")
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
+    let task = task_for("codex", &format!("[MOCK:SH cmd=\"{command}\"]"));
+    tokio::time::timeout(
+        FIXTURE_TIMEOUT,
+        switch.execute_member_turn(sid, "preview-port-fixture", task, TurnPurpose::Normal),
+    )
     .await
+    .unwrap()
     .unwrap();
+    let output = paths.standalone_session_root(sid).join("preview-ports.txt");
+    assert_eq!(
+        tokio::fs::read_to_string(&output).await.unwrap().trim(),
+        "5173,8000-8010"
+    );
     switch.supervisor.shutdown_all().await;
     server.abort();
 }

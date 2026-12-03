@@ -134,6 +134,8 @@ If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the d
 
 To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` to the deployment’s `.env` and recreate `app`. Choose a positive whole number in MiB. The backend checks its resident memory before reporting readiness and once per second afterward, and exits with an error if a sample exceeds the limit. Leave the value empty to disable the guard. To cap total memory across the backend, agents, and terminal processes, set a separate container memory limit in Docker Compose.
 
+After restarting the container, interrupted streaming replies offer **Resume**. Dispatch cards awaiting confirmation keep their actions. The backend waits for the user's decision before starting recovered work.
+
 ## Preview a demo running in the container
 
 Turn this on only for remote Docker deployments. Native CLI and desktop users can open the regular localhost URL directly.

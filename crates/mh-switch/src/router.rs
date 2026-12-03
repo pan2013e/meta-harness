@@ -10,7 +10,7 @@ use tracing::warn;
 
 use mh_acp::{
     AcpError, AcpSupervisor, BrokerCallbacks, MemberSpawnSpec, MergeOutcome, PermissionResolution,
-    QuotaTracker, TurnStreamListener, build_mcp_bridge_spec, builtin_adapter_catalog,
+    QuotaTracker, TurnActivity, TurnStreamListener, build_mcp_bridge_spec, builtin_adapter_catalog,
     commit_worktree_if_dirty, ensure_member_worktree, ensure_session_integration_worktree,
     get_head_sha, get_session_diff_summary, init_git_repo, integrate_member_turn,
     sync_member_worktree,
@@ -219,6 +219,7 @@ pub struct SessionRuntime {
     pub cancel_epoch: RwLock<u64>,
     cancel_signal: watch::Sender<u64>,
     active_turn_cancellations: Mutex<HashMap<String, watch::Sender<u64>>>,
+    active_turn_tokens: SyncRwLock<HashMap<String, ActiveMemberTurn>>,
     prompt_accounting: RwLock<HashMap<String, PromptAccounting>>,
 }
 
@@ -244,6 +245,7 @@ impl Default for SessionRuntime {
             cancel_epoch: RwLock::new(0),
             cancel_signal: watch::channel(0).0,
             active_turn_cancellations: Mutex::default(),
+            active_turn_tokens: SyncRwLock::default(),
             prompt_accounting: RwLock::default(),
         }
     }
@@ -275,6 +277,57 @@ impl SessionRuntime {
             isolation_mode: session.isolation_mode,
             has_project_memory: session.project_id.is_some(),
         }
+    }
+
+    fn enter_active_turn<'a>(
+        &'a self,
+        handle: &'a str,
+        turn: ActiveMemberTurn,
+    ) -> ActiveTurnGuard<'a> {
+        self.active_turn_tokens
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(handle.to_owned(), turn);
+        ActiveTurnGuard {
+            runtime: self,
+            handle,
+        }
+    }
+
+    async fn turn_cancelled(&self, turn: &ActiveMemberTurn) -> bool {
+        let epoch = *self.cancel_epoch.read().await;
+        epoch != turn.cancel_epoch
+            || turn.cancellation.has_changed().unwrap_or(true)
+            || self
+                .chains
+                .lock()
+                .await
+                .get(&turn.chain_id)
+                .is_some_and(|chain| chain.cancelled)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct ActiveMemberTurn {
+    turn_id: String,
+    chain_id: String,
+    cancel_epoch: u64,
+    cancellation: watch::Receiver<u64>,
+    pub(crate) activity: Arc<TurnActivity>,
+}
+
+struct ActiveTurnGuard<'a> {
+    runtime: &'a SessionRuntime,
+    handle: &'a str,
+}
+
+impl Drop for ActiveTurnGuard<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .active_turn_tokens
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(self.handle);
     }
 }
 
@@ -515,6 +568,31 @@ impl SwitchEngine {
 
     pub(crate) async fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
         self.runtime(&session.id).await.tool_scope(session, caller)
+    }
+
+    pub(crate) async fn require_active_mcp_turn(
+        &self,
+        session_id: &str,
+        caller: &str,
+        expected: Option<&ActiveMemberTurn>,
+    ) -> Result<ActiveMemberTurn, SwitchError> {
+        let runtime = self.runtime(session_id).await;
+        let token = || {
+            runtime
+                .active_turn_tokens
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(caller)
+                .cloned()
+        };
+        let turn = token().ok_or(SwitchError::Cancelled)?;
+        if expected.is_some_and(|previous| previous.turn_id != turn.turn_id)
+            || runtime.turn_cancelled(&turn).await
+            || token().is_none_or(|active| active.turn_id != turn.turn_id)
+        {
+            return Err(SwitchError::Cancelled);
+        }
+        Ok(turn)
     }
 
     pub async fn list_pending_permissions(&self, session_id: &str) -> Vec<PendingPermissionView> {
@@ -1057,17 +1135,18 @@ impl SwitchEngine {
         Ok(message)
     }
 
-    pub async fn send_peer_message(
+    pub(crate) async fn send_peer_message(
         self: &Arc<Self>,
         session_id: &str,
         caller: &str,
         to: Vec<String>,
         content: String,
+        turn: &ActiveMemberTurn,
     ) -> Result<ChatMessage, SwitchError> {
         let session = self.store.get_session(session_id)?;
         let members = self.store.list_members(session_id)?;
         let valid_handles: HashSet<String> = members.iter().map(|m| m.handle.clone()).collect();
-        let chain_id = self.active_chain_for_member(session_id, caller).await;
+        let chain_id = &turn.chain_id;
 
         let mut target_handles = Vec::new();
         for t in &to {
@@ -1086,12 +1165,14 @@ impl SwitchEngine {
             validate_available_targets(target_handles.iter().map(String::as_str), &available)?;
         }
 
-        let sender_kind = if session.orchestrator_member.as_deref() == Some(caller) {
+        let sender_kind = if self.tool_scope(&session, caller).await.is_orchestrator {
             SenderKind::Orchestrator
         } else {
             SenderKind::Member
         };
 
+        self.require_active_mcp_turn(session_id, caller, Some(turn))
+            .await?;
         let msg = self.store.append_message(NewMessageParams {
             id: None,
             session_id: session_id.to_string(),
@@ -1121,20 +1202,21 @@ impl SwitchEngine {
             .collect();
 
         if !specs.is_empty() {
-            self.enqueue_hop_dispatches(session_id, &chain_id, specs)
+            self.enqueue_hop_dispatches(session_id, chain_id, specs)
                 .await?;
         }
 
         Ok(msg)
     }
 
-    pub async fn run_peer_consult(
+    pub(crate) async fn run_peer_consult(
         self: &Arc<Self>,
         session_id: &str,
         caller: &str,
         target: &str,
         question: &str,
         context_turn_id: Option<String>,
+        turn: &ActiveMemberTurn,
     ) -> Result<Value, SwitchError> {
         if self.store.get_session(session_id)?.isolation_mode == IsolationMode::SharedCwd {
             return Err(SwitchError::Validation(
@@ -1144,8 +1226,10 @@ impl SwitchEngine {
         let member = self.store.get_member(session_id, target)?;
         let available = self.available_members(&[member]).await;
         validate_available_targets([target], &available)?;
-        let chain_id = self.active_chain_for_member(session_id, caller).await;
-        self.try_consume_hop(session_id, &chain_id, vec![], &[])
+        let chain_id = &turn.chain_id;
+        self.require_active_mcp_turn(session_id, caller, Some(turn))
+            .await?;
+        self.try_consume_hop(session_id, chain_id, vec![], &[])
             .await?;
 
         let rt = self.runtime(session_id).await;
@@ -1178,6 +1262,8 @@ impl SwitchEngine {
             target: target.to_string(),
         };
 
+        self.require_active_mcp_turn(session_id, caller, Some(turn))
+            .await?;
         let q_msg = self.store.append_message(NewMessageParams {
             id: None,
             session_id: session_id.to_string(),
@@ -1233,7 +1319,7 @@ impl SwitchEngine {
         let result = self
             .execute_member_turn(
                 session_id,
-                &chain_id,
+                chain_id,
                 DispatchTaskSpec {
                     target: target.to_string(),
                     model: None,
@@ -1282,7 +1368,7 @@ impl SwitchEngine {
                 let a_msg = self.store.append_message(NewMessageParams {
                     id: None,
                     session_id: session_id.to_string(),
-                    chain_id,
+                    chain_id: chain_id.clone(),
                     parent_msg_id: Some(q_msg.id.clone()),
                     sender_kind: SenderKind::Member,
                     sender_id: target.to_string(),
@@ -1320,7 +1406,19 @@ impl SwitchEngine {
         session_id: &str,
         caller: &str,
         rationale: String,
+        dispatches: Vec<DispatchTaskSpec>,
+    ) -> Result<String, SwitchError> {
+        self.submit_dispatch(session_id, caller, rationale, dispatches, None)
+            .await
+    }
+
+    pub(crate) async fn submit_dispatch(
+        self: &Arc<Self>,
+        session_id: &str,
+        caller: &str,
+        rationale: String,
         mut dispatches: Vec<DispatchTaskSpec>,
+        turn: Option<&ActiveMemberTurn>,
     ) -> Result<String, SwitchError> {
         let session = self.store.get_session(session_id)?;
         for dispatch in &mut dispatches {
@@ -1328,12 +1426,20 @@ impl SwitchEngine {
         }
         self.validate_dispatch_targets(session_id, &dispatches)
             .await?;
-        let chain_id = self.active_chain_for_member(session_id, caller).await;
+        let chain_id = if let Some(turn) = turn {
+            self.require_active_mcp_turn(session_id, caller, Some(turn))
+                .await?
+                .chain_id
+        } else {
+            self.active_chain_for_member(session_id, caller).await
+        };
         let rt = self.runtime(session_id).await;
         // Serialize publication with Stop All so a cancelled turn cannot leave a
         // newly actionable card behind after its chain has been stopped.
         let chains = rt.chains.lock().await;
-        if chains.get(&chain_id).is_some_and(|chain| chain.cancelled) {
+        if chains.get(&chain_id).is_some_and(|chain| chain.cancelled)
+            || turn.is_some_and(|turn| turn.cancellation.has_changed().unwrap_or(true))
+        {
             return Err(SwitchError::Cancelled);
         }
         rt.orchestrator_dispatched_turn
@@ -1406,19 +1512,56 @@ impl SwitchEngine {
         session_id: &str,
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await;
-        let pending = rt
-            .pending_dispatches
-            .lock()
-            .await
-            .remove(dispatch_id)
-            .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
+        let (_, pending) = self
+            .take_dispatch_decision(session_id, dispatch_id, "pending")
+            .await?;
         self.launch_dispatch_tasks(session_id, pending).await
+    }
+
+    async fn take_dispatch_decision(
+        &self,
+        session_id: &str,
+        dispatch_id: &str,
+        status: &str,
+    ) -> Result<(ChatMessage, PendingDispatch), SwitchError> {
+        let session = self.store.get_session(session_id)?;
+        if session.archived_at.is_some() {
+            return Err(SwitchError::Cancelled);
+        }
+        let rt = self.runtime(session_id).await;
+        let mut chains = rt.chains.lock().await;
+        let mut pending_dispatches = rt.pending_dispatches.lock().await;
+        let (card, payload) = self
+            .store
+            .take_awaiting_dispatch(session_id, dispatch_id, status)?
+            .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
+        let pending = pending_dispatches
+            .remove(dispatch_id)
+            .unwrap_or_else(|| PendingDispatch {
+                dispatch_id: payload.dispatch_id,
+                message_id: card.id.clone(),
+                chain_id: card.chain_id.clone(),
+                caller: card.sender_id.clone(),
+                rationale: card.content.clone(),
+                dispatches: payload.dispatches,
+            });
+        if status == "pending" {
+            chains
+                .entry(pending.chain_id.clone())
+                .or_insert_with(|| ChainState {
+                    chain_id: pending.chain_id.clone(),
+                    max_hops: session.max_hops.max(1),
+                    hops_used: 0,
+                    cancelled: false,
+                    paused_targets: Vec::new(),
+                    paused_dispatches: Vec::new(),
+                });
+        }
+        Ok((card, pending))
     }
 
     fn update_dispatch_status(
         &self,
-        session_id: &str,
         pending: &PendingDispatch,
         status: &str,
     ) -> Result<(), SwitchError> {
@@ -1431,19 +1574,28 @@ impl SwitchEngine {
                 "dispatches": pending.dispatches,
             })),
         )?;
+        self.publish_dispatch_status(updated, pending, status);
+        Ok(())
+    }
+
+    fn publish_dispatch_status(
+        &self,
+        message: ChatMessage,
+        pending: &PendingDispatch,
+        status: &str,
+    ) {
+        let session_id = message.session_id.clone();
         let _ = self
             .events_tx
-            .send(WsEvent::ChatMessageCompleted { message: updated });
+            .send(WsEvent::ChatMessageCompleted { message });
         let _ = self.events_tx.send(WsEvent::SwitchDispatchDecided {
-            session_id: session_id.to_string(),
+            session_id,
             dispatch_id: pending.dispatch_id.clone(),
             message_id: pending.message_id.clone(),
             status: status.into(),
             rationale: pending.rationale.clone(),
             dispatches: pending.dispatches.clone(),
         });
-
-        Ok(())
     }
 
     pub async fn cancel_dispatch(
@@ -1451,14 +1603,11 @@ impl SwitchEngine {
         session_id: &str,
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await;
-        let pending = rt
-            .pending_dispatches
-            .lock()
-            .await
-            .remove(dispatch_id)
-            .ok_or_else(|| SwitchError::NotFound(format!("dispatch {dispatch_id}")))?;
-        self.update_dispatch_status(session_id, &pending, "cancelled")
+        let (message, pending) = self
+            .take_dispatch_decision(session_id, dispatch_id, "cancelled")
+            .await?;
+        self.publish_dispatch_status(message, &pending, "cancelled");
+        Ok(())
     }
 
     async fn launch_dispatch_tasks(
@@ -1506,7 +1655,7 @@ impl SwitchEngine {
         };
         if let Some(status) = status {
             for card in cards {
-                self.update_dispatch_status(session_id, card, status)?;
+                self.update_dispatch_status(card, status)?;
             }
         }
         result?;
@@ -1572,7 +1721,7 @@ impl SwitchEngine {
             let target_names: Vec<String> =
                 pending_specs.iter().map(|s| s.target.clone()).collect();
             for card in cards {
-                self.update_dispatch_status(session_id, card, "paused")?;
+                self.update_dispatch_status(card, "paused")?;
             }
             chain.paused_dispatches.extend_from_slice(cards);
             chain.paused_targets.extend(pending_specs);
@@ -1676,16 +1825,25 @@ impl SwitchEngine {
         }
         {
             let mut chains = rt.chains.lock().await;
-            let mut cards = std::mem::take(&mut *rt.pending_dispatches.lock().await)
-                .into_values()
-                .collect::<Vec<_>>();
+            rt.pending_dispatches.lock().await.clear();
+            match self.store.cancel_awaiting_dispatches(session_id) {
+                Ok(messages) => {
+                    for message in messages {
+                        let _ = self
+                            .events_tx
+                            .send(WsEvent::ChatMessageCompleted { message });
+                    }
+                }
+                Err(error) => warn!(%error, "Could not cancel awaiting dispatch cards"),
+            }
+            let mut cards = Vec::new();
             for c in chains.values_mut() {
                 c.cancelled = true;
                 c.paused_targets.clear();
                 cards.append(&mut c.paused_dispatches);
             }
             for card in cards {
-                if let Err(error) = self.update_dispatch_status(session_id, &card, "cancelled") {
+                if let Err(error) = self.update_dispatch_status(&card, "cancelled") {
                     warn!(%error, "Could not cancel a dispatch card");
                 }
             }
@@ -1923,12 +2081,14 @@ impl SwitchEngine {
             )
             .await;
 
+            let activity = Arc::new(TurnActivity::default());
             let callbacks = Arc::new(SwitchCallbacks {
                 engine: Arc::downgrade(self),
                 session_id: session_id.to_string(),
                 member_handle: member.handle.clone(),
                 has_mcp_bridge,
                 cancel_epoch: epoch_at_start,
+                activity: Arc::clone(&activity),
                 worktree: work_cwd.clone(),
                 touched_files: Mutex::new(HashSet::new()),
                 counters: Mutex::new(TurnCounters::default()),
@@ -1937,8 +2097,14 @@ impl SwitchEngine {
                 purpose,
                 TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
             );
-            let mut chat_metadata =
-                json!({ "model": traj.model, "effort": traj.effort, "streaming": true });
+            let resume_brief = match &purpose {
+                TurnPurpose::ConflictResolution(conflict) => conflict.prompt(),
+                _ => task.task_brief.clone(),
+            };
+            let mut chat_metadata = json!({
+                "model": traj.model, "effort": traj.effort, "streaming": true,
+                "resume_chain_id": context_chain, "resume_brief": resume_brief,
+            });
             if let TurnPurpose::ConflictResolution(conflict) = &purpose {
                 chat_metadata["conflict_resolution"] = json!(conflict);
             }
@@ -1965,11 +2131,6 @@ impl SwitchEngine {
                 }),
                 segment: Mutex::new(None),
                 callbacks: Arc::clone(&callbacks),
-                resume_chain: context_chain.to_owned(),
-                resume_brief: match &purpose {
-                    TurnPurpose::ConflictResolution(conflict) => conflict.prompt(),
-                    _ => task.task_brief.clone(),
-                },
             };
 
             let profile_dir = adapter_cfg.profile_dir.clone();
@@ -2214,7 +2375,23 @@ impl SwitchEngine {
                         .insert(turn_id.clone());
                 }
             }
-            let prompt = managed.prompt(&turn_id, &full_prompt, &images, stream_listener.clone());
+            let turn = ActiveMemberTurn {
+                turn_id: turn_id.clone(),
+                chain_id: chain_id.to_owned(),
+                cancel_epoch: epoch_at_start,
+                cancellation: cancellation.clone(),
+                activity: Arc::clone(&activity),
+            };
+            let active_turn = rt.enter_active_turn(&member.handle, turn.clone());
+            let timeout = Duration::from_secs(cfg.switch.stream_inactivity_timeout_secs);
+            activity.record();
+            let prompt = managed.prompt(
+                &turn_id,
+                &full_prompt,
+                &images,
+                stream_listener.clone(),
+                Arc::clone(&activity),
+            );
             let mut prompt_res = tokio::select! {
                 biased;
                 _ = cancellation.changed() => Err(AcpError::Cancelled),
@@ -2235,7 +2412,14 @@ impl SwitchEngine {
                         prompt.await
                     }
                 } => result,
+                () = activity.wait_until_stalled(timeout) => Err(AcpError::Timeout(
+                    "Harness stream stalled with no activity.".into(),
+                )),
             };
+            drop(active_turn);
+            if prompt_res.is_ok() && rt.turn_cancelled(&turn).await {
+                prompt_res = Err(AcpError::Cancelled);
+            }
             let family = TokenizerFamily::for_model(applied_model.as_deref().or(wanted_model));
             drop(turn_role);
             *managed.active_turn_id.write().await = None;
@@ -2356,6 +2540,7 @@ impl SwitchEngine {
                         &purpose,
                         commit_changed,
                         integration_edit,
+                        &turn,
                     )
                     .await;
                     if let Some(accounting) = accounting
@@ -2615,11 +2800,15 @@ impl SwitchEngine {
         purpose: &TurnPurpose,
         committed_in_turn: bool,
         integration_edit: Option<tokio::sync::RwLockWriteGuard<'_, ()>>,
+        turn: &ActiveMemberTurn,
     ) {
-        if matches!(
-            purpose,
-            TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
-        ) {
+        let rt = self.runtime(&session.id).await;
+        if rt.turn_cancelled(turn).await
+            || matches!(
+                purpose,
+                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+            )
+        {
             return;
         }
 
@@ -2636,8 +2825,10 @@ impl SwitchEngine {
                 session.integration_wt_path.as_deref(),
             )
         {
-            let rt = self.runtime(&session.id).await;
             let _git = rt.git_merge_lock.lock().await;
+            if rt.turn_cancelled(turn).await {
+                return;
+            }
             let int_wt = PathBuf::from(int_wt_str);
             let mut committed_dirty = false;
             if let Ok(Some((_, _, files))) =
@@ -2680,7 +2871,6 @@ impl SwitchEngine {
             )
         {
             let int_wt = PathBuf::from(int_wt_str);
-            let rt = self.runtime(&session.id).await;
             let notice = |content, metadata| {
                 if let Ok(message) = self.store.append_message(NewMessageParams {
                     id: None,
@@ -2709,6 +2899,9 @@ impl SwitchEngine {
             } else {
                 None
             };
+            if rt.turn_cancelled(turn).await {
+                return;
+            }
             let outcome = if auto_merge {
                 integrate_member_turn(
                     &int_wt,
@@ -3894,6 +4087,7 @@ struct SwitchCallbacks {
     member_handle: String,
     has_mcp_bridge: bool,
     cancel_epoch: u64,
+    activity: Arc<TurnActivity>,
     worktree: PathBuf,
     touched_files: Mutex<HashSet<String>>,
     counters: Mutex<TurnCounters>,
@@ -3943,6 +4137,7 @@ impl BrokerCallbacks for SwitchCallbacks {
         question: mh_core::Question,
     ) -> Result<mh_core::QuestionResponse, AcpError> {
         let engine = self.engine.upgrade().ok_or(AcpError::Cancelled)?;
+        let _pause = self.activity.pause();
         engine
             .ask_user(&self.session_id, &self.member_handle, question)
             .await
@@ -3978,6 +4173,7 @@ impl BrokerCallbacks for SwitchCallbacks {
         let Some(engine) = self.engine.upgrade() else {
             return Ok(PermissionResolution::Cancelled);
         };
+        let _pause = self.activity.pause();
         let (tx, rx) = oneshot::channel();
         let req_id = prompt.request_id.clone();
         let rt = engine.runtime(&self.session_id).await;
@@ -4127,8 +4323,6 @@ struct SwitchStreamListener {
     chat: Option<NewMessageParams>,
     segment: Mutex<Option<String>>,
     callbacks: Arc<SwitchCallbacks>,
-    resume_chain: String,
-    resume_brief: String,
 }
 
 impl SwitchStreamListener {
@@ -4205,8 +4399,6 @@ impl SwitchStreamListener {
         params.metadata["streaming"] = json!(false);
         params.metadata["turn_complete"] = json!(true);
         if let Some((error, stage)) = notice {
-            params.metadata["resume_chain_id"] = json!(self.resume_chain);
-            params.metadata["resume_brief"] = json!(self.resume_brief);
             match error {
                 AcpError::Cancelled => params.metadata["cancelled"] = json!(true),
                 _ => {

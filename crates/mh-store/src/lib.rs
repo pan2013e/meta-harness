@@ -18,7 +18,7 @@ use rusqlite::Connection;
 pub use devices::DeviceLogin;
 pub use error::StoreError;
 pub use memory::{AdapterQuotaPref, RecordEpisodicJobParams};
-pub use messages::NewMessageParams;
+pub use messages::{NewMessageParams, PendingDispatchPayload};
 pub use sessions::{CreateSessionParams, PatchSessionParams, UpsertMemberParams};
 pub use skills::SkillStateRow;
 pub use trajectories::{PaginatedTrajectoryRead, StartTrajectoryParams};
@@ -26,6 +26,13 @@ pub use trajectories::{PaginatedTrajectoryRead, StartTrajectoryParams};
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StartupReconciliation {
+    pub failed_turns: usize,
+    pub interrupted_messages: usize,
+    pub failed_dispatches: usize,
 }
 
 impl Store {
@@ -71,6 +78,20 @@ impl Store {
         self.conn
             .lock()
             .map_err(|e| StoreError::Conflict(format!("database mutex poisoned: {e}")))
+    }
+
+    pub fn reconcile_startup_state(&self) -> Result<StartupReconciliation, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let failed_turns = trajectories::fail_running_trajectories(&tx)?;
+        let (interrupted_messages, failed_dispatches) =
+            messages::reconcile_interrupted_messages(&tx)?;
+        tx.commit()?;
+        Ok(StartupReconciliation {
+            failed_turns,
+            interrupted_messages,
+            failed_dispatches,
+        })
     }
 }
 
@@ -122,6 +143,123 @@ pub(crate) fn now_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_reconciles_streams_and_preserves_unclaimed_dispatches() {
+        use mh_core::{IsolationMode, MessageKind, PermissionPolicy, SenderKind, TurnStatus};
+        use serde_json::json;
+
+        let store = Store::open_in_memory().unwrap();
+        let session = store
+            .create_session(CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "Recovery".into(),
+                base_branch: None,
+                base_commit_sha: None,
+                integration_branch: None,
+                integration_wt_path: None,
+                isolation_mode: IsolationMode::SharedCwd,
+                orchestrator_member: Some("codex".into()),
+                confirm_before_dispatch: true,
+                max_hops: 6,
+                permission_policy: PermissionPolicy::RequireApproval,
+            })
+            .unwrap();
+        let trajectory = store
+            .start_trajectory(StartTrajectoryParams {
+                turn_id: None,
+                session_id: session.id.clone(),
+                member_handle: "codex".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap();
+        let append = |kind, metadata| {
+            store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.id.clone(),
+                    chain_id: "original".into(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::Orchestrator,
+                    sender_id: "codex".into(),
+                    recipients: vec![],
+                    kind,
+                    content: "Partial results".into(),
+                    turn_id: Some(trajectory.turn_id.clone()),
+                    metadata,
+                })
+                .unwrap()
+        };
+        let stream = append(
+            MessageKind::Text,
+            json!({"streaming":true, "resume_brief":"Recover me"}),
+        );
+        let broken = append(MessageKind::Text, json!({}));
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE messages SET metadata_json = 'invalid JSON' WHERE id = ?1",
+                [&broken.id],
+            )
+            .unwrap();
+        let pending = append(MessageKind::DispatchCard, json!({"status":"pending"}));
+        let awaiting = append(
+            MessageKind::DispatchCard,
+            json!({
+                "dispatch_id":"awaiting", "status":"awaiting_confirmation",
+                "dispatches":[{"target":"claude","task_brief":"Verify","mode":"parallel"}],
+            }),
+        );
+
+        assert_eq!(
+            store.reconcile_startup_state().unwrap(),
+            StartupReconciliation {
+                failed_turns: 1,
+                interrupted_messages: 1,
+                failed_dispatches: 1,
+            }
+        );
+        assert_eq!(
+            store.reconcile_startup_state().unwrap(),
+            StartupReconciliation::default()
+        );
+        let trajectory = store.get_trajectory(&trajectory.turn_id).unwrap();
+        assert_eq!(trajectory.status, TurnStatus::Failed);
+        assert_eq!(trajectory.summary, "Interrupted by server restart.");
+        assert!(trajectory.finished_at.is_some());
+        let recovered = store.get_message(&stream.id).unwrap();
+        assert_eq!(recovered.content, "Partial results");
+        assert_eq!(recovered.metadata["streaming"], false);
+        assert_eq!(recovered.metadata["interrupted"], true);
+        assert_eq!(recovered.metadata["error_stage"], "restart");
+        assert_eq!(recovered.metadata["resume_brief"], "Recover me");
+        assert_eq!(
+            store.get_message(&pending.id).unwrap().metadata["status"],
+            "failed"
+        );
+        assert_eq!(
+            store.get_message(&awaiting.id).unwrap().metadata["status"],
+            "awaiting_confirmation"
+        );
+        let (claimed, payload) = store
+            .take_awaiting_dispatch(&session.id, "awaiting", "pending")
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.id, awaiting.id);
+        assert_eq!(claimed.metadata["status"], "pending");
+        assert_eq!(payload.dispatches[0].target, "claude");
+        assert!(
+            store
+                .take_awaiting_dispatch(&session.id, "awaiting", "cancelled")
+                .unwrap()
+                .is_none()
+        );
+    }
     use mh_core::{
         IsolationMode, MemberRole, MessageKind, PermissionPolicy, SenderKind,
         TrajectoryDetailLevel, TrajectoryEventKind, TurnStatus,

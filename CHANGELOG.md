@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Scope agent tool catalogs to the active turn and workspace. Preserve longer peer handoffs in prompt context and give agents a way to retrieve full messages when previews are clipped.
+- Recover interrupted turns and dispatch confirmations after a restart. Time out silent harnesses while keeping approval, question, and consult waits open. Reject late switch actions from stopped turns.
 
 ## 0.24.1
 

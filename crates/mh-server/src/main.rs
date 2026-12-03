@@ -306,6 +306,10 @@ async fn run(
     };
 
     let store = Store::open(&paths.db_path())?;
+    let recovered = store.reconcile_startup_state()?;
+    if recovered != mh_store::StartupReconciliation::default() {
+        tracing::info!(?recovered, "Reconciled interrupted sessions");
+    }
     if auth.workspace_root.is_some() {
         let stable_token =
             !use_saved_token || std::env::var("MH_PERSIST_PAIRING_TOKEN").is_ok_and(|v| v == "1");

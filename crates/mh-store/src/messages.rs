@@ -1,7 +1,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
-use mh_core::{ChatImage, ChatMessage, MessageKind, SenderKind};
+use mh_core::{ChatImage, ChatMessage, DispatchTaskSpec, MessageKind, SenderKind};
 
 use crate::{Store, StoreError, now_millis};
 
@@ -20,7 +20,90 @@ pub struct NewMessageParams {
     pub metadata: Value,
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct PendingDispatchPayload {
+    pub dispatch_id: String,
+    pub dispatches: Vec<DispatchTaskSpec>,
+}
+
+pub(crate) fn reconcile_interrupted_messages(
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<(usize, usize), StoreError> {
+    // Use CASE so malformed legacy metadata never reaches json_extract.
+    let interrupted = tx.execute(
+        "UPDATE messages
+         SET metadata_json = json_set(metadata_json, '$.streaming', json('false'),
+             '$.interrupted', json('true'), '$.error', json('true'), '$.turn_complete', json('true'),
+             '$.error_stage', 'restart', '$.error_detail', 'Meta-Harness restarted before this turn finished.')
+         WHERE CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.streaming') = 1 END",
+        [],
+    )?;
+    let failed_dispatches = tx.execute(
+        "UPDATE messages
+         SET metadata_json = json_set(metadata_json, '$.status', 'failed')
+         WHERE kind = 'dispatch_card' AND
+             CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.status') = 'pending' END",
+        [],
+    )?;
+    Ok((interrupted, failed_dispatches))
+}
+
 impl Store {
+    pub fn take_awaiting_dispatch(
+        &self,
+        session_id: &str,
+        dispatch_id: &str,
+        new_status: &str,
+    ) -> Result<Option<(ChatMessage, PendingDispatchPayload)>, StoreError> {
+        if !matches!(new_status, "pending" | "cancelled") {
+            return Err(StoreError::Conflict("Invalid dispatch decision.".into()));
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let message = tx
+            .query_row(
+                "UPDATE messages SET metadata_json = json_set(metadata_json, '$.status', ?3)
+                 WHERE id = (
+                     SELECT id FROM messages WHERE session_id = ?1 AND kind = 'dispatch_card'
+                     AND CASE WHEN json_valid(metadata_json) THEN
+                         json_extract(metadata_json, '$.dispatch_id') = ?2
+                         AND json_extract(metadata_json, '$.status') = 'awaiting_confirmation'
+                     END
+                     ORDER BY seq DESC LIMIT 1
+                 )
+                 RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                           sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at",
+                params![session_id, dispatch_id, new_status],
+                map_message_row,
+            )
+            .optional()?;
+        let decision = message
+            .map(|message| {
+                let payload =
+                    serde_json::from_value::<PendingDispatchPayload>(message.metadata.clone())?;
+                Ok::<_, StoreError>((message, payload))
+            })
+            .transpose()?;
+        tx.commit()?;
+        Ok(decision)
+    }
+
+    pub fn cancel_awaiting_dispatches(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ChatMessage>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "UPDATE messages SET metadata_json = json_set(metadata_json, '$.status', 'cancelled')
+             WHERE session_id = ?1 AND kind = 'dispatch_card' AND
+                 CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.status') = 'awaiting_confirmation' END
+             RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                       sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at",
+        )?;
+        let rows = stmt.query_map([session_id], map_message_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn get_client_message(
         &self,
         session_id: &str,

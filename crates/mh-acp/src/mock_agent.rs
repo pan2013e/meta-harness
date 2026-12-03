@@ -543,6 +543,15 @@ async fn handle_prompt(
         reply = format!("Received user choice: {}", response["result"]);
     }
 
+    if directive_text.contains("[MOCK:ASK_PERMISSION]") {
+        let response = call_client(&stdout, &req_seq, &pending_calls, "session/request_permission", json!({
+            "sessionId": sid,
+            "toolCall": {"toolCallId":"mock-approval","title":"Run the fixture action","kind":"execute"},
+            "options":[{"optionId":"once","kind":"allow_once"},{"optionId":"reject","kind":"reject_once"}]
+        })).await;
+        reply = format!("Received permission decision: {}", response["result"]);
+    }
+
     if let Some(tool) = extract_tag_attr(directive_text, "[MOCK:MCP", "tool") {
         let args_json = extract_tag_json(directive_text, "[MOCK:MCP", "args").unwrap_or(json!({}));
         if let Some(spec) = mcp_spec.as_ref() {

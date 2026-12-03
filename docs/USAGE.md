@@ -62,7 +62,7 @@ While working concurrently, harnesses collaborate through Meta-Harness's built-i
 - **Synchronous Consults (`Sync Consult`):** An active harness can ask an idle peer a question mid-turn and receive the answer before continuing, protected against deadlocks by a live wait-for cycle detector. Consult questions render Markdown cleanly.
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
 - **Trajectory Inspection:** When one harness reads a peer's reasoning steps, tool calls, or diffs, an inline activity pill appears in chat (e.g., `@claude read @codex's trajectory`).
-- **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, and skills are shown in those steps.
+- **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, Codex image inspections, and skills are shown in those steps.
 
 ### Composer Controls & Slash Commands
 
@@ -112,7 +112,7 @@ Click a workspace file link in a harness message to open it in a preview tab.
 ![In-App HTML File Preview](media/file-preview.png)
 
 - **HTML & Static Web Apps:** Served through short-lived scoped preview grants in a sandboxed iframe so relative CSS, JS, and assets load accurately.
-- **Running Demos in Docker:** When `MH_PORT_PREVIEW_PORTS` is enabled in a remote Docker deployment, localhost links posted in chat open as authenticated, sandboxed previews on the workspace hostname. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
+- **Running Demos in Docker:** When `MH_PORT_PREVIEW_PORTS` is enabled in a remote Docker deployment, localhost links posted in chat open as authenticated, sandboxed workspace tabs on the workspace hostname. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
 - **Source Code, Images, & PDFs:** Rendered inside the workspace using a read-only syntax-highlighted code viewer, image viewer, or PDF viewer.
 
 ---

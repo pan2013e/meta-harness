@@ -15,7 +15,7 @@ mh-acp        (ACP JSON-RPC client & stdio supervisor, Git worktree broker, Work
   ▲
 mh-switch     (SwitchEngine router, hop guard, peer_consult RPC, orchestrator telemetry/curation, built-in skills sync, MCP tools)
   ▲
-mh-server     (Axum REST + /api/ws hub, remote container auth & passkeys, container packages, PTY WebShell, sandboxed web_preview, CLI & `mcp-bridge`, RustEmbed SPA, tray)
+mh-server     (Axum REST + /api/ws hub, remote container auth & passkeys, container packages, PTY WebShell, sandboxed file & port previews, CLI & `mcp-bridge`, RustEmbed SPA, tray)
 ```
 
 Never introduce upward or cyclic crate dependencies.
@@ -51,6 +51,7 @@ Never introduce upward or cyclic crate dependencies.
   - **v12:** `passkeys` (origin-scoped WebAuthn credentials).
   - **v13:** `passkey_metadata` (labels, `created_at`, `last_used_at` referencing `passkeys`).
   - **v14:** `projects.in_recents` and `remembered_devices` (30-day persisted remote login token hashes and device metadata).
+  - **v15:** `edited_harness_configs` (paths of active-profile harness config files edited in Meta-Harness for settings backups).
 - `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs`, `passkeys.rs`, `devices.rs` — CRUD, passkey & remembered-device persistence, & sanitized FTS5 queries.
 
 ### `crates/mh-acp/src/`
@@ -67,11 +68,12 @@ Never introduce upward or cyclic crate dependencies.
 - `fork.rs` & `questions.rs` — Session forking (worktree + native ACP fork support) and pending user questions, transcript cards, and turn-scoped cancellation.
 
 ### `crates/mh-server/src/`
-- `lib.rs` — `WebAssets` (`RustEmbed` of `../../web/dist`) and the Axum API, preview, and SPA router. `/internal/mcp` is on a separate loopback listener.
-- `routes.rs`, `skills.rs`, `settings.rs`, `harness_jobs.rs` — REST handlers, skill Git/local/custom installers, storage breakdown & cleanup.
+- `lib.rs` — `WebAssets` (`RustEmbed` of `../../web/dist`) and the Axum API, file/port preview, and SPA router. `/internal/mcp` is on a separate loopback listener.
+- `routes.rs`, `skills.rs`, `settings.rs`, `harness_jobs.rs`, `harness_config.rs`, `project_clone.rs` — REST handlers, skill Git/local/custom installers + Git-skill update check/apply (`/api/skills/{id}/git-update`), active-profile CLI config read/save (`/api/adapters/{id}/config`), Git project cloning (`/api/projects/clone`), storage breakdown & cleanup.
 - `proxy_health.rs` & `service_latency.rs` — Proxy selection, health checks, and public-site latency measurements through the backend route.
-- `packages.rs`, `passkeys.rs`, & `notices.rs` — Remote container Pixi package allowlist/installer (`/api/settings/packages*`), WebAuthn passkey management (`/api/auth/passkey*`, `/api/auth/verify*`), and paged third-party license notices (`/api/licenses`).
-- `mcp_bridge.rs`, `pty.rs`, `web_preview.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, reconnectable PTY and chat WebSockets, login-bound signed previews, remote container HTTPS and session/device authentication, privilege check, GitHub updates, OS tray, and CLI entrypoint.
+- `packages.rs`, `passkeys.rs`, & `notices.rs` — Remote container Pixi package allowlist/installer (`/api/settings/packages*`, honoring `MH_PACKAGE_ALLOWLIST` or bundled default), WebAuthn passkey management (`/api/auth/passkey*`, `/api/auth/verify*`), and paged third-party license notices (`/api/licenses`).
+- `port_preview.rs` (with `port_preview/rewrite.rs`, `port_preview/runtime.js`) & `web_preview.rs` — Login- and session-bound sandboxed HTML file previews (`/preview/{session_id}/{grant}/*`) and remote Docker loopback demo port previews (`/api/sessions/{id}/ports/{port}/open`, `/port-preview/{port}/{grant}/*`).
+- `mcp_bridge.rs`, `pty.rs`, `ws.rs`, `auth.rs`, `privilege.rs`, `release.rs`, `tray.rs`, `main.rs` — Scoped loopback MCP bridge, reconnectable PTY and chat WebSockets, remote container HTTPS and session/device authentication, optional backend RAM guard (`--max-backend-memory-mib` / `MH_MAX_BACKEND_MEMORY_MIB`), privilege check, GitHub updates, OS tray, and CLI entrypoint.
 
 ---
 
@@ -81,10 +83,10 @@ Never introduce upward or cyclic crate dependencies.
 - `store/useAppStore.ts` — Normalized Zustand state (theme, sidebar, projects, sessions, members, deltas, trajectories, quotas, memory, skills, storage, WS dispatch).
 - `components/SignIn.tsx` — Remote pairing-token and passkey sign-in screen with optional 30-day remembered device login.
 - `components/sidebar/Sidebar.tsx` & `WorkspaceMenu.tsx` — Project switcher, session actions (pinning, forking, renaming, archiving, deleting), and bottom-left **Workspace** menu (subscription usage preview, Settings, remote Log out).
-- `components/common/` — `WorkspaceTabs.tsx` (shared header and chat, draft, shell, preview, and web tabs), `FileDownload.tsx` (iOS share-sheet exports/downloads), `workspaceViewport.ts` (mobile visual-viewport handling).
+- `components/common/` — `WorkspaceTabs.tsx` (shared header and chat, draft, shell, preview, and web tabs), `HelpBubble.tsx` (responsive help bubbles for optional explanations), `FileDownload.tsx` (iOS share-sheet exports/downloads), `workspaceViewport.ts` (mobile visual-viewport handling).
 - `components/chat/`:
   - `Composer.tsx` & `MentionEditor.tsx` — ContentEditable pills for `@handles`, workflow/action `/commands`, and `/skills`, model and effort controls, approval-mode selection, quota and context rings.
-  - `MessageRow.tsx`, `TurnActivityTimeline.tsx`, & `UserQuestionCard.tsx` — Virtualized messages, Dispatch/Permission/Question cards, collapsible `Sync Consult` threads, `Worked · N steps` timelines (including skill steps), and trajectory `ActivityPill`s.
-  - `WebShellPane.tsx`, `promptEcho.ts`, & `terminalRenderer.ts` — Session-scoped xterm.js PTY terminals with 2-minute reconnection, clipboard controls, and Docker Bash local prompt echo.
-- `components/modals/` — `SettingsDialog.tsx` (`Appearance`, `Notifications` -> `NotificationSettings.tsx`, `Harnesses & Models` -> `HarnessMaintenance.tsx`, `Skills` -> `SkillsSettings.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Session` -> `SessionBehaviorSettings.tsx`, remote-only `Authentication` -> `AuthenticationSettings.tsx` + `DeviceSessions.tsx` & `Packages` -> `PackagesSettings.tsx`, `Network` -> `NetworkSettings.tsx`, `Storage & Data` -> `SettingsBackup.tsx`, `About` -> `AboutUpdates.tsx`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx`, `MemoryModal.tsx`.
+  - `MessageRow.tsx`, `TurnActivityTimeline.tsx`, & `UserQuestionCard.tsx` — Virtualized messages, Dispatch/Permission/Question cards, collapsible `Sync Consult` threads (Markdown questions), `Worked · N steps` timelines (including skill steps), and trajectory `ActivityPill`s.
+  - `WebShellPane.tsx`, `TerminalKeyboard.tsx`, `terminalKeys.ts`, `promptEcho.ts`, & `terminalRenderer.ts` — Unified terminal toolbar, session-scoped xterm.js PTY terminals with 2-minute reconnection, clipboard controls, desktop OS shortcuts, touch in-app keyboard, and Docker Bash local prompt echo.
+- `components/modals/` — `SettingsDialog.tsx` (`Harnesses & Models` -> `HarnessMaintenance.tsx` + `HarnessConfigEditor.tsx`, `Global Personas` -> `GlobalPersonas.tsx`, `Skills` -> `SkillsSettings.tsx`, `Session` -> `SessionBehaviorSettings.tsx`, `Appearance`, `Notifications` -> `NotificationSettings.tsx`, `Network` -> `NetworkSettings.tsx`, remote-only `Authentication` -> `AuthenticationSettings.tsx` + `DeviceSessions.tsx` & `Packages` -> `PackagesSettings.tsx`, `Storage & Data` -> `SettingsBackup.tsx`, `About` -> `AboutUpdates.tsx`), `DiffReviewModal.tsx`, `FilePreviewModal.tsx`, `FolderPickerModal.tsx` (browse, create folder, clone Git repo), `MemoryModal.tsx`.
 - `desktop/` — Electron main/preload scripts spawning `meta-harness --desktop-child` with ephemeral `MH_DESKTOP_TOKEN` passed securely via environment (stripped before spawning child agents/shells).

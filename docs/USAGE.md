@@ -6,13 +6,13 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 
 ## 1. Workspaces: Projects vs. Quick Sessions
 
-To start from a Git URL, choose **Clone repository** in the project folder picker. Enter the URL and choose a new or empty destination. **Use current folder** clones directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes. On desktop, the project switcher offers **Clone repository** alongside the native folder picker.
-
 Meta-Harness supports three workspace modes from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
 - **Non-Git Folders.** Folders without `.git` run in serialized **Shared Folder** mode, or you can click **Initialize Git** directly from the sidebar or Welcome screen to enable full worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
+
+To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
@@ -42,7 +42,7 @@ In **Settings → Session**, set **Direct guidance** to **Queue after the curren
 
 | Prompt pattern | How Meta-Harness routes it |
 | :--- | :--- |
-| `What does auth.ts do?` *(no `@mention`)* | Routes to the active **Orchestrator** (e.g., `@antigravity`), which can answer directly or call `orchestrator_dispatch` to delegate parallel tasks. |
+| `What does auth.ts do?` *(no `@mention`)* | Routes to the active **Orchestrator** (e.g., `@antigravity`), which can answer directly or delegate parallel tasks to other agents. |
 | `@codex check token expiry` | Routes directly to `@codex` in its isolated executor worktree. |
 | `@codex @claude review edge cases` | Dispatches `@codex` and `@claude` in parallel across separate worktrees; clean edits merge automatically into integration. |
 | `@codex say hello to @antigravity` | Starts `@codex` first and preserves `@antigravity` in the prompt so Codex can hand off via `@mention`. |
@@ -56,12 +56,12 @@ Harnesses start from their assigned worktree or the shared workspace. Commit pro
 
 ### Inter-Harness Collaboration & Activity Timelines
 
-While working concurrently, harnesses connect through Meta-Harness's embedded MCP switch (`meta-harness mcp-bridge`):
+While working concurrently, harnesses collaborate through Meta-Harness's built-in switch:
 
 - **Async Handoffs:** Harnesses can `@mention` peers in group chat to trigger follow-up turns (bounded by the session hop guard, default 6 hops per user turn). Direct messages sent through the switch show a **To @handle** label.
-- **Synchronous Consults (`Sync Consult`):** An active harness can ask an idle peer a question mid-turn and receive the answer before continuing, protected against deadlocks by a live wait-for cycle detector.
+- **Synchronous Consults (`Sync Consult`):** An active harness can ask an idle peer a question mid-turn and receive the answer before continuing, protected against deadlocks by a live wait-for cycle detector. Consult questions render Markdown cleanly.
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
-- **Trajectory Inspection:** When one harness reads a peer's reasoning steps, tool calls, or diffs (`trajectory_read`), an inline activity pill appears in chat (e.g., `@claude read @codex's trajectory`).
+- **Trajectory Inspection:** When one harness reads a peer's reasoning steps, tool calls, or diffs, an inline activity pill appears in chat (e.g., `@claude read @codex's trajectory`).
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, and skills are shown in those steps.
 
 ### Composer Controls & Slash Commands
@@ -71,17 +71,17 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
 - **Atomic Pills:** `@mentions`, `/commands`, and `/skills` convert into indivisible pills (delete cleanly with a single `Backspace` or click `×`).
   - **Workflow pills** *(passed cleanly as directives)*: `/plan`, `/review`, `/test`, `/fix`
   - **Action pills** *(execute workspace actions immediately)*: `/compact` *(condense older chat context into working summary)*, `/diff`, `/shell`, `/memory`, `/new`, `/archive`
-  - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read skills autonomously via `skill_list` / `skill_read` MCP tools or brokered read-only access.
+  - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read enabled skills automatically during a turn.
 - **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab.
-- **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too. A recipient needs to support ACP image prompts to receive them.
+- **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too when the addressed harness supports image inputs.
 - Start a message with `/compact` to summarize the conversation. Follow it with a task or an image to start the next turn from that summary. You can discuss or quote `/compact` elsewhere in a message.
 - **Approval Modes:**
   - **Require approval** is the default. Edit files in the workspace and ask before external edits, Internet access, and shell commands that require review.
   - **Approve for me** uses the harness's automatic review where available. Otherwise, the harness and broker approve routine local operations and can still ask for a decision.
   - **Full access** lets the harness edit files and use the network without routine prompts, subject to any provider or administrator restrictions.
-  - The mode applies to each persona's next turn. Registered Meta-Harness switch tools get one-time approval in every mode, subject to the switch's own role and dispatch checks.
+  - The mode applies to each persona's next turn. Built-in Meta-Harness collaboration tools are approved automatically in every mode, subject to role and dispatch checks.
   - Use `Alt+A` to allow once or `Alt+R` to deny. The card disappears after the decision.
-- **Live Quota & Context Rings:** Bottom-right rings display current subscription utilization and per-member context composition (reported directly by ACP when supported, or estimated against the model's context window).
+- **Live Quota & Context Rings:** Bottom-right rings display current subscription utilization and per-member context composition (including Meta-Harness prompt overhead and any unattributed provider context reported by the harness). Optional explanations across settings, the folder picker, and context usage are tucked into `?` help bubbles.
 
 ---
 
@@ -111,8 +111,9 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 ![In-App HTML File Preview](media/file-preview.png)
 
-- **HTML & Web Apps:** Served through short-lived scoped preview grants in a sandboxed iframe so relative CSS, JS, and assets load accurately.
-- **Source Code, Images, & PDFs:** Rendered inside the workspace using read-only Monaco Editor syntax highlighting, native image viewer, or PDF.js.
+- **HTML & Static Web Apps:** Served through short-lived scoped preview grants in a sandboxed iframe so relative CSS, JS, and assets load accurately.
+- **Running Demos in Docker:** When `MH_PORT_PREVIEW_PORTS` is enabled in a remote Docker deployment, localhost links posted in chat open as authenticated, sandboxed previews on the workspace hostname. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
+- **Source Code, Images, & PDFs:** Rendered inside the workspace using a read-only syntax-highlighted code viewer, image viewer, or PDF viewer.
 
 ---
 
@@ -122,16 +123,16 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 
 ![Interactive Multi-Tab Terminal](media/terminal.png)
 
-- **Interactive PTY:** Runs PowerShell / `$SHELL` with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
-- **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live PTY for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
-- **Per-Worktree Tabs:** Click `+` in the terminal tab bar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
-- **Terminal keys:** The keyboard button shares the tab bar with Copy and Paste. On desktop, it opens shortcuts for the OS running the shell. On touch devices, it toggles the in-app keyboard, with special keys and shortcuts in its top strip. Tap the terminal to open the keyboard while a shell is connected.
+- **Interactive Shell:** Runs PowerShell (Windows) or your login shell (`$SHELL` on macOS/Linux) with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
+- **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live session for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
+- **Per-Worktree Tabs:** Click `+` in the terminal toolbar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
+- **Terminal keys:** The keyboard button shares the unified toolbar with tabs, Copy, and Paste. On desktop, it opens shortcuts for the OS running the shell. On touch devices, it toggles the in-app keyboard, with special keys and shortcuts in its top strip. Tap the terminal to open the keyboard while a shell is connected.
 
 ---
 
 ## 5. Project Memory
 
-Open **Memory** in the top header (or type `/memory`) to view and curate project-wide knowledge stored in SQLite + FTS5:
+Open **Memory** in the top header (or type `/memory`) to view and curate project-wide knowledge stored locally for the project:
 
 ![Project Memory Modal](media/memory.png)
 
@@ -146,28 +147,28 @@ Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** me
 
 ![Settings: Harnesses, Models, & Quotas](media/settings-harnesses.png)
 
-- **Appearance:** Switch between **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, and **Paper Daylight**.
-- **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
 - **Harnesses & Models:**
   - Inspect CLI availability and live subscription usage windows. **Check CLI version** works in all deployments. **Upgrade CLI** is available for supported native launchers. Docker updates its bundled programs when the host replaces the image, and keeps signed-out harnesses out of group chat and routing while preserving their member settings and history for when they sign in again.
   - Set adapter-level **Default Model** and **Default Reasoning Effort**.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
-- **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
-- **Git skill updates:** Use **Check for updates** on a Git-installed skill. Review any local-edit notice before applying an update, which replaces that skill’s files and preserves its enabled setting.
-- **Advanced harness configuration:** Under **Harnesses & Models**, open **Advanced · Harness configuration** for a supported CLI to view and edit the active profile’s config file. Review settings that can start commands or change permissions. Settings backups include files edited in Meta-Harness for the active profiles and may contain credentials.
+  - **Advanced · Harness configuration:** For supported CLIs, view and edit the active profile’s native configuration file directly in Meta-Harness. Review settings that can start commands or change permissions. Files edited here are included in Settings backups for the active profiles and may contain credentials.
 - **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
+- **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
+  - **Git skill updates:** Use **Check for updates** on a Git-installed skill. Review any local-edit notice before applying an update, which replaces that skill’s files and preserves its enabled setting.
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Agent hop limit** (`2–16`), and prune saved command allow-rules.
-- **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
-- **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
+- **Appearance:** Switch between **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, and **Paper Daylight**.
+- **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
 - **Network:** Shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup; Docker Compose supports `MH_OUTBOUND_PROXY`.
   - **Browser to Meta-Harness** *(browser UI)*: Click **Test connection** to measure median round-trip latency between the browser and the server.
   - **Service latency:** Measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
   - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
+- **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
+- **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
 - **Storage & Data:**
-  - View itemized disk usage across SQLite DB, active project worktrees, Quick Sessions, archived sessions, and orphan caches.
+  - View itemized disk usage across the session database, active project worktrees, Quick Sessions, archived sessions, and orphan caches.
   - Run **Clear Caches & Orphans** or **Delete Archived Sessions**.
-  - **Settings backup:** Export/import versioned JSON containing your theme, harness model defaults, quota preferences, and global personas.
+  - **Settings backup:** Export/import versioned JSON containing your theme, harness model defaults, quota preferences, global personas, and active-profile harness configuration files edited in Meta-Harness *(store backups privately, as edited harness configs may contain credentials)*.
 - **About:** Displays app version, 6-character build commit, and repository link. Open third-party license notices in the read-only viewer.
 
 ### Session settings
@@ -202,9 +203,10 @@ meta-harness serve [OPTIONS]
 | `--no-tray` | Run in the foreground without system tray / menu bar icon | Tray enabled on Windows/macOS releases |
 | `--config <PATH>` | Path to `harnesses.toml` configuration | Auto-discovered |
 | `--proxy <URL>` | Outbound proxy for the server and its child processes. Failed checks switch to direct routing and successful checks restore the proxy. | Startup proxy environment or Windows manual proxy |
-| `--data-dir <PATH>` | Override SQLite database & app data directory | OS app-data dir |
+| `--data-dir <PATH>` | Override session database & app data directory | OS app-data dir |
+| `--max-backend-memory-mib <MIB>` / `MH_MAX_BACKEND_MEMORY_MIB` | Optional backend resident memory guard in MiB (CLI flag takes precedence; backend exits if exceeded) | Disabled |
 | `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` | Override config, data, and Quick Session directories | OS standard dirs / `~/.meta-harness/workspaces` |
-| `MH_PERSIST_PAIRING_TOKEN`, `MH_TRUSTED_PROXIES`, `MH_OUTBOUND_PROXY` | Docker remote container options for persisted pairing tokens, proxy CIDR trust for sign-in cooldowns, and outbound proxy routing | Unset / disabled ([Remote deployment](REMOTE.md)) |
+| `MH_PERSIST_PAIRING_TOKEN`, `MH_TRUSTED_PROXIES`, `MH_OUTBOUND_PROXY`, `MH_PORT_PREVIEW_PORTS`, `MH_PACKAGE_ALLOWLIST` | Docker remote container options for persisted pairing tokens, proxy CIDR trust, outbound proxy, demo port previews, and custom package allowlists | Unset / defaults ([Remote deployment](REMOTE.md)) |
 
 The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire within 24 hours, or after 30 days when **Remember this device** is selected on HTTPS. **Workspace → Log out** (or **Settings → Authentication → Log out**) revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
 

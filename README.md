@@ -64,6 +64,6 @@ cargo run --locked --bin meta-harness -- --no-open --no-tray
 
 Open `http://127.0.0.1:4410` to use the built frontend. For hot reload, leave the backend running and run `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite (normally `http://localhost:5173`).
 
-- [Technical specification and API reference](docs/SPECIFICATION.md)
-- [Contributor instructions and verification commands](AGENTS.md)
+- [Technical specification and API reference](docs/SPECIFICATION.md) *(developers)*
+- [Engineering contract and verification gates](AGENTS.md) *(contributors and coding agents)*
 - [Changelog](CHANGELOG.md)

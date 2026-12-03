@@ -62,7 +62,7 @@ Every design decision must uphold these core specifications (finalized during de
 6. **Token-Conscious Delta Context**:
    - Track `last_seen_msg_seq` per `SessionMember`. Forward unseen group chat messages when reusing ACP state and a bounded recent transcript when starting fresh. Include compact summaries, persona instructions, and relevant telemetry. Use local model-family token estimates for visible components and prefer reported harness totals and windows. For `/compact`, retain the summary and limit the rebuilt transcript to messages after the compaction marker.
 7. **Session Files and Previews**:
-   - Resolve files against the session's active workspace and enforce canonical path containment. HTML previews use a sandboxed frame and short-lived signed URLs scoped to read-only files for the session. Keep app authentication separate from preview grants.
+   - Resolve files against the session's active workspace, enforce canonical path containment, and open through directory handles (`mh-core::scoped_file`) to reject substituted symlinks. HTML file previews (`/preview/{session_id}/{grant}/{*path}`) and remote Docker demo port previews (`/port-preview/{port}/{grant}/{*path}`, filtered by `MH_PORT_PREVIEW_PORTS` excluding privileged and reserved ports) use sandboxed contexts and short-lived signed grants bound to the session and originating login. Keep app authentication separate from preview grants.
 
 ---
 
@@ -91,7 +91,7 @@ Before starting Rust backend implementation on any host, verify Node.js 24, npm,
 Keep crates decoupled with strict unidirectional dependencies:
 
 ```text
-mh-core       (domain DTOs, mention parsing, wait-for graph, paths, configuration, token estimation)
+mh-core       (domain DTOs, mention parsing, wait-for graph, paths & scoped file access, configuration, token estimation)
   ▲
 mh-store      (SQLite + FTS5 schema, migrations, sessions, members, messages, trajectories, episodic memory)
   ▲
@@ -99,7 +99,7 @@ mh-acp        (ACP stdio supervisor, Git worktree broker, worktree-smart permiss
   ▲
 mh-switch     (parallel session router, hop guard, peer_consult RPC, orchestrator + memory curator, MCP handlers)
   ▲
-mh-server     (Axum REST + WS hub, remote container auth & passkeys, static asset serving, CLI & `mcp-bridge` subcommand)
+mh-server     (Axum REST + WS hub, remote container auth & passkeys, port & file previews, static asset serving, CLI & `mcp-bridge` subcommand)
 ```
 
 Frontend (`web/`):

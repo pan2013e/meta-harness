@@ -8,7 +8,10 @@ description: Comprehensive Meta-Harness usage guide, multi-agent group-chat and 
 
 **Meta-Harness** is a local-first workspace where a developer collaborates side-by-side with **Codex**, **Claude Code**, **Antigravity / Gemini**, and custom **Agent Client Protocol (ACP)** harnesses inside a unified group chat backed by isolated Git worktrees.
 
-Use this skill whenever the user asks about Meta-Harness workflows, configuration, multi-agent coordination, internal architecture, bug fixes, or adding new features inside the Meta-Harness repository itself.
+Use this skill whenever you are operating inside Meta-Harness (coordinating with peer harnesses, running demos, answering user workflow/config questions) or modifying the Meta-Harness repository itself.
+
+- **Operating inside Meta-Harness or answering user questions:** start with `references/usage-and-workflows.md`.
+- **Developing or debugging Meta-Harness itself:** start with `references/architecture-and-crates.md`, `references/protocols-and-invariants.md`, and `references/dev-testing-and-release.md`.
 
 ---
 
@@ -35,13 +38,13 @@ Read the targeted reference guide under this skill's directory (via `skill_read`
 
 2. **[references/architecture-and-crates.md](references/architecture-and-crates.md)** — Repository layout, crate dependency DAG, and symbol map:
    - Strictly unidirectional Rust crates: `mh-core` -> `mh-store` -> `mh-acp` -> `mh-switch` -> `mh-server`
-   - SQLite schema and migrations, REST routes and `/api/ws` events
+   - SQLite schema and migrations (`v1`–`v15`), REST routes and `/api/ws` events
    - React 19 + TypeScript + Tailwind v4 + Zustand (`web/src/*`) and Electron launcher (`desktop/`)
 
 3. **[references/protocols-and-invariants.md](references/protocols-and-invariants.md)** — Mandatory architectural contracts (never violate):
    - ACP stdio JSON-RPC lifecycle, 25 ms stream coalescing, child-session isolation
    - Wait-For Graph deadlock detection, hop guard (`max_hops`), `<250 ms` `Stop All` cancellation
-   - Mention code-block masking, cross-platform process tree cleanup (Win32 Job Objects / POSIX process groups / Linux `PR_SET_PDEATHSIG` + container Landlock ABI 6 signal scopes), `dunce` path normalization, directory-handle-scoped file opens, workspace and skill-root containment under Require approval, and login-bound signed iframe preview grants
+   - Mention code-block masking, cross-platform process tree cleanup (Win32 Job Objects / POSIX process groups / Linux `PR_SET_PDEATHSIG` + container Landlock ABI 6 signal scopes), `dunce` path normalization, directory-handle-scoped file opens, workspace and skill-root containment under Require approval, and login-bound signed file & port preview grants
 
 4. **[references/dev-testing-and-release.md](references/dev-testing-and-release.md)** — Bootstrapping Meta-Harness development inside Meta-Harness:
    - Windows (MSVC/WinLibs), macOS, and Linux toolchain setup

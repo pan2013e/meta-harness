@@ -137,7 +137,7 @@ To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` 
 
 Turn this on only for remote Docker deployments. Native CLI and desktop users can open the regular localhost URL directly.
 
-1. Set `MH_PORT_PREVIEW_PORTS=5173,8000-8010,9999` in the deployment’s `.env`, then recreate `app`. Use comma-separated ports and inclusive ranges. Meta-Harness excludes privileged ports, `4410`, `4411`, the configured published app port, the running backend listener, and the embedded MCP bridge port. The existing workspace hostname and reverse proxy serve the preview paths.
+1. Set `MH_PORT_PREVIEW_PORTS=5173,8000-8010,9999` in the deployment’s `.env`, then recreate `app`. Enable only the ports you intend to preview using comma-separated ports and inclusive ranges. Meta-Harness excludes privileged ports, `4410`, `4411`, the configured published app port, the running backend listener, and the embedded MCP bridge port. The existing workspace hostname and reverse proxy serve the preview paths.
 2. The agent reads `MH_PORT_PREVIEW_PORTS` from its environment, starts an HTTP server on an allowed loopback port, and posts its URL, such as `http://localhost:9999/`, in chat. Agent processes and their brokered commands receive the filtered value after reserved ports are removed.
 3. Click the rewritten link while signed in. The demo opens in a sandboxed browser tab. Its access expires within 30 minutes and ends if the originating login is revoked or the chat is archived. Common root-relative assets and WebSocket-based reload work through the prefix. Apps that require browser storage, service workers, upstream login cookies, or an origin-root router may need a preview-friendly configuration.
 

@@ -40,6 +40,7 @@ pub struct MemberSpawnSpec {
     pub startup_cancel: Option<watch::Receiver<u64>>,
     pub extra_env: Vec<(String, String)>,
     pub mcp_bridge_spec: Option<McpServerSpec>,
+    pub orchestrator_mcp_tools: bool,
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
 }
 
@@ -50,6 +51,7 @@ pub struct ManagedMemberClient {
     member_worktree: PathBuf,
     permission_policy: PermissionPolicy,
     approval_provider: Option<&'static str>,
+    orchestrator_mcp_tools: bool,
     adapter_id: String,
     profile_dir: Option<PathBuf>,
     proxy_generation: u64,
@@ -204,6 +206,7 @@ impl AcpSupervisor {
             if let Some(existing) = clients.get(&key)
                 && existing.member_worktree == spec.member_worktree
                 && existing.permission_policy == spec.permission_policy
+                && existing.orchestrator_mcp_tools == spec.orchestrator_mcp_tools
                 && existing.adapter_id == spec.adapter_id
                 && existing.profile_dir == spec.adapter.profile_dir
                 && existing.proxy_generation == proxy_generation
@@ -371,6 +374,7 @@ impl AcpSupervisor {
             member_worktree: spec.member_worktree,
             permission_policy: spec.permission_policy,
             approval_provider,
+            orchestrator_mcp_tools: spec.orchestrator_mcp_tools,
             adapter_id: spec.adapter_id,
             profile_dir: spec.adapter.profile_dir,
             proxy_generation,

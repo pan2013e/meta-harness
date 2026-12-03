@@ -156,6 +156,7 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
             startup_cancel: None,
             extra_env: vec![("MH_TEST_OMIT_MODELS_FOR".into(), method.into())],
             mcp_bridge_spec: None,
+            orchestrator_mcp_tools: false,
             rules: Arc::new(RwLock::new(Vec::new())),
         };
         let failed = supervisor
@@ -197,6 +198,7 @@ async fn cancellation_interrupts_a_stalled_acp_initialize() {
             marker.display().to_string(),
         )],
         mcp_bridge_spec: None,
+        orchestrator_mcp_tools: false,
         rules: Arc::new(RwLock::new(Vec::new())),
     };
     let callbacks = Arc::new(NoopCallbacks {
@@ -254,6 +256,7 @@ async fn acp_config_options_diff_capture_and_cancel() {
                 startup_cancel: None,
                 extra_env: Vec::new(),
                 mcp_bridge_spec: None,
+                orchestrator_mcp_tools: false,
                 rules: Arc::new(RwLock::new(Vec::new())),
             },
             cb.clone(),

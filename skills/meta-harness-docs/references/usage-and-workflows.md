@@ -30,6 +30,8 @@ Use **Pin** in the session menu to keep a chat at the top of its project. **Fork
 
 ### MCP Collaboration Tools (`meta-harness-switch`)
 
+The bridge lists tools for the caller's current turn. The configured orchestrator gets executor tools when assigned an executor turn. Shared-folder sessions use `chat_send_message` for handoffs. Project memory tools are available in project sessions.
+
 Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`:
 
 - **All members:**
@@ -68,7 +70,7 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 - **Diff Review & Promote:** Header badge shows integration diff stats (`+N -M Review & Promote`). Supports **Fast-Forward / Merge**, **Squash Merge**, or **Apply Uncommitted Patch** to the checked-out base branch. Patch mode leaves the changes unstaged. With `git.auto_merge_clean_turns = false`, executor commits stay on their own branches for manual integration.
 - **Working alongside another agent:** Review the session base and current checkout commits. Refresh after a target change. A dirty checkout, an in-progress Git operation, or conflicting changes can block promotion.
 - **Workspace tabs:** Chats, web links, file previews, and forwarded Docker demo previews open in tabs. Middle-click closes a tab. **New** keeps a draft until the first send. File links open Monaco, image, PDF.js or sandboxed HTML previews through `/preview/{session_id}/{grant}/{*path}`, and expanded turn trajectories render Codex View Image results via `/api/trajectories/{turn_id}/events/{event_id}/image`.
-- **Turn context:** The first ACP message in a session introduces Meta-Harness, and every turn includes the member's current role and caller context.
+- **Turn context** The first ACP message introduces Meta-Harness. Every turn includes the current role and caller. If a chat update contains a truncation hint, use its exact `chat_read_messages(before_seq=...)` pointer for the original message or `trajectory_read(turn_id=...)` for more detail about the turn.
 - **Running a local demo:** On the same machine as a bare CLI or desktop GUI, listen on loopback and share the usual localhost URL. In remote Docker, read `MH_PORT_PREVIEW_PORTS` from your process environment, for example with `printenv MH_PORT_PREVIEW_PORTS`. It contains comma-separated ports and inclusive ranges after reserved ports have been removed. Pick an unused port from that list and listen on container loopback. Post the ordinary URL, such as `http://localhost:9999/`, and Meta-Harness opens the authenticated preview in a sandboxed workspace tab. An empty value means no preview ports are enabled. Prefer relative assets and routing that works below a URL prefix.
 - **Stopping a Docker demo:** A detached process can outlive ACP worker hibernation and remains in the launching member's signal scope. Keep track of your demo process so you can stop it when the user asks, even in a later turn.
 - **Keeping a Docker demo responsive:** Give its detached process independent standard streams. Redirect stdin from `/dev/null` and stdout and stderr to a log outside the served directory. Check HTTP from inside the container with `curl --noproxy '*'` before sharing a preview and when a listening process returns an empty response.

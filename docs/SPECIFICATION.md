@@ -156,6 +156,7 @@ Permission cards use the adapter's ACP options and disappear when resolved. A sa
 2. A leading address list, such as `@codex @claude review this`, identifies initial recipients. In `@codex say hello to @antigravity`, Antigravity remains a task reference until Codex hands off. Inline mentions separated by prose can use a bounded low-effort orchestrator pass. The pass uses a standalone ACP prompt, validates its output against the mentioned roster handles, and leaves the message list untouched. If it cannot resolve recipients, the first mentioned member is used.
 3. Within an addressed list, `@orchestrator` takes precedence over the other targets. An unmentioned message goes to the available orchestrator, with an available-member fallback. `@all` addresses eligible available members. Multiple explicit members can work concurrently in isolated worktrees.
 4. The first ACP message in a session introduces Meta-Harness, and every turn includes the member's current role and caller context. A reused ACP session receives unseen messages in `<group_chat_updates>`. If a user answers a question after the member has read past it, the next update also includes that answer. The question stays at its original position in chat. A new ACP session receives a bounded recent transcript. The prompt can also include persona instructions, a compacted summary, and orchestrator telemetry.
+5. Chat updates have a combined message-body budget of 6,000 characters. The newest text message or consult from another sender can use up to 3,000 characters. Other messages can use up to 800 each, with newer messages using the remaining budget first. Each clipped entry includes a `chat_read_messages` pointer with `before_seq` set to the message's sequence plus one and a `trajectory_read` pointer when it has a turn ID.
 
 ### 4.2 Synchronous `peer_consult` & Deadlock Detection
 In an isolated worktree session, an active harness can call `peer_consult(target, question, context_turn_id?)`. Shared-folder sessions use asynchronous `chat_send_message` handoffs.
@@ -165,7 +166,7 @@ In an isolated worktree session, an active harness can call `peer_consult(target
 
 ### 4.3 Switch MCP Tools Summary
 
-The canonical tool schemas are declared in [mh-switch's MCP implementation](../crates/mh-switch/src/mcp.rs).
+The canonical tool schemas are declared in [mh-switch's MCP implementation](../crates/mh-switch/src/mcp.rs). The bridge advertises and authorizes tools using the session's isolation mode, project association, and the caller's current turn role. A configured orchestrator taking an executor turn uses the executor catalog. Outside a turn, the catalog uses the session's configured orchestrator.
 
 | Tool Name | Caller | Description & UI Visibility |
 | :--- | :--- | :--- |
@@ -174,17 +175,17 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | `user_ask_question` | Active chat turns | Shows a task question with optional choices and waits for the user to answer, decline, or cancel. ACP clients also accept session-scoped scalar forms through `elicitation/create`. |
 | `session_read` | All | Paginated transcript read by session ID. Cross-session reads require the user to share the ID in the requesting chat. |
 | `chat_send_message` | All | Posts a visible message labeled with its peer recipients and triggers their turns asynchronously (consumes 1 hop). |
-| `peer_consult` | All | Synchronous mid-turn question to a peer with DAG deadlock prevention; renders as a compact collapsible thread in Group Chat (consumes 1 hop). |
+| `peer_consult` | Isolated worktrees | Synchronous mid-turn question to a peer with DAG deadlock prevention. Renders as a compact collapsible thread in Group Chat (consumes 1 hop). |
 | `trajectory_list` | All | Lists recent turns (`turn_id`, `member`, `summary`, `touched_files`, `git_diff_stat`, `status`). |
 | `trajectory_read` | All | Reads a peer's trajectory (`summary` \| `tool_calls` \| `diffs` \| `full`, max 16 KiB/page); emits a subtle inline pill in Group Chat (`@claude read @codex's trajectory`). |
-| `memory_recall` | All | Searches historical jobs using FTS5 and active project facts by category or summary. |
-| `memory_record_fact` | All | Records a project fact, or revises an agent-authored fact in place using `fact_id` and `expected_updated_at` from recall. User-authored facts are edited in Project Memory. |
+| `memory_recall` | Project sessions | Searches historical jobs using FTS5 and active project facts by category or summary. |
+| `memory_record_fact` | Project sessions | Records a project fact, or revises an agent-authored fact in place using `fact_id` and `expected_updated_at` from recall. User-authored facts are edited in Project Memory. |
 | `quota_get_status` | All / Orch | Returns adapter-level subscription quota headroom snapshots. |
 | `skill_list` | All | Lists enabled global (`<MH_DATA_DIR>/skills/`) and repo-local (`.agents/skills/`) skills available to the session. |
 | `skill_read` | All | Reads a skill's `SKILL.md` or supporting file and records it in the current turn's activity. |
 | `models_list_catalog` | Orchestrator | Returns live ACP `configOptions` (`models`, `efforts`) + adapter capability metadata. |
 | `orchestrator_dispatch` | Orchestrator | Configures target executor member(s) (`model`, `reasoning_effort`) and dispatches 1 or more parallel/sequential worktree tasks with a visible Dispatch Card. |
-| `memory_curate_job` | Orchestrator | Saves the curated post-job `EpisodicJob` summary + optional `project_facts` updates after a turn/wave completes. |
+| `memory_curate_job` | Orchestrator in a project session | Saves the curated post-job `EpisodicJob` summary and optional `project_facts` updates after a turn or wave completes. |
 
 ---
 

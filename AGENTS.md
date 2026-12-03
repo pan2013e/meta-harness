@@ -27,6 +27,7 @@ Every design decision must uphold these core specifications (finalized during de
      - **Peer Trajectory Inspection** (`trajectory_list` / `trajectory_read`).
      - **User questions** through session-scoped `elicitation/create` forms or `user_ask_question`. Keep answers explicit and cancel open requests with their turns.
    - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads), while `trajectory_read` calls appear as subtle inline activity pills (`@claude read @codex's trajectory`).
+   - Scope the MCP catalog and call authorization to the member's current turn role, session isolation, and access to project memory. A configured orchestrator can take an executor turn with the executor catalog.
 4. **`@mention` Routing + Autonomous Quota-Aware Orchestrator**:
    - A leading `@<handle>` recipient list routes directly to those members. Keep body mentions in the instruction. Ambiguous inline references may use a short, hidden orchestrator pass constrained to the mentioned session members.
    - Unmentioned messages route to the available orchestrator, with a fallback to an available member. The orchestrator can answer directly or dispatch to available targets. Honor `confirm_before_dispatch` when set via the session API. The composer exposes `/plan` for planning requests and per-recipient model and effort choices.
@@ -61,6 +62,7 @@ Every design decision must uphold these core specifications (finalized during de
    - Implement `meta-harness mcp-bridge` inside the main Rust binary. Forward stdio MCP JSON-RPC over a dedicated loopback HTTP listener with an `MH_BRIDGE_TOKEN` scoped to the session and member. Zero Python or auxiliary Node scripts.
 6. **Token-Conscious Delta Context**:
    - Track `last_seen_msg_seq` per `SessionMember`. Forward unseen group chat messages when reusing ACP state and a bounded recent transcript when starting fresh. Include compact summaries, persona instructions, and relevant telemetry. Use local model-family token estimates for visible components and prefer reported harness totals and windows. For `/compact`, retain the summary and limit the rebuilt transcript to messages after the compaction marker.
+   - Limit chat update bodies to 6,000 characters per batch, prioritize the newest substantive handoff, and give every clipped message an exact chat pagination pointer and a trajectory pointer when available.
 7. **Session Files and Previews**:
    - Resolve files against the session's active workspace, enforce canonical path containment, and open through directory handles (`mh-core::scoped_file`) to reject substituted symlinks. HTML file previews (`/preview/{session_id}/{grant}/{*path}`) and remote Docker demo port previews (`/port-preview/{port}/{grant}/{*path}`, filtered by `MH_PORT_PREVIEW_PORTS` excluding privileged and reserved ports) use sandboxed contexts and short-lived signed grants bound to the session and originating login. Keep app authentication separate from preview grants.
 

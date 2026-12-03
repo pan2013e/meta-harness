@@ -2,11 +2,62 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use mh_core::{DispatchTaskSpec, MessageKind, SenderKind, TrajectoryDetailLevel, WsEvent};
+use mh_core::{
+    DispatchTaskSpec, IsolationMode, MessageKind, SenderKind, TrajectoryDetailLevel, WsEvent,
+};
 use mh_store::{NewMessageParams, RecordEpisodicJobParams};
 
 use crate::orchestrator::truncate_str;
 use crate::{SwitchEngine, SwitchError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwitchToolScope {
+    pub is_orchestrator: bool,
+    pub isolation_mode: IsolationMode,
+    pub has_project_memory: bool,
+}
+
+const NO_PROJECT_MEMORY: &str = "Project memory is available only in project sessions.";
+
+fn no_project_memory() -> SwitchError {
+    SwitchError::Validation(NO_PROJECT_MEMORY.into())
+}
+
+impl SwitchToolScope {
+    fn denial(self, tool: &str) -> Option<&'static str> {
+        match tool {
+            "orchestrator_dispatch" if !self.is_orchestrator => {
+                Some("Only the session orchestrator can dispatch agents.")
+            }
+            "memory_curate_job" if !self.is_orchestrator => {
+                Some("Only the session orchestrator can curate completed jobs.")
+            }
+            "models_list_catalog" if !self.is_orchestrator => {
+                Some("Only the session orchestrator can list the model catalog.")
+            }
+            "peer_consult" if self.isolation_mode == IsolationMode::SharedCwd => Some(
+                "Synchronous consultations require isolated worktrees. Use chat_send_message in shared folder sessions.",
+            ),
+            "memory_recall" | "memory_record_fact" | "memory_curate_job"
+                if !self.has_project_memory =>
+            {
+                Some(NO_PROJECT_MEMORY)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
+    list_switch_tools()
+        .into_iter()
+        .filter(|tool| {
+            tool["name"]
+                .as_str()
+                .is_some_and(|name| scope.denial(name).is_none())
+        })
+        .collect()
+}
 
 pub fn list_switch_tools() -> Vec<Value> {
     vec![
@@ -203,6 +254,9 @@ pub async fn execute_mcp_tool(
     args: Value,
 ) -> Result<Value, SwitchError> {
     let session = engine.store.get_session(session_id)?;
+    if let Some(reason) = engine.tool_scope(&session, caller).await.denial(tool_name) {
+        return Err(SwitchError::Validation(reason.into()));
+    }
 
     match tool_name {
         "chat_list_peers" => {
@@ -413,17 +467,19 @@ pub async fn execute_mcp_tool(
         "memory_recall" => {
             let query = args.get("query").and_then(|v| v.as_str());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as u32;
-            let Some(ref project_id) = session.project_id else {
-                return Ok(json!({ "jobs": [], "facts": [] }));
-            };
+            let project_id = session
+                .project_id
+                .as_deref()
+                .ok_or_else(no_project_memory)?;
             let jobs = engine.store.recall_jobs(project_id, query, limit)?;
             let facts = engine.store.recall_facts(project_id, query, 20)?;
             Ok(json!({ "jobs": jobs, "facts": facts }))
         }
         "memory_record_fact" => {
-            let Some(ref project_id) = session.project_id else {
-                return Ok(json!({ "skipped": "standalone session has no project memory" }));
-            };
+            let project_id = session
+                .project_id
+                .as_deref()
+                .ok_or_else(no_project_memory)?;
             let category = args.get("category").and_then(|v| v.as_str());
             let summary = args
                 .get("summary")
@@ -527,11 +583,6 @@ pub async fn execute_mcp_tool(
             }))
         }
         "orchestrator_dispatch" => {
-            if session.orchestrator_member.as_deref() != Some(caller) {
-                return Err(SwitchError::Validation(
-                    "Only the session orchestrator can dispatch agents.".into(),
-                ));
-            }
             let rationale = args
                 .get("rationale")
                 .and_then(|v| v.as_str())
@@ -553,11 +604,6 @@ pub async fn execute_mcp_tool(
             Ok(json!({ "dispatch_id": dispatch_id, "status": "scheduled" }))
         }
         "memory_curate_job" => {
-            if session.orchestrator_member.as_deref() != Some(caller) {
-                return Err(SwitchError::Validation(
-                    "Only the session orchestrator can curate completed jobs.".into(),
-                ));
-            }
             let member_handle = args
                 .get("member_handle")
                 .and_then(|v| v.as_str())
@@ -593,9 +639,10 @@ pub async fn execute_mcp_tool(
                 .unwrap_or("completed")
                 .to_string();
 
-            let Some(ref project_id) = session.project_id else {
-                return Ok(json!({ "skipped": "standalone session has no project memory" }));
-            };
+            let project_id = session
+                .project_id
+                .as_deref()
+                .ok_or_else(no_project_memory)?;
             let member = engine.store.get_member(session_id, &member_handle).ok();
             let traj = turn_id
                 .as_deref()
@@ -611,7 +658,7 @@ pub async fn execute_mcp_tool(
             }
 
             let job = engine.store.record_curated_job(RecordEpisodicJobParams {
-                project_id: project_id.clone(),
+                project_id: project_id.to_owned(),
                 session_id: Some(session_id.to_string()),
                 turn_id,
                 member_handle: member_handle.clone(),

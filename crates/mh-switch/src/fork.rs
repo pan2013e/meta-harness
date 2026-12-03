@@ -51,7 +51,7 @@ impl SwitchEngine {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let _git = runtime.git_merge_lock.lock().await;
+        let _checkout = runtime.integration_checkout.write().await;
         let root = self.resolve_session_repo_root(&source)?;
         let source_path = source
             .integration_wt_path
@@ -60,7 +60,10 @@ impl SwitchEngine {
             .ok_or_else(|| {
                 SwitchError::Validation("The source has no integration checkout.".into())
             })?;
-        let integration_head = clean_worktree_head(source_path).await?;
+        let integration_head = {
+            let _git = runtime.git_merge_lock.lock().await;
+            clean_worktree_head(source_path).await?
+        };
         let adapters = self.config.read().await.adapters.clone();
         let id = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let mut created_conversations: HashMap<String, Vec<String>> = HashMap::new();
@@ -126,6 +129,7 @@ impl SwitchEngine {
                         extra_env: Vec::new(),
                         // The bridge is attached when the committed fork is first opened.
                         mcp_bridge_spec: None,
+                        orchestrator_mcp_tools: false,
                         rules: Arc::new(RwLock::new(Vec::new())),
                     };
                     match self.supervisor.fork_member(spec, &acp_source).await {

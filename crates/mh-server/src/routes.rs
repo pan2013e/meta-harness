@@ -26,7 +26,7 @@ use mh_core::{
     expand_user_path, is_path_within, normalize_path,
 };
 use mh_store::{CreateSessionParams, PatchSessionParams, UpsertMemberParams};
-use mh_switch::{SwitchError, execute_mcp_tool, list_switch_tools};
+use mh_switch::{SwitchError, execute_mcp_tool, list_switch_tools_for_scope};
 
 use crate::mcp_bridge::BridgeCallPayload;
 use crate::{AppState, WebAssets};
@@ -2422,14 +2422,17 @@ async fn promote_session_changes(
 ) -> ApiResult<Value> {
     let runtime = state.switch.runtime(&session_id).await;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
-    let _merge = tokio::time::timeout(Duration::from_secs(5), runtime.git_merge_lock.lock())
-        .await
-        .map_err(|_| {
-            err_resp(
-                StatusCode::CONFLICT,
-                "The integration worktree is busy. Try promotion after the active turn finishes.",
-            )
-        })?;
+    let (_checkout, _merge) = tokio::time::timeout(Duration::from_secs(5), async {
+        let checkout = runtime.integration_checkout.read().await;
+        (checkout, runtime.git_merge_lock.lock().await)
+    })
+    .await
+    .map_err(|_| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "The integration worktree is busy. Try promotion after the active turn finishes.",
+        )
+    })?;
     let sess = state
         .switch
         .store
@@ -3083,7 +3086,16 @@ pub async fn internal_mcp_handler(
     }
 
     if payload.action == "list" {
-        return Json(json!({ "tools": list_switch_tools() })).into_response();
+        return match state
+            .switch
+            .tool_scope_for_member(&payload.session_id, &payload.caller)
+            .await
+        {
+            Ok(scope) => {
+                Json(json!({ "tools": list_switch_tools_for_scope(scope) })).into_response()
+            }
+            Err(_) => StatusCode::UNAUTHORIZED.into_response(),
+        };
     }
 
     let tool = payload.tool_name.as_deref().unwrap_or_default();

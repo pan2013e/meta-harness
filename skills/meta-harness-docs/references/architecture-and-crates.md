@@ -64,7 +64,7 @@ Never introduce upward or cyclic crate dependencies.
 ### `crates/mh-switch/src/`
 - `router.rs` — `SwitchEngine`, `SessionRuntime`, parallel turn queueing, delta context formatting (`<group_chat_updates>`, `<available_skills>`, `<activated_skills>`, `<orchestrator_telemetry>`, `<slash_commands>`), post-turn Git integration, conflict escalation, memory curation, 429 failover, context usage reporting, `/compact`, auto-title, `<250 ms` `cancel_session`.
 - `skills.rs` — Embedded `meta-harness-docs` hash-checked synchronization (`ensure_builtin_skills`), reset helper, global + `.agents/skills/` discovery, skill read & turn trajectory skill-event recording.
-- `mcp.rs` & `orchestrator.rs` — MCP tool schemas (`list_switch_tools`) & dispatch (`execute_mcp_tool`), telemetry formatting, and curation prompts.
+- `mcp.rs` & `orchestrator.rs` — MCP tool schemas, scope-aware catalogs and authorization, telemetry formatting, and curation prompts.
 - `fork.rs` & `questions.rs` — Session forking (worktree + native ACP fork support) and pending user questions, transcript cards, and turn-scoped cancellation.
 
 ### `crates/mh-server/src/`

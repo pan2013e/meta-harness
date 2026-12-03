@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock as SyncRwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,11 +27,11 @@ use mh_store::{
     NewMessageParams, PatchSessionParams, RecordEpisodicJobParams, StartTrajectoryParams, Store,
 };
 
-use crate::SwitchError;
 use crate::orchestrator::{
     MemoryCurationPromptInput, build_conflict_escalation_prompt, build_memory_curation_prompt,
     build_orchestrator_telemetry_block, pick_fallback_executor, truncate_str,
 };
+use crate::{SwitchError, SwitchToolScope};
 
 pub type BoxTurnFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<(String, String), SwitchError>> + Send + 'a>,
@@ -89,6 +89,15 @@ pub enum TurnPurpose {
         caller: String,
         deadline: tokio::time::Instant,
     },
+}
+
+impl TurnPurpose {
+    fn is_orchestrator_turn(&self) -> bool {
+        matches!(
+            self,
+            Self::OrchestratorTriage | Self::ConflictResolution(_) | Self::MemoryCuration { .. }
+        )
+    }
 }
 
 enum TurnContext {
@@ -190,6 +199,9 @@ pub struct PendingDispatch {
 
 pub struct SessionRuntime {
     pub git_merge_lock: Mutex<()>,
+    // A turn editing the integration checkout owns it exclusively. Git commands
+    // use a shared reservation and serialize their index/ref updates separately.
+    pub integration_checkout: RwLock<()>,
     pub lifecycle_lock: Mutex<()>,
     shared_cwd_lock: Mutex<()>,
     client_message_locks: Mutex<HashMap<uuid::Uuid, std::sync::Weak<Mutex<()>>>>,
@@ -197,6 +209,7 @@ pub struct SessionRuntime {
     pub wait_for_graph: Mutex<WaitForGraph>,
     pub chains: Mutex<HashMap<String, ChainState>>,
     pub active_member_chain: RwLock<HashMap<String, String>>,
+    turn_roles: SyncRwLock<HashMap<String, bool>>,
     pub member_statuses: RwLock<HashMap<String, (MemberStatus, Option<String>)>>,
     pub pending_permissions: Mutex<HashMap<String, PendingPermissionEntry>>,
     pub(crate) user_questions: Mutex<crate::questions::UserQuestions>,
@@ -213,6 +226,7 @@ impl Default for SessionRuntime {
     fn default() -> Self {
         Self {
             git_merge_lock: Mutex::new(()),
+            integration_checkout: RwLock::new(()),
             lifecycle_lock: Mutex::new(()),
             shared_cwd_lock: Mutex::new(()),
             client_message_locks: Mutex::default(),
@@ -220,6 +234,7 @@ impl Default for SessionRuntime {
             wait_for_graph: Mutex::new(WaitForGraph::new()),
             chains: Mutex::new(HashMap::new()),
             active_member_chain: RwLock::new(HashMap::new()),
+            turn_roles: SyncRwLock::default(),
             member_statuses: RwLock::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
             user_questions: Mutex::default(),
@@ -231,6 +246,50 @@ impl Default for SessionRuntime {
             active_turn_cancellations: Mutex::default(),
             prompt_accounting: RwLock::default(),
         }
+    }
+}
+
+impl SessionRuntime {
+    fn enter_turn_role<'a>(&'a self, handle: &'a str, purpose: &TurnPurpose) -> TurnRoleGuard<'a> {
+        self.turn_roles
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(handle.to_owned(), purpose.is_orchestrator_turn());
+        TurnRoleGuard {
+            runtime: self,
+            handle,
+        }
+    }
+
+    fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
+        let is_orchestrator = session.orchestrator_member.as_deref() == Some(caller)
+            && self
+                .turn_roles
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(caller)
+                .copied()
+                .unwrap_or(true);
+        SwitchToolScope {
+            is_orchestrator,
+            isolation_mode: session.isolation_mode,
+            has_project_memory: session.project_id.is_some(),
+        }
+    }
+}
+
+struct TurnRoleGuard<'a> {
+    runtime: &'a SessionRuntime,
+    handle: &'a str,
+}
+
+impl Drop for TurnRoleGuard<'_> {
+    fn drop(&mut self) {
+        self.runtime
+            .turn_roles
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(self.handle);
     }
 }
 
@@ -439,6 +498,23 @@ impl SwitchEngine {
         let rt = self.runtime(session_id).await;
         let guard = rt.member_statuses.read().await;
         guard.clone()
+    }
+
+    pub async fn tool_scope_for_member(
+        &self,
+        session_id: &str,
+        caller: &str,
+    ) -> Result<SwitchToolScope, SwitchError> {
+        let session = self.store.get_session(session_id)?;
+        if session.archived_at.is_some() {
+            return Err(SwitchError::Cancelled);
+        }
+        self.store.get_member(session_id, caller)?;
+        Ok(self.tool_scope(&session, caller).await)
+    }
+
+    pub(crate) async fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
+        self.runtime(&session.id).await.tool_scope(session, caller)
     }
 
     pub async fn list_pending_permissions(&self, session_id: &str) -> Vec<PendingPermissionView> {
@@ -1761,17 +1837,14 @@ impl SwitchEngine {
                 .await
                 .insert(member.handle.clone(), chain_id.to_string());
 
-            let is_orchestrator_context = matches!(
-                purpose,
-                TurnPurpose::OrchestratorTriage
-                    | TurnPurpose::ConflictResolution(_)
-                    | TurnPurpose::MemoryCuration { .. }
-            );
+            let is_orchestrator_context = purpose.is_orchestrator_turn();
+            // The harness can request tools while establishing its ACP session.
+            let turn_role = rt.enter_turn_role(&task.target, &purpose);
 
             let integration_edit = if is_orchestrator_context
                 && session.isolation_mode == IsolationMode::WorktreePerMember
             {
-                let lock = rt.git_merge_lock.lock();
+                let lock = rt.integration_checkout.write();
                 Some(tokio::select! {
                     biased;
                     _ = cancellation.changed() => return Err(SwitchError::Cancelled),
@@ -1925,6 +1998,8 @@ impl SwitchEngine {
                 startup_cancel: Some(cancellation.clone()),
                 extra_env: self.preview_environment(),
                 mcp_bridge_spec: mcp_spec,
+                // Some ACP adapters cache tools/list at ACP session setup.
+                orchestrator_mcp_tools: has_mcp_bridge && is_orchestrator_context,
                 rules,
             };
 
@@ -2162,6 +2237,7 @@ impl SwitchEngine {
                 } => result,
             };
             let family = TokenizerFamily::for_model(applied_model.as_deref().or(wanted_model));
+            drop(turn_role);
             *managed.active_turn_id.write().await = None;
             self.close_questions(session_id, Some(&turn_id)).await;
             if matches!(
@@ -2416,7 +2492,7 @@ impl SwitchEngine {
     ) -> (String, Vec<SkillSummary>, PromptOverhead) {
         let mut buf = turn_instructions(
             &member.handle,
-            session.orchestrator_member.as_deref() == Some(&member.handle),
+            purpose.is_orchestrator_turn(),
             purpose,
             scope.first_message,
         );
@@ -2479,34 +2555,10 @@ impl SwitchEngine {
             }
         }
 
-        if !unseen.is_empty() {
-            let beginning = format!(
-                "<group_chat_updates session=\"{}\" your_handle=\"@{}\">\n",
-                session.title, member.handle
-            );
-            accounting.mechanisms.push_str(&beginning);
-            buf.push_str(&beginning);
-            for m in unseen {
-                let prefix = format!(
-                    "  <msg seq=\"{}\" from=\"{}\" kind=\"{}\">",
-                    m.seq,
-                    m.sender_id,
-                    m.kind.as_str()
-                );
-                let message = message_context_text(m);
-                let text = truncate_str(&message, 600);
-                accounting.mechanisms.push_str(&prefix);
-                if m.sender_kind == SenderKind::System {
-                    accounting.mechanisms.push_str(&text);
-                }
-                accounting.mechanisms.push_str("</msg>\n");
-                buf.push_str(&prefix);
-                buf.push_str(&text);
-                buf.push_str("</msg>\n");
-            }
-            buf.push_str("</group_chat_updates>\n");
-            accounting.mechanisms.push_str("</group_chat_updates>\n");
-        }
+        let (updates, update_overhead) =
+            format_group_chat_updates(&session.title, &member.handle, unseen);
+        buf.push_str(&updates);
+        accounting.mechanisms.push_str(&update_overhead);
 
         match purpose {
             TurnPurpose::OrchestratorTriage => {
@@ -2562,7 +2614,7 @@ impl SwitchEngine {
         touched_files: &[String],
         purpose: &TurnPurpose,
         committed_in_turn: bool,
-        integration_edit: Option<tokio::sync::MutexGuard<'_, ()>>,
+        integration_edit: Option<tokio::sync::RwLockWriteGuard<'_, ()>>,
     ) {
         if matches!(
             purpose,
@@ -2584,6 +2636,8 @@ impl SwitchEngine {
                 session.integration_wt_path.as_deref(),
             )
         {
+            let rt = self.runtime(&session.id).await;
+            let _git = rt.git_merge_lock.lock().await;
             let int_wt = PathBuf::from(int_wt_str);
             let mut committed_dirty = false;
             if let Ok(Some((_, _, files))) =
@@ -2645,6 +2699,11 @@ impl SwitchEngine {
                 }
             };
             let auto_merge = self.config.read().await.git.auto_merge_clean_turns;
+            let _checkout = if auto_merge {
+                Some(rt.integration_checkout.read().await)
+            } else {
+                None
+            };
             let _merge_guard = if auto_merge {
                 Some(rt.git_merge_lock.lock().await)
             } else {
@@ -3585,6 +3644,85 @@ fn messages_after_compaction(messages: &[ChatMessage]) -> &[ChatMessage] {
         .map_or(messages, |index| &messages[index + 1..])
 }
 
+const GROUP_CHAT_BODY_BUDGET: usize = 6_000;
+const GROUP_CHAT_LATEST_LIMIT: usize = 3_000;
+const GROUP_CHAT_MESSAGE_LIMIT: usize = 800;
+
+fn format_group_chat_updates(
+    title: &str,
+    handle: &str,
+    messages: &[ChatMessage],
+) -> (String, String) {
+    if messages.is_empty() {
+        return (String::new(), String::new());
+    }
+
+    let latest_handoff = messages.iter().rposition(|message| {
+        message.sender_id != handle
+            && matches!(message.kind, MessageKind::Text | MessageKind::ConsultThread)
+    });
+    let bodies: Vec<_> = messages.iter().map(message_context_text).collect();
+    let mut shown = vec![0; messages.len()];
+    let mut remaining = GROUP_CHAT_BODY_BUDGET;
+    if let Some(index) = latest_handoff {
+        let length = bodies[index].chars().take(GROUP_CHAT_LATEST_LIMIT).count();
+        shown[index] = length;
+        remaining -= length;
+    }
+    for (index, body) in bodies.iter().enumerate().rev() {
+        if Some(index) != latest_handoff {
+            let length = body
+                .chars()
+                .take(remaining.min(GROUP_CHAT_MESSAGE_LIMIT))
+                .count();
+            shown[index] = length;
+            remaining -= length;
+        }
+    }
+
+    let mut updates =
+        format!("<group_chat_updates session=\"{title}\" your_handle=\"@{handle}\">\n");
+    let mut overhead = updates.clone();
+    for ((message, body), shown_chars) in messages.iter().zip(bodies).zip(shown) {
+        let prefix = format!(
+            "  <msg seq=\"{}\" from=\"{}\" kind=\"{}\">",
+            message.seq,
+            message.sender_id,
+            message.kind.as_str()
+        );
+        updates.push_str(&prefix);
+        overhead.push_str(&prefix);
+
+        let (body, hint) = match body.char_indices().nth(shown_chars) {
+            Some((end, _)) => {
+                let total_chars = shown_chars + body[end..].chars().count();
+                let before_seq = message.seq.saturating_add(1);
+                let trajectory = message.turn_id.as_ref().map_or_else(String::new, |id| {
+                    format!(" or trajectory_read(turn_id=\"{id}\")")
+                });
+                (
+                    &body[..end],
+                    format!(
+                        "\n[truncated {shown_chars}/{total_chars} chars — call chat_read_messages(before_seq={before_seq}){trajectory} for full text]"
+                    ),
+                )
+            }
+            None => (body.as_ref(), String::new()),
+        };
+        updates.push_str(body);
+        if message.sender_kind == SenderKind::System {
+            overhead.push_str(body);
+        }
+        for output in [&mut updates, &mut overhead] {
+            output.push_str(&hint);
+            output.push_str("</msg>\n");
+        }
+    }
+    updates.push_str("</group_chat_updates>\n");
+    overhead.push_str("</group_chat_updates>\n");
+    (updates, overhead)
+}
+
 fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
     if message.kind == MessageKind::UserQuestion {
         if let Some(answer) = message.metadata.get("answer") {
@@ -3599,6 +3737,121 @@ fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
         }
     }
     message.content.as_str().into()
+}
+
+#[cfg(test)]
+mod prompt_and_tool_scope_tests {
+    use super::*;
+    use crate::list_switch_tools_for_scope;
+
+    fn message(seq: i64, sender: &str, content: String) -> ChatMessage {
+        ChatMessage {
+            seq,
+            id: format!("message-{seq}"),
+            session_id: "session".into(),
+            chain_id: "chain".into(),
+            parent_msg_id: None,
+            sender_kind: SenderKind::Member,
+            sender_id: sender.into(),
+            recipients: Vec::new(),
+            kind: MessageKind::Text,
+            content,
+            turn_id: None,
+            metadata: Value::Null,
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn preserves_large_peer_handoff_even_with_later_own_message() {
+        let handoff = "界".repeat(2_500);
+        let batch = [
+            message(10, "peer", handoff.clone()),
+            message(11, "codex", "x".repeat(1_000)),
+        ];
+        let (updates, overhead) = format_group_chat_updates("Project", "codex", &batch);
+        assert!(updates.contains(&format!(">{handoff}</msg>")));
+        assert!(updates.contains("[truncated 800/1000 chars — call chat_read_messages(before_seq=12) for full text]</msg>"));
+        assert!(!overhead.contains('界'));
+        assert!(overhead.contains("chat_read_messages(before_seq=12)"));
+    }
+
+    #[test]
+    fn spends_the_body_budget_on_newer_messages_and_includes_exact_retrieval_hints() {
+        let mut batch = (1..=18)
+            .map(|seq| message(seq, "reviewer", "界".repeat(3_500)))
+            .collect::<Vec<_>>();
+        if let Some(last) = batch.last_mut() {
+            last.kind = MessageKind::ConsultThread;
+            last.turn_id = Some("turn-18".to_owned());
+        }
+        let (updates, _) = format_group_chat_updates("Project", "codex", &batch);
+        assert_eq!(updates.chars().filter(|&ch| ch == '界').count(), 6_000);
+        assert_eq!(updates.matches("<msg ").count(), 18);
+        assert!(updates.contains(
+            "[truncated 0/3500 chars — call chat_read_messages(before_seq=2) for full text]</msg>"
+        ));
+        assert!(updates.contains("[truncated 600/3500 chars — call chat_read_messages(before_seq=15) for full text]</msg>"));
+        assert!(updates.contains("[truncated 3000/3500 chars — call chat_read_messages(before_seq=19) or trajectory_read(turn_id=\"turn-18\") for full text]</msg>"));
+    }
+
+    #[test]
+    fn catalog_follows_project_isolation_and_current_turn_role() {
+        let runtime = SessionRuntime::default();
+        let mut session = Session {
+            id: "session".into(),
+            project_id: None,
+            title: String::new(),
+            base_branch: None,
+            base_commit_sha: None,
+            integration_branch: None,
+            integration_wt_path: None,
+            isolation_mode: IsolationMode::SharedCwd,
+            orchestrator_member: Some("codex".into()),
+            confirm_before_dispatch: false,
+            max_hops: 6,
+            permission_policy: mh_core::PermissionPolicy::RequireApproval,
+            working_summary: String::new(),
+            pinned: false,
+            guidance_mode: GuidanceMode::Queue,
+            forked_from: None,
+            archived_at: None,
+            created_at: 0,
+            updated_at: 0,
+        };
+        for mode in [IsolationMode::WorktreePerMember, IsolationMode::SharedCwd] {
+            for has_project in [false, true] {
+                session.isolation_mode = mode;
+                session.project_id = has_project.then(|| "project".into());
+                for (caller, purpose, orchestrator) in [
+                    ("codex", None, true),
+                    ("codex", Some(TurnPurpose::OrchestratorTriage), true),
+                    ("codex", Some(TurnPurpose::AgentDispatch), false),
+                    ("codex", Some(TurnPurpose::Normal), false),
+                    ("claude", Some(TurnPurpose::Normal), false),
+                    ("claude", None, false),
+                ] {
+                    let _turn = purpose
+                        .as_ref()
+                        .map(|purpose| runtime.enter_turn_role(caller, purpose));
+                    let tools = list_switch_tools_for_scope(runtime.tool_scope(&session, caller));
+                    let contains = |name: &str| tools.iter().any(|tool| tool["name"] == name);
+                    assert!(contains("chat_send_message"));
+                    assert!(contains("chat_read_messages"));
+                    assert_eq!(contains("orchestrator_dispatch"), orchestrator);
+                    assert_eq!(contains("models_list_catalog"), orchestrator);
+                    assert_eq!(contains("memory_curate_job"), orchestrator && has_project);
+                    assert_eq!(contains("memory_recall"), has_project);
+                    assert_eq!(contains("memory_record_fact"), has_project);
+                    assert_eq!(
+                        contains("peer_consult"),
+                        mode == IsolationMode::WorktreePerMember
+                    );
+                }
+            }
+        }
+        assert!(runtime.tool_scope(&session, "codex").is_orchestrator);
+    }
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

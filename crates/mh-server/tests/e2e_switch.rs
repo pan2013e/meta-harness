@@ -1785,6 +1785,180 @@ async fn start_test_server(
     start_server_with_root(auth_required, None).await
 }
 
+#[tokio::test]
+async fn internal_mcp_uses_the_current_turn_role_and_session_scope() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let repo = temp.path().join("scope-project");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Scope", repo.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let create_session = |path: String, mode: &str| {
+        http.post(format!("{base}/api/{path}")).json(&json!({
+            "isolation_mode": mode, "orchestrator_member": "codex",
+        }))
+    };
+    let mut sessions = Vec::new();
+    let project_sessions = format!("projects/{}/sessions", project.id);
+    for (path, mode) in [
+        (project_sessions.clone(), "worktree_per_member"),
+        (project_sessions, "shared_cwd"),
+        ("sessions".into(), "shared_cwd"),
+    ] {
+        let created: Value = create_session(path, mode)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        sessions.push(created["session"]["id"].as_str().unwrap().to_owned());
+    }
+
+    let bridge = |session: &str, caller: &str, tool: Option<&str>| {
+        http.post(format!("{base}/internal/mcp"))
+            .bearer_auth(engine.member_bridge_token(session, caller))
+            .json(&json!({
+                "session_id":session, "caller":caller,
+                "action": if tool.is_some() { "call" } else { "list" },
+                "tool_name":tool, "arguments":{},
+            }))
+    };
+    async fn response(req: reqwest::RequestBuilder) -> Value {
+        req.send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+    let has = |catalog: &Value, name: &str| {
+        catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == name)
+    };
+
+    let isolated = &sessions[0];
+    let executor = response(bridge(isolated, "claude", None)).await;
+    assert!(has(&executor, "peer_consult"));
+    assert!(has(&executor, "memory_recall"));
+    for tool in [
+        "orchestrator_dispatch",
+        "memory_curate_job",
+        "models_list_catalog",
+    ] {
+        assert!(!has(&executor, tool));
+        assert_eq!(
+            response(bridge(isolated, "claude", Some(tool))).await["isError"],
+            true
+        );
+    }
+    let shared = &sessions[1];
+    assert!(!has(
+        &response(bridge(shared, "codex", None)).await,
+        "peer_consult"
+    ));
+    assert_eq!(
+        response(bridge(shared, "codex", Some("peer_consult"))).await["isError"],
+        true
+    );
+    let quick = &sessions[2];
+    let quick_tools = response(bridge(quick, "codex", None)).await;
+    assert!(has(&quick_tools, "orchestrator_dispatch"));
+    for tool in ["memory_recall", "memory_record_fact", "memory_curate_job"] {
+        assert!(!has(&quick_tools, tool));
+        assert_eq!(
+            response(bridge(quick, "codex", Some(tool))).await["isError"],
+            true
+        );
+    }
+
+    let idle = response(bridge(isolated, "codex", None)).await;
+    assert!(has(&idle, "orchestrator_dispatch"));
+    assert!(has(&idle, "memory_curate_job"));
+    let mut events = engine.events_tx.subscribe();
+    let turn = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let session = isolated.clone();
+        async move {
+            engine
+                .execute_member_turn(
+                    &session,
+                    "catalog-check",
+                    DispatchTaskSpec {
+                        target: "codex".into(),
+                        model: None,
+                        effort: None,
+                        task_brief: "[MOCK:ASK_USER]".into(),
+                        mode: "parallel".into(),
+                    },
+                    TurnPurpose::AgentDispatch,
+                )
+                .await
+        }
+    });
+    let question = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let mh_core::WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.kind == MessageKind::UserQuestion
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let catalog = response(bridge(isolated, "codex", None)).await;
+    assert!(!has(&catalog, "orchestrator_dispatch"));
+    assert!(!has(&catalog, "memory_curate_job"));
+    assert!(has(&catalog, "memory_record_fact"));
+    let denied = response(bridge(isolated, "codex", Some("orchestrator_dispatch"))).await;
+    assert_eq!(denied["isError"], true);
+    assert!(
+        denied["error"]
+            .as_str()
+            .unwrap()
+            .contains("Only the session orchestrator")
+    );
+    assert!(
+        engine
+            .store
+            .get_member(isolated, "codex")
+            .unwrap()
+            .worktree_path
+            .unwrap()
+            .ends_with("_exec_codex")
+    );
+    response(
+        http.post(format!(
+            "{base}/api/sessions/{isolated}/questions/{}",
+            question.id
+        ))
+        .json(&json!({"action":"decline"})),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(30), turn)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(has(
+        &response(bridge(isolated, "codex", None)).await,
+        "orchestrator_dispatch"
+    ));
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
 async fn start_server_with_root(
     auth_required: bool,
     root: Option<std::path::PathBuf>,

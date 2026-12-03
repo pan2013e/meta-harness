@@ -6,7 +6,7 @@ pub mod router;
 pub mod skills;
 
 pub use error::SwitchError;
-pub use mcp::{execute_mcp_tool, list_switch_tools};
+pub use mcp::{SwitchToolScope, execute_mcp_tool, list_switch_tools, list_switch_tools_for_scope};
 pub use router::{SwitchEngine, TurnPurpose, UserMessageContext};
 pub use skills::{
     BUILTIN_META_HARNESS_DOCS_FILES, BUILTIN_META_HARNESS_DOCS_ID, ensure_builtin_skills,

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Scope agent tool catalogs to the active turn and workspace. Preserve longer peer handoffs in prompt context and give agents a way to retrieve full messages when previews are clipped.
+
 ## 0.24.1
 
 - Retry interrupted sends without dispatching a second turn. Keep the terminal startup watchdog active until the shell responds.

@@ -21,6 +21,41 @@ export default defineConfig({
       }
     },
   }],
+  build: {
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+          // Keep the deferred editor bundles aligned with Monaco's module layers.
+          const monacoPath = id.split("/node_modules/monaco-editor/esm/vs/")[1];
+          if (!monacoPath || monacoPath.includes("?")) return;
+          const [area, section, feature] = monacoPath.split("/");
+          if (area === "base") {
+            if (section !== "browser") return "monaco-base";
+            if (feature === "ui" && !monacoPath.endsWith("/iconLabels.js")) return "monaco-ui";
+            return "monaco-dom";
+          }
+          if (area === "platform") return "monaco-platform";
+          if (area !== "editor") return;
+          if (section === "contrib") return `monaco-${feature}`;
+          if (section === "common") {
+            if (["model", "tokens", "commands", "services", "languages", "cursorCommon.js"].includes(feature)) return "monaco-model";
+            if (["cursor", "viewModel", "viewLayout"].includes(feature)) return "monaco-layout";
+            return "monaco-editor-core";
+          }
+          if (section === "browser") {
+            if (feature === "widget") return "monaco-widget";
+            const viewSupport = /\/(domFontInfo|dynamicViewOverlay|renderingContext|viewLayer|viewPart)\.js$/;
+            if (["viewParts", "gpu"].includes(feature) || viewSupport.test(monacoPath)) {
+              return "monaco-view-parts";
+            }
+            return "monaco-view";
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     proxy: {

@@ -10,7 +10,9 @@ pub mod scoped_file;
 pub mod skills;
 pub mod tokens;
 
-pub use chat_image::{ChatImage, ChatImageInput, MAX_CHAT_IMAGES, MAX_CHAT_REQUEST_BYTES};
+pub use chat_image::{
+    ChatImage, ChatImageInput, MAX_CHAT_IMAGES, MAX_CHAT_REQUEST_BYTES, MAX_IMAGE_BYTES,
+};
 pub use config::*;
 pub use dag::WaitForGraph;
 pub use domain::*;

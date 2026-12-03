@@ -93,6 +93,8 @@ impl Config {
 #[derive(Deserialize)]
 pub struct OpenPreview {
     path: Option<String>,
+    #[serde(default)]
+    embedded: bool,
 }
 
 pub async fn open(
@@ -119,7 +121,11 @@ pub async fn open(
         return unavailable();
     }
     let grant = web_preview::issue(&format!("port:{port}"), &id, authority.as_str(), &login);
-    let src = format!("/port-preview/{port}/{grant}{target}")
+    let src = format!("/port-preview/{port}/{grant}{target}");
+    if query.embedded {
+        return private(axum::Json(serde_json::json!({ "src": src })).into_response());
+    }
+    let src = src
         .replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
@@ -293,7 +299,15 @@ async fn proxy(
             Ok(stream) => (stream, address),
             Err(_) => {
                 let fallback = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
-                (tokio::net::TcpStream::connect(fallback).await?, fallback)
+                let stream = tokio::net::TcpStream::connect(fallback)
+                    .await
+                    .map_err(|error| {
+                        (
+                            "Could not connect to the demo on this loopback port.",
+                            std::io::Error::other(error),
+                        )
+                    })?;
+                (stream, fallback)
             }
         };
         if let Ok(value) = HeaderValue::from_str(&address.to_string()) {
@@ -302,19 +316,34 @@ async fn proxy(
         if has_origin && let Ok(value) = HeaderValue::from_str(&format!("http://{address}")) {
             request.headers_mut().insert(header::ORIGIN, value);
         }
-        let (mut sender, connection) = http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(std::io::Error::other)?;
+        let (mut sender, connection) =
+            http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|error| {
+                    (
+                        "The demo server did not complete the HTTP connection.",
+                        std::io::Error::other(error),
+                    )
+                })?;
         tokio::spawn(async move {
             let _ = connection.with_upgrades().await;
         });
         sender
             .send_request(request)
             .await
-            .map_err(std::io::Error::other)
+            .map_err(|error| ("The demo server accepted the connection but did not send a valid HTTP response. Check the demo logs.", std::io::Error::other(error)))
     };
-    let Ok(Ok(mut response)) = tokio::time::timeout(Duration::from_secs(15), send).await else {
-        return upstream_error("No response from the selected loopback port.");
+    let mut response = match tokio::time::timeout(Duration::from_secs(15), send).await {
+        Ok(Ok(response)) => response,
+        Ok(Err((message, error))) => {
+            tracing::debug!(port, %error, "Demo preview upstream failed");
+            return upstream_error(message);
+        }
+        Err(_) => {
+            return upstream_error(
+                "The demo did not respond on this loopback port within 15 seconds.",
+            );
+        }
     };
     let upgraded = response.status() == StatusCode::SWITCHING_PROTOCOLS;
     if upgraded {
@@ -467,6 +496,13 @@ mod tests {
 
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = upstream.local_addr().unwrap().port();
+        let empty_reply = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let empty_reply_port = empty_reply.local_addr().unwrap().port();
+        let empty_reply_task = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = empty_reply.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 2048]).await;
+        });
         let upstream_task = tokio::spawn(async move {
             axum::serve(
                 upstream,
@@ -542,7 +578,7 @@ mod tests {
             crate::auth::AuthConfig::for_listener(addr, true, Some(secret.clone())).unwrap();
         auth.workspace_root = Some(temp.path().to_owned());
         auth.port_preview = Config::parse(
-            &format!("{port},4410,{}", addr.port()),
+            &format!("{port},{empty_reply_port},4410,{}", addr.port()),
             [addr.port(), 19090, 4411],
         )
         .unwrap();
@@ -568,6 +604,11 @@ mod tests {
         );
         assert_eq!(
             client.get(&launch).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let embedded = format!("{launch}&embedded=true");
+        assert_eq!(
+            client.get(&embedded).send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
@@ -603,6 +644,31 @@ mod tests {
             .split(';')
             .next()
             .unwrap();
+        let embedded = client
+            .get(embedded)
+            .header(header::COOKIE, paired_cookie)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        let embedded_src = embedded["src"].as_str().unwrap();
+        assert!(embedded_src.starts_with(&format!("/port-preview/{port}/")));
+        let embedded_asset = format!("{root}{embedded_src}");
+        assert_eq!(
+            client
+                .get(&embedded_asset)
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "demo asset"
+        );
         let issued = client
             .get(&launch)
             .header(header::COOKIE, paired_cookie)
@@ -675,6 +741,40 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(message.to_text().unwrap(), "hot reload");
+        let empty_launch = format!(
+            "{root}/api/sessions/{}/ports/{empty_reply_port}/open",
+            session.id
+        );
+        let wrapper = client
+            .get(empty_launch)
+            .header(header::COOKIE, paired_cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let empty_path = wrapper
+            .split_once("src=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let empty = client
+            .get(format!("{root}{empty_path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::BAD_GATEWAY);
+        assert!(
+            empty
+                .text()
+                .await
+                .unwrap()
+                .contains("accepted the connection")
+        );
+        empty_reply_task.await.unwrap();
         assert!(
             client
                 .post(format!("{root}/api/auth/logout"))
@@ -687,6 +787,10 @@ mod tests {
         );
         assert_eq!(
             client.get(&asset).send().await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client.get(embedded_asset).send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
         upstream_task.abort();

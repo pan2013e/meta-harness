@@ -14,6 +14,7 @@ pub mod routes;
 mod service_latency;
 mod settings;
 mod skills;
+mod trajectory_image;
 mod web_preview;
 pub mod ws;
 
@@ -333,6 +334,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/trajectories", get(routes::list_trajectories))
         .route("/api/trajectories/{turn_id}", get(routes::get_trajectory))
+        .route(
+            "/api/trajectories/{turn_id}/events/{event_id}/image",
+            get(trajectory_image::get),
+        )
         .route("/api/ws", get(ws::ws_handler))
         .layer(middleware::from_fn_with_state(
             state.clone(),

@@ -1600,6 +1600,23 @@ describe("UI primitives", () => {
     expect(screen.getByText("Next, run the check.")).toBeTruthy();
   });
 
+  it("loads a Codex image from its recorded event only when the tool is expanded", async () => {
+    const [entry] = groupTrajectoryEvents([{
+      id: 7, turn_id: "turn", event_kind: "tool_call", created_at: 0,
+      payload: {
+        name: "view_image", title: "View Image C:\\Temp\\demo.png", status: "completed",
+        rawInput: { path: "C:\\Temp\\demo.png" },
+      },
+    }]);
+    render(<TrajectoryRow entry={entry} />);
+    expect(screen.queryByAltText("demo.png")).toBeNull();
+    fireEvent.click(screen.getByText("View Image C:\\Temp\\demo.png"));
+    const image = await screen.findByAltText("demo.png");
+    expect(image.getAttribute("src")).toBe("/api/trajectories/turn/events/7/image");
+    fireEvent.error(image);
+    expect(screen.getByText("Image unavailable at its original location.")).toBeTruthy();
+  });
+
   it.each([
     "Run mcp_meta-harness-switch_chat_read_messages",
     "mcp.meta-harness-switch.chat_read_messages",
@@ -1632,18 +1649,32 @@ describe("UI primitives", () => {
     expect(link?.getAttribute("href")).toBe("/api/sessions/s_1/files/index.html");
   });
 
-  it("renders consult questions and forwards only the enabled demo links", () => {
-    useAppStore.setState({ previewPortRanges: [{ start: 9998, end: 10000 }] });
-    render(<MessageRow consultReplies={[]} message={{
+  it("renders consult questions and opens enabled demo links in sandboxed workspace tabs", async () => {
+    const src = "/port-preview/9999/test-grant/demo?a=1#result";
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ src })));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({ workspaceTabs: [], activeTabId: null, previewPortRanges: [{ start: 9998, end: 10000 }] });
+    const { container } = render(<WorkspaceTabs><MessageRow consultReplies={[]} message={{
       ...cachedChatMessage, kind: "consult_thread", sender_kind: "member", sender_id: "codex",
       metadata: { target: "claude" }, content: "**Round two**\n\n- Open `http://localhost:9999/demo?a=1#result`.\n- [Backend](http://localhost:4410/).\n- Try localhost:9999/x.",
-    }} />);
+    }} /></WorkspaceTabs>);
     expect(screen.getByText("Round two").tagName).toBe("STRONG");
     expect(screen.getByRole("link", { name: "http://localhost:9999/demo?a=1#result" }).getAttribute("href"))
       .toBe("/api/sessions/cached-chat/ports/9999/open?path=%2Fdemo%3Fa%3D1%23result");
     expect(screen.getByRole("link", { name: "localhost:9999/x" }).getAttribute("href"))
       .toBe("/api/sessions/cached-chat/ports/9999/open?path=%2Fx");
     expect(screen.getByRole("link", { name: "Backend" }).getAttribute("href")).toBe("http://localhost:4410/");
+    fireEvent.click(screen.getByRole("link", { name: "http://localhost:9999/demo?a=1#result" }));
+    expect(screen.getByRole("button", { name: "Port 9999 preview" }).getAttribute("aria-current")).toBe("page");
+    await waitFor(() => {
+      const frame = container.querySelector("iframe");
+      expect(frame?.getAttribute("src")).toBe(src);
+      expect(frame?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    });
+    expect(request).toHaveBeenCalledWith(
+      "/api/sessions/cached-chat/ports/9999/open?path=%2Fdemo%3Fa%3D1%23result&embedded=true",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
   });
 
   it("preserves the nested lists, headings, and mixed inline markup in Antigravity replies", () => {

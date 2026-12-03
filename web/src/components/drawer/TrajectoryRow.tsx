@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { ChevronRight, FileCode, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
 import { DiffViewer } from "../common/DiffViewer";
 import { MarkdownBlock } from "../common/MarkdownBlock";
@@ -42,7 +42,22 @@ function QuestionStep({ message }: { message: ChatMessage }) {
   );
 }
 
+function TrajectoryImage({ src, name }: { src: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? (
+    <p className="text-ink-muted">Image unavailable at its original location.</p>
+  ) : (
+    <img
+      alt={name}
+      src={src}
+      onError={() => setFailed(true)}
+      className="max-h-96 max-w-full rounded-lg border border-line object-contain"
+    />
+  );
+}
+
 export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, actor }: { entry: TrajectoryEntry; sessionId?: string; actor?: string }) {
+  const [expanded, setExpanded] = useState(false);
   if (entry.type === "question") return <QuestionStep message={entry.message} />;
   if (entry.type === "tool") {
     const activity = switchToolLabel(entry, actor);
@@ -69,7 +84,10 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     const showCommand = typeof command === "string" && command !== title;
     const output = entry.output || entry.content.join("\n") || (typeof entry.result === "string" ? entry.result : "");
     return (
-      <details className="group rounded-xl border border-line bg-elevated/50 text-xs">
+      <details
+        className="group rounded-xl border border-line bg-elevated/50 text-xs"
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
+      >
         <summary className="flex list-none items-center gap-2 rounded-xl px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
           <Icon size={15} className="shrink-0 text-brand-ink" />
           <span className={`min-w-0 flex-1 truncate ${terminal ? "font-mono" : "font-medium"}`} title={title}>
@@ -87,6 +105,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
           {!subagent && !showCommand && entry.input !== undefined && !terminal && (
             <details><summary className="text-ink-muted">Input</summary><pre className="overflow-x-auto p-1">{JSON.stringify(entry.input, null, 2)}</pre></details>
           )}
+          {expanded && entry.image && <TrajectoryImage key={entry.image.src} {...entry.image} />}
           {output && (
             <div>
               <h4 className="mb-1 text-ink-muted">{entry.outputTruncated ? "Output (last 24,000 characters)" : "Output"}</h4>

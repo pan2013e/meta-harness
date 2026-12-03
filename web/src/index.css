@@ -239,24 +239,35 @@ samp,
   }
 
   .terminal-touch-keyboard {
-    max-height: min(48dvh, calc(var(--workspace-height, 100dvh) * 0.48));
+    --terminal-key-height: clamp(2.75rem, 7dvh, 3.25rem);
+    --terminal-special-key-height: clamp(2.75rem, 6dvh, 3rem);
+    max-height: min(56dvh, calc(var(--workspace-height, 100dvh) * 0.56));
     overflow-y: auto;
     overscroll-behavior: contain;
     user-select: none;
   }
 
+  @media (orientation: landscape) and (max-height: 500px) {
+    .terminal-touch-keyboard {
+      --terminal-key-height: clamp(1.75rem, 10dvh, 2.75rem);
+      --terminal-special-key-height: clamp(1.75rem, 9dvh, 2.5rem);
+      max-height: min(62dvh, calc(var(--workspace-height, 100dvh) * 0.62));
+    }
+  }
+
   .terminal-key {
-    @apply flex min-w-0 items-center justify-center rounded-md border border-line bg-elevated px-0.5 font-mono text-sm text-ink active:bg-brand-soft aria-pressed:bg-brand-soft aria-pressed:text-brand-ink disabled:opacity-45;
-    height: clamp(1.35rem, 6.75dvh, 2.05rem);
+    @apply flex min-w-0 items-center justify-center rounded-lg border border-line bg-elevated px-0.5 font-mono text-base text-ink active:bg-brand-soft aria-pressed:bg-brand-soft aria-pressed:text-brand-ink disabled:opacity-45;
+    height: var(--terminal-key-height);
+    touch-action: manipulation;
   }
 
   .terminal-key-special {
-    @apply shrink-0 px-2 text-[11px];
-    height: clamp(1.35rem, 5dvh, 1.8rem);
+    @apply min-w-11 shrink-0 px-2 text-xs;
+    height: var(--terminal-special-key-height);
   }
 
   .terminal-key-modifier {
-    @apply w-10 shrink-0 bg-inset text-xs;
+    @apply w-11 shrink-0 bg-inset text-xs;
   }
 
   .context-help-button {

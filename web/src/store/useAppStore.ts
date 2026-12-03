@@ -220,6 +220,7 @@ interface AppState {
   setDiffModalOpen: (open: boolean) => void;
   openFileTab: (sessionId: string, path: string) => void;
   openWebTab: (address: string) => void;
+  openPortPreviewTab: (sessionId: string, port: number, path: string) => void;
   openShellTab: () => void;
   openSessionTab: (sessionId: string) => Promise<void>;
   activateTab: (tabId: string) => Promise<void>;
@@ -336,6 +337,7 @@ export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
   | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string }
   | { kind: "web"; id: string; url: string; title: string }
+  | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
   | { kind: "draft"; id: string; projectId: string | null; title: string }
   | {
       kind: "shell";
@@ -651,6 +653,9 @@ export const useAppStore = create<AppState>((set, get) => {
         throw new Error("Enter an external HTTP or HTTPS URL.");
       }
       showTab({ id: `web:${url.href}`, kind: "web", url: url.href, title: url.hostname });
+    },
+    openPortPreviewTab: (sessionId, port, path) => {
+      showTab({ id: `port:${sessionId}:${port}:${path}`, kind: "port", sessionId, port, path, title: `Port ${port} preview` });
     },
     openShellTab: () => {
       const { activeSession, members, projects, sessionLoading, workspaceLoadError, workspaceTabs } = get();

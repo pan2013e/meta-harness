@@ -1,14 +1,14 @@
 import { DownloadLink } from "./FileDownload";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, Loader2, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { sessionFileUrl } from "../../api/client";
+import { loadPortPreview, sessionFileUrl } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
 import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
 
 const warmTerminal = () => { void preloadTerminal().catch(() => undefined); };
-const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, shell: Terminal };
+const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, port: Globe, shell: Terminal };
 const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-md p-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink sm:px-2";
 
 function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
@@ -16,6 +16,28 @@ function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
   return state.activeProjectId === tab.projectId
     ? state.openSessionTab(tab.sessionId)
     : state.selectProject(tab.projectId, tab.sessionId);
+}
+
+function PortPreview({ sessionId, port, path, title }: Extract<WorkspaceTab, { kind: "port" }>) {
+  const [preview, setPreview] = useState<{ src: string } | { error: string } | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    void loadPortPreview(sessionId, port, path, abort.signal).then(
+      ({ src }) => {
+        if (!abort.signal.aborted) setPreview({ src });
+      },
+      () => {
+        if (!abort.signal.aborted) setPreview({ error: "This demo preview is unavailable. Check that the chat is active and the port is enabled." });
+      },
+    );
+    return () => abort.abort();
+  }, [sessionId, port, path]);
+
+  if (preview && "src" in preview) {
+    return <iframe title={title} src={preview.src} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"
+      className="min-h-0 w-full flex-1 border-0 bg-white" />;
+  }
+  return <p role="status" className="p-5 text-sm text-ink-muted">{preview?.error ?? "Opening demo preview…"}</p>;
 }
 
 export function WorkspaceTabs({ children, navigation }: {
@@ -178,6 +200,7 @@ export function WorkspaceTabs({ children, navigation }: {
       return (
         <section key={tab.id} className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           {tab.kind === "file" && <FilePreview sessionId={tab.sessionId} path={tab.path} />}
+          {tab.kind === "port" && <PortPreview {...tab} />}
           {tab.kind === "web" && (
             <iframe title={tab.title} src={tab.url} sandbox="allow-scripts" referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0 bg-white" />

@@ -19,6 +19,7 @@ export interface ToolEntry {
   output: string;
   outputTruncated: boolean;
   content: string[];
+  image?: { src: string; name: string };
   subagentSessions?: Map<string, TrajectoryEvent[]>;
   edits: Array<{ path: string; diff?: string; before?: string; after?: string }>;
 }
@@ -149,6 +150,14 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[], questions: read
     tool.status = asText(payload.status) ?? tool.status;
     if (payload.rawInput != null) tool.input = payload.rawInput;
     if (payload.rawOutput != null) tool.result = payload.rawOutput;
+    const imagePath = asText(input.path);
+    if (payload.status === "completed" && imagePath &&
+        (payload.name === "view_image" || payload.title === `View Image ${imagePath}`)) {
+      tool.image = {
+        src: `/api/trajectories/${encodeURIComponent(event.turn_id)}/events/${event.id}/image`,
+        name: imagePath.split(/[/\\]/).at(-1) || "Viewed image",
+      };
+    }
 
     const delta = asText(payload.output_delta ?? legacyOutput.data ?? payload.output_tail);
     if (delta) {

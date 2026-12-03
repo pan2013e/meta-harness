@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep detached Docker demo servers controllable by the same session member after its ACP worker hibernates.
+- Show Codex View Image results in expanded trajectories. Introduce Meta-Harness in the first ACP message and include the current agent role and caller on each turn.
+- Bundle basic Linux network, process, and file utilities in Docker. Open forwarded demos in workspace tabs and report which stage of a loopback preview failed.
+- Enlarge the touch targets on the in-app terminal keyboard.
+
 ## 0.23.0
 
 - Clone a Git repository into a new or empty directory from the project folder picker.

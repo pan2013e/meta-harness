@@ -38,6 +38,8 @@ pub type BoxTurnFuture<'a> = std::pin::Pin<
 >;
 
 const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
+const META_HARNESS_INTRODUCTION: &str =
+    " Use the role and caller given with each turn as the current session context.";
 
 #[derive(Default)]
 pub struct UserMessageContext {
@@ -58,6 +60,7 @@ fn client_time_zone(value: &str) -> bool {
 struct PromptScope<'a> {
     skills: &'a [SkillSummary],
     time_zone: Option<&'a str>,
+    first_message: bool,
 }
 
 #[derive(Default)]
@@ -76,6 +79,7 @@ struct PromptAccounting {
 #[derive(Debug, Clone)]
 pub enum TurnPurpose {
     Normal,
+    AgentDispatch,
     OrchestratorTriage,
     ConflictResolution(ConflictResolution),
     MemoryCuration {
@@ -85,6 +89,49 @@ pub enum TurnPurpose {
         caller: String,
         deadline: tokio::time::Instant,
     },
+}
+
+fn turn_instructions(
+    handle: &str,
+    is_orchestrator: bool,
+    purpose: &TurnPurpose,
+    first_message: bool,
+) -> String {
+    let role = if is_orchestrator {
+        "the session orchestrator"
+    } else {
+        "a session member (executor)"
+    };
+    let source = match purpose {
+        TurnPurpose::Normal | TurnPurpose::OrchestratorTriage => "the user".to_owned(),
+        TurnPurpose::AgentDispatch => "another agent in this session".to_owned(),
+        TurnPurpose::PeerConsult { caller, .. } => format!("another agent (@{caller})"),
+        TurnPurpose::ConflictResolution(_) | TurnPurpose::MemoryCuration { .. } => {
+            "Meta-Harness".to_owned()
+        }
+    };
+    let introduction = if first_message {
+        META_HARNESS_INTRODUCTION
+    } else {
+        ""
+    };
+    format!(
+        "<meta_harness_context>You are @{handle}, {role} in the Meta-Harness app. This turn was invoked by {source}.{introduction}</meta_harness_context>\n",
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn turn_context_introduces_the_app_once_and_tracks_the_current_invocation() {
+    let initial = turn_instructions("codex", true, &TurnPurpose::OrchestratorTriage, true);
+    assert!(initial.contains("@codex, the session orchestrator"));
+    assert!(initial.contains("invoked by the user"));
+    assert!(initial.contains(META_HARNESS_INTRODUCTION));
+
+    let later = turn_instructions("codex", false, &TurnPurpose::AgentDispatch, false);
+    assert!(later.contains("@codex, a session member (executor)"));
+    assert!(later.contains("invoked by another agent"));
+    assert!(!later.contains(META_HARNESS_INTRODUCTION));
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1364,7 +1411,7 @@ impl SwitchEngine {
                 let cid = chain_id.to_string();
                 tokio::spawn(async move {
                     let _ = engine
-                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::Normal)
+                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
                         .await;
                 });
             }
@@ -1377,7 +1424,7 @@ impl SwitchEngine {
             tokio::spawn(async move {
                 for spec in sequential {
                     if engine
-                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::Normal)
+                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
                         .await
                         .is_err()
                     {
@@ -1731,7 +1778,7 @@ impl SwitchEngine {
             let context_chain = original_chain.as_deref().unwrap_or(chain_id);
             let images = if matches!(
                 purpose,
-                TurnPurpose::Normal | TurnPurpose::OrchestratorTriage
+                TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage
             ) {
                 self.store.list_chain_images(session_id, context_chain)?
             } else {
@@ -1982,7 +2029,8 @@ impl SwitchEngine {
             .await;
 
             // Build token-conscious delta prompt
-            let unseen = if new_acp_sid != member.acp_session_id {
+            let fresh_context = new_acp_sid != member.acp_session_id;
+            let unseen = if fresh_context {
                 self.store.list_messages(session_id, None, 50)
             } else {
                 self.store
@@ -2017,6 +2065,7 @@ impl SwitchEngine {
                     PromptScope {
                         skills: &session_skills,
                         time_zone: time_zone.as_deref().filter(|value| client_time_zone(value)),
+                        first_message: fresh_context || member.last_seen_msg_seq == 0,
                     },
                 )
                 .await;
@@ -2219,8 +2268,10 @@ impl SwitchEngine {
                         .await?;
                     // Automatic Orchestrator / peer failover when an executor hits 429
                     if !is_orchestrator_context && let AcpError::RateLimited(msg) = &error {
-                        self.attempt_429_failover(&session, chain_id, &member, &task, msg)
-                            .await;
+                        self.attempt_429_failover(
+                            &session, chain_id, &member, &task, msg, &purpose,
+                        )
+                        .await;
                     }
                     Err(error.into())
                 }
@@ -2313,7 +2364,12 @@ impl SwitchEngine {
         purpose: &TurnPurpose,
         scope: PromptScope<'_>,
     ) -> (String, Vec<SkillSummary>, PromptOverhead) {
-        let mut buf = String::new();
+        let mut buf = turn_instructions(
+            &member.handle,
+            session.orchestrator_member.as_deref() == Some(&member.handle),
+            purpose,
+            scope.first_message,
+        );
         let mut activated_summaries = Vec::new();
 
         if let Some(time_zone) = scope.time_zone {
@@ -2912,6 +2968,7 @@ impl SwitchEngine {
         failed_member: &SessionMember,
         task: &DispatchTaskSpec,
         err_msg: &str,
+        purpose: &TurnPurpose,
     ) {
         let cfg = self.config.read().await.clone();
         let members = self.store.list_members(&session.id).unwrap_or_default();
@@ -2953,9 +3010,13 @@ impl SwitchEngine {
                 task_brief: task.task_brief.clone(),
                 mode: task.mode.clone(),
             };
+            let purpose = match purpose {
+                TurnPurpose::AgentDispatch => TurnPurpose::AgentDispatch,
+                _ => TurnPurpose::Normal,
+            };
             tokio::spawn(async move {
                 let _ = engine
-                    .execute_member_turn(&sid, &cid, next_task, TurnPurpose::Normal)
+                    .execute_member_turn(&sid, &cid, next_task, purpose)
                     .await;
             });
         }

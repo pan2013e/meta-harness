@@ -70,7 +70,11 @@ pub(crate) fn guard_command(command: &mut Command) {
     }
 }
 
-/// portable-pty starts the trusted PTY trampoline first. Enter its domain before exec of the user's shell.
-pub fn guard_pty_child() -> io::Result<()> {
+pub(crate) fn workers_scoped() -> bool {
+    WORKER_RULESET.get().is_some()
+}
+
+/// Enter a new signal domain in a trusted, single-threaded subprocess before launching workers.
+pub fn guard_current_process() -> io::Result<()> {
     enter(ruleset()?.as_raw_fd())
 }

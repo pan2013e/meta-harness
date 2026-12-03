@@ -86,7 +86,7 @@ async fn main() -> anyhow::Result<()> {
             arguments,
         } => {
             if guard_signals {
-                mh_acp::signal_scope::guard_pty_child()?;
+                mh_acp::signal_scope::guard_current_process()?;
             }
             mh_server::pty::exec_pty_shell(parent_pid, &arguments).map_err(Into::into)
         }

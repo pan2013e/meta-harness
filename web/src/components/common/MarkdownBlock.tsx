@@ -8,6 +8,7 @@ import { copyPlainText } from "../../desktop";
 import { SESSION_ID } from "../../sessionReferences";
 import { SessionReference } from "./SessionReference";
 import type { PreviewPortRange } from "../../types/api";
+import { portPreviewOpenUrl } from "../../api/client";
 
 function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | null): string | null {
   let clean = rawHref.trim().split(/[?#]/, 1)[0];
@@ -209,8 +210,20 @@ function markdownComponents(
   previewPorts: readonly PreviewPortRange[],
 ): Components {
   const forwarded = (value: string, children: ReactNode) => {
-    const href = previewUrl(value, sessionId, previewPorts);
-    return href ? <a href={href} target="_blank" rel="noreferrer" className="text-brand-ink underline decoration-brand/40 hover:decoration-brand" title="Open forwarded demo">{children}</a> : null;
+    if (!sessionId) return null;
+    const preview = previewTarget(value, previewPorts);
+    if (!preview) return null;
+    return (
+      <a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer"
+        className="text-brand-ink underline decoration-brand/40 hover:decoration-brand" title="Open demo in a workspace tab"
+        onClick={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          event.preventDefault();
+          useAppStore.getState().openPortPreviewTab(sessionId, preview.port, preview.path);
+        }}>
+        {children}
+      </a>
+    );
   };
   const decorate = (children: ReactNode) =>
     Children.map(children, (child) => typeof child === "string" ? decorateText(child, skillSlugs, forwarded) : child);
@@ -296,16 +309,15 @@ function markdownComponents(
   };
 }
 
-function previewUrl(value: string, sessionId: string | null, allowedPorts: readonly PreviewPortRange[]): string | null {
-  if (!sessionId || allowedPorts.length === 0) return null;
+function previewTarget(value: string, allowedPorts: readonly PreviewPortRange[]): { port: number; path: string } | null {
+  if (allowedPorts.length === 0) return null;
   const match = /^(https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)(?:[/?#]|$)/i.exec(value);
   if (!match) return null;
   const port = Number(match[2]);
   if (!allowedPorts.some(({ start, end }) => start <= port && port <= end)) return null;
   try {
     const target = new URL(match[1] ? value : `http://${value}`);
-    const query = new URLSearchParams({ path: target.pathname + target.search + target.hash });
-    return `/api/sessions/${encodeURIComponent(sessionId)}/ports/${port}/open?${query}`;
+    return { port, path: target.pathname + target.search + target.hash };
   } catch { return null; }
 }
 

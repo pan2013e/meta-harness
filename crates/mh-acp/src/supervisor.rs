@@ -80,6 +80,12 @@ impl ManagedMemberClient {
 
 type ClientMap = HashMap<(String, String), Arc<ManagedMemberClient>>;
 
+#[cfg(target_os = "linux")]
+struct MemberScope {
+    adapter: String,
+    scope: Arc<crate::worker_scope::WorkerScope>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AgyProfileAuth {
     Verified,
@@ -109,6 +115,8 @@ impl CachedCatalog {
 /// keyed by `(session_id, member_handle)`.
 pub struct AcpSupervisor {
     clients: Arc<Mutex<ClientMap>>,
+    #[cfg(target_os = "linux")]
+    worker_scopes: Mutex<HashMap<(String, String), MemberScope>>,
     closed_sessions: Arc<RwLock<HashSet<String>>>,
     catalog_cache: Mutex<HashMap<String, CachedCatalog>>,
     adapter_activity: Mutex<HashMap<String, Arc<RwLock<()>>>>,
@@ -119,6 +127,8 @@ impl AcpSupervisor {
     pub fn new(idle_process_ttl_secs: u64) -> Arc<Self> {
         let sup = Arc::new(Self {
             clients: Arc::new(Mutex::new(HashMap::new())),
+            #[cfg(target_os = "linux")]
+            worker_scopes: Mutex::default(),
             closed_sessions: Arc::new(RwLock::new(HashSet::new())),
             catalog_cache: Mutex::new(HashMap::new()),
             adapter_activity: Mutex::new(HashMap::new()),
@@ -238,13 +248,40 @@ impl AcpSupervisor {
             rules: spec.rules,
         };
 
-        let client = AcpClient::spawn(
+        #[cfg(target_os = "linux")]
+        let scope = if fork_source.is_none() && crate::signal_scope::workers_scoped() {
+            let sessions = self.closed_sessions.read().await;
+            if sessions.contains(&spec.session_id) {
+                return Err(AcpError::Cancelled);
+            }
+            let mut scopes = self.worker_scopes.lock().await;
+            if !scopes
+                .get(&key)
+                .is_some_and(|member| member.adapter == spec.adapter_id && member.scope.alive())
+            {
+                let executable = std::env::current_exe()?;
+                let scope = Arc::new(crate::worker_scope::WorkerScope::start(&executable)?);
+                scopes.insert(
+                    key.clone(),
+                    MemberScope {
+                        adapter: spec.adapter_id.clone(),
+                        scope,
+                    },
+                );
+            }
+            scopes.get(&key).map(|member| Arc::clone(&member.scope))
+        } else {
+            None
+        };
+        let client = AcpClient::spawn_in_scope(
             &command,
             &args,
             &spec.member_worktree,
             &extra_env,
             broker_ctx,
             callbacks,
+            #[cfg(target_os = "linux")]
+            scope.as_ref(),
         )
         .await?;
 
@@ -410,6 +447,15 @@ impl AcpSupervisor {
         }
     }
 
+    pub async fn remove_member(&self, session_id: &str, handle: &str) {
+        self.retire_member(session_id, handle).await;
+        #[cfg(target_os = "linux")]
+        self.worker_scopes
+            .lock()
+            .await
+            .remove(&(session_id.into(), handle.into()));
+    }
+
     pub async fn retire_adapter(&self, adapter_id: &str) {
         let removed = {
             let mut clients = self.clients.lock().await;
@@ -425,6 +471,11 @@ impl AcpSupervisor {
         for member in removed {
             member.client.shutdown().await;
         }
+        #[cfg(target_os = "linux")]
+        self.worker_scopes
+            .lock()
+            .await
+            .retain(|_, member| member.adapter != adapter_id);
     }
 
     pub async fn invalidate_catalog(&self, adapter_id: &str) {
@@ -543,6 +594,11 @@ impl AcpSupervisor {
             .await
             .insert(session_id.to_string());
         self.reset_session_clients(session_id).await;
+        #[cfg(target_os = "linux")]
+        self.worker_scopes
+            .lock()
+            .await
+            .retain(|(id, _), _| id != session_id);
     }
 
     pub async fn reopen_session(&self, session_id: &str) {
@@ -670,6 +726,8 @@ impl AcpSupervisor {
         for m in removed {
             m.client.shutdown().await;
         }
+        #[cfg(target_os = "linux")]
+        self.worker_scopes.lock().await.clear();
     }
 
     pub async fn active_process_count(&self) -> usize {

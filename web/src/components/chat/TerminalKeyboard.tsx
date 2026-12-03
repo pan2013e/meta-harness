@@ -30,7 +30,7 @@ export function TerminalKeyboard({ os, disabled, sendText, sendKey }: {
     clearModifiers();
   };
 
-  return <section aria-label="In-app terminal keyboard" className="terminal-touch-keyboard shrink-0 border-t border-line bg-panel px-1.5 py-1.5">
+  return <section aria-label="In-app terminal keyboard" className="terminal-touch-keyboard shrink-0 border-t border-line bg-panel px-1 py-1.5">
     <div role="group" aria-label="Terminal special keys" className="terminal-special-keys mb-1 flex gap-1 overflow-x-auto pb-0.5">
       <button type="button" disabled={disabled} className="terminal-key terminal-key-special" aria-pressed={control}
         onClick={() => setControl((value) => !value)}>Ctrl</button>
@@ -41,7 +41,7 @@ export function TerminalKeyboard({ os, disabled, sendText, sendKey }: {
         onClick={() => { sendKey(key); clearModifiers(); }}>{key.label}</button>)}
     </div>
     <div className="space-y-1">
-      {rows.map((row, index) => <div key={row} className={`flex gap-1 ${index === 1 && layout === "letters" ? "px-[4%]" : ""}`}>
+      {rows.map((row, index) => <div key={row} className={`flex gap-[3px] ${index === 1 && layout === "letters" ? "px-[3%]" : ""}`}>
         {index === 2 && <button type="button" disabled={disabled} className="terminal-key terminal-key-modifier"
           aria-label={layout === "letters" ? "Shift" : layout === "numbers" ? "More symbols" : "Numbers"}
           aria-pressed={layout === "letters" ? shift : undefined}
@@ -59,9 +59,9 @@ export function TerminalKeyboard({ os, disabled, sendText, sendKey }: {
           onClick={() => { setLayout(layout === "letters" ? "numbers" : "letters"); setShift(false); }}>
           {layout === "letters" ? "123" : "ABC"}
         </button>
-        <button type="button" disabled={disabled} className="terminal-key w-8" onClick={() => type("/")}>/</button>
+        <button type="button" disabled={disabled} className="terminal-key w-10" onClick={() => type("/")}>/</button>
         <button type="button" disabled={disabled} className="terminal-key flex-1" onClick={() => type(" ")}>Space</button>
-        <button type="button" disabled={disabled} className="terminal-key w-8" onClick={() => type("-")}>-</button>
+        <button type="button" disabled={disabled} className="terminal-key w-10" onClick={() => type("-")}>-</button>
         <button type="button" disabled={disabled} className="terminal-key terminal-key-modifier px-2 text-brand-ink"
           onClick={() => { sendText("\r"); clearModifiers(); }}>Enter</button>
       </div>

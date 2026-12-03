@@ -9,11 +9,14 @@ pub mod platform;
 mod profile;
 #[cfg(target_os = "linux")]
 pub mod signal_scope;
+#[cfg(target_os = "linux")]
+pub mod worker_scope;
 pub use profile::{profile_config_file, resume_profile_session, store_profile_session};
 pub mod protocol;
 pub mod quota;
 pub mod supervisor;
 mod trajectory;
+mod worker_process;
 pub mod worktree;
 
 pub use antigravity::is_antigravity_model_error;

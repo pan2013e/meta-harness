@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, RwLock, oneshot, watch};
 use tracing::{debug, warn};
 
@@ -17,7 +16,7 @@ use mh_core::{
 
 use crate::AcpError;
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, WorkspaceBroker};
-use crate::platform::{ProcessTreeGuard, prepare_isolated_command, resolve_command};
+use crate::platform::resolve_command;
 use crate::protocol::{
     ClientCapabilities, ClientInfo, ContentBlock, FsCapabilities, InitializeParams,
     InitializeResult, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, LoadSessionParams,
@@ -26,6 +25,7 @@ use crate::protocol::{
     extract_update_text, parse_config_options, parse_new_session_options,
 };
 use crate::trajectory::{TrajectoryUpdate, parse_tool_update, push_update};
+use crate::worker_process::{self, WorkerProcess};
 
 #[derive(Debug, Clone, Default)]
 pub struct PromptTextOutput {
@@ -114,9 +114,8 @@ impl PendingRequests {
 pub struct AcpClient {
     is_agy: bool,
     is_codex: bool,
-    guard: std::sync::Mutex<ProcessTreeGuard>,
-    child: Mutex<Child>,
-    stdin: Mutex<ChildStdin>,
+    process: Mutex<WorkerProcess>,
+    stdin: Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
     next_id: AtomicI64,
     pending: Arc<Mutex<PendingRequests>>,
     broker: Arc<WorkspaceBroker>,
@@ -152,35 +151,62 @@ impl AcpClient {
         broker_ctx: MemberBrokerContext,
         callbacks: Arc<dyn BrokerCallbacks>,
     ) -> Result<Arc<Self>, AcpError> {
-        let (prog, resolved_args) = resolve_command(command, args)?;
-        let mut cmd = Command::new(&prog);
-        cmd.args(&resolved_args)
-            .current_dir(dunce::simplified(cwd))
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        prepare_isolated_command(&mut cmd);
-        for (k, v) in extra_env {
-            cmd.env(k, v);
-        }
+        Self::spawn_in_scope(
+            command,
+            args,
+            cwd,
+            extra_env,
+            broker_ctx,
+            callbacks,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+        .await
+    }
 
-        let mut child = cmd.spawn()?;
-        let guard = ProcessTreeGuard::attach(&child);
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| AcpError::ProcessExited("missing child stdin".into()))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AcpError::ProcessExited("missing child stdout".into()))?;
-        let stderr = child.stderr.take();
+    pub(crate) async fn spawn_in_scope(
+        command: &str,
+        args: &[String],
+        cwd: &Path,
+        extra_env: &[(String, String)],
+        broker_ctx: MemberBrokerContext,
+        callbacks: Arc<dyn BrokerCallbacks>,
+        #[cfg(target_os = "linux")] scope: Option<&Arc<crate::worker_scope::WorkerScope>>,
+    ) -> Result<Arc<Self>, AcpError> {
+        let (prog, resolved_args) = resolve_command(command, args)?;
+        let io = worker_process::spawn(
+            prog.as_os_str(),
+            resolved_args,
+            cwd,
+            extra_env.to_vec(),
+            true,
+            #[cfg(target_os = "linux")]
+            scope.map(AsRef::as_ref),
+        )
+        .await?;
+        let worker_process::WorkerIo {
+            process,
+            stdin,
+            stdout,
+            stderr,
+        } = io;
+        let stdin = stdin.ok_or_else(|| AcpError::ProcessExited("missing child stdin".into()))?;
+        #[cfg(target_os = "linux")]
+        let scoped_lifetime = match &process {
+            WorkerProcess::Scoped(child) => Some(Arc::clone(&child.lifetime)),
+            WorkerProcess::Direct(_, _) => None,
+        };
 
         let pending = Arc::new(Mutex::new(PendingRequests::default()));
         let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(100)));
         let active_stream = Arc::new(Mutex::new(None::<TurnStreamAccumulator>));
         let stream_flush = Arc::new(Mutex::new(()));
-        let broker = Arc::new(WorkspaceBroker::new(broker_ctx, callbacks));
+        let broker = Arc::new(WorkspaceBroker::new_in_scope(
+            broker_ctx,
+            callbacks,
+            #[cfg(target_os = "linux")]
+            scope.map(Arc::downgrade),
+        ));
 
         if let Some(err_stream) = stderr {
             let tail_clone = Arc::clone(&stderr_tail);
@@ -240,7 +266,25 @@ impl AcpClient {
             let pending_for_reader = Arc::clone(&pending);
             let reader_task = tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let exited = async {
+                    #[cfg(target_os = "linux")]
+                    if let Some(lifetime) = scoped_lifetime {
+                        crate::worker_scope::worker_exited(&lifetime).await;
+                        return;
+                    }
+                    std::future::pending::<()>().await;
+                };
+                tokio::pin!(exited);
+                loop {
+                    let next = tokio::select! {
+                        // Drain any final ACP output already queued before observing the exit.
+                        biased;
+                        line = lines.next_line() => line,
+                        _ = &mut exited => break,
+                    };
+                    let Ok(Some(line)) = next else {
+                        break;
+                    };
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -277,8 +321,7 @@ impl AcpClient {
             Self {
                 is_agy: crate::profile::is_agy(command),
                 is_codex: crate::approval::acp_provider("", command, args) == Some("codex_local"),
-                guard: std::sync::Mutex::new(guard),
-                child: Mutex::new(child),
+                process: Mutex::new(process),
                 stdin: Mutex::new(stdin),
                 next_id: AtomicI64::new(1),
                 pending,
@@ -698,8 +741,7 @@ impl AcpClient {
         if self.pending.lock().await.closed {
             return false;
         }
-        let mut child = self.child.lock().await;
-        matches!(child.try_wait(), Ok(None))
+        self.process.lock().await.alive()
     }
 
     pub async fn shutdown(&self) {
@@ -707,12 +749,9 @@ impl AcpClient {
         self.pending.lock().await.close(true);
         self.coalescer_task.abort();
         self.broker.cleanup_all_terminals().await;
-        if let Ok(mut g) = self.guard.lock() {
-            g.kill_tree();
-        }
-        let mut child = self.child.lock().await;
-        let _ = child.kill().await;
-        let _ = tokio::time::timeout(Duration::from_millis(300), child.wait()).await;
+        let mut process = self.process.lock().await;
+        process.stop();
+        let _ = tokio::time::timeout(Duration::from_millis(300), process.wait()).await;
     }
 
     pub async fn recent_stderr(&self) -> String {

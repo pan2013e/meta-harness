@@ -66,6 +66,9 @@ struct Cli {
 enum Commands {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
+    WorkerScope,
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
     PtyChild {
         #[arg(long)]
         guard_signals: bool,
@@ -147,6 +150,10 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(privilege::REFUSAL_EXIT_CODE);
     }
     #[cfg(target_os = "linux")]
+    if matches!(cli.command, Some(Commands::WorkerScope)) {
+        return mh_acp::worker_scope::supervise().map_err(Into::into);
+    }
+    #[cfg(target_os = "linux")]
     if let Some(Commands::PtyChild {
         guard_signals,
         parent_pid,
@@ -154,7 +161,7 @@ fn main() -> anyhow::Result<()> {
     }) = &cli.command
     {
         if *guard_signals {
-            mh_acp::signal_scope::guard_pty_child()?;
+            mh_acp::signal_scope::guard_current_process()?;
         }
         return mh_server::pty::exec_pty_shell(*parent_pid, arguments).map_err(Into::into);
     }

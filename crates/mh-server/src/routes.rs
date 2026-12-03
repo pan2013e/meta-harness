@@ -1715,7 +1715,7 @@ pub async fn delete_session_member(
     state
         .switch
         .supervisor
-        .retire_member(&session_id, &handle)
+        .remove_member(&session_id, &handle)
         .await;
     runtime.member_statuses.write().await.remove(&handle);
     runtime.active_member_chain.write().await.remove(&handle);
@@ -3198,7 +3198,7 @@ pub async fn serve_embedded_spa(
     app_document(&uri, &headers)
 }
 
-fn guess_mime(path: &str) -> &'static str {
+pub(crate) fn guess_mime(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".html") || lower.ends_with(".htm") {
         "text/html; charset=utf-8"

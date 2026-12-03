@@ -41,6 +41,11 @@ start() {
 start --tmpfs /etc/meta-harness:mode=0755
 docker exec "$container" uv --version
 docker exec "$container" uvx --version
+docker exec "$container" sh -ec '
+  for binary in dig file ip ss ping lsof netstat nc ps pstree rsync xz zip; do
+    command -v "$binary"
+  done
+'
 for binary in codex claude agy codex-acp claude-agent-acp; do
   pinned=$(docker image inspect --format "{{index .Config.Labels \"io.meta-harness.$binary\"}}" "$image")
   if [[ "$binary" == *-acp ]]; then

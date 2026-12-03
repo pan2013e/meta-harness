@@ -1,0 +1,485 @@
+//! A Docker session member keeps its signal domain when an ACP process hibernates.
+//! Only the backend holds the launch socket. A separate subreaper owns the launcher
+//! and any detached descendants so closing the scope still tears down the whole tree.
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Write},
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{
+            net::UnixStream as StdStream,
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
+    path::PathBuf,
+    process::{Child, Stdio},
+    sync::Arc,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use tokio::{
+    io::{AsyncReadExt, Interest},
+    net::UnixStream,
+};
+
+const MAX_LAUNCH: usize = 128 * 1024;
+const FD_COUNT: usize = 4;
+
+#[derive(Serialize, Deserialize)]
+struct Launch {
+    program: OsString,
+    args: Vec<String>,
+    cwd: OsString,
+    env: Vec<(String, String)>,
+}
+
+#[doc(hidden)]
+pub struct WorkerScope(OwnedFd);
+
+#[doc(hidden)]
+pub struct ScopedWorker {
+    pub(crate) lifetime: Arc<UnixStream>,
+    exit: [u8; 4],
+    received: usize,
+}
+
+impl ScopedWorker {
+    pub(crate) fn alive(&self) -> bool {
+        !exit_ready(&self.lifetime)
+    }
+
+    pub fn stop(&self) {
+        // SAFETY: the backend owns this socket. Closing its write half requests that the
+        // launcher stop this foreground worker while keeping its detached services.
+        unsafe {
+            libc::shutdown(self.lifetime.as_raw_fd(), libc::SHUT_WR);
+        }
+    }
+
+    pub async fn wait(&mut self) -> io::Result<i32> {
+        while self.received < self.exit.len() {
+            self.lifetime.readable().await?;
+            match self.lifetime.try_read(&mut self.exit[self.received..]) {
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                Ok(count) => self.received += count,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(i32::from_ne_bytes(self.exit))
+    }
+}
+
+impl Drop for ScopedWorker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub(crate) async fn worker_exited(control: &UnixStream) {
+    while control.readable().await.is_ok() && !exit_ready(control) {}
+}
+
+fn exit_ready(control: &UnixStream) -> bool {
+    // Peek so liveness checks and the ACP reader leave the exit status for wait().
+    !control
+        .try_io(Interest::READABLE, || peek(control.as_raw_fd()))
+        .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
+#[doc(hidden)]
+pub struct ScopedIo {
+    pub child: ScopedWorker,
+    pub stdin: UnixStream,
+    pub stdout: UnixStream,
+    pub stderr: UnixStream,
+}
+
+impl WorkerScope {
+    pub fn start(executable: &std::path::Path) -> io::Result<Self> {
+        let (backend, launcher) = packet_pair()?;
+        let mut command = tokio::process::Command::new(executable);
+        command
+            .arg("worker-scope")
+            .stdin(Stdio::from(launcher))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .process_group(0);
+        // The control socket's EOF is the shutdown signal. SIGKILL on the supervisor
+        // would prevent it from collecting detached descendants.
+        command.spawn()?;
+        Ok(Self(backend))
+    }
+
+    pub(crate) fn alive(&self) -> bool {
+        peek(self.0.as_raw_fd()).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    }
+
+    pub async fn spawn(
+        &self,
+        program: &OsStr,
+        args: Vec<String>,
+        cwd: PathBuf,
+        extra_env: &[(String, String)],
+    ) -> io::Result<ScopedIo> {
+        let (stdin, child_in) = stream_pair()?;
+        let (stdout, child_out) = stream_pair()?;
+        let (stderr, child_err) = stream_pair()?;
+        let (mut lifetime, child_life) = stream_pair()?;
+        // The launcher inherits the server's environment. Send only per-launch overrides.
+        let mut env = mh_core::outbound_proxy::environment();
+        env.extend_from_slice(extra_env);
+        let packet = serde_json::to_vec(&Launch {
+            program: program.into(),
+            args,
+            cwd: cwd.into_os_string(),
+            env,
+        })?;
+        send_launch(
+            self.0.as_raw_fd(),
+            &packet,
+            [&child_in, &child_out, &child_err, &child_life],
+        )?;
+        drop((child_in, child_out, child_err, child_life));
+        if tokio::time::timeout(Duration::from_secs(10), lifetime.read_u8()).await?? != 1 {
+            return Err(io::Error::other("Could not start the scoped ACP process"));
+        }
+        Ok(ScopedIo {
+            child: ScopedWorker {
+                lifetime: Arc::new(lifetime),
+                exit: [0; 4],
+                received: 0,
+            },
+            stdin,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+fn peek(socket: RawFd) -> io::Result<()> {
+    let mut byte = 0_u8;
+    // SAFETY: recv writes at most one byte to the live stack buffer.
+    let result = unsafe {
+        libc::recv(
+            socket,
+            (&raw mut byte).cast(),
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+fn stream_pair() -> io::Result<(UnixStream, OwnedFd)> {
+    let (parent, child) = StdStream::pair()?;
+    parent.set_nonblocking(true)?;
+    Ok((UnixStream::from_std(parent)?, child.into()))
+}
+
+fn packet_pair() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut pair = [-1; 2];
+    // SAFETY: socketpair initializes both descriptors on success.
+    if unsafe {
+        libc::socketpair(
+            libc::AF_UNIX,
+            libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC,
+            0,
+            pair.as_mut_ptr(),
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: each successful result is a distinct owned socket.
+    Ok(unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) })
+}
+
+fn send_launch(socket: RawFd, packet: &[u8], files: [&OwnedFd; FD_COUNT]) -> io::Result<()> {
+    if packet.len() > MAX_LAUNCH {
+        return Err(io::Error::other("ACP launch settings are too large"));
+    }
+    let mut iov = libc::iovec {
+        iov_base: packet.as_ptr().cast_mut().cast(),
+        iov_len: packet.len(),
+    };
+    // A word-aligned control buffer is required for cmsghdr and the descriptor array.
+    let mut ancillary = [0_usize; 16];
+    // SAFETY: zero is valid for the unused msghdr fields; the iovec and control buffer
+    // remain live through sendmsg. The computed cmsg length fits the aligned buffer.
+    let sent = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ancillary.as_mut_ptr().cast();
+        let bytes = std::mem::size_of::<[RawFd; FD_COUNT]>() as u32;
+        msg.msg_controllen = libc::CMSG_SPACE(bytes) as usize;
+        let header = libc::CMSG_FIRSTHDR(&msg);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(bytes) as usize;
+        let fds = files.map(AsRawFd::as_raw_fd);
+        std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(header).cast(), FD_COUNT);
+        libc::sendmsg(socket, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT)
+    };
+    if sent == packet.len() as isize {
+        Ok(())
+    } else if sent < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Err(io::Error::other("Incomplete ACP launch request"))
+    }
+}
+
+fn receive_launch(socket: RawFd) -> io::Result<Option<(Launch, [OwnedFd; FD_COUNT])>> {
+    let mut packet = vec![0; MAX_LAUNCH];
+    let mut ancillary = [0_usize; 16];
+    let mut iov = libc::iovec {
+        iov_base: packet.as_mut_ptr().cast(),
+        iov_len: packet.len(),
+    };
+    // SAFETY: recvmsg writes at most the declared capacities and marks received fds CLOEXEC.
+    let (count, flags, files) = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ancillary.as_mut_ptr().cast();
+        msg.msg_controllen = std::mem::size_of_val(&ancillary);
+        let count = libc::recvmsg(socket, &raw mut msg, libc::MSG_CMSG_CLOEXEC);
+        if count < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut files = Vec::new();
+        let mut header = libc::CMSG_FIRSTHDR(&msg);
+        while !header.is_null() {
+            if (*header).cmsg_level == libc::SOL_SOCKET && (*header).cmsg_type == libc::SCM_RIGHTS {
+                // A kernel-provided SCM_RIGHTS message contains this many complete RawFds.
+                let count = (*header)
+                    .cmsg_len
+                    .saturating_sub(libc::CMSG_LEN(0) as usize)
+                    / std::mem::size_of::<RawFd>();
+                let fds =
+                    std::slice::from_raw_parts(libc::CMSG_DATA(header).cast::<RawFd>(), count);
+                files.extend(fds.iter().map(|&fd| OwnedFd::from_raw_fd(fd)));
+            }
+            header = libc::CMSG_NXTHDR(&msg, header);
+        }
+        (count as usize, msg.msg_flags, files)
+    };
+    if count == 0 {
+        return Ok(None);
+    }
+    if flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
+        return Err(io::Error::other("Truncated ACP launch request"));
+    }
+    let files = files
+        .try_into()
+        .map_err(|_| io::Error::other("Invalid ACP launch descriptors"))?;
+    let launch = serde_json::from_slice(&packet[..count])?;
+    Ok(Some((launch, files)))
+}
+
+struct Foreground {
+    child: Child,
+    lifetime: StdStream,
+    stopping: bool,
+}
+
+fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foreground> {
+    let [stdin, stdout, stderr, lifetime] = files;
+    let mut lifetime = StdStream::from(lifetime);
+    let mut command = std::process::Command::new(request.program);
+    command
+        .args(request.args)
+        .current_dir(request.cwd)
+        .envs(request.env)
+        .stdin(Stdio::from(stdin))
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr));
+    command.process_group(0);
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: the pre-exec hook uses only system calls and inherits the launcher's Landlock scope.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM, 0, 0, 0) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let child = command.spawn().ok();
+    let acknowledged = lifetime.write_all(&[u8::from(child.is_some())]).is_ok();
+    child.map(|mut child| {
+        if !acknowledged {
+            stop_foreground(&mut child);
+        }
+        Foreground {
+            child,
+            lifetime,
+            stopping: !acknowledged,
+        }
+    })
+}
+
+fn stop_foreground(child: &mut Child) {
+    if child.try_wait().is_ok_and(|status| status.is_none()) {
+        // SAFETY: this unreaped child created its own process group before exec. Detached
+        // groups remain in the member's scope and are collected when the whole scope closes.
+        unsafe {
+            libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+        }
+        let _ = child.kill();
+    }
+}
+
+fn launcher() -> io::Result<()> {
+    // Enter once, so every incarnation inherits this exact signal domain.
+    crate::signal_scope::guard_current_process()?;
+    let mut workers: Vec<Foreground> = Vec::new();
+    loop {
+        let mut events = vec![libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        events.extend(workers.iter().map(|worker| libc::pollfd {
+            fd: if worker.stopping {
+                -1
+            } else {
+                worker.lifetime.as_raw_fd()
+            },
+            events: libc::POLLRDHUP,
+            revents: 0,
+        }));
+        // SAFETY: poll may mutate this live array. Dormant scopes wait without polling.
+        if unsafe {
+            libc::poll(
+                events.as_mut_ptr(),
+                events.len() as libc::nfds_t,
+                if workers.is_empty() { -1 } else { 50 },
+            )
+        } < 0
+        {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        for (worker, event) in workers.iter_mut().zip(&events[1..]) {
+            if !worker.stopping
+                && event.revents & (libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
+            {
+                worker.stopping = true;
+                stop_foreground(&mut worker.child);
+            }
+        }
+        workers.retain_mut(|worker| match worker.child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                let code = status
+                    .code()
+                    .or_else(|| status.signal().map(|signal| 128 + signal))
+                    .unwrap_or(-1);
+                let _ = worker.lifetime.write_all(&code.to_ne_bytes());
+                false
+            }
+            Err(_) => false,
+        });
+        if events[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
+            return Ok(());
+        }
+        if events[0].revents & libc::POLLIN != 0 {
+            let Some((request, files)) = receive_launch(libc::STDIN_FILENO)? else {
+                return Ok(());
+            };
+            if let Some(worker) = launch_worker(request, files) {
+                workers.push(worker);
+            }
+        }
+    }
+}
+
+fn children_path() -> PathBuf {
+    PathBuf::from(format!("/proc/self/task/{}/children", std::process::id()))
+}
+
+fn reap(launcher: libc::pid_t, children: PathBuf) -> io::Result<()> {
+    loop {
+        // SAFETY: only this supervisor thread waits on its children; status is unused.
+        let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), 0) };
+        if pid == launcher {
+            break;
+        }
+        if pid < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    loop {
+        for child in fs::read_to_string(&children)?
+            .split_whitespace()
+            .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
+        {
+            // SAFETY: these are this subreaper's current direct children. No other thread
+            // can reap them and release their PIDs between the proc read and this syscall.
+            unsafe {
+                libc::kill(child, libc::SIGKILL);
+            }
+        }
+        loop {
+            // SAFETY: only this supervisor waits; status is unused.
+            let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+            if pid > 0 {
+                continue;
+            }
+            if pid < 0 {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::ECHILD) => return Ok(()),
+                    Some(libc::EINTR) => continue,
+                    _ => return Err(error),
+                }
+            }
+            break;
+        }
+        // As each ancestor exits, its remaining descendants become our direct children.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Run before creating the main binary's Tokio runtime. The only launch channel is
+/// the socket inherited on stdin from the backend; it must never reach an ACP worker.
+pub fn supervise() -> io::Result<()> {
+    let children = children_path();
+    fs::read_to_string(&children)?;
+    // SAFETY: both prctl flags apply to this process and do not take pointers.
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } < 0
+        || unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: this helper is single threaded and has no asynchronous runtime.
+    let child = unsafe { libc::fork() };
+    if child < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if child == 0 {
+        let result = launcher();
+        // Only the launcher retains this inherited socket. It must close on worker exec.
+        std::process::exit(i32::from(result.is_err()));
+    }
+    // SAFETY: the supervisor has no further use for its copy of the launch socket.
+    unsafe {
+        libc::close(libc::STDIN_FILENO);
+    }
+    reap(child, children)
+}

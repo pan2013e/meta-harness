@@ -6,7 +6,6 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use similar::TextDiff;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 
 use mh_core::{
@@ -15,11 +14,12 @@ use mh_core::{
 };
 
 use crate::AcpError;
-use crate::platform::{ProcessTreeGuard, prepare_isolated_command, shell_command_invocation};
+use crate::platform::shell_command_invocation;
 use crate::protocol::{
     FsReadTextFileParams, FsWriteTextFileParams, RequestPermissionParams, SWITCH_MCP_SERVER_NAME,
     TerminalCreateParams, TerminalIdParams, parse_permission_options,
 };
+use crate::worker_process::{self, WorkerIo};
 
 #[derive(Debug, Clone)]
 pub enum PermissionResolution {
@@ -145,10 +145,27 @@ pub struct WorkspaceBroker {
     ctx: MemberBrokerContext,
     callbacks: RwLock<Arc<dyn BrokerCallbacks>>,
     terminals: Mutex<HashMap<String, Arc<ManagedTerminal>>>,
+    #[cfg(target_os = "linux")]
+    scope: Option<std::sync::Weak<crate::worker_scope::WorkerScope>>,
 }
 
 impl WorkspaceBroker {
-    pub fn new(mut ctx: MemberBrokerContext, callbacks: Arc<dyn BrokerCallbacks>) -> Self {
+    pub fn new(ctx: MemberBrokerContext, callbacks: Arc<dyn BrokerCallbacks>) -> Self {
+        Self::new_in_scope(
+            ctx,
+            callbacks,
+            #[cfg(target_os = "linux")]
+            None,
+        )
+    }
+
+    pub(crate) fn new_in_scope(
+        mut ctx: MemberBrokerContext,
+        callbacks: Arc<dyn BrokerCallbacks>,
+        #[cfg(target_os = "linux")] scope: Option<
+            std::sync::Weak<crate::worker_scope::WorkerScope>,
+        >,
+    ) -> Self {
         if let Ok(path) = dunce::canonicalize(&ctx.project_root) {
             ctx.project_root = path;
         }
@@ -159,6 +176,8 @@ impl WorkspaceBroker {
             ctx,
             callbacks: RwLock::new(callbacks),
             terminals: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "linux")]
+            scope,
         }
     }
 
@@ -385,31 +404,42 @@ impl WorkspaceBroker {
             (params.command.clone(), params.args.clone())
         };
 
-        let mut cmd = Command::new(&prog);
-        cmd.args(&prog_args)
-            .current_dir(dunce::simplified(&cwd))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        for ev in &params.env {
-            cmd.env(&ev.name, &ev.value);
-        }
-        cmd.envs(self.callbacks().await.terminal_environment());
-        prepare_isolated_command(&mut cmd);
-
-        let mut child = cmd.spawn()?;
-        let mut guard = ProcessTreeGuard::attach(&child);
+        let mut env: Vec<_> = params
+            .env
+            .into_iter()
+            .map(|entry| (entry.name, entry.value))
+            .collect();
+        env.extend(self.callbacks().await.terminal_environment());
+        #[cfg(target_os = "linux")]
+        let scope = self
+            .scope
+            .as_ref()
+            .map(|scope| scope.upgrade().ok_or(AcpError::Cancelled))
+            .transpose()?;
+        let WorkerIo {
+            mut process,
+            mut stdout,
+            stderr,
+            ..
+        } = worker_process::spawn(
+            prog.as_ref(),
+            prog_args,
+            &cwd,
+            env,
+            false,
+            #[cfg(target_os = "linux")]
+            scope.as_deref(),
+        )
+        .await?;
         let output_buf = Arc::new(Mutex::new(TerminalOutput {
             limit: params.output_byte_limit.unwrap_or(64 * 1024),
             ..Default::default()
         }));
 
         let mut readers = tokio::task::JoinSet::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            let buf_clone = Arc::clone(&output_buf);
-            readers.spawn(async move { pump_stream(&mut stdout, buf_clone).await });
-        }
-        if let Some(mut stderr) = child.stderr.take() {
+        let buf_clone = Arc::clone(&output_buf);
+        readers.spawn(async move { pump_stream(&mut stdout, buf_clone).await });
+        if let Some(mut stderr) = stderr {
             let buf_clone = Arc::clone(&output_buf);
             readers.spawn(async move { pump_stream(&mut stderr, buf_clone).await });
         }
@@ -419,22 +449,20 @@ impl WorkspaceBroker {
         let (exit, exit_code) = watch::channel(None);
         tokio::spawn(async move {
             let status = tokio::select! {
-                status = child.wait() => status,
+                status = process.wait() => status,
                 _ = async { let _ = stop_requested.wait_for(|stop| *stop).await; } => {
-                    guard.kill_tree();
-                    let _ = child.start_kill();
-                    child.wait().await
+                    process.stop();
+                    process.wait().await
                 }
             };
-            drop(guard);
+            drop(process);
             // Drain the last pipe writes before publishing the final status. A detached
             // process can still inherit a pipe, so bound how long it can delay release.
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), async {
                 while readers.join_next().await.is_some() {}
             })
             .await;
-            let code = status.ok().and_then(|status| status.code()).unwrap_or(-1);
-            let _ = exit.send(Some(code));
+            let _ = exit.send(Some(status.unwrap_or(-1)));
         });
         let term = Arc::new(ManagedTerminal {
             stop,

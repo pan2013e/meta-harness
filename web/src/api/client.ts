@@ -129,6 +129,14 @@ export function sessionPreviewUrl(sessionId: string, grant: string, relPath: str
   return `/preview/${encodeURIComponent(sessionId)}/${encodeURIComponent(grant)}/${encodeFilePath(relPath)}`;
 }
 
+export function portPreviewOpenUrl(sessionId: string, port: number, path: string): string {
+  return `/api/sessions/${encodeURIComponent(sessionId)}/ports/${port}/open?${new URLSearchParams({ path })}`;
+}
+
+export function loadPortPreview(sessionId: string, port: number, path: string, signal: AbortSignal) {
+  return apiFetch<{ src: string }>(`${portPreviewOpenUrl(sessionId, port, path)}&embedded=true`, { signal });
+}
+
 export function ptyWsUrl(
   sessionId: string,
   cols: number,

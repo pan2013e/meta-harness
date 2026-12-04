@@ -16,7 +16,7 @@ Every design decision must uphold these core specifications (finalized during de
    - Git-backed sessions use a dedicated integration worktree and branch (`mh/<session_id>/integration`) and lazily created executor worktrees (`mh/<session_id>/exec-<handle>`). Keep the primary checkout untouched until explicit promotion with merge, squash, or patch. Non-Git folders offer Git initialization and use serialized shared-folder mode when isolation is unavailable. Quick Sessions initialize a managed repository when Git is available.
    - **Clean merges first.** The Git broker commits executor edits and integrates clean changes without an LLM call. On conflict, the executor gets a resolution turn in its own checkout before orchestrator fallback. Sync idle peers after configured post-merge checks pass.
    - Clone tracked worktree files with native copy-on-write when possible and use Git checkout on other filesystems. Store seed directories and check commands in SQLite. Accept changes to those settings through the authenticated API. Dehydrate only clean checkouts and recreate them at their recorded paths.
-   - Keep native Git worktrees as the default. Virtual worktrees use an on-demand Git blob cache and a per-checkout writable overlay. Query dirty paths through the authenticated loopback fsmonitor and release mounts before removing their checkouts.
+   - Keep native Git worktrees as the default for local projects. Virtual worktrees use an on-demand Git blob cache and a per-checkout writable overlay. Local virtual Git checkouts query dirty paths through the authenticated loopback fsmonitor. Release mounts before removing their checkouts.
    - SSH projects use local virtual workspaces and linked worktrees on the SSH host. Keep harnesses and their sign-in local. Sync checkout deltas before executing commands on the SSH host. Use system OpenSSH with batch authentication and strict host-key checking, and store only the target and repository path. Require operator opt-in for outbound SSH from a container.
 2. **Adapter vs. Session Member Separation**:
    - Distinguish **`HarnessAdapter`** (CLI binary + ACP driver + **shared subscription quota bucket**, e.g., `codex`, `claude`, `antigravity`) from **`SessionMember`** (handle `@claude`, role `orchestrator` vs `executor`, optional persona prompt, dedicated worktree).
@@ -134,8 +134,8 @@ The Electron launcher lives in `desktop/`. Build and version scripts live in `sc
 
 ### Rust (`crates/*`)
 - Use Rust Edition **2024** and the current stable toolchain.
-- `thiserror` in library crates; `anyhow` only at binary entrypoints (`mh-server`).
-- Never `.unwrap()` / `.expect()` on runtime I/O, user input, Git CLI outputs, or third-party ACP JSON payloads.
+- Use `thiserror` for library errors. Keep `anyhow` in `crates/mh-server/src/main.rs`.
+- Propagate errors from user input, runtime I/O, SQLite, Git, SSH, virtual filesystem operations, and third-party ACP JSON. Reserve `unsafe` for OS interfaces and document each block's safety conditions.
 - Coalesce ACP `session/update` streaming deltas (16–33ms batch window) before broadcasting over WebSocket and persisting to SQLite.
 - **Pre-completion checks**:
   - `cargo fmt --all -- --check`
@@ -151,12 +151,13 @@ The Electron launcher lives in `desktop/`. Build and version scripts live in `sc
   - `npm run build`
 
 ### Offline Deterministic Integration Testing
-- Use the deterministic mock in `crates/mh-acp/src/mock_agent.rs`. ACP tests launch `mock-acp-agent`. Server end-to-end tests use `mh-test-fixture` for mock ACP and MCP bridge subprocesses, with manual quotas. The fixture is excluded from release packages.
+- Use the deterministic mock in `crates/mh-acp/src/mock_agent.rs`. ACP tests launch `mock-acp-agent`. Server end-to-end tests use `mh-test-fixture` for mock ACP, MCP bridge, and offline SSH subprocesses, with manual quotas. The fixture is excluded from release packages.
 
 ### Versions and releases
 
 - Write commit subjects as `type: summary`, using a lowercase type and a short imperative summary. Examples include `feat: add device sessions`, `fix: keep the mobile viewport fixed`, and `docs: update deployment instructions`.
 - Include one SemVer bump in each change commit. Group related edits into a single bump and use `node scripts/version.mjs` to update the Rust, web, and Electron manifests and lockfiles together. Run `node scripts/version.mjs --check` before committing.
+- Run the version check first, then the web checks, then the Rust checks. The web build supplies the assets the Rust server embeds. Complete the baseline with zero warnings, failures, or skipped checks.
 - Bump **patch** for backward-compatible fixes, docs, and internal maintenance. Bump **minor** for compatible features and breaking changes during the `0.x` series. Bump **major** for breaking changes to a stable public contract starting at 1.0.0. Document breaking changes in the changelog.
 - Record noteworthy changes under **Unreleased** in `CHANGELOG.md` and move them to a versioned section for milestone releases. Tag published releases as `vMAJOR.MINOR.PATCH`.
 - CI runs the verification gates on Windows, macOS, and Linux. The **Release build** workflow publishes the unsigned macOS ARM64 GUI and the Linux AMD64 and ARM64 Docker image on GHCR. **Attach the Microsoft Store package** separately verifies and attaches the signed Windows x64 GUI.

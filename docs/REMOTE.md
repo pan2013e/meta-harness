@@ -138,7 +138,7 @@ To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` 
 
 After restarting the container, interrupted streaming replies offer **Resume**. Dispatch cards awaiting confirmation keep their actions. The backend waits for the user's decision before starting recovered work.
 
-Git worktrees can use native reflinks when the workspace filesystem supports them. Post-merge checks run inside the container’s integration checkout. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
+Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run in the container’s integration checkout. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
 Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 
@@ -146,7 +146,7 @@ Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, 
 
 The **Remote SSH** project option opens Git repositories through OpenSSH from the machine running the backend. In a container, the operator must set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch mode, so provision a working identity or agent before testing the connection. Only the target and repository path are stored in project records.
 
-Expose `/dev/fuse` to the backend and grant the container permission to mount FUSE before opening an SSH project. The SSH host needs a POSIX shell and Git. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
+Expose `/dev/fuse` to the backend and grant the container permission to mount FUSE before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
 
 ## Preview a demo running in the container
 

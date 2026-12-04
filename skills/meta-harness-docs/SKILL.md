@@ -60,4 +60,4 @@ Read the targeted reference guide under this skill's directory (via `skill_read`
 1. Verify that stable Rust, Node.js 24, npm, and Git are installed. Follow the `AGENTS.md` at the root of the Meta-Harness checkout.
 2. When building/testing the web UI + backend together, build `web/` first (`npm --prefix web run build`) before `cargo test` / `cargo build` so `RustEmbed` in `crates/mh-server` picks up updated static assets.
 3. Preserve unidirectional crate boundaries, handle runtime I/O and external JSON errors, and test backend logic offline with the mock ACP subprocess fixtures.
-4. Before committing, bump versions together with `node scripts/version.mjs <patch|minor|major>` and verify them with `node scripts/version.mjs --check`. Update `CHANGELOG.md` and run the Rust and frontend checks.
+4. Bump versions together with `node scripts/version.mjs <patch|minor|major>`. Update `CHANGELOG.md`, run `node scripts/version.mjs --check`, then run the frontend and Rust checks in that order.

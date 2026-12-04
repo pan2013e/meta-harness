@@ -8,7 +8,7 @@ Meta-Harness combines four architectural layers inside a single low-footprint Ru
 1. **Git worktree isolation.** Git-backed sessions combine `mh/<session_id>/integration` with per-executor branches at `mh/<session_id>/exec-<handle>`. Harnesses can work in parallel while the original checkout stays separate until promotion. Shared-folder sessions serialize their turns.
 2. **ACP client.** The supervisor speaks JSON-RPC 2.0 over stdio to local CLI harnesses. Each adapter uses the ordinary CLI profile or a separate profile.
 3. **Session switch.** The embedded MCP bridge (`meta-harness mcp-bridge`) supports asynchronous handoffs, cycle-checked synchronous consults, and trajectory inspection.
-4. **Orchestrator and project memory.** The orchestrator receives quota, model, and memory context for routing decisions, handles merge conflicts, and can curate job summaries in SQLite with FTS5.
+4. **Orchestrator and project memory.** The orchestrator receives quota, model, and memory context for routing decisions. Executors get the first attempt at their own merge conflicts. The orchestrator handles escalation and can curate job summaries in SQLite with FTS5.
 
 ```mermaid
 flowchart TB
@@ -236,7 +236,7 @@ To keep memory high-signal without low-level clutter:
 
 | Tables | Stored data |
 | :--- | :--- |
-| `projects`, `sessions`, `session_members`, `removed_session_members`, `session_harness_conversations` | Workspaces, optional project ownership, integration branches, session preferences, archive timestamps, member state, and linked native harness conversation IDs. A null `project_id` identifies a Quick Session. Removed handles prevent automatic provisioning from re-adding a member. |
+| `projects`, `sessions`, `session_members`, `removed_session_members`, `session_harness_conversations` | Local and SSH workspaces, optional project ownership, integration branches, worktree and check settings, archive timestamps, member state, and linked native harness conversation IDs. A null `project_id` identifies a Quick Session. Removed handles prevent automatic provisioning from re-adding a member. |
 | `messages`, `message_images`, `turn_trajectories`, `trajectory_events` | Sequenced chat history, attached chat image blobs, turn metadata, and normalized trajectory events. |
 | `session_permission_rules` | Session-scoped approvals. Brokered command approvals match the exact command and arguments inside the workspace, with no custom environment. |
 | `episodic_jobs`, `episodic_jobs_fts`, `project_facts` | Project job summaries, searchable FTS5 entries, and durable facts with revision timestamps. |
@@ -281,6 +281,8 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 `PATCH /api/projects/{id}` saves `check_command` and `cow_seed_dirs`. `PATCH /api/sessions/{id}` saves `check_command_override`, where `null` inherits the project command and an empty string disables it. The session exposes `last_check_status` and sends updates as `git.check_updated`. `POST /api/sessions/{id}/check-fix` accepts the current failed `commit_sha`.
 
 `GET /api/vfs/status` reports the local filesystem driver and setup information. `PATCH /api/projects/{id}` accepts `workspace_backend` and `PATCH /api/sessions/{id}` accepts `workspace_backend_override`. `GET /api/storage` includes `blob_cache_bytes`. Clearing caches keeps blobs pinned by a mounted workspace.
+
+`POST /api/projects/ssh-check` accepts `ssh_target` and `ssh_remote_path` and returns the normalized repository path and local driver status. Send the same fields with `kind: "ssh"` to `POST /api/projects` to attach the project. SSH sessions always use isolated virtual worktrees.
 
 | Area | Routes and behavior |
 | :--- | :--- |

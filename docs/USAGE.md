@@ -55,7 +55,7 @@ When an unmentioned prompt reaches the **Orchestrator**, Meta-Harness supplies c
 
 In **Settings → Session**, project worktree settings include a default post-merge command and copy-on-write seed directories. In a Git-backed session, save a session check command to override the default, save a blank command to disable it, or choose **Use project default**. A failed check offers **Fix** in chat. The button starts an agent turn for that commit.
 
-The **Workspace backend** controls select native Git checkouts or virtual copy-on-write worktrees for isolated Git sessions. The app displays driver setup information when the virtual option is unavailable. Keep existing changes committed before switching a checkout.
+For local projects, the **Workspace backend** controls select native Git checkouts or virtual copy-on-write worktrees. The app displays driver setup information when the virtual option is unavailable. Keep existing changes committed before switching a checkout. SSH projects always use the virtual backend.
 
 After a server restart, use **Resume** on an interrupted reply to continue its task. Any dispatch that was still waiting for your decision keeps its **Confirm & Run** and cancel actions.
 

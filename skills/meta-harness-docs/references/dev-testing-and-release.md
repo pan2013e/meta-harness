@@ -56,7 +56,7 @@ Meta-Harness supports deterministic integration testing without external AI subs
 
 ## 4. Mandatory Quality & Verification Gates
 
-Run every check before considering work complete (zero warnings/failures allowed):
+Run `node scripts/version.mjs --check` first. Run the frontend checks before the Rust checks so the server embeds the rebuilt web assets. Complete the baseline with zero warnings, failures, or skipped checks.
 
 ### Frontend (`web/`)
 ```sh
@@ -83,7 +83,7 @@ cargo test --locked --workspace
 - **Release packages:**
   - `node scripts/build.mjs` -> Electron desktop installer/archive (`dist/desktop`) + standalone binary (`dist/cli`).
   - `node scripts/build.mjs --cli-only` -> Standalone binary (`dist/cli`).
-  - Pass `--unpacked` during local packaging verification.
+  - Use `--unpacked` for an Electron packaging smoke build.
   - Publishing checks that Unreleased has been moved into a nonempty changelog section for the tag. Docker builds share one set of exact vendor CLI versions, verify their installed versions, and test the web shell's signal scope on Linux.
   - Run **Release build** from the matching version tag with publishing enabled. It publishes an unsigned Apple Silicon disk image and a versioned GHCR image for Linux AMD64 and ARM64. Copy the Compose files from the container image to deploy it.
   - On Windows, build the matching package with `node scripts/build.mjs --store` and the app's Partner Center identity values. Submit `dist/store/meta-harness-store-windows-x64.appx` to the Store. The Store package workflow verifies and attaches the published, signed AppX to its matching GitHub release.

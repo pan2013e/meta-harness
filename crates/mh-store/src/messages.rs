@@ -133,8 +133,29 @@ impl Store {
 
     pub fn append_message_with_images(
         &self,
+        msg: NewMessageParams,
+        images: &[ChatImage],
+    ) -> Result<ChatMessage, StoreError> {
+        self.insert_message(msg, images, None)
+    }
+
+    /// Publish an empty recovery anchor at the time its first text arrives.
+    /// Keeping its ID preserves references, while a new sequence reaches peers
+    /// that already advanced past the placeholder.
+    pub fn materialize_recovery_anchor(
+        &self,
+        id: &str,
+        mut msg: NewMessageParams,
+    ) -> Result<ChatMessage, StoreError> {
+        msg.id = Some(id.to_owned());
+        self.insert_message(msg, &[], Some(id))
+    }
+
+    fn insert_message(
+        &self,
         mut msg: NewMessageParams,
         images: &[ChatImage],
+        recovery_anchor: Option<&str>,
     ) -> Result<ChatMessage, StoreError> {
         let id = msg
             .id
@@ -152,6 +173,19 @@ impl Store {
 
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
+        if let Some(anchor) = recovery_anchor {
+            let removed = tx.execute(
+                "DELETE FROM messages WHERE id = ?1 AND session_id = ?2 AND turn_id = ?3
+                 AND content = '' AND json_extract(metadata_json, '$.streaming') = 1
+                 AND NOT EXISTS (SELECT 1 FROM message_images WHERE message_id = ?1)",
+                params![anchor, msg.session_id, msg.turn_id],
+            )?;
+            if removed != 1 {
+                return Err(StoreError::Conflict(
+                    "The recovery anchor is no longer pending.".into(),
+                ));
+            }
+        }
         let created_at = now_millis();
         tx.execute(
             "INSERT INTO messages (
@@ -249,6 +283,32 @@ impl Store {
             params![session_id, seq],
             |row| row.get(0),
         )?)
+    }
+
+    /// Only interrupted turns still eligible for explicit Resume need their
+    /// in-memory scoped baseline. Durable recovery metadata remains in chat.
+    pub fn resumable_private_baselines(&self, session_id: &str) -> Result<Vec<String>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "WITH last_user(seq) AS (
+                SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?1 AND sender_kind = 'user'
+             )
+             SELECT DISTINCT json_extract(m.metadata_json, '$.resume_private_git.baseline_id')
+             FROM messages m JOIN turn_trajectories t ON m.turn_id = t.turn_id
+             WHERE m.session_id = ?1 AND t.session_id = ?1 AND t.status IN ('failed', 'cancelled')
+             AND CASE WHEN json_valid(m.metadata_json) THEN
+                 json_type(m.metadata_json, '$.resume_private_git.baseline_id') = 'text'
+                 AND json_extract(m.metadata_json, '$.forked_history') IS NOT 1
+                 AND (json_extract(m.metadata_json, '$.error') = 1 OR json_extract(m.metadata_json, '$.cancelled') = 1)
+                 AND COALESCE(json_extract(m.metadata_json, '$.resume_anchor_seq'), m.seq) >= (SELECT seq FROM last_user)
+             END
+             AND NOT EXISTS (
+                 SELECT 1 FROM messages r WHERE r.session_id = ?1
+                 AND CASE WHEN json_valid(r.metadata_json) THEN json_extract(r.metadata_json, '$.resumed_turn_id') = m.turn_id END
+             )",
+        )?;
+        let rows = stmt.query_map([session_id], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn chain_client_time_zone(

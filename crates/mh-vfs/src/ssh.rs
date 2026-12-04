@@ -131,10 +131,19 @@ impl SshEndpoint {
 
     pub async fn probe_repository(&self, path: &str) -> Result<String, VfsError> {
         let path = validate_remote_path(path)?;
+        let git = git(path);
         let script = format!(
-            "{} rev-parse --show-toplevel && {} rev-parse --verify HEAD >/dev/null",
-            git(path),
-            git(path),
+            r#"
+format=$({git} config --local --no-includes --get extensions.refStorage)
+case "$?" in
+  0) if [ "$format" != files ]; then
+       printf 'SSH worktrees require Git files ref storage. Choose a repository using the files backend.\n' >&2
+       exit 125
+     fi ;;
+  1) ;;
+  *) exit 125 ;;
+esac
+{git} rev-parse --show-toplevel && {git} rev-parse --verify HEAD >/dev/null"#
         );
         let child = self
             .command(&script)
@@ -286,7 +295,11 @@ impl SshRemoteSource {
             control.run(script, &self.endpoint.target),
         )
         .await
-        .map_err(|_| VfsError::Ssh("The SSH control command timed out.".into()))??;
+        .map_err(|_| {
+            VfsError::Ssh(
+                "The SSH control command timed out before the host confirmed completion.".into(),
+            )
+        })??;
         *slot = Some(control);
         Ok(output)
     }

@@ -7,6 +7,7 @@ import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 import { formatCreditsDisplay, QuotaMeter, QuotaSnapshotSummary } from "./components/common/Badges";
 import { DiffViewer, parseUnifiedDiff } from "./components/common/DiffViewer";
 import { ChatPane } from "./components/chat/ChatPane";
+import { DOCTOR_DISMISSAL_KEY } from "./components/chat/FirstRunDoctor";
 import { InputContextMenu } from "./components/common/InputContextMenu";
 import { Composer } from "./components/chat/Composer";
 import { MentionEditor, serializeMentionDom } from "./components/chat/MentionEditor";
@@ -354,7 +355,7 @@ it("hides Resume on earlier outcomes after a user message and resumes the later 
     sender_kind: "member", sender_id: "codex", recipients: [], kind: "text", content: "",
     turn_id: "turn_stopped", metadata: { cancelled: true }, created_at: 0,
   };
-  const previous = { ...stopped, id: "previous", seq: 1, turn_id: "turn_previous" };
+  const previous = { ...stopped, id: "previous", seq: 5, turn_id: "turn_previous", metadata: { cancelled: true, resume_anchor_seq: 1 } };
   useAppStore.setState({
     activeSession: {
       id: stopped.session_id, project_id: null, title: "Test", base_branch: null, base_commit_sha: null,
@@ -362,10 +363,10 @@ it("hides Resume on earlier outcomes after a user message and resumes the later 
       confirm_before_dispatch: false, max_hops: 6, permission_policy: "require_approval", working_summary: "",
       created_at: 0, updated_at: 0,
     },
-    messages: [previous, stopped],
+    messages: [stopped, previous],
   });
   const resume = vi.spyOn(api, "resumeTurn").mockResolvedValue({ message: {
-    ...stopped, id: "resume", seq: 4, chain_id: "resumed", parent_msg_id: stopped.id,
+    ...stopped, id: "resume", seq: 6, chain_id: "resumed", parent_msg_id: stopped.id,
     sender_kind: "system", sender_id: "switch", kind: "system_notice", content: "Resuming @codex",
     turn_id: null, metadata: { resumed_turn_id: stopped.turn_id },
   } });
@@ -562,6 +563,81 @@ describe("Opening project folders", () => {
     expect(useAppStore.getState()).toMatchObject({ projects: [project], folderModalOpen: false });
   });
 
+  it("searches beyond the first repository page and keeps the selected clone destination", async () => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ root: "/workspace", current: "/workspace", parent: null, entries: [] });
+    vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
+      available: false, enabled: false, revocation_pending: false,
+    } });
+    const pages = vi.spyOn(api, "githubRepositories")
+      .mockResolvedValueOnce({ repositories: [{ full_name: "fixture/public", private: false }], next_page: 2 })
+      .mockResolvedValueOnce({ repositories: [{ full_name: "example/team-tool", private: true }], next_page: 4 })
+      .mockResolvedValueOnce({ repositories: [{ full_name: "another-org/private-library", private: true }], next_page: null });
+    const clone = vi.fn().mockResolvedValue(undefined);
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onClone={clone} initialMode="clone" />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Repository URL" }), { target: { value: "https://git.example/manual.git" } });
+    const destination = screen.getByRole<HTMLInputElement>("textbox", { name: "Destination folder" });
+    fireEvent.change(destination, { target: { value: "/workspace/chosen" } });
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    expect(await screen.findByRole("button", { name: "fixture/public" })).toBeTruthy();
+    expect(pages.mock.calls.map(([page]) => page)).toEqual([1]);
+    const search = screen.getByRole("searchbox", { name: "Search GitHub repositories" });
+    fireEvent.change(search, { target: { value: "PRIVATE-LIBRARY" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(clone).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "another-org/private-library Private" }));
+    expect(pages.mock.calls.map(([page]) => page)).toEqual([1, 2, 4]);
+    expect(destination.value).toBe("/workspace/chosen");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
+    expect(clone).toHaveBeenCalledExactlyOnceWith(
+      "https://github.com/another-org/private-library.git", "/workspace/chosen", expect.any(AbortSignal), "another-org/private-library",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Repository URL" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Repository URL" }).value).toBe("https://git.example/manual.git");
+    expect(destination.value).toBe("/workspace/chosen");
+  });
+
+  it("retries the failed GitHub page after the search is cleared", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: null, entries: [] });
+    vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
+      available: false, enabled: false, revocation_pending: false,
+    } });
+    const pages = vi.spyOn(api, "githubRepositories")
+      .mockResolvedValueOnce({ repositories: [{ full_name: "fixture/one", private: false }], next_page: 2 })
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce({ repositories: [{ full_name: "fixture/two", private: false }], next_page: null });
+    await act(async () => { render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onClone={vi.fn()} initialMode="clone" />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "GitHub" })); });
+    expect(screen.getByRole("button", { name: "fixture/one" })).toBeTruthy();
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "two" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+    const retry = screen.getByRole("button", { name: "Retry loading repositories" });
+    fireEvent.change(search, { target: { value: "" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+    await act(async () => { fireEvent.click(retry); });
+    expect(screen.getByRole("button", { name: "fixture/two" })).toBeTruthy();
+    expect(pages.mock.calls.map(([page]) => page)).toEqual([1, 2, 2]);
+  });
+
+  it.each([
+    { status: "missing", action: "Open GitHub settings" },
+    { status: "signed_out", action: "Connect to GitHub" },
+    { status: "unavailable", action: "Connect to GitHub" },
+  ] as const)("routes a $status GitHub picker to Settings and keeps manual URLs available", async ({ status, action }) => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: null, entries: [] });
+    vi.spyOn(api, "githubSettings").mockResolvedValue({ status, login: null, agents: {
+      available: false, enabled: false, revocation_pending: false,
+    } });
+    const pages = vi.spyOn(api, "githubRepositories");
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onClone={vi.fn()} initialMode="clone" />);
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    expect(pages).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "github" });
+    expect(screen.getByRole("button", { name: "Repository URL" })).toBeTruthy();
+  });
+
   it("checks an SSH host and driver, displays errors, and opens the verified repository", async () => {
     vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: "/", entries: [] });
     const check = vi.spyOn(api, "checkSshProject")
@@ -571,7 +647,9 @@ describe("Opening project folders", () => {
     const onOpenSsh = vi.fn().mockResolvedValue(undefined);
     render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
     await screen.findByText(/No subdirectories here/);
-    fireEvent.click(screen.getByRole("tab", { name: "Remote SSH" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Remote SSH (Beta)" }));
+    expect(screen.getByRole("dialog", { name: "Open SSH Repository (Beta)" })).toBeTruthy();
+    expect(screen.getByText(/Harnesses run on the Meta-Harness host.+WinFsp/)).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: "dev@host" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Remote repository path" }), { target: { value: "/repo/subdir" } });
     const test = screen.getByRole("button", { name: "Test Connection & Driver" });
@@ -612,13 +690,13 @@ describe("Opening project folders", () => {
     await screen.findByText(/No subdirectories here/);
     const tabs = within(screen.getByRole("tablist", { name: "Project location" }));
     const local = tabs.getByRole("tab", { name: "Local Folder", selected: true });
-    const remote = tabs.getByRole("tab", { name: "Remote SSH", selected: false });
+    const remote = tabs.getByRole("tab", { name: "Remote SSH (Beta)", selected: false });
     expect(local.tabIndex).toBe(0);
     expect(remote.tabIndex).toBe(-1);
     fireEvent.keyDown(local, { key: "ArrowRight" });
     expect(document.activeElement).toBe(remote);
-    expect(tabs.getByRole("tab", { name: "Remote SSH", selected: true })).toBe(remote);
-    expect(screen.getByRole("tabpanel", { name: "Remote SSH" }).id).toBe(remote.getAttribute("aria-controls"));
+    expect(tabs.getByRole("tab", { name: "Remote SSH (Beta)", selected: true })).toBe(remote);
+    expect(screen.getByRole("tabpanel", { name: "Remote SSH (Beta)" }).id).toBe(remote.getAttribute("aria-controls"));
     fireEvent.keyDown(remote, { key: "Home" });
     expect(document.activeElement).toBe(local);
     expect(screen.getByRole("tabpanel", { name: "Local Folder" }).id).toBe(local.getAttribute("aria-controls"));
@@ -628,6 +706,7 @@ describe("Opening project folders", () => {
     const project = { id: "ssh-project", kind: "ssh" as const, name: "Remote work", root_path: "/local/mount", ssh_target: "dev@host", ssh_remote_path: "/repo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     render(<Sidebar />);
+    expect(screen.getByRole("button", { name: "Open SSH repository (Beta)" }).title).toBe("Open SSH repository (Beta)");
     const active = screen.getByRole("button", { name: /Remote work SSH/ });
     expect(within(active).getByText("SSH")).toBeTruthy();
     fireEvent.click(active);
@@ -726,7 +805,8 @@ it("exposes authentication and persistent package installs to remote browsers", 
   fireEvent.change(filter, { target: { value: "unlisted" } });
   expect(await screen.findByText("No matching packages.")).toBeTruthy();
   fireEvent.change(filter, { target: { value: "SQLITE3" } });
-  fireEvent.click(await screen.findByRole("button", { name: "Install sqlite" }));
+  const installButton = await screen.findByRole("button", { name: "Install sqlite" });
+  await act(async () => { fireEvent.click(installButton); });
   expect(install).toHaveBeenCalledExactlyOnceWith("sqlite");
   expect((await screen.findByRole("button", { name: "Installed sqlite" }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -1006,6 +1086,7 @@ describe("Startup and file previews", () => {
     const auth = vi.spyOn(api, "authStatus").mockResolvedValue({
       required: true, authenticated: true, workspace: {
         projects: [], project_id: null, sessions: [session], adapters: { adapters: {} }, probes: [],
+        git_available: true, git_version: "2.55.0",
         chat: { session, members: [], messages: [], statuses: {}, permission_rules: [], pending_permissions: [] },
       },
     });
@@ -1018,6 +1099,7 @@ describe("Startup and file previews", () => {
     await useAppStore.getState().init();
     expect(auth).toHaveBeenCalledExactlyOnceWith(true);
     expect(useAppStore.getState().activeSession?.id).toBe(session.id);
+    expect(useAppStore.getState().gitStatus).toEqual({ git_available: true, git_version: "2.55.0" });
     expect(projects).not.toHaveBeenCalled();
     expect(sessions).not.toHaveBeenCalled();
     expect(chat).not.toHaveBeenCalled();
@@ -1104,6 +1186,97 @@ describe("Startup and file previews", () => {
     expect(frame.getAttribute("src")).toBe("/preview/fixture/fixture-grant/site/index.html");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
   });
+});
+
+describe("First-Run Doctor", () => {
+  const installed = {
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "/fixture/codex", auth_detected: false, auth_hint: "Sign in", strengths: [],
+  };
+
+  it("shows an explicit native sign-in requirement and an inconclusive Git check", () => {
+    useAppStore.setState({ probes: [{ ...installed, auth_required: true }],
+      gitStatus: { git_available: false, git_version: null, git_inconclusive: true } });
+    render(<ChatPane />);
+    const doctor = within(screen.getByRole("region", { name: "First-Run Doctor" }));
+    expect(doctor.getByText(/Require sign-in/)).toBeTruthy();
+    expect(doctor.getByText("Git status is unavailable. Re-check to try again.")).toBeTruthy();
+    expect(doctor.queryByText(/Shared Working Directory/)).toBeNull();
+  });
+
+  it("keeps setup visible without a ready harness, with settings and workspace actions", async () => {
+    localStorage.setItem(DOCTOR_DISMISSAL_KEY, "1");
+    try {
+      useAppStore.setState({
+        sessions: [testSession], remoteAccess: true, probes: [installed],
+        gitStatus: { git_available: false, git_version: null },
+      });
+      render(<ChatPane />);
+      const doctor = within(screen.getByRole("region", { name: "First-Run Doctor" }));
+      expect(doctor.getByText(/Git is unavailable.*Shared Working Directory/)).toBeTruthy();
+      expect(doctor.getByText(/Sign in to use/)).toBeTruthy();
+      expect(doctor.queryByRole("button", { name: "Dismiss" })).toBeNull();
+      fireEvent.click(doctor.getByRole("button", { name: "Open Harnesses & Models" }));
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "harnesses" });
+      await act(async () => { fireEvent.click(doctor.getByRole("button", { name: "Open Project" })); });
+      expect(useAppStore.getState()).toMatchObject({ folderModalOpen: true, projectPickerMode: "open" });
+      fireEvent.click(doctor.getByRole("button", { name: "Start Quick Session" }));
+      expect(useAppStore.getState()).toMatchObject({ activeSession: null, activeTabId: "draft:quick" });
+      expect(useAppStore.getState().workspaceTabs).toContainEqual(expect.objectContaining({ kind: "draft", projectId: null }));
+    } finally {
+      localStorage.removeItem(DOCTOR_DISMISSAL_KEY);
+    }
+  });
+
+  it("re-checks Git and harness readiness and remembers a safe first-run dismissal", async () => {
+    useAppStore.setState({ remoteAccess: true, probes: [] });
+    const probe = vi.spyOn(api, "probeAdapters").mockResolvedValue({ probes: [{ ...installed, auth_detected: true }] });
+    const git = vi.spyOn(api, "refreshGitStatus").mockResolvedValue({ git_available: true, git_version: "2.55.0" });
+    const view = render(<ChatPane />);
+    const doctor = within(screen.getByRole("region", { name: "First-Run Doctor" }));
+    expect(doctor.getByText("No harness CLI detected.")).toBeTruthy();
+    await act(async () => { fireEvent.click(doctor.getByRole("button", { name: "Re-check" })); });
+    expect(probe).toHaveBeenCalledOnce();
+    expect(git).toHaveBeenCalledOnce();
+    expect(doctor.getByText("Git 2.55.0 detected")).toBeTruthy();
+    expect(doctor.getByText(/Signed in/)).toBeTruthy();
+    try {
+      fireEvent.click(doctor.getByRole("button", { name: "Dismiss" }));
+      expect(localStorage.getItem(DOCTOR_DISMISSAL_KEY)).toBe("1");
+      expect(screen.queryByRole("region", { name: "First-Run Doctor" })).toBeNull();
+      view.unmount();
+      render(<ChatPane />);
+      expect(screen.queryByRole("region", { name: "First-Run Doctor" })).toBeNull();
+      act(() => useAppStore.setState({ probes: [] }));
+      expect(screen.getByRole("region", { name: "First-Run Doctor" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem(DOCTOR_DISMISSAL_KEY);
+    }
+  });
+});
+
+it("downloads the authenticated diagnostics response through Settings About", async () => {
+  useAppStore.setState({ settingsSection: "about" });
+  vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.31.0", commit: null, release_build: false });
+  const bundle = new Blob(["{}"], { type: "application/json" });
+  const readBlob = vi.fn().mockResolvedValue(bundle);
+  const fetch = vi.fn().mockResolvedValue({ ok: true, blob: readBlob });
+  vi.stubGlobal("fetch", fetch);
+  const createUrl = vi.fn().mockReturnValue("blob:diagnostics-fixture");
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = createUrl;
+    static revokeObjectURL = vi.fn();
+  });
+  const download = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    download(this.download, this.href);
+  });
+  render(<SettingsDialog onClose={() => {}} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" })); });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/diagnostics", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+  expect(readBlob).toHaveBeenCalledOnce();
+  expect(createUrl).toHaveBeenCalledExactlyOnceWith(bundle);
+  expect(download).toHaveBeenCalledExactlyOnceWith("meta-harness-diagnostics.json", "blob:diagnostics-fixture");
 });
 
 describe("Session navigation", () => {
@@ -1349,15 +1522,15 @@ describe("Session navigation", () => {
     }
   });
 
-  it("backfills a running turn on return and merges its streamed steps", async () => {
+  it("keeps a 500-event turn collapsed on session return and merges detail only after expansion", async () => {
     const turn: TurnTrajectory = {
       turn_id: "running", session_id: "first", member_handle: "codex", adapter_id: "codex",
       model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
       summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
       started_at: 1, finished_at: null,
     };
-    const firstStep: TrajectoryEvent = { id: 1, turn_id: turn.turn_id, event_kind: "thought", payload: { text: "Before switching" }, created_at: 1 };
-    const liveStep: TrajectoryEvent = { ...firstStep, id: 2, payload: { text: "While loading history" } };
+    const firstStep: TrajectoryEvent = { id: 500, turn_id: turn.turn_id, event_kind: "thought", payload: { text: "Before switching" }, created_at: 1 };
+    const liveStep: TrajectoryEvent = { ...firstStep, id: 501, payload: { text: "While loading history" } };
     vi.spyOn(api, "getSession").mockImplementation(async (id) => ({
       session: {
         id, project_id: null, title: id, isolation_mode: "shared_cwd", base_branch: null,
@@ -1371,16 +1544,177 @@ describe("Session navigation", () => {
     vi.spyOn(api, "listTrajectories").mockImplementation(async (id) => ({ trajectories: id === "first" ? [turn] : [] }));
     vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
     let deliverSnapshot!: () => void;
-    vi.spyOn(api, "getTrajectory").mockImplementation(() => new Promise((resolve) => {
-      deliverSnapshot = () => resolve({ trajectory: turn, events: [firstStep] });
+    const load = vi.spyOn(api, "getTrajectory").mockImplementation(() => new Promise((resolve) => {
+      deliverSnapshot = () => resolve({ trajectory: turn, events: [firstStep], oldest_id: 500, has_more: true, total_events: 500 });
     }));
 
     const store = useAppStore.getState();
     await store.selectSession("other");
     await store.selectSession("first");
     store.handleWsEvent({ type: "trajectory.event", session_id: "first", turn_id: "running", event: liveStep });
+    expect(load).not.toHaveBeenCalled();
+    expect(useAppStore.getState().turnEvents.running).toBeUndefined();
+    store.setTurnStepsExpanded(turn.turn_id, true);
+    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id, undefined, expect.any(AbortSignal));
+    store.handleWsEvent({ type: "trajectory.event", session_id: "first", turn_id: "running", event: liveStep });
     deliverSnapshot();
     await waitFor(() => expect(useAppStore.getState().turnEvents.running).toEqual([firstStep, liveStep]));
+    store.setTurnStepsExpanded(turn.turn_id, false);
+    expect(useAppStore.getState().turnEvents.running).toBeUndefined();
+  });
+
+  it("repairs a reconnect gap and groups earlier tool updates without duplicating live events", async () => {
+    const session = { ...testSession, id: "steps-catchup" };
+    const turn: TurnTrajectory = {
+      turn_id: "catchup", session_id: session.id, member_handle: "codex", adapter_id: "codex",
+      model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
+      summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+      started_at: 1, finished_at: null,
+    };
+    const step = (id: number, payload: TrajectoryEvent["payload"]): TrajectoryEvent => ({
+      id, payload, turn_id: turn.turn_id, event_kind: "tool_call", created_at: id,
+    });
+    const initial = step(6, { toolCallId: "read", status: "completed" });
+    const missed = step(7, { toolCallId: "missed", title: "Missed tool" });
+    const live = step(8, { toolCallId: "live", title: "New live tool" });
+    const snapshot = { session, members: [], messages: [], statuses: {}, permission_rules: [], pending_permissions: [] };
+    vi.spyOn(api, "authStatus").mockResolvedValue({ required: false, authenticated: true, workspace: {
+      projects: [], project_id: null, sessions: [session], adapters: { adapters: {} }, probes: [], chat: snapshot,
+    } });
+    vi.spyOn(api, "listProjects").mockResolvedValue({ projects: [] });
+    vi.spyOn(api, "listStandaloneSessions").mockResolvedValue({ sessions: [session] });
+    vi.spyOn(api, "listAdapters").mockResolvedValue({ adapters: {} });
+    vi.spyOn(api, "listQuotas").mockResolvedValue({ quotas: [] });
+    vi.spyOn(api, "getSession").mockResolvedValue(snapshot);
+    vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [turn] });
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
+    const load = vi.spyOn(api, "getTrajectory").mockImplementation(async (_id, cursor) => {
+      if (cursor?.before_id !== undefined) return { trajectory: turn, events: [step(5, { toolCallId: "read", title: "Read files once" })] };
+      if (cursor?.after_id !== undefined) return { trajectory: turn, events: [missed, live] };
+      return { trajectory: turn, events: [initial], has_more: true };
+    });
+
+    const fakeSocket = () => ({ readyState: 1, send: vi.fn(), close: vi.fn(), onopen: () => {}, onmessage: (_ev: MessageEvent) => {} });
+    const first = fakeSocket();
+    const second = fakeSocket();
+    const sockets = [first, second];
+    const open = vi.fn(function () { return sockets.shift(); });
+    vi.stubGlobal("WebSocket", Object.assign(open, { OPEN: 1 }));
+    const ack = (socket: typeof second) => {
+      const subscribe = socket.send.mock.calls.map(([frame]) => JSON.parse(frame)).reverse().find((frame) => frame.type === "subscribe_trajectory");
+      expect(subscribe.turn_ids).toEqual([turn.turn_id]);
+      socket.onmessage(new MessageEvent("message", { data: JSON.stringify({ type: "trajectory.subscription", request_id: subscribe.request_id }) }));
+    };
+
+    const store = useAppStore.getState();
+    await store.init();
+    try {
+      first.onopen();
+      expect(load).not.toHaveBeenCalled();
+      store.setTurnStepsExpanded(turn.turn_id, true);
+      await waitFor(() => expect(useAppStore.getState().turnEvents.catchup).toEqual([initial]));
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      window.dispatchEvent(new Event("online"));
+      expect(open).toHaveBeenCalledTimes(2);
+      second.onopen();
+      ack(second);
+      second.onmessage(new MessageEvent("message", { data: JSON.stringify({
+        type: "trajectory.event", session_id: session.id, turn_id: turn.turn_id, event: live,
+      }) }));
+      await waitFor(() => expect(useAppStore.getState().turnEvents.catchup).toEqual([initial, missed, live]));
+      expect(load).toHaveBeenCalledWith(turn.turn_id, { after_id: 6, omit_total: true }, expect.any(AbortSignal));
+
+      render(<TurnActivityTimeline turnId={turn.turn_id} sessionId={session.id} actor="@codex"
+        streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
+      fireEvent.click(screen.getByRole("button", { name: "Load earlier steps" }));
+      expect(await screen.findByTitle("Read files once")).toBeTruthy();
+      expect(screen.getAllByTitle("Read files once")).toHaveLength(1);
+      expect(screen.getByText(/^completed$/i)).toBeTruthy();
+      expect(load).toHaveBeenLastCalledWith(turn.turn_id, { before_id: 6 }, expect.any(AbortSignal));
+    } finally {
+      useAppStore.getState().wsClient?.disconnect();
+    }
+  });
+
+  it("discards detail requests from a collapsed window when the same turn reopens", async () => {
+    const session = { ...testSession, id: "steps-reopen" };
+    const turn: TurnTrajectory = {
+      turn_id: "reopen", session_id: session.id, member_handle: "codex", adapter_id: "codex",
+      model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
+      summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+      started_at: 1, finished_at: null,
+    };
+    const step = (id: number): TrajectoryEvent => ({
+      id, turn_id: turn.turn_id, event_kind: "thought", payload: { text: `Step ${id}` }, created_at: id,
+    });
+    type Page = { trajectory: TurnTrajectory; events: TrajectoryEvent[] };
+    let resolveOld!: (page: Page) => void;
+    let resolveNext!: (page: Page) => void;
+    const old = new Promise<Page>((resolve) => { resolveOld = resolve; });
+    const next = new Promise<Page>((resolve) => { resolveNext = resolve; });
+    const load = vi.spyOn(api, "getTrajectory").mockReturnValueOnce(old).mockReturnValueOnce(next);
+    useAppStore.setState({ activeSession: session });
+    const store = useAppStore.getState();
+    store.setTurnStepsExpanded(turn.turn_id, true);
+    store.setTurnStepsExpanded(turn.turn_id, false);
+    expect(load.mock.calls[0][2]?.aborted).toBe(true);
+    store.setTurnStepsExpanded(turn.turn_id, true);
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveNext({ trajectory: turn, events: [step(8)] });
+      await next;
+    });
+    await act(async () => {
+      resolveOld({ trajectory: turn, events: [step(3)] });
+      await old;
+    });
+    expect(useAppStore.getState().turnEvents.reopen).toEqual([step(8)]);
+    expect(useAppStore.getState().turnEventLoading.reopen).toBe(false);
+  });
+
+  it("explains how to open another turn when the live subscription limit is reached", () => {
+    const load = vi.spyOn(api, "getTrajectory");
+    useAppStore.setState({
+      activeSession: testSession,
+      expandedTurnSteps: Object.fromEntries(Array.from({ length: 128 }, (_, index) => [`open-${index}`, true])),
+    });
+    useAppStore.getState().setTurnStepsExpanded("another-turn", true);
+    expect(useAppStore.getState().expandedTurnSteps["another-turn"]).toBeUndefined();
+    expect(useInAppNotifications.getState().items).toEqual([expect.objectContaining({
+      message: "Close another turn's steps before opening more.", severity: "warning",
+    })]);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("upserts a materialized recovery anchor in sequence and applies each delta once", () => {
+    const session = { ...testSession, id: "anchor-chat" };
+    const anchor: ChatMessage = {
+      ...cachedChatMessage, id: "anchor", seq: 1, session_id: session.id, sender_kind: "member", sender_id: "codex",
+      turn_id: "anchor-turn", content: "", metadata: { streaming: true, resume_private_git: { stage_id: "anchor-turn" } },
+    };
+    const later: ChatMessage = { ...cachedChatMessage, id: "later", seq: 2, session_id: session.id };
+    const reply: ChatMessage = { ...anchor, seq: 3, content: "First reply", metadata: { ...anchor.metadata, resume_anchor_seq: 1 } };
+    useAppStore.setState({ activeSession: session, messages: [anchor, later] });
+    const store = useAppStore.getState();
+    store.handleWsEvent({ type: "chat.message_created", message: reply });
+    expect(useAppStore.getState().messages.map((message) => [message.id, message.seq])).toEqual([["later", 2], ["anchor", 3]]);
+
+    const delta = {
+      type: "chat.message_delta" as const, session_id: session.id, message_id: reply.id, turn_id: "anchor-turn",
+      member_handle: "codex", delta: " plus one", revision: 1, replace: false,
+    };
+    store.handleWsEvent(delta);
+    store.handleWsEvent({ type: "chat.message_created", message: anchor });
+    store.handleWsEvent({ type: "chat.message_created", message: reply });
+    store.handleWsEvent(delta);
+    store.handleWsEvent({ ...delta, delta: " plus two", revision: 2 });
+
+    const messages = useAppStore.getState().messages;
+    expect(messages).toHaveLength(2);
+    expect(messages.at(-1)).toMatchObject({
+      id: "anchor", seq: 3, content: "First reply plus one plus two",
+      metadata: { resume_private_git: { stage_id: "anchor-turn" }, resume_anchor_seq: 1, stream_revision: 2 },
+    });
   });
 
   it("replaces streaming content when a new step starts after tool calls", () => {
@@ -1757,7 +2091,7 @@ describe("UI primitives", () => {
 
   it("renders consult questions and opens enabled demo links in sandboxed workspace tabs", async () => {
     const src = "/port-preview/9999/test-grant/demo?a=1#result";
-    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ src })));
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "ready", src, expires_at: Date.now() + 60_000 })));
     vi.stubGlobal("fetch", request);
     useAppStore.setState({ workspaceTabs: [], activeTabId: null, previewPortRanges: [{ start: 9998, end: 10000 }] });
     const { container } = render(<WorkspaceTabs><MessageRow consultReplies={[]} message={{
@@ -1781,6 +2115,111 @@ describe("UI primitives", () => {
       "/api/sessions/cached-chat/ports/9999/open?path=%2Fdemo%3Fa%3D1%23result&embedded=true",
       expect.objectContaining({ credentials: "same-origin" }),
     );
+  });
+
+  it("retries stopped demos, rechecks on return, and preserves a loaded iframe until refresh", async () => {
+    const first = "/port-preview/8000/first/";
+    const second = "/port-preview/8000/second/";
+    const ready = (src: string, expires_at = Date.now() + 60_000) => new Response(JSON.stringify({ status: "ready", src, expires_at }));
+    const stopped = () => new Response(JSON.stringify({ status: "stopped" }));
+    const request = vi.fn()
+      .mockImplementationOnce(stopped)
+      .mockImplementationOnce(() => ready(first, Date.now() + 180))
+      .mockImplementationOnce(() => ready(second))
+      .mockImplementationOnce(stopped)
+      .mockImplementationOnce(() => ready(second));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({
+      workspaceTabs: [
+        { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
+        { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
+      ],
+      activeTabId: "demo",
+    });
+    const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
+    const demoFrame = () => container.querySelector<HTMLIFrameElement>('iframe[title="Port 8000 preview"]');
+    expect(await screen.findByText("No demo is responding on port 8000. Start the server in this workspace, then try again.")).toBeTruthy();
+    expect(demoFrame()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(demoFrame()?.getAttribute("src")).toBe(first));
+    const initialFrame = demoFrame();
+    expect(await screen.findByText("This preview link expired. Refresh to reconnect.")).toBeTruthy();
+    expect(demoFrame()).toBe(initialFrame);
+
+    fireEvent.click(screen.getByRole("button", { name: "Other tab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Port 8000 preview" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    expect(demoFrame()).toBe(initialFrame);
+    expect(initialFrame?.getAttribute("src")).toBe(first);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+    await screen.findByText(/^No demo is responding/);
+    expect(demoFrame()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(demoFrame()?.getAttribute("src")).toBe(second));
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("refreshes only the active demo when multiple previews are open", async () => {
+    const first = "/port-preview/8000/first/";
+    const second = "/port-preview/8001/second/";
+    const refreshed = "/port-preview/8001/refreshed/";
+    const ready = (src: string) => new Response(JSON.stringify({ status: "ready", src, expires_at: Date.now() + 60_000 }));
+    const request = vi.fn()
+      .mockImplementationOnce(() => ready(first))
+      .mockImplementationOnce(() => ready(second))
+      .mockImplementationOnce(() => ready(refreshed));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({
+      workspaceTabs: [
+        { id: "first", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
+        { id: "second", kind: "port", sessionId: "cached-chat", port: 8001, path: "/", title: "Port 8001 preview" },
+      ],
+      activeTabId: "first",
+    });
+    const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
+    const frame = (port: number) => container.querySelector<HTMLIFrameElement>(`iframe[title="Port ${port} preview"]`);
+    await waitFor(() => expect(frame(8000)?.getAttribute("src")).toBe(first));
+    const initialFrame = frame(8000);
+    fireEvent.click(screen.getByRole("button", { name: "Port 8001 preview" }));
+    await waitFor(() => expect(frame(8001)?.getAttribute("src")).toBe(second));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+    await waitFor(() => expect(frame(8001)?.getAttribute("src")).toBe(refreshed));
+    expect(frame(8000)).toBe(initialFrame);
+    expect(initialFrame?.getAttribute("src")).toBe(first);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(
+      "/api/sessions/cached-chat/ports/8001/open?path=%2F&embedded=true",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+  });
+
+  it("preserves a demo after a failed background check and removes it when access expires", async () => {
+    const src = "/port-preview/8000/current/";
+    const ready = () => Response.json({ status: "ready", src, expires_at: Date.now() + 60_000 });
+    const request = vi.fn().mockImplementationOnce(ready)
+      .mockResolvedValueOnce(Response.json({ status: "stopped" }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({ workspaceTabs: [
+      { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
+      { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
+    ], activeTabId: "demo" });
+    const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
+    const frame = () => container.querySelector('iframe[title="Port 8000 preview"]');
+    await waitFor(() => expect(frame()).toBeTruthy());
+    const initial = frame();
+    fireEvent.click(screen.getByRole("button", { name: "Other tab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Port 8000 preview" }));
+    expect(await screen.findByText(/No demo is responding/)).toBeTruthy();
+    expect(frame()).toBe(initial);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Could not check the demo connection/)).toBeTruthy();
+    expect(frame()).toBe(initial);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Sign in to Meta-Harness/)).toBeTruthy();
+    expect(frame()).toBeNull();
   });
 
   it("preserves the nested lists, headings, and mixed inline markup in Antigravity replies", () => {
@@ -1967,41 +2406,31 @@ describe("UI primitives", () => {
     expect(agy.getAttribute("aria-expanded")).toBe("true");
     expect(codex.getAttribute("aria-expanded")).toBe("false");
     await activity.findByText("Waiting for the first step…");
-    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id);
+    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id, undefined, expect.any(AbortSignal));
 
     fireEvent.click(agy);
-    act(() => {
-      ["Checking the ", "workspace layout"].forEach((text, index) => useAppStore.getState().handleWsEvent({
-        type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-        event: {
-          id: index + 1, turn_id: turn.turn_id, event_kind: "thought", created_at: index + 1,
-          payload: { text },
-        },
-      }));
-    });
+    const preview = (kind: TrajectoryEvent["event_kind"], label: string, text: string, thoughts: number) =>
+      useAppStore.getState().handleWsEvent({
+        type: "trajectory.counters", session_id: "session", turn_id: turn.turn_id,
+        tool_calls: kind === "thought" && thoughts === 2 ? 0 : 1, file_edits: 0, thoughts,
+        latest_activity: { kind, label, text },
+      });
+    act(() => preview("thought", "Thinking", "Checking the workspace layout", 2));
     expect(activity.getByText("Checking the workspace layout")).toBeTruthy();
 
-    act(() => useAppStore.getState().handleWsEvent({
-      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-      event: {
-        id: 3, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 3,
-        payload: { toolCallId: "read", kind: "read", title: "Read workspace files", status: "in_progress" },
-      },
-    }));
+    act(() => preview("tool_call", "Running", "Read workspace files", 2));
     expect(activity.getByText("Running")).toBeTruthy();
     expect(activity.getByText("Read workspace files")).toBeTruthy();
     expect(activity.queryByText("Checking the workspace layout")).toBeNull();
-    act(() => useAppStore.getState().handleWsEvent({
-      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-      event: {
-        id: 4, turn_id: turn.turn_id, event_kind: "thought", created_at: 4,
-        payload: { text: "Reviewing the results" },
-      },
-    }));
+    act(() => preview("tool_call", "Running", "Read workspace files", 3));
     expect(activity.queryByText("Reviewing the results")).toBeNull();
 
+    load.mockResolvedValue({ trajectory: turn, events: [{
+      id: 3, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 3,
+      payload: { toolCallId: "read", kind: "read", title: "Read workspace files", status: "in_progress" },
+    }] });
     fireEvent.click(agy);
-    expect(activity.getByTitle("Read workspace files")).toBeTruthy();
+    expect(await activity.findByTitle("Read workspace files")).toBeTruthy();
 
     act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: reply }));
     expect(activity.queryByRole("button", { name: /@antigravity/ })).toBeNull();
@@ -2013,13 +2442,7 @@ describe("UI primitives", () => {
     expect(screen.getByTitle("Read workspace files")).toBeTruthy();
     fireEvent.click(replyTimeline);
     expect(screen.getByText("Read workspace files")).toBeTruthy();
-    act(() => useAppStore.getState().handleWsEvent({
-      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-      event: {
-        id: 5, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 5,
-        payload: { toolCallId: "read", status: "completed" },
-      },
-    }));
+    act(() => preview("thought", "Thinking", "Reviewing the results", 3));
     expect(screen.getByText("Reviewing the results")).toBeTruthy();
   });
 
@@ -2072,6 +2495,25 @@ describe("UI primitives", () => {
     expect(screen.getByText("git status")).toBeTruthy();
     expect(screen.getByText("Exit 0")).toBeTruthy();
     expect(screen.getByText("On branch main")).toBeTruthy();
+  });
+
+  it("distinguishes an installed harness requiring sign-in from ready, unverified and missing harnesses", async () => {
+    const probe = { accent_color: "#64748b", resolved_command: "/fixture/cli", auth_hint: "Probe detail", strengths: [] };
+    const ready = { ...probe, adapter_id: "codex", display_name: "Codex", installed: true, auth_detected: true };
+    const required = { ...probe, adapter_id: "claude", display_name: "Claude Code", installed: true, auth_detected: false, auth_required: true };
+    const unverified = { ...probe, adapter_id: "antigravity", display_name: "Antigravity", installed: true, auth_detected: false };
+    const missing = { ...probe, adapter_id: "fixture", display_name: "Fixture CLI", installed: false, auth_detected: false, resolved_command: null };
+    useAppStore.setState({ probes: [ready, required, unverified, missing] });
+    vi.spyOn(api, "harnessOperation").mockResolvedValue({ operation: null });
+    await act(async () => { render(<SettingsDialog onClose={() => {}} />); });
+    const harness = (name: string) => within(screen.getByRole("heading", { name }).closest("section")!);
+    expect(harness("Claude Code").getByText("Require sign-in")).toBeTruthy();
+    expect(harness("Claude Code").queryByText("Available")).toBeNull();
+    expect(harness("Codex").getByText("Available")).toBeTruthy();
+    expect(harness("Antigravity").getByText("Sign-in unverified")).toBeTruthy();
+    expect(screen.getByText("Not installed (1)")).toBeTruthy();
+    act(() => useAppStore.setState({ probes: [ready, { ...required, auth_detected: true, auth_required: false }, unverified, missing] }));
+    expect(harness("Claude Code").getByText("Available")).toBeTruthy();
   });
 
   it("rounds quota credit decimals and hides plan dropdown / live checkbox in 2-col Settings", () => {
@@ -2770,7 +3212,7 @@ describe("UI primitives", () => {
 
     vi.spyOn(api, "getStorage").mockResolvedValue({
       storage: {
-        total_bytes: 5 * 1024 * 1024,
+        total_bytes: 5 * 1024 * 1024 + 64 * 1024,
         database_bytes: 512 * 1024,
         active_worktrees_bytes: 2 * 1024 * 1024,
         active_worktrees_count: 1,
@@ -2780,6 +3222,8 @@ describe("UI primitives", () => {
         archived_bytes: 1024 * 1024,
         cache_and_orphans_bytes: 512 * 1024,
         blob_cache_bytes: 128 * 1024,
+        recovered_workspace_bytes: 64 * 1024,
+        accounting_incomplete: true,
         orphan_dirs_count: 1,
         data_dir: "/home/user/.local/share/meta-harness",
         workspaces_dir: "/home/user/.meta-harness/workspaces",
@@ -2813,10 +3257,13 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Storage & Data" }));
 
     await waitFor(() => {
-      expect(screen.getByText("5.00 MB")).toBeTruthy();
+      expect(screen.getByText("5.06 MB")).toBeTruthy();
       expect(screen.getByText("Archived Sessions (2)")).toBeTruthy();
       expect(screen.getByText("Git Blob Cache")).toBeTruthy();
       expect(screen.getByText("128.0 KB")).toBeTruthy();
+      expect(screen.getByText("Recovered workspaces")).toBeTruthy();
+      expect(screen.getByText("64.0 KB")).toBeTruthy();
+      expect(screen.getByText(/Storage totals exclude database backups/)).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Delete Archived Sessions/i }));
@@ -2827,6 +3274,36 @@ describe("UI primitives", () => {
       expect(within(screen.getByRole("dialog", { name: "Settings" })).getByRole("status").textContent)
         .toMatch(/Deleted 2 archived sessions/);
     });
+  });
+
+  it("places skill refresh in the header and keeps the directory and install actions separate", async () => {
+    const skillsDir = "/data/" + "long-workspace-folder-".repeat(5) + "skills";
+    const refreshSkills = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(api, "listSkills").mockResolvedValue({ skills: [], skills_dir: skillsDir });
+    useAppStore.setState({ skillsDir, refreshSkills });
+    render(<SettingsDialog onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
+
+    const section = screen.getByRole("region", { name: "Skills" });
+    const header = within(section).getByRole("heading", { name: "Skills" }).closest("header")!;
+    expect(within(header).getByRole("button", { name: "Help for Skills" })).toBeTruthy();
+    const refresh = within(header).getByRole("button", { name: "Refresh" });
+    const directory = within(section).getByText(skillsDir);
+    expect(header.contains(directory)).toBe(false);
+    expect(directory.classList.contains("select-text")).toBe(true);
+    expect(directory.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+    const actions = within(section).getByRole("group", { name: "Install or create a skill" });
+    expect(within(actions).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Install Folder…", "Install from Git URL", "New Custom Skill",
+    ]);
+    const before = refreshSkills.mock.calls.length;
+    await act(async () => { fireEvent.click(refresh); });
+    expect(refreshSkills.mock.calls.length).toBe(before + 1);
+    fireEvent.click(within(actions).getByRole("button", { name: "Install from Git URL" }));
+    expect(within(actions).getByRole("button", { name: "Install from Git URL" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(actions).getByRole("button", { name: "New Custom Skill" }));
+    expect(within(actions).getByRole("button", { name: "New Custom Skill" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(actions).getByRole("button", { name: "Install from Git URL" }).getAttribute("aria-pressed")).toBe("false");
   });
 
   it("exposes enabled skills in Composer / menu and manages skills in Settings", async () => {

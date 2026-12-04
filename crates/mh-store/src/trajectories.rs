@@ -1,9 +1,14 @@
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::{MutexGuard, PoisonError},
+};
 
 use mh_core::{
     DiffStat, TrajectoryDetailLevel, TrajectoryEvent, TrajectoryEventKind, TurnStatus,
     TurnTrajectory,
+    trajectory_activity::{MAX_TRAJECTORY_EVENT_BYTES, TrajectoryActivityTracker},
 };
 
 use crate::{Store, StoreError, now_millis};
@@ -40,7 +45,70 @@ pub struct PaginatedTrajectoryRead {
     pub events: Vec<TrajectoryEvent>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum TrajectoryCursor {
+    Latest,
+    Before(i64),
+    After(i64),
+}
+
+pub struct TrajectoryEventPage {
+    pub events: Vec<TrajectoryEvent>,
+    pub has_more: bool,
+    pub oldest_id: Option<i64>,
+    pub total_events: Option<i64>,
+}
+
+// Avoid transferring large payloads out of SQLite for interactive pages. The full
+// archive and per-event reads keep the original payload, including image sources.
+const WORKSPACE_EVENT_COLUMNS: &str = r#"
+    SELECT id, turn_id, event_kind,
+           CASE WHEN length(CAST(payload_json AS BLOB)) <= ?2 THEN payload_json
+                WHEN json_valid(payload_json) THEN json_object(
+                    'truncated', json('true'),
+                    'toolCallId', CASE WHEN json_type(payload_json, '$.toolCallId') = 'text'
+                                       THEN json_extract(payload_json, '$.toolCallId') END,
+                    'tool_call_id', CASE WHEN json_type(payload_json, '$.tool_call_id') = 'text'
+                                         THEN json_extract(payload_json, '$.tool_call_id') END,
+                    'terminal_id', CASE WHEN json_type(payload_json, '$.terminal_id') = 'text'
+                                        THEN json_extract(payload_json, '$.terminal_id') END,
+                    'name', CASE WHEN json_extract(payload_json, '$.title') =
+                                      'View Image ' || json_extract(payload_json, '$.rawInput.path')
+                                 THEN 'view_image'
+                                 ELSE substr(json_extract(payload_json, '$.name'), 1, 96) END,
+                    'title', substr(json_extract(payload_json, '$.title'), 1, 192),
+                    'command', substr(json_extract(payload_json, '$.command'), 1, 160),
+                    'kind', substr(json_extract(payload_json, '$.kind'), 1, 32),
+                    'status', substr(json_extract(payload_json, '$.status'), 1, 32),
+                    'text', substr(json_extract(payload_json, '$.text'), 1, 280),
+                    'path', substr(json_extract(payload_json, '$.path'), 1, 224),
+                    'skill_name', substr(json_extract(payload_json, '$.skill_name'), 1, 96),
+                    'output_tail', substr(coalesce(json_extract(payload_json, '$.output_delta'),
+                        json_extract(payload_json, '$.output_tail')), -256),
+                    'exit_code', CASE WHEN json_type(payload_json, '$.exit_code') = 'integer'
+                                      THEN json_extract(payload_json, '$.exit_code') END,
+                    'rawInput', CASE WHEN json_type(payload_json, '$.rawInput') = 'object' THEN json_object(
+                        'path', substr(json_extract(payload_json, '$.rawInput.path'), 1, 512),
+                        'question', substr(coalesce(json_extract(payload_json, '$.rawInput.question'),
+                            json_extract(payload_json, '$.rawInput.arguments.question')), 1, 256)) END)
+                ELSE '{}' END,
+           created_at
+    FROM trajectory_events WHERE turn_id = ?1"#;
+
+const MAX_TRAJECTORY_PAGE_BYTES: usize = 512 * 1024;
+
+pub(crate) struct LiveActivity {
+    pub(crate) session_id: String,
+    tracker: TrajectoryActivityTracker,
+}
+
 impl Store {
+    pub(crate) fn trajectory_activity(&self) -> MutexGuard<'_, HashMap<String, LiveActivity>> {
+        self.active_trajectory_activity
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn start_trajectory(&self, p: StartTrajectoryParams) -> Result<TurnTrajectory, StoreError> {
         let turn_id = p
             .turn_id
@@ -63,6 +131,13 @@ impl Store {
                 started_at,
             ],
         )?;
+        self.trajectory_activity().insert(
+            turn_id.clone(),
+            LiveActivity {
+                session_id: p.session_id.clone(),
+                tracker: TrajectoryActivityTracker::default(),
+            },
+        );
         Ok(TurnTrajectory {
             turn_id,
             session_id: p.session_id,
@@ -78,6 +153,7 @@ impl Store {
             diff_stat: DiffStat::default(),
             started_at,
             finished_at: None,
+            latest_activity: None,
         })
     }
 
@@ -118,6 +194,11 @@ impl Store {
             }
         }
         tx.commit()?;
+        if let Some(activity) = self.trajectory_activity().get_mut(turn_id) {
+            for event in &inserted {
+                activity.tracker.observe(event.event_kind, &event.payload);
+            }
+        }
         Ok(inserted)
     }
 
@@ -150,22 +231,26 @@ impl Store {
                 turn_id,
             ],
         )?;
+        self.trajectory_activity().remove(turn_id);
         drop(conn);
         self.get_trajectory(turn_id)
     }
 
     pub fn get_trajectory(&self, turn_id: &str) -> Result<TurnTrajectory, StoreError> {
         let conn = self.conn()?;
-        conn.query_row(
-            "SELECT turn_id, session_id, member_handle, adapter_id, model, effort,
+        let mut trajectory = conn
+            .query_row(
+                "SELECT turn_id, session_id, member_handle, adapter_id, model, effort,
                     worktree_branch, head_commit_sha, status, summary, touched_files,
                     diff_stat_json, started_at, finished_at
              FROM turn_trajectories WHERE turn_id = ?1",
-            params![turn_id],
-            map_trajectory_row,
-        )
-        .optional()?
-        .ok_or_else(|| StoreError::NotFound(format!("trajectory {turn_id}")))
+                params![turn_id],
+                map_trajectory_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("trajectory {turn_id}")))?;
+        attach_live_activity(self, &conn, &mut trajectory)?;
+        Ok(trajectory)
     }
 
     pub fn list_trajectories(
@@ -176,7 +261,7 @@ impl Store {
     ) -> Result<Vec<TurnTrajectory>, StoreError> {
         let conn = self.conn()?;
         let limit_i = i64::from(limit.clamp(1, 200));
-        if let Some(handle) = member_handle {
+        let mut list = if let Some(handle) = member_handle {
             let mut stmt = conn.prepare(
                 "SELECT turn_id, session_id, member_handle, adapter_id, model, effort,
                         worktree_branch, head_commit_sha, status, summary, touched_files,
@@ -187,7 +272,7 @@ impl Store {
                  LIMIT ?3",
             )?;
             let rows = stmt.query_map(params![session_id, handle, limit_i], map_trajectory_row)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            rows.collect::<Result<Vec<_>, _>>()?
         } else {
             let mut stmt = conn.prepare(
                 "SELECT turn_id, session_id, member_handle, adapter_id, model, effort,
@@ -199,8 +284,39 @@ impl Store {
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![session_id, limit_i], map_trajectory_row)?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        for trajectory in &mut list {
+            attach_live_activity(self, &conn, trajectory)?;
         }
+        Ok(list)
+    }
+
+    pub fn list_trajectory_page(
+        &self,
+        turn_id: &str,
+        cursor: TrajectoryCursor,
+        limit: u32,
+        omit_total: bool,
+    ) -> Result<TrajectoryEventPage, StoreError> {
+        let conn = self.conn()?;
+        let limit = limit.clamp(1, 500) as usize;
+        let (events, has_more) = read_workspace_events(&conn, turn_id, cursor, limit)?;
+        let total_events = (!omit_total)
+            .then(|| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM trajectory_events WHERE turn_id = ?1",
+                    [turn_id],
+                    |row| row.get(0),
+                )
+            })
+            .transpose()?;
+        Ok(TrajectoryEventPage {
+            oldest_id: events.first().map(|event| event.id),
+            events,
+            has_more,
+            total_events,
+        })
     }
 
     pub fn list_trajectory_events(
@@ -355,7 +471,68 @@ fn map_trajectory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TurnTrajector
         diff_stat: serde_json::from_str(&stat_str).unwrap_or_default(),
         started_at: row.get(12)?,
         finished_at: row.get(13)?,
+        latest_activity: None,
     })
+}
+
+fn attach_live_activity(
+    store: &Store,
+    conn: &rusqlite::Connection,
+    trajectory: &mut TurnTrajectory,
+) -> Result<(), StoreError> {
+    if trajectory.status != TurnStatus::Running {
+        return Ok(());
+    }
+    if let Some(activity) = store.trajectory_activity().get(&trajectory.turn_id) {
+        trajectory.latest_activity = activity.tracker.latest().cloned();
+        return Ok(());
+    }
+    let (events, _) =
+        read_workspace_events(conn, &trajectory.turn_id, TrajectoryCursor::Latest, 24)?;
+    let mut preview = TrajectoryActivityTracker::default();
+    for event in events {
+        preview.observe(event.event_kind, &event.payload);
+    }
+    trajectory.latest_activity = preview.latest().cloned();
+    Ok(())
+}
+
+fn read_workspace_events(
+    conn: &rusqlite::Connection,
+    turn_id: &str,
+    cursor: TrajectoryCursor,
+    limit: usize,
+) -> Result<(Vec<TrajectoryEvent>, bool), StoreError> {
+    let (suffix, boundary) = match cursor {
+        TrajectoryCursor::Latest => (" ORDER BY id DESC LIMIT ?3", None),
+        TrajectoryCursor::Before(id) => (" AND id < ?4 ORDER BY id DESC LIMIT ?3", Some(id)),
+        TrajectoryCursor::After(id) => (" AND id > ?4 ORDER BY id ASC LIMIT ?3", Some(id)),
+    };
+    let mut stmt = conn.prepare_cached(&format!("{WORKSPACE_EVENT_COLUMNS}{suffix}"))?;
+    let payload_limit = MAX_TRAJECTORY_EVENT_BYTES as i64;
+    let query_limit = (limit + 1) as i64;
+    let mut rows = match boundary {
+        Some(id) => stmt.query(params![turn_id, payload_limit, query_limit, id])?,
+        None => stmt.query(params![turn_id, payload_limit, query_limit])?,
+    };
+    let mut bytes = 0;
+    let mut events = Vec::new();
+    let mut has_more = false;
+    while let Some(row) = rows.next()? {
+        // Include the row envelope and comma as well as the projected payload.
+        let event = map_event_row(row)?.bound_workspace_payload();
+        let row_bytes = serde_json::to_vec(&event)?.len() + 1;
+        if events.len() == limit || bytes + row_bytes > MAX_TRAJECTORY_PAGE_BYTES {
+            has_more = true;
+            break;
+        }
+        bytes += row_bytes;
+        events.push(event);
+    }
+    if !matches!(cursor, TrajectoryCursor::After(_)) {
+        events.reverse();
+    }
+    Ok((events, has_more))
 }
 
 fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrajectoryEvent> {
@@ -369,4 +546,212 @@ fn map_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrajectoryEvent> {
         payload,
         created_at: row.get(4)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CreateSessionParams;
+    use mh_core::{IsolationMode, PermissionPolicy};
+    use serde_json::json;
+
+    fn fixture() -> (Store, TurnTrajectory) {
+        let store = Store::open_in_memory().unwrap();
+        let session = store
+            .create_session(CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "Trajectory fixture".to_owned(),
+                base_branch: None,
+                base_commit_sha: None,
+                integration_branch: None,
+                integration_wt_path: None,
+                isolation_mode: IsolationMode::SharedCwd,
+                orchestrator_member: None,
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: PermissionPolicy::RequireApproval,
+            })
+            .unwrap();
+        let turn = store
+            .start_trajectory(StartTrajectoryParams {
+                turn_id: None,
+                session_id: session.id,
+                member_handle: "fixture".to_owned(),
+                adapter_id: "codex".to_owned(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap();
+        (store, turn)
+    }
+
+    #[test]
+    fn pages_a_large_turn_without_expanding_the_trajectory_list() {
+        let (store, turn) = fixture();
+        let events = (0..500)
+            .map(|index| {
+                (
+                    TrajectoryEventKind::Thought,
+                    json!({"text": format!("Worker step {index}: {}", "🦀".repeat(240))}),
+                )
+            })
+            .collect::<Vec<_>>();
+        let stored = store
+            .append_trajectory_events(&turn.turn_id, &events)
+            .unwrap();
+        let list = store.list_trajectories(&turn.session_id, None, 40).unwrap();
+        let latest = list[0].latest_activity.as_ref().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(latest.text.chars().count(), 160);
+
+        let tail = store
+            .list_trajectory_page(&turn.turn_id, TrajectoryCursor::Latest, 150, false)
+            .unwrap();
+        assert_eq!(tail.total_events, Some(500));
+        assert!(tail.has_more);
+        assert_eq!(tail.events.len(), 150);
+        assert_eq!(tail.oldest_id, Some(stored[350].id));
+        assert_eq!(tail.events.last().unwrap().id, stored[499].id);
+
+        let earlier = store
+            .list_trajectory_page(
+                &turn.turn_id,
+                TrajectoryCursor::Before(stored[350].id),
+                150,
+                false,
+            )
+            .unwrap();
+        assert_eq!(earlier.oldest_id, Some(stored[200].id));
+        assert_eq!(earlier.events.last().unwrap().id, stored[349].id);
+        assert!(earlier.has_more);
+
+        let reconnect = store
+            .list_trajectory_page(
+                &turn.turn_id,
+                TrajectoryCursor::After(stored[497].id),
+                1,
+                true,
+            )
+            .unwrap();
+        assert_eq!(reconnect.oldest_id, Some(stored[498].id));
+        assert!(reconnect.has_more);
+        assert_eq!(reconnect.total_events, None);
+        let final_page = store
+            .list_trajectory_page(
+                &turn.turn_id,
+                TrajectoryCursor::After(stored[498].id),
+                150,
+                true,
+            )
+            .unwrap();
+        assert_eq!(final_page.oldest_id, Some(stored[499].id));
+        assert!(!final_page.has_more);
+        assert_eq!(
+            store.list_trajectory_events(&turn.turn_id).unwrap().len(),
+            500
+        );
+    }
+
+    #[test]
+    fn reopening_a_running_turn_keeps_the_active_tool_beyond_the_recent_page() {
+        let (store, turn) = fixture();
+        let tool_id = format!("tool-{}", "x".repeat(800));
+        let mut events = vec![(
+            TrajectoryEventKind::ToolCall,
+            json!({
+                "toolCallId":tool_id,"title":"Long-running build","status":"in_progress",
+                "rawInput":{"command":"build"}
+            }),
+        )];
+        events.extend((0..40).map(|_| {
+            (
+                TrajectoryEventKind::Thought,
+                json!({"text":"while building"}),
+            )
+        }));
+        events.push((
+            TrajectoryEventKind::ToolCall,
+            json!({"toolCallId":tool_id,"output_delta":"x".repeat(30_000)}),
+        ));
+        store
+            .append_trajectory_events(&turn.turn_id, &events)
+            .unwrap();
+        let active = store
+            .get_trajectory(&turn.turn_id)
+            .unwrap()
+            .latest_activity
+            .unwrap();
+        assert_eq!(active.text, "Long-running build");
+        assert_eq!(active.label, "Running");
+        let page = store
+            .list_trajectory_page(&turn.turn_id, TrajectoryCursor::Latest, 100, false)
+            .unwrap();
+        let original = &page.events[0].payload;
+        let output_update = &page.events[41].payload;
+        assert_eq!(original["toolCallId"], output_update["toolCallId"]);
+        assert_eq!(original["rawInput"]["command"], "build");
+        assert!(output_update.get("rawInput").is_none());
+        assert_eq!(
+            store.list_trajectory_events(&turn.turn_id).unwrap()[0].payload["toolCallId"],
+            tool_id
+        );
+        store
+            .append_trajectory_events(
+                &turn.turn_id,
+                &[(
+                    TrajectoryEventKind::ToolCall,
+                    json!({"toolCallId":tool_id,"status":"completed"}),
+                )],
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .get_trajectory(&turn.turn_id)
+                .unwrap()
+                .latest_activity
+                .unwrap()
+                .label,
+            "Thinking"
+        );
+    }
+
+    #[test]
+    fn workspace_payload_is_bounded_while_image_and_full_archive_keep_the_source() {
+        let (store, turn) = fixture();
+        let full = json!({
+            "status": "completed", "title": "View Image diagram.png", "toolCallId": "image",
+            "rawInput": {"path": "diagram.png"}, "rawOutput": "payload".repeat(200_000)
+        });
+        let [event]: [TrajectoryEvent; 1] = store
+            .append_trajectory_events(
+                &turn.turn_id,
+                &[(TrajectoryEventKind::ToolCall, full.clone())],
+            )
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let page = store
+            .list_trajectory_page(&turn.turn_id, TrajectoryCursor::Latest, 150, false)
+            .unwrap();
+        assert_eq!(page.events[0].payload["truncated"], true);
+        assert_eq!(page.events[0].payload["rawInput"]["path"], "diagram.png");
+        assert_eq!(page.events[0].payload["name"], "view_image");
+        assert!(
+            serde_json::to_vec(&page.events[0].payload).unwrap().len()
+                <= MAX_TRAJECTORY_EVENT_BYTES
+        );
+        assert_eq!(
+            store
+                .get_trajectory_event(&turn.turn_id, event.id)
+                .unwrap()
+                .payload,
+            full
+        );
+        assert_eq!(
+            store.list_trajectory_events(&turn.turn_id).unwrap()[0].payload,
+            full
+        );
+    }
 }

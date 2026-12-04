@@ -2,6 +2,7 @@
 //! Only the backend holds the launch socket. A separate subreaper owns the launcher
 //! and any detached descendants so closing the scope still tears down the whole tree.
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
@@ -14,7 +15,7 @@ use std::{
     },
     path::PathBuf,
     process::{Child, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -38,7 +39,11 @@ struct Launch {
 }
 
 #[doc(hidden)]
-pub struct WorkerScope(OwnedFd);
+pub struct WorkerScope(
+    OwnedFd,
+    Arc<Mutex<HashSet<PathBuf>>>,
+    tokio::sync::watch::Receiver<bool>,
+);
 
 #[doc(hidden)]
 pub struct ScopedWorker {
@@ -111,8 +116,52 @@ impl WorkerScope {
             .process_group(0);
         // The control socket's EOF is the shutdown signal. SIGKILL on the supervisor
         // would prevent it from collecting detached descendants.
-        command.spawn()?;
-        Ok(Self(backend))
+        let mut child = command.spawn()?;
+        let stages = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+        let cleanup = Arc::clone(&stages);
+        let (exit, completed) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            if let Ok(status) = child.wait().await {
+                let stages = {
+                    let mut stages = cleanup.lock().unwrap_or_else(PoisonError::into_inner);
+                    std::mem::take(&mut *stages)
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    for stage in stages {
+                        if let Err(error) = crate::worktree::worker_git::cleanup_inactive_stage(&stage) {
+                            tracing::warn!(%error, "Could not clean up a completed worker Git stage");
+                        }
+                    }
+                }).await;
+                if status.success() {
+                    exit.send_replace(true);
+                }
+            }
+        });
+        Ok(Self(backend, stages, completed))
+    }
+
+    pub(crate) fn close(&self) {
+        // SAFETY: This is the owned control socket. Shutdown sends EOF to the
+        // subreaper launcher even when another task still owns a scope handle.
+        unsafe { libc::shutdown(self.0.as_raw_fd(), libc::SHUT_RDWR) };
+    }
+
+    pub(crate) fn exited(&self) -> bool {
+        *self.2.borrow()
+    }
+
+    pub(crate) fn exit_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.2.clone()
+    }
+
+    pub(crate) async fn wait_for_exit(&self) -> io::Result<()> {
+        self.2
+            .clone()
+            .wait_for(|exited| *exited)
+            .await
+            .map(|_| ())
+            .map_err(|_| io::Error::other("Worker scope cleanup could not be verified"))
     }
 
     pub(crate) fn alive(&self) -> bool {
@@ -152,6 +201,12 @@ impl WorkerScope {
             env,
             fs_isolation: fs_isolation.cloned(),
         })?;
+        if let Some(git) = fs_isolation.and_then(|policy| policy.worker_git.as_ref()) {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(git.stage_roots());
+        }
         send_launch(
             self.0.as_raw_fd(),
             &packet,
@@ -331,6 +386,47 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
+    if let Some(git) = request
+        .fs_isolation
+        .as_ref()
+        .and_then(|policy| policy.worker_git.as_ref())
+    {
+        command.envs(git.environment());
+    }
+    if let Some(policy) = &request.fs_isolation {
+        for name in [
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "GH_ENTERPRISE_TOKEN",
+            "GITHUB_ENTERPRISE_TOKEN",
+            "GIT_CONFIG_PARAMETERS",
+            "GH_CONFIG_DIR",
+        ] {
+            command.env_remove(name);
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_COUNT", "0");
+        if let Some(github) = &policy.github {
+            command
+                .env("GH_CONFIG_DIR", &github.config)
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("GIT_CONFIG_COUNT", "2")
+                .env("GIT_CONFIG_KEY_0", "credential.https://github.com.helper")
+                .env("GIT_CONFIG_VALUE_0", "")
+                .env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper")
+                .env("GIT_CONFIG_VALUE_1", "!/usr/bin/gh auth git-credential");
+        }
+        if let Some(cache) = &policy.tool_cache {
+            command
+                .env("CARGO_HOME", cache.join("cargo"))
+                .env("npm_config_cache", cache.join("npm"))
+                .env("NPM_CONFIG_CACHE", cache.join("npm"))
+                .env("npm_config_userconfig", "/dev/null")
+                .env("NPM_CONFIG_USERCONFIG", "/dev/null");
+        }
+    }
     command.process_group(0);
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: the pre-exec hook uses only system calls and inherits the launcher's Landlock scope.

@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   DiscoveredConfigOption,
   EpisodicJob,
+  GitStatus,
   GlobalPersona,
   MemberStatus,
   MessageOptions,
@@ -38,9 +39,26 @@ import type {
   WsEvent,
 } from "../types/api";
 
-export type DrawerTab = "trajectory" | "memory" | "settings";
+const MAX_TURN_EVENTS = 300;
+const MAX_TRAJECTORY_SUBSCRIPTIONS = 128;
+
+// Only an ordered REST page confirms a contiguous cursor. Live appenders can
+// deliver rows in a different order from their SQLite ids.
+type TurnEventWindow = { cursor: number; hasOlder: boolean; historical: boolean };
+
+function expandedTurns(steps: Record<string, boolean>): string[] {
+  return [...new Set(Object.entries(steps)
+    .filter(([key, open]) => open && !key.startsWith("consult:"))
+    .map(([key]) => key.replace(/^compact:/, "")))];
+}
+
+function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly TrajectoryEvent[]): TrajectoryEvent[] {
+  const events = new Map(first.map((event) => [event.id, event]));
+  for (const event of second) events.set(event.id, event);
+  return [...events.values()].sort((a, b) => a.id - b.id);
+}
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "authentication" | "packages" | "network" | "storage" | "about";
+export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
 export interface ComposerDraft {
   text: string;
@@ -50,6 +68,13 @@ export interface ComposerDraft {
   sending: boolean;
   pending?: { id: string; content: string; imageCount: number; preparing: boolean };
   retry?: { id: string; content: string; overrides: string; imageUrls: string[] };
+}
+
+function mergeQuestions(previous: Record<string, ChatMessage[]>, turnId: string, incoming?: ChatMessage[]) {
+  if (!incoming?.length) return previous;
+  const merged = new Map(incoming.map((message) => [message.id, message]));
+  for (const message of previous[turnId] ?? []) merged.set(message.id, message);
+  return { ...previous, [turnId]: [...merged.values()] };
 }
 
 interface QuestionDraft {
@@ -132,6 +157,7 @@ interface AppState {
   startupFailed: boolean;
   startupPhase: "connecting" | "detecting";
   startupTasks: StartupTask[];
+  gitStatus: GitStatus | null;
 
   theme: ThemeId;
   sidebarCollapsed: boolean;
@@ -190,17 +216,13 @@ interface AppState {
   turnQuestions: Record<string, ChatMessage[]>;
   turnEventSnapshots: Record<string, true>;
   turnEventErrors: Record<string, boolean>;
+  turnEventWindows: Record<string, TurnEventWindow>;
+  turnEventLoading: Record<string, boolean>;
   expandedTurnSteps: Record<string, boolean>;
   turnCounters: Record<
     string,
-    { tool_calls: number; file_edits: number; thoughts: number }
+    { tool_calls: number; file_edits: number; thoughts: number; latest_activity?: TurnTrajectory["latest_activity"] }
   >;
-
-  drawerOpen: boolean;
-  drawerTab: DrawerTab;
-  inspectedTurnId: string | null;
-  inspectedTrajectory: TurnTrajectory | null;
-  inspectedEvents: TrajectoryEvent[];
 
   memoryJobs: EpisodicJob[];
   memoryFacts: ProjectFact[];
@@ -238,7 +260,7 @@ interface AppState {
   forgetRecentProject: (id: string) => Promise<void>;
   selectProject: (projectId: string | null, sessionId?: string | null, preload?: Pick<WorkspaceBootstrap, "sessions" | "chat">) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
-  cloneAndSelectProject: (source: string, destination: string, signal?: AbortSignal) => Promise<void>;
+  cloneAndSelectProject: (source: string, destination: string, signal?: AbortSignal, githubRepository?: string) => Promise<void>;
   openSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
@@ -279,17 +301,16 @@ interface AppState {
   clearShellHistory: (sessionId: string) => void;
   stopAll: () => Promise<void>;
   continueHopChain: (chainId: string) => Promise<void>;
-  inspectTurn: (turnId: string) => Promise<void>;
   loadTurnEvents: (turnId: string) => Promise<void>;
+  loadEarlierTurnEvents: (turnId: string) => Promise<void>;
   setTurnStepsExpanded: (turnId: string, expanded: boolean) => void;
-  openDrawerTab: (tab: DrawerTab) => void;
-  closeDrawer: () => void;
 
   refreshMemory: () => Promise<void>;
   refreshSkills: () => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<void>;
   refreshQuotas: () => Promise<void>;
   refreshHarnessProbes: () => Promise<void>;
+  refreshGitStatus: () => Promise<void>;
   refreshQuotasLive: () => Promise<void>;
   handleWsEvent: (ev: WsEvent) => void;
 }
@@ -320,11 +341,10 @@ const emptySessionState = {
   turnQuestions: {},
   turnEventSnapshots: {},
   turnEventErrors: {},
+  turnEventWindows: {},
+  turnEventLoading: {},
   expandedTurnSteps: {},
   turnCounters: {},
-  inspectedTurnId: null,
-  inspectedTrajectory: null,
-  inspectedEvents: [],
 };
 
 function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => number): T[] {
@@ -354,7 +374,6 @@ export type WorkspaceTab =
     };
 
 const messageSequence = (message: ChatMessage) => message.seq;
-const eventSequence = (event: TrajectoryEvent) => event.id;
 const compareSessions = (a: Session, b: Session) =>
   Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updated_at - a.updated_at;
 
@@ -378,7 +397,10 @@ export const useAppStore = create<AppState>((set, get) => {
   let probeRefresh: Promise<void> | undefined;
   let startupRequest = 0;
   let sessionLoad: { id: string; events: WsEvent[] } | null = null;
-  const turnRequests = new Map<string, Promise<void>>();
+  const turnRequests = new Map<string, { promise: Promise<void>; controller: AbortController }>();
+  const turnCatchups = new Map<string, { repeat: boolean; controller: AbortController }>();
+  const turnWindowVersions = new Map<string, number>();
+  let turnGeneration = 0;
   const pendingForks = new Set<string>();
   const recentChats = new Map<string, CachedChat>();
   let detailsAt = 0;
@@ -413,9 +435,12 @@ export const useAppStore = create<AppState>((set, get) => {
   const clearSession = (sessionLoading: AppState["sessionLoading"] = null, cached?: CachedChat) => {
     cacheActiveChat();
     sessionRequest++;
+    turnGeneration++;
+    for (const { controller } of [...turnRequests.values(), ...turnCatchups.values()]) controller.abort();
+    turnWindowVersions.clear();
     sessionFetch?.abort();
     sessionLoad = null;
-    get().wsClient?.subscribeTrajectory(null);
+    get().wsClient?.subscribeTrajectories([]);
     get().wsClient?.setSession(null);
     if (cached) {
       const { detailsAt: cachedDetailsAt, ...preview } = cached;
@@ -429,6 +454,109 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const reportError = (error: unknown) =>
     reportInAppError(error);
+
+  const turnRequestKey = (turnId: string) =>
+    `${turnGeneration}:${turnWindowVersions.get(turnId) ?? 0}:${turnId}`;
+
+  const turnStillExpanded = (turnId: string, key: string, sessionId: string) =>
+    key === turnRequestKey(turnId) && get().activeSession?.id === sessionId &&
+    expandedTurns(get().expandedTurnSteps).includes(turnId);
+
+  const loadTurnWindow = async (turnId: string, earlier: boolean) => {
+    const sessionId = get().activeSession?.id;
+    const key = turnRequestKey(turnId);
+    if (!sessionId || !turnStillExpanded(turnId, key, sessionId)) return;
+    const pending = turnRequests.get(key);
+    if (pending) return pending.promise;
+    const before = get().turnEvents[turnId]?.[0]?.id;
+    if (earlier && before === undefined) return;
+    set((state) => ({ turnEventLoading: { ...state.turnEventLoading, [turnId]: true } }));
+    const controller = new AbortController();
+    const response = api.getTrajectory(turnId, earlier ? { before_id: before } : undefined, controller.signal);
+    const request = response.then((page) => {
+      if (page.trajectory.session_id !== sessionId || !turnStillExpanded(turnId, key, sessionId)) return;
+      set((state) => {
+        const old = state.turnEventWindows[turnId];
+        const latest = page.events.at(-1)?.id ?? 0;
+        const streamed = state.turnEvents[turnId] ?? [];
+        const combined = mergeTurnEvents(page.events, earlier ? streamed : streamed.filter((event) => event.id > latest));
+        const trimmed = combined.length > MAX_TURN_EVENTS;
+        const events = earlier ? combined.slice(0, MAX_TURN_EVENTS) : combined.slice(-MAX_TURN_EVENTS);
+        return {
+          turnEvents: { ...state.turnEvents, [turnId]: events },
+          turnQuestions: mergeQuestions(state.turnQuestions, turnId, page.resolved_questions),
+          turnEventErrors: { ...state.turnEventErrors, [turnId]: false },
+          turnEventSnapshots: { ...state.turnEventSnapshots, [turnId]: true },
+          turnEventWindows: { ...state.turnEventWindows, [turnId]: {
+            cursor: Math.max(old?.cursor ?? 0, latest),
+            hasOlder: Boolean(page.has_more || (!earlier && trimmed)),
+            historical: earlier && Boolean(old?.historical || trimmed),
+          }},
+        };
+      });
+    }).catch((error: unknown) => {
+      if (turnStillExpanded(turnId, key, sessionId)) {
+        set((state) => ({ turnEventErrors: { ...state.turnEventErrors, [turnId]: true } }));
+        reportError(error);
+      }
+    }).finally(() => {
+      turnRequests.delete(key);
+      if (turnStillExpanded(turnId, key, sessionId)) {
+        set((state) => ({ turnEventLoading: { ...state.turnEventLoading, [turnId]: false } }));
+      }
+    });
+    turnRequests.set(key, { promise: request, controller });
+    return request;
+  };
+
+  const catchUpTurn = async (turnId: string) => {
+    const sessionId = get().activeSession?.id;
+    const key = turnRequestKey(turnId);
+    if (!sessionId || !turnStillExpanded(turnId, key, sessionId)) return;
+    const prior = turnCatchups.get(key);
+    if (prior) {
+      prior.repeat = true;
+      return;
+    }
+    const catchup = { repeat: false, controller: new AbortController() };
+    turnCatchups.set(key, catchup);
+    try {
+      do {
+        catchup.repeat = false;
+        await turnRequests.get(key)?.promise;
+        if (!turnStillExpanded(turnId, key, sessionId)) return;
+        if (!get().turnEventSnapshots[turnId]) await loadTurnWindow(turnId, false);
+        let cursor = get().turnEventWindows[turnId]?.cursor;
+        while (cursor !== undefined && turnStillExpanded(turnId, key, sessionId)) {
+          const page = await api.getTrajectory(turnId, { after_id: cursor, omit_total: true }, catchup.controller.signal);
+          if (page.trajectory.session_id !== sessionId || !turnStillExpanded(turnId, key, sessionId)) break;
+          const next = page.events.at(-1)?.id;
+          set((state) => {
+            const window = state.turnEventWindows[turnId];
+            if (!window) return state;
+            const combined = mergeTurnEvents(state.turnEvents[turnId] ?? [], page.events);
+            return {
+              ...(window.historical ? {} : {
+                turnEvents: { ...state.turnEvents, [turnId]: combined.slice(-MAX_TURN_EVENTS) },
+              }),
+              turnEventWindows: { ...state.turnEventWindows, [turnId]: {
+                ...window,
+                cursor: Math.max(window.cursor, next ?? 0),
+                hasOlder: window.hasOlder || (!window.historical && combined.length > MAX_TURN_EVENTS),
+              }},
+              turnQuestions: mergeQuestions(state.turnQuestions, turnId, page.resolved_questions),
+            };
+          });
+          if (!page.has_more || next === undefined || next <= cursor) break;
+          cursor = next;
+        }
+      } while (catchup.repeat && turnStillExpanded(turnId, key, sessionId));
+    } catch (error) {
+      if (turnStillExpanded(turnId, key, sessionId)) reportError(error);
+    } finally {
+      turnCatchups.delete(key);
+    }
+  };
 
   const openAddedProject = async (project: Project, signal?: AbortSignal) => {
     signal?.throwIfAborted();
@@ -547,6 +675,7 @@ export const useAppStore = create<AppState>((set, get) => {
     startupFailed: false,
     startupPhase: "connecting",
     startupTasks: [],
+    gitStatus: null,
 
     theme: getInitialTheme(),
     sidebarCollapsed: false,
@@ -612,14 +741,11 @@ export const useAppStore = create<AppState>((set, get) => {
     turnQuestions: {},
     turnEventSnapshots: {},
     turnEventErrors: {},
+    turnEventWindows: {},
+    turnEventLoading: {},
     expandedTurnSteps: {},
     turnCounters: {},
 
-    drawerOpen: false,
-    drawerTab: "trajectory",
-    inspectedTurnId: null,
-    inspectedTrajectory: null,
-    inspectedEvents: [],
 
     memoryJobs: [],
     memoryFacts: [],
@@ -798,7 +924,8 @@ export const useAppStore = create<AppState>((set, get) => {
             recentChats.clear();
             set({ authenticated: false, authRequired: true, previewPortRanges: [] });
             notifyInApp("Session ended. Sign in again.", "warning");
-          }
+          },
+          (turnIds) => { for (const id of turnIds) void catchUpTurn(id); },
         );
         ws.connect(null);
 
@@ -806,6 +933,9 @@ export const useAppStore = create<AppState>((set, get) => {
           authRequired: auth.required,
           authenticated: true,
           bootstrapping: false,
+          gitStatus: typeof workspace?.git_available === "boolean"
+            ? { git_available: workspace.git_available, git_version: workspace.git_version ?? null, ...(workspace.git_inconclusive && { git_inconclusive: true }) }
+            : null,
           startupTasks: probeRes.probes.some((probe) => probe.installed)
             ? ["workspace", "models", "quota"]
             : ["workspace"],
@@ -903,8 +1033,10 @@ export const useAppStore = create<AppState>((set, get) => {
       await openAddedProject(project, request);
     },
 
-    cloneAndSelectProject: async (source, destination, signal) => {
-      const { project } = await api.cloneProject(source, destination, signal);
+    cloneAndSelectProject: async (source, destination, signal, githubRepository) => {
+      const { project } = githubRepository
+        ? await api.cloneProject(source, destination, signal, githubRepository)
+        : await api.cloneProject(source, destination, signal);
       await openAddedProject(project, signal);
     },
 
@@ -984,8 +1116,6 @@ export const useAppStore = create<AppState>((set, get) => {
               (streamRevision(local) > streamRevision(message) ||
                 (streamRevision(message) === 0 && !message.content)) ? local : message;
           })],
-          turnEventSnapshots: {},
-          turnEventErrors: {},
         });
         if (!reuseDetails) detailsAt = 0;
         if (!current || get().workspaceTabs.some(({ id }) => id === `session:${sessionId}`)) {
@@ -997,16 +1127,10 @@ export const useAppStore = create<AppState>((set, get) => {
           if (request !== sessionRequest || trajectory !== trajectoryRequest) return;
           detailsAt = Date.now();
           set({ trajectories });
-          for (const turn of trajectories) {
-            if (turn.status === "running") void get().loadTurnEvents(turn.turn_id);
-          }
         }).catch(() => undefined);
         if (!detail.context && (!reuseDetails || !cached.sessionContext)) void get().refreshSessionContext();
         if (!reuseDetails || !cached.sessionDiffSummary || get().diffModalOpen) void get().refreshSessionDiff(!get().diffModalOpen);
         for (const event of load.events) get().handleWsEvent(event);
-        for (const message of get().messages) {
-          if (message.turn_id && message.metadata.streaming === true) void get().loadTurnEvents(message.turn_id);
-        }
       } catch (error) {
         if (request === sessionRequest) {
           sessionLoad = null;
@@ -1381,65 +1505,50 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    inspectTurn: async (turnId: string) => {
-      set({ inspectedTurnId: turnId, inspectedEvents: get().turnEvents[turnId] ?? [], inspectedTrajectory: null });
-      await get().loadTurnEvents(turnId);
-    },
-
-    setTurnStepsExpanded: (turnId, expanded) => set((state) => ({
-      expandedTurnSteps: { ...state.expandedTurnSteps, [turnId]: expanded },
-    })),
-
-    loadTurnEvents: async (turnId: string) => {
-      const activeSid = get().activeSession?.id;
-      if (!activeSid) return;
-      const selection = sessionRequest;
-      const key = `${selection}:${turnId}`;
-      const pending = turnRequests.get(key);
-      if (pending) return pending;
-
-      const request = api.getTrajectory(turnId).then((res) => {
-        if (selection !== sessionRequest || res.trajectory.session_id !== activeSid) return;
-        set((state) => {
-          const events = new Map(res.events.map((event) => [event.id, event]));
-          for (const event of state.turnEvents[turnId] ?? []) events.set(event.id, event);
-          const sorted = [...events.values()].sort((a, b) => a.id - b.id);
-          const questions = new Map(res.resolved_questions?.map((message) => [message.id, message]));
-          for (const message of state.turnQuestions[turnId] ?? []) questions.set(message.id, message);
-          return {
-            ...(state.inspectedTurnId === turnId && { inspectedTrajectory: res.trajectory, inspectedEvents: sorted }),
-            turnEvents: { ...state.turnEvents, [turnId]: sorted },
-            ...(questions.size && { turnQuestions: { ...state.turnQuestions, [turnId]: [...questions.values()] } }),
-            turnEventErrors: { ...state.turnEventErrors, [turnId]: false },
-            turnEventSnapshots: { ...state.turnEventSnapshots, [turnId]: true },
-          };
+    setTurnStepsExpanded: (key, expanded) => {
+      const state = get();
+      const steps = { ...state.expandedTurnSteps };
+      if (expanded) steps[key] = true;
+      else delete steps[key];
+      if (key.startsWith("consult:")) {
+        set({ expandedTurnSteps: steps });
+        return;
+      }
+      const turnId = key.replace(/^compact:/, "");
+      const before = expandedTurns(state.expandedTurnSteps);
+      const after = expandedTurns(steps);
+      if (after.length > MAX_TRAJECTORY_SUBSCRIPTIONS) {
+        notifyInApp("Close another turn's steps before opening more.", "warning");
+        return;
+      }
+      if (!after.includes(turnId) && before.includes(turnId)) {
+        const request = turnRequestKey(turnId);
+        turnRequests.get(request)?.controller.abort();
+        turnCatchups.get(request)?.controller.abort();
+        turnWindowVersions.set(turnId, (turnWindowVersions.get(turnId) ?? 0) + 1);
+        const withoutTurn = <T>(map: Record<string, T>) => {
+          const copy = { ...map };
+          delete copy[turnId];
+          return copy;
+        };
+        set({
+          expandedTurnSteps: steps,
+          turnEvents: withoutTurn(state.turnEvents),
+          turnQuestions: withoutTurn(state.turnQuestions),
+          turnEventSnapshots: withoutTurn(state.turnEventSnapshots),
+          turnEventErrors: withoutTurn(state.turnEventErrors),
+          turnEventWindows: withoutTurn(state.turnEventWindows),
+          turnEventLoading: withoutTurn(state.turnEventLoading),
         });
-      }).catch((error: unknown) => {
-        if (selection === sessionRequest) {
-          set((state) => ({ turnEventErrors: { ...state.turnEventErrors, [turnId]: true } }));
-          reportError(error);
-        }
-      }).finally(() => turnRequests.delete(key));
-      turnRequests.set(key, request);
-      return request;
+      } else {
+        set({ expandedTurnSteps: steps });
+      }
+      if (before.length !== after.length) state.wsClient?.subscribeTrajectories(after);
+      if (expanded && !state.turnEventSnapshots[turnId]) void loadTurnWindow(turnId, false);
     },
 
-    openDrawerTab: (tab: DrawerTab) => {
-      if (tab === "memory") {
-        set({ memoryModalOpen: true });
-        return;
-      }
-      if (tab === "settings") {
-        set({ settingsOpen: true });
-        return;
-      }
-      set({ drawerOpen: true, drawerTab: tab });
-    },
-
-    closeDrawer: () => {
-      get().wsClient?.subscribeTrajectory(null);
-      set({ drawerOpen: false });
-    },
+    loadTurnEvents: (turnId) => loadTurnWindow(turnId, false),
+    loadEarlierTurnEvents: (turnId) => loadTurnWindow(turnId, true),
 
     refreshMemory: async () => {
       const pid = get().activeProjectId;
@@ -1485,6 +1594,12 @@ export const useAppStore = create<AppState>((set, get) => {
         if (catalog === catalogRequest) set({ probes });
       }).finally(() => { probeRefresh = undefined; });
       return probeRefresh;
+    },
+
+    refreshGitStatus: async () => {
+      const { git_available, git_version, git_inconclusive } = await api.refreshGitStatus();
+      if (typeof git_available !== "boolean") throw new Error("Git status is unavailable.");
+      set({ gitStatus: { git_available, git_version: git_version ?? null, ...(git_inconclusive && { git_inconclusive: true }) } });
     },
 
     refreshQuotasLive: async () => {
@@ -1562,9 +1677,10 @@ export const useAppStore = create<AppState>((set, get) => {
         case "chat.message_created": {
           if (ev.message.session_id !== activeSid) return;
           set((s) => {
-            if (s.messages.some((m) => m.id === ev.message.id)) return s;
+            const previous = s.messages.find((m) => m.id === ev.message.id);
+            if (previous && previous.seq >= ev.message.seq) return s;
             return {
-              messages: appendInOrder(s.messages, ev.message, messageSequence),
+              messages: appendInOrder(previous ? s.messages.filter((m) => m.id !== previous.id) : s.messages, ev.message, messageSequence),
             };
           });
           break;
@@ -1602,9 +1718,9 @@ export const useAppStore = create<AppState>((set, get) => {
             ? ev.message.turn_id : null;
           set((s) => ({
             questionDrafts,
-            messages: s.messages.some((m) => m.id === ev.message.id)
+            messages: s.messages.some((m) => m.id === ev.message.id && m.seq === ev.message.seq)
               ? s.messages.map((m) => (m.id === ev.message.id ? ev.message : m))
-              : appendInOrder(s.messages, ev.message, messageSequence),
+              : appendInOrder(s.messages.filter((m) => m.id !== ev.message.id), ev.message, messageSequence),
             ...(questionTurn && !s.turnQuestions[questionTurn]?.some((message) => message.id === ev.message.id) && {
               turnQuestions: {
                 ...s.turnQuestions,
@@ -1669,20 +1785,19 @@ export const useAppStore = create<AppState>((set, get) => {
           break;
         }
         case "trajectory.event": {
-          if (ev.session_id !== activeSid) return;
+          if (ev.session_id !== activeSid || !expandedTurns(get().expandedTurnSteps).includes(ev.turn_id)) return;
           set((s) => {
-            const prevTurn = s.turnEvents[ev.turn_id] ?? [];
-            const nextTurn = prevTurn.some((e) => e.id === ev.event.id)
-              ? prevTurn
-              : appendInOrder(prevTurn, ev.event, eventSequence);
-            const nextInspected =
-              ev.turn_id === s.inspectedTurnId &&
-              !s.inspectedEvents.some((e) => e.id === ev.event.id)
-                ? appendInOrder(s.inspectedEvents, ev.event, eventSequence)
-                : s.inspectedEvents;
+            const window = s.turnEventWindows[ev.turn_id];
+            if (window?.historical) return s;
+            const combined = mergeTurnEvents(s.turnEvents[ev.turn_id] ?? [], [ev.event]);
             return {
-              turnEvents: { ...s.turnEvents, [ev.turn_id]: nextTurn },
-              inspectedEvents: nextInspected,
+              turnEvents: { ...s.turnEvents, [ev.turn_id]: combined.slice(-MAX_TURN_EVENTS) },
+              ...(window && !window.hasOlder && combined.length > MAX_TURN_EVENTS && {
+                turnEventWindows: { ...s.turnEventWindows, [ev.turn_id]: {
+                  ...window,
+                  hasOlder: true,
+                }},
+              }),
             };
           });
           break;
@@ -1696,6 +1811,7 @@ export const useAppStore = create<AppState>((set, get) => {
                 tool_calls: ev.tool_calls,
                 file_edits: ev.file_edits,
                 thoughts: ev.thoughts,
+                latest_activity: ev.latest_activity,
               },
             },
           }));

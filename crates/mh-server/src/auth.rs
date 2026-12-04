@@ -45,6 +45,12 @@ struct BrowserAccess {
 }
 
 impl SessionAccess {
+    pub(crate) fn is_expired(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|browser| browser.expires <= now() || browser.revoked.is_cancelled())
+    }
+
     pub(crate) fn binding(&self) -> &str {
         self.0.as_ref().map_or("bearer", |browser| &browser.id)
     }
@@ -708,7 +714,11 @@ fn request_matches_app_origin(req: &Request, auth_required: bool, tls: bool) -> 
 }
 
 pub(crate) async fn browser_response_headers(req: Request, next: Next) -> Response {
-    let sensitive = req.uri().path().starts_with("/api/") || req.uri().path() == "/";
+    let cache_control = match req.uri().path() {
+        crate::diagnostics::PATH => Some("no-store"),
+        path if path.starts_with("/api/") || path == "/" => Some("private, no-store"),
+        _ => None,
+    };
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
     headers.insert(
@@ -722,10 +732,10 @@ pub(crate) async fn browser_response_headers(req: Request, next: Next) -> Respon
     headers
         .entry(header::X_FRAME_OPTIONS)
         .or_insert(header::HeaderValue::from_static("SAMEORIGIN"));
-    if sensitive {
+    if let Some(cache_control) = cache_control {
         headers.insert(
             header::CACHE_CONTROL,
-            header::HeaderValue::from_static("private, no-store"),
+            header::HeaderValue::from_static(cache_control),
         );
     }
     response

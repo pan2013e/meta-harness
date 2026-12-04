@@ -1,8 +1,8 @@
 import { DownloadLink } from "./FileDownload";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, Loader2, MessageSquare, PanelLeftOpen, Settings2, Terminal, X } from "lucide-react";
+import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, Loader2, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { loadPortPreview, sessionFileUrl } from "../../api/client";
+import { ApiError, loadPortPreview, sessionFileUrl, type PortPreviewOpenResult } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
 import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
@@ -18,26 +18,92 @@ function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
     : state.selectProject(tab.projectId, tab.sessionId);
 }
 
-function PortPreview({ sessionId, port, path, title }: Extract<WorkspaceTab, { kind: "port" }>) {
-  const [preview, setPreview] = useState<{ src: string } | { error: string } | null>(null);
+type PortPreviewState = (PortPreviewOpenResult & { checkFailure?: "stopped" | "error" }) | { status: "opening" | "auth" | "error" };
+
+function PortPreview({ sessionId, port, path, title, visible, refreshRequest }: Extract<WorkspaceTab, { kind: "port" }> & {
+  visible: boolean;
+  refreshRequest: number;
+}) {
+  const [preview, setPreview] = useState<PortPreviewState>({ status: "opening" });
+  const [expiredSource, setExpiredSource] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const handledRefresh = useRef(refreshRequest);
+  const refresh = () => {
+    setPreview({ status: "opening" });
+    setExpiredSource(null);
+    setAttempt((current) => current + 1);
+  };
   useEffect(() => {
+    if (!visible) return;
     const abort = new AbortController();
+    const refreshing = refreshRequest > handledRefresh.current;
+    if (refreshing) {
+      handledRefresh.current = refreshRequest;
+      setExpiredSource(null);
+    }
+    setPreview((current) => !refreshing && current.status === "ready" ? current : { status: "opening" });
     void loadPortPreview(sessionId, port, path, abort.signal).then(
-      ({ src }) => {
-        if (!abort.signal.aborted) setPreview({ src });
+      (response) => {
+        if (abort.signal.aborted) return;
+        // Recheck availability on return. A loaded demo retains its state
+        // until the user chooses to refresh it.
+        setPreview((current) => !refreshing && current.status === "ready" && (response.status === "ready" || response.status === "stopped")
+          ? { ...current, checkFailure: response.status === "stopped" ? "stopped" : undefined } : response);
       },
-      () => {
-        if (!abort.signal.aborted) setPreview({ error: "This demo preview is unavailable. Check that the chat is active and the port is enabled." });
+      (error: unknown) => {
+        if (!abort.signal.aborted) {
+          const denied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+          setPreview((current) => denied ? { status: "auth" }
+            : !refreshing && current.status === "ready" ? { ...current, checkFailure: "error" }
+              : { status: "error" });
+        }
       },
     );
     return () => abort.abort();
-  }, [sessionId, port, path]);
+  }, [sessionId, port, path, visible, attempt, refreshRequest]);
 
-  if (preview && "src" in preview) {
-    return <iframe title={title} src={preview.src} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"
-      className="min-h-0 w-full flex-1 border-0 bg-white" />;
+  useEffect(() => {
+    if (preview.status !== "ready") return;
+    const timer = window.setTimeout(() => {
+      setExpiredSource(preview.src);
+    }, Math.max(0, preview.expires_at - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [preview]);
+
+  if (preview.status === "ready") {
+    return <>
+      {expiredSource === preview.src && (
+        <p role="status" className="shrink-0 border-b border-line px-3 py-1 text-xs text-ink-muted">
+          This preview link expired. Refresh to reconnect.
+        </p>
+      )}
+      {preview.checkFailure && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5 text-xs text-ink-muted">
+          <p role="status">{preview.checkFailure === "stopped"
+            ? `No demo is responding on port ${port}. Start the server and retry.`
+            : "Could not check the demo connection. Try again."}</p>
+          <button type="button" className="settings-button" onClick={() => setAttempt((current) => current + 1)}>Retry</button>
+        </div>
+      )}
+      <iframe title={title} src={preview.src} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"
+        className="min-h-0 w-full flex-1 border-0 bg-white" />
+    </>;
   }
-  return <p role="status" className="p-5 text-sm text-ink-muted">{preview?.error ?? "Opening demo preview…"}</p>;
+  const message = {
+    opening: "Opening demo preview…",
+    stopped: `No demo is responding on port ${port}. Start the server in this workspace, then try again.`,
+    disabled: `Previewing port ${port} is disabled in this workspace.`,
+    inactive: "This demo preview needs an active chat.",
+    invalid: "This demo preview link is invalid.",
+    auth: "Sign in to Meta-Harness, then retry the demo preview.",
+    error: "Could not open the demo preview. Try again.",
+  }[preview.status];
+  return <div className="space-y-3 p-5">
+    <p role="status" className="text-sm text-ink-muted">{message}</p>
+    {preview.status !== "opening" && (
+      <button type="button" className="settings-button" onClick={refresh}>Retry</button>
+    )}
+  </div>;
 }
 
 export function WorkspaceTabs({ children, navigation }: {
@@ -71,6 +137,7 @@ export function WorkspaceTabs({ children, navigation }: {
     toggleSidebar: state.toggleSidebar,
   })));
   const active = tabs.find(({ id }) => id === activeId);
+  const [portRefresh, setPortRefresh] = useState<{ id: string; request: number } | null>(null);
   const selectedTab = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selectedTab.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -181,6 +248,13 @@ export function WorkspaceTabs({ children, navigation }: {
             <Download className="h-3.5 w-3.5" /><span className="hidden md:inline">Download</span>
           </DownloadLink>
         )}
+        {active?.kind === "port" && (
+          <button type="button" aria-label="Refresh preview" title="Refresh preview" className={actionClass}
+            onClick={() => setPortRefresh((current) => ({ id: active.id, request: (current?.request ?? 0) + 1 }))}>
+            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Refresh preview</span>
+          </button>
+        )}
         {active?.kind === "web" && (
           <a href={active.url} target="_blank" rel="noopener noreferrer" aria-label="Open in browser" title={active.url} className={actionClass}>
             <ExternalLink className="h-3.5 w-3.5" /><span className="hidden md:inline">Open in browser</span>
@@ -200,7 +274,8 @@ export function WorkspaceTabs({ children, navigation }: {
       return (
         <section key={tab.id} className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           {tab.kind === "file" && <FilePreview sessionId={tab.sessionId} path={tab.path} />}
-          {tab.kind === "port" && <PortPreview {...tab} />}
+          {tab.kind === "port" && <PortPreview {...tab} visible={visible}
+            refreshRequest={portRefresh?.id === tab.id ? portRefresh.request : 0} />}
           {tab.kind === "web" && (
             <iframe title={tab.title} src={tab.url} sandbox="allow-scripts" referrerPolicy="no-referrer"
               className="min-h-0 w-full flex-1 border-0 bg-white" />

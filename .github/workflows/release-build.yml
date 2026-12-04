@@ -99,11 +99,19 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           mapfile -t pin_args < <(jq -r 'to_entries[] | "--build-arg", "\(.key)=\(.value)"' <<< "$AGENT_PINS")
-          docker build --pull "${pin_args[@]}" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+          builder="release-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$ARCH"
+          docker buildx create --name "$builder" --driver docker-container
+          trap 'docker buildx rm "$builder" >/dev/null 2>&1 || true' EXIT
+          docker buildx build --builder "$builder" --load --pull "${pin_args[@]}" \
+            --build-arg "MH_BUILD_COMMIT=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" --label "org.opencontainers.image.version=$version" \
             -t "$image" .
+          docker buildx rm "$builder"
+          trap - EXIT
           test "$(docker inspect -f '{{.Architecture}}' "$image")" = "$ARCH"
           bash scripts/test-container-packages.sh "$image"
+          bash scripts/test-container-development.sh "$image" "$ARCH" "$GITHUB_SHA"
       - name: Audit runtime packages
         env:
           ARCH: ${{ matrix.arch }}

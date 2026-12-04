@@ -676,6 +676,8 @@ mod tests {
             )
             .unwrap(),
             harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
         };
         let id = "antigravity".to_string();
         let (cancel, signal) = watch::channel(false);

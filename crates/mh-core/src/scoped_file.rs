@@ -67,7 +67,7 @@ fn parent(path: &Path, create: bool) -> io::Result<(Dir, &OsStr)> {
     Err(invalid())
 }
 
-fn open(path: &Path, write: bool) -> io::Result<File> {
+fn open(path: &Path, write: bool, deny_delete: bool) -> io::Result<File> {
     let (dir, name) = parent(path, write)?;
     let mut options = OpenOptions::new();
     options
@@ -75,6 +75,9 @@ fn open(path: &Path, write: bool) -> io::Result<File> {
         .write(write)
         .create(write)
         .follow(FollowSymlinks::No);
+    if deny_delete {
+        pin_file_name(&mut options);
+    }
     #[cfg(unix)]
     {
         use cap_std::fs::OpenOptionsExt;
@@ -88,11 +91,15 @@ fn open(path: &Path, write: bool) -> io::Result<File> {
 }
 
 pub fn open_read(path: &Path) -> io::Result<File> {
-    open(path, false)
+    open(path, false, false)
+}
+
+pub fn open_read_pinned(path: &Path) -> io::Result<File> {
+    open(path, false, true)
 }
 
 pub fn open_write(path: &Path) -> io::Result<File> {
-    open(path, true)
+    open(path, true, false)
 }
 
 pub fn create_dir(path: &Path) -> io::Result<()> {
@@ -102,6 +109,92 @@ pub fn create_dir(path: &Path) -> io::Result<()> {
 
 pub fn create_dir_all(path: &Path) -> io::Result<()> {
     parent(&path.join("unused"), true).map(|_| ())
+}
+
+pub fn open_directory(path: &Path) -> io::Result<File> {
+    let (dir, name) = parent(path, false)?;
+    Ok(dir.open_dir_nofollow(name)?.into_std_file())
+}
+
+#[cfg(unix)]
+pub fn sync_directory(directory: &File) -> io::Result<()> {
+    use cap_std::fs::OpenOptionsExt;
+    // The capability handle itself can be O_PATH. Open the same directory
+    // relative to that handle to obtain a descriptor suitable for fsync.
+    let dir = Dir::from_std_file(directory.try_clone()?);
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .follow(FollowSymlinks::No)
+        .custom_flags(libc::O_DIRECTORY);
+    dir.open_with(".", &options)?.sync_all()
+}
+
+pub fn create_private_directory(path: &Path) -> io::Result<()> {
+    let (dir, name) = parent(path, false)?;
+    let mut builder = cap_std::fs::DirBuilder::new();
+    builder.recursive(false);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    dir.create_dir_with(name, &builder)
+}
+
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    open_private_file(path, true)
+}
+
+pub fn open_private_lock_file(path: &Path) -> io::Result<File> {
+    open_private_file(path, false)
+}
+
+fn open_private_file(path: &Path, new: bool) -> io::Result<File> {
+    let (dir, name) = parent(path, false)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).follow(FollowSymlinks::No);
+    pin_file_name(&mut options);
+    options.create_new(true);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    // On Darwin, racing openat calls that use O_CREAT alone can return ENOENT.
+    // Create exclusively, then open the winner's file without a creation flag.
+    let file = match dir.open_with(name, &options) {
+        Err(error) if !new && error.kind() == io::ErrorKind::AlreadyExists => {
+            dir.open_with(name, options.create_new(false))?
+        }
+        result => result?,
+    }
+    .into_std();
+    if !file.metadata()?.is_file() {
+        return Err(invalid());
+    }
+    Ok(file)
+}
+
+fn pin_file_name(options: &mut OpenOptions) {
+    // SQLite reopens the checked name. Keep that name bound to the open
+    // handle on Windows, where SQLite's VFS can follow a leaf reparse point.
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    }
+    #[cfg(not(windows))]
+    let _ = options;
+}
+
+pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
+    use cap_fs_ext::MetadataExt;
+    let meta = cap_std::fs::Metadata::from_file(file)?;
+    Ok((meta.dev(), meta.ino()))
 }
 
 pub fn create_new(path: &Path) -> io::Result<File> {
@@ -148,11 +241,16 @@ pub fn read_dir_names(path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
         .collect()
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let (source, old_name) = parent(from, false)?;
     let (destination, new_name) = parent(to, false)?;
     source.rename(old_name, &destination, new_name)
+}
+
+pub fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    let (source, old_name) = parent(from, false)?;
+    let (destination, new_name) = parent(to, false)?;
+    source.hard_link(old_name, &destination, new_name)
 }
 
 #[cfg(windows)]
@@ -186,7 +284,7 @@ pub fn clone_file(source: &File, path: &Path) -> io::Result<()> {
 
 pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let mut file = open(path, true)?;
+    let mut file = open_write(path)?;
     file.set_len(0)?;
     file.write_all(content)
 }
@@ -223,6 +321,54 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_an_existing_private_lock_preserves_its_identity_and_contents() {
+        use std::io::{Read, Write};
+
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dunce::canonicalize(dir).unwrap();
+        let path = dir.join("startup.lock");
+        let mut first = open_private_lock_file(&path).unwrap();
+        first.write_all(b"existing lock file").unwrap();
+        assert_eq!(
+            create_private_file(&path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        let mut second = open_private_lock_file(&path).unwrap();
+        assert_eq!(
+            file_identity(&first).unwrap(),
+            file_identity(&second).unwrap()
+        );
+        let mut contents = Vec::new();
+        second.read_to_end(&mut contents).unwrap();
+        assert_eq!(contents, b"existing lock file");
+        drop(first);
+        drop(second);
+        remove_file(&path).unwrap();
+        remove_empty_dir(&dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn private_file_handles_block_replacement_until_closed() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dunce::canonicalize(dir).unwrap();
+        let source = dir.join("private.sqlite");
+        let target = dir.join("moved.sqlite");
+        let held = create_private_file(&source).unwrap();
+        assert!(rename(&source, &target).is_err());
+        drop(held);
+        rename(&source, &target).unwrap();
+        let held = open_read_pinned(&target).unwrap();
+        assert!(rename(&target, &source).is_err());
+        drop(held);
+        remove_file(&target).unwrap();
+        remove_empty_dir(&dir).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn parent_rejects_trailing_dot_and_space_in_each_component() {

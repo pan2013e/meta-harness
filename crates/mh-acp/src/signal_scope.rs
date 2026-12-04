@@ -25,11 +25,18 @@ use crate::FsIsolationPolicy;
 static WORKER_RULESET: OnceLock<OwnedFd> = OnceLock::new();
 
 fn ruleset() -> io::Result<OwnedFd> {
-    create(landlock_ruleset_attr {
-        handled_access_fs: 0,
+    let signal = create(landlock_ruleset_attr {
+        handled_access_fs: LANDLOCK_ACCESS_FS_REFER.into(),
         handled_access_net: 0,
         scoped: LANDLOCK_SCOPE_SIGNAL.into(),
-    })
+    })?;
+    // Older Landlock kernels implicitly deny REFER in every layer of a
+    // filesystem domain, even a layer created to scope signals only. Leave
+    // cross-directory rename and link decisions to the worker's independently
+    // applied filesystem ruleset. This layer grants no file reads or writes.
+    let root = fs::File::open("/")?;
+    add_path_rule(&signal, &root, LANDLOCK_ACCESS_FS_REFER)?;
+    Ok(signal)
 }
 
 fn create(attr: landlock_ruleset_attr) -> io::Result<OwnedFd> {
@@ -72,10 +79,6 @@ const WRITE: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_REFER
     | LANDLOCK_ACCESS_FS_TRUNCATE;
 const HANDLED: u32 = READ | WRITE | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_CHAR;
-const WRITE_OBJECTS: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
-    | LANDLOCK_ACCESS_FS_MAKE_DIR
-    | LANDLOCK_ACCESS_FS_MAKE_REG
-    | LANDLOCK_ACCESS_FS_REFER;
 
 pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<OwnedFd> {
     let ruleset = create(landlock_ruleset_attr {
@@ -96,10 +99,10 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         .as_deref()
         .map(mh_core::normalize_for_create)
         .transpose()?;
-    let objects = common
-        .as_ref()
-        .map(|dir| dir.join("objects"))
-        .map(|dir| mh_core::normalize_for_create(&dir))
+    let worktree_git = policy
+        .worktree_git_dir
+        .as_deref()
+        .map(mh_core::normalize_for_create)
         .transpose()?;
     let checkout_git = policy
         .writable_worktree
@@ -107,7 +110,29 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         .map(|cwd| cwd.join(".git"))
         .map(|dir| mh_core::normalize_for_create(&dir))
         .transpose()?;
-    let mut private = vec![data.clone(), scratch];
+    let mut private = vec![data.clone(), scratch, data.join("worker-caches")];
+    let github_private = super::fs_isolation::github_private_directories()
+        .chain(policy.github.iter().map(|grant| grant.config.clone()))
+        .map(|path| mh_core::normalize_for_create(&path))
+        .collect::<io::Result<Vec<_>>>()?;
+    private.extend(github_private.iter().cloned());
+    private.extend(
+        dirs::home_dir()
+            .into_iter()
+            .flat_map(|home| {
+                [
+                    ".gitconfig",
+                    ".git-credentials",
+                    ".config/git",
+                    ".cargo",
+                    ".npm",
+                    ".npmrc",
+                ]
+                .map(move |name| home.join(name))
+            })
+            .map(|path| mh_core::normalize_for_create(&path))
+            .collect::<io::Result<Vec<_>>>()?,
+    );
     if let Some(ssh) = dirs::home_dir()
         .and_then(|home| mh_core::normalize_path(&home.join(".ssh")).ok())
         .filter(|ssh| ssh.is_dir())
@@ -120,6 +145,7 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     let mut protected = private.clone();
     protected.push(workspace.clone());
     protected.extend(common.iter().cloned());
+    protected.extend(worktree_git.iter().cloned());
     protected.extend(checkout_git.iter().cloned());
     let boundaries = policy
         .workspace_boundaries
@@ -158,9 +184,10 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         // A profile under the data directory is the one explicitly allowed exception.
         let exclude = private
             .iter()
-            .filter(|path| path.starts_with(profile))
+            .filter(|path| path.starts_with(profile) || path.as_path() != data)
             .cloned()
             .chain(common.iter().cloned())
+            .chain(worktree_git.iter().cloned())
             .chain(checkout_git.iter().cloned())
             .chain(boundaries.iter().cloned())
             .chain(std::iter::once(workspace.clone()))
@@ -168,11 +195,32 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         grant_if_present(&ruleset, profile, READ | WRITE, &exclude)?;
     }
     if !policy.read_only_workspace {
-        let mut restricted = private.clone();
-        restricted.extend(objects.iter().cloned());
+        if let Some(cache) = &policy.tool_cache {
+            let root = mh_core::normalize_path(cache)?;
+            if root != *cache || !root.starts_with(data.join("worker-caches")) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Invalid worker development cache directory.",
+                ));
+            }
+            grant_if_present(&ruleset, &root, READ | WRITE, &[])?;
+        }
+        if let Some(github) = &policy.github {
+            grant_if_present(
+                &ruleset,
+                &github.config,
+                LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR,
+                &private
+                    .iter()
+                    .filter(|path| !github_private.contains(path))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )?;
+        }
         if let Some(checkout) = &policy.writable_worktree {
-            let mut excluded = restricted.clone();
+            let mut excluded = private.clone();
             excluded.extend(common.iter().cloned());
+            excluded.extend(worktree_git.iter().cloned());
             if policy.worktree_git_dir.is_none()
                 && let Some(git) = &checkout_git
                 && git.exists()
@@ -188,26 +236,22 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             }
             grant_if_present(&ruleset, checkout, READ | WRITE, &excluded)?;
         }
-        for candidate in [&policy.worktree_git_dir, &policy.branch_refs_dir]
-            .into_iter()
-            .flatten()
-        {
-            grant_if_present(&ruleset, candidate, READ | WRITE, &restricted)?;
-        }
-        if let Some(objects) = &objects {
-            grant_if_present(&ruleset, objects, READ | WRITE_OBJECTS, &private)?;
-        }
-        if let Some(reflog) = &policy.branch_log_file {
-            grant_if_present(
-                &ruleset,
-                reflog,
-                READ | LANDLOCK_ACCESS_FS_WRITE_FILE,
-                &private,
-            )?;
+        if let Some(git) = &policy.worker_git {
+            let root = mh_core::normalize_path(git.git_dir())?;
+            if root != git.git_dir() || !root.starts_with(data.join("worker-git")) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Invalid private worker Git directory.",
+                ));
+            }
+            grant_if_present(&ruleset, &root, READ | WRITE, &[])?;
         }
     }
     if let Some(common) = &common {
         grant_if_present(&ruleset, common, READ, &private)?;
+    }
+    if let Some(git_dir) = &worktree_git {
+        grant_if_present(&ruleset, git_dir, READ, &private)?;
     }
     Ok(ruleset)
 }
@@ -276,6 +320,10 @@ fn grant_tree(
                 | LANDLOCK_ACCESS_FS_WRITE_FILE
                 | LANDLOCK_ACCESS_FS_TRUNCATE)
     };
+    add_path_rule(ruleset, &anchor, rights)
+}
+
+fn add_path_rule(ruleset: &OwnedFd, anchor: &fs::File, rights: u32) -> io::Result<()> {
     let attr = landlock_path_beneath_attr {
         allowed_access: rights.into(),
         parent_fd: anchor.as_raw_fd(),

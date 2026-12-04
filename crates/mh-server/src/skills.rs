@@ -1010,6 +1010,7 @@ async fn clone_git_repo(
             shallow: true,
             allow_local: false,
             timeout: Duration::from_secs(60),
+            github_cli: None,
         },
     )
     .await

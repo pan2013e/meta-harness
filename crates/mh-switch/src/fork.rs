@@ -16,7 +16,7 @@ use crate::{SwitchEngine, SwitchError};
 
 impl SwitchEngine {
     pub async fn fork_group_chat(&self, source_id: &str) -> Result<Session, SwitchError> {
-        let runtime = self.runtime(source_id).await;
+        let runtime = self.runtime(source_id).await?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
         let source = self.store.get_session(source_id)?;
         if source.archived_at.is_some() {

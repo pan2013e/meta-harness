@@ -36,6 +36,8 @@ pub struct AdapterProbeStatus {
     pub installed: bool,
     pub resolved_command: Option<String>,
     pub auth_detected: bool,
+    #[serde(default)]
+    pub auth_required: bool,
     pub auth_hint: String,
     pub strengths: Vec<String>,
 }
@@ -1308,6 +1310,8 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
             installed: resolved.is_some(),
             resolved_command: resolved,
             auth_detected,
+            auth_required: !auth_detected
+                && matches!(cfg.quota_provider.as_str(), "codex_local" | "claude_local"),
             auth_hint,
             strengths: cfg.characteristics.strengths.clone(),
         });

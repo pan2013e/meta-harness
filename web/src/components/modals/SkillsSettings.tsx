@@ -1,6 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -17,11 +17,13 @@ import {
 import { api, type GitSkillUpdate } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { SkillDetail, SkillSource, SkillSummary } from "../../types/api";
+import { HelpBubble } from "../common/HelpBubble";
 import { FolderPickerModal } from "./FolderPickerModal";
 
 const fieldClass =
   "w-full min-w-0 rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink focus:outline-none focus:border-brand";
 const actionClass = "settings-button";
+const installActionClass = `${actionClass} min-h-9 min-w-0 justify-start text-left lg:justify-center`;
 
 function sourceLabel(source: SkillSource): { text: string; cls: string } {
   switch (source) {
@@ -50,6 +52,7 @@ export function SkillsSettings() {
   })));
 
   const [busy, setBusy] = useState(false);
+  const headingId = useId();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [installMode, setInstallMode] = useState<"none" | "git" | "custom">("none");
@@ -231,35 +234,38 @@ export function SkillsSettings() {
   });
 
   return (
-    <section className="space-y-4 text-xs">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          {skillsDir && (
-            <p className="mt-1 truncate font-mono text-[10.5px] text-ink-muted" title={skillsDir}>
-              Global directory: {skillsDir}
-            </p>
-          )}
+    <section aria-labelledby={headingId} className="space-y-4 text-xs">
+      <header className="flex items-center justify-between gap-3 border-b border-line pb-4">
+        <div className="flex min-w-0 items-center gap-1">
+          <h2 id={headingId} className="text-base font-semibold leading-tight tracking-tight text-ink sm:text-lg">Skills</h2>
+          <HelpBubble topic="Skills">
+            Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
+          </HelpBubble>
         </div>
         <button
           type="button"
           disabled={busy || skillsLoading}
           onClick={() => void runAction(() => refreshSkills())}
-          className={actionClass}
+          className={`${actionClass} shrink-0`}
         >
-          <RefreshCw size={13} className={skillsLoading ? "animate-spin" : ""} />
+          <RefreshCw size={13} aria-hidden="true" className={skillsLoading ? "animate-spin" : ""} />
           <span>Refresh</span>
         </button>
-      </div>
+      </header>
+      {skillsDir && (
+        <p className="min-w-0 text-ink-muted">
+          Global directory: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code>
+        </p>
+      )}
 
-      {/* Install Controls */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div role="group" aria-label="Install or create a skill" className="grid grid-cols-1 gap-2 lg:grid-cols-3">
         <button
           type="button"
           disabled={busy}
           onClick={() => void openInstallFolder()}
-          className={actionClass}
+          className={installActionClass}
         >
-          <FolderOpen className="h-3.5 w-3.5 text-brand-ink" />
+          <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
           <span>Install Folder…</span>
         </button>
         <button
@@ -267,9 +273,9 @@ export function SkillsSettings() {
           disabled={busy}
           aria-pressed={installMode === "git"}
           onClick={() => setInstallMode((m) => (m === "git" ? "none" : "git"))}
-          className={actionClass}
+          className={installActionClass}
         >
-          <GitBranch className="h-3.5 w-3.5 text-pos" />
+          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-pos" />
           <span>Install from Git URL</span>
         </button>
         <button
@@ -277,9 +283,9 @@ export function SkillsSettings() {
           disabled={busy}
           aria-pressed={installMode === "custom"}
           onClick={() => setInstallMode((m) => (m === "custom" ? "none" : "custom"))}
-          className={actionClass}
+          className={installActionClass}
         >
-          <Plus className="h-3.5 w-3.5 text-skill" />
+          <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-skill" />
           <span>New Custom Skill</span>
         </button>
       </div>

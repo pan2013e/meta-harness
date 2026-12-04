@@ -32,7 +32,7 @@ pub use broker::{
 };
 pub use client::{AcpClient, PromptTextOutput, TurnStreamListener};
 pub use error::AcpError;
-pub use fs_isolation::FsIsolationPolicy;
+pub use fs_isolation::{AgentGitHubGrant, FsIsolationPolicy, github_config_directory};
 pub use platform::{
     ProcessTreeGuard, default_shell, find_cli_binary, open_terminal_in_dir, open_url_in_browser,
     outbound_http_builder, pick_folder_native, prepare_isolated_command, probe_executable,

@@ -199,6 +199,13 @@ export interface TurnTrajectory {
   diff_stat: DiffStat;
   started_at: number;
   finished_at: number | null;
+  latest_activity?: TrajectoryActivity | null;
+}
+
+export interface TrajectoryActivity {
+  kind: TrajectoryEventKind;
+  label: string;
+  text: string;
 }
 
 export interface TrajectoryEvent {
@@ -313,6 +320,8 @@ export interface StorageSummary {
   archived_bytes: number;
   cache_and_orphans_bytes: number;
   blob_cache_bytes?: number;
+  recovered_workspace_bytes?: number;
+  accounting_incomplete?: boolean;
   orphan_dirs_count: number;
   data_dir: string;
   workspaces_dir: string;
@@ -407,6 +416,44 @@ export interface ShellHistoryEntry {
   stderr: string;
 }
 
+export interface GitStatus {
+  git_available: boolean;
+  git_version: string | null;
+  git_inconclusive?: boolean;
+}
+
+export interface GitHubAgentAccess {
+  available: boolean;
+  enabled: boolean;
+  revocation_pending: boolean;
+}
+
+export interface GitHubSettings {
+  status: "missing" | "signed_out" | "connected" | "unavailable";
+  login: string | null;
+  agents: GitHubAgentAccess;
+}
+
+export interface GitHubLoginTicket {
+  id: string;
+  ticket: string;
+}
+
+export interface GitHubLoginStatus {
+  status: "starting" | "pending" | "connected" | "failed" | "cancelled";
+  code: string | null;
+}
+
+export interface GitHubRepository {
+  full_name: string;
+  private: boolean;
+}
+
+export interface GitHubRepositoryPage {
+  repositories: GitHubRepository[];
+  next_page: number | null;
+}
+
 export interface AdapterProbeStatus {
   adapter_id: string;
   display_name: string;
@@ -414,6 +461,7 @@ export interface AdapterProbeStatus {
   installed: boolean;
   resolved_command: string | null;
   auth_detected: boolean;
+  auth_required?: boolean;
   auth_hint: string;
   strengths: string[];
 }
@@ -555,6 +603,7 @@ export type WsEvent =
       tool_calls: number;
       file_edits: number;
       thoughts: number;
+      latest_activity?: TrajectoryActivity | null;
     }
   | {
       type: "git.branch_updated";

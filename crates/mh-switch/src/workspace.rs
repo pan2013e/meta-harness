@@ -7,7 +7,7 @@ use mh_acp::{
     MemberWorktree,
     supervisor::IdleMemberObserver,
     worktree::{
-        CowWorktreeOptions, WorkspaceBackend, dehydrate_merged_worktree,
+        CowWorktreeOptions, WorkspaceBackend, dehydrate_worktree_with_storage,
         ensure_integration_with_backend, ensure_member_with_backend, member_worktree_path,
     },
 };
@@ -42,16 +42,9 @@ impl SwitchEngine {
     }
 
     pub fn project_workspace_root(&self, project: &Project) -> Result<PathBuf, SwitchError> {
+        let root = self.project_local_storage_root(project)?;
         if project.kind == ProjectKind::Local {
-            return self.project_directory(&project.root_path);
-        }
-        self.allow_ssh_projects()?;
-        let root = dunce::canonicalize(&project.root_path)?;
-        let parent = dunce::canonicalize(self.app_paths.workspaces_dir.join("ssh-projects"))?;
-        if root.parent() != Some(parent.as_path()) {
-            return Err(SwitchError::Validation(
-                "Invalid managed SSH project directory.".into(),
-            ));
+            return Ok(root);
         }
         let target = project
             .ssh_target
@@ -68,6 +61,21 @@ impl SwitchEngine {
             &self.self_exe,
             &self.app_paths.data_dir,
         )?;
+        Ok(root)
+    }
+
+    pub fn project_local_storage_root(&self, project: &Project) -> Result<PathBuf, SwitchError> {
+        if project.kind == ProjectKind::Local {
+            return self.project_directory(&project.root_path);
+        }
+        self.allow_ssh_projects()?;
+        let root = dunce::canonicalize(&project.root_path)?;
+        let parent = dunce::canonicalize(self.app_paths.workspaces_dir.join("ssh-projects"))?;
+        if root.parent() != Some(parent.as_path()) {
+            return Err(SwitchError::Validation(
+                "Invalid managed SSH project directory.".into(),
+            ));
+        }
         Ok(root)
     }
 
@@ -136,8 +144,9 @@ impl SwitchEngine {
             workspace_root: root.to_owned(),
             workspace_boundaries: vec![boundary.clone(), self.app_paths.workspaces_dir.clone()],
             writable_worktree: (!read_only).then(|| cwd.to_owned()),
-            branch_refs_dir: None,
-            branch_log_file: None,
+            worker_git: None,
+            github: None,
+            tool_cache: None,
             git_common_dir: None,
             allowed_profile_dir: None,
             ssh_config_dir: None,
@@ -148,35 +157,23 @@ impl SwitchEngine {
             && !mh_acp::ssh_worktrees::is_remote(root)
             && (!read_only || cwd.join(".git").exists())
         {
-            let (common, git_dir) = mh_acp::worktree::scoped_git_directories(cwd).await?;
-            policy.git_common_dir = Some(common.clone());
+            let (common, git_dir) = if cwd == root && read_only {
+                mh_acp::worktree::scoped_git_directories(cwd).await?
+            } else {
+                let checkout = mh_acp::worktree::verify_managed_checkout(root, cwd).await?;
+                if !read_only {
+                    checkout.require_managed_head()?;
+                }
+                (
+                    checkout.common_dir().to_owned(),
+                    checkout.git_dir().to_owned(),
+                )
+            };
+            policy.git_common_dir = Some(common);
             policy.worktree_git_dir = Some(git_dir);
-            if read_only {
-                return Ok(Some(policy));
+            if !read_only {
+                mh_acp::worktree::isolate_worker_git_branch(cwd, &session.id).await?;
             }
-            let branch = mh_acp::worktree::isolate_worker_git_branch(cwd, &session.id).await?;
-            let refs =
-                common.join(branch.parent().ok_or_else(|| {
-                    SwitchError::Validation("Invalid worktree branch path.".into())
-                })?);
-            let logs = common.join("logs").join(&branch);
-            self.validate_managed_path(&refs)?;
-            self.validate_managed_path(&logs)?;
-            let logs_parent = logs
-                .parent()
-                .ok_or_else(|| SwitchError::Validation("Invalid worktree reflog path.".into()))?;
-            // Git creates a lock next to the branch ref and then renames it. The
-            // ref directory must support those operations, while Git only appends
-            // to an existing reflog.
-            tokio::fs::create_dir_all(&refs).await?;
-            tokio::fs::create_dir_all(logs_parent).await?;
-            tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&logs)
-                .await?;
-            policy.branch_refs_dir = Some(refs);
-            policy.branch_log_file = Some(logs);
         }
         Ok(Some(policy))
     }
@@ -192,6 +189,18 @@ impl SwitchEngine {
         let root = self.resolve_session_repo_root(session)?;
         let mut policy = self.worker_fs_policy(session, &root, cwd, false).await?;
         if let Some(policy) = &mut policy {
+            if cfg!(target_os = "linux") && policy.git_common_dir.is_some() {
+                let verified = mh_acp::worktree::verify_managed_checkout(&root, cwd).await?;
+                let id = format!("check-{}", uuid::Uuid::new_v4().simple());
+                let stage = mh_acp::worktree::worker_git::WorkerGitStage::prepare(
+                    &verified,
+                    &self.app_paths.data_dir,
+                    &id,
+                    None,
+                )
+                .await?;
+                policy.worker_git = Some(stage.launch_policy());
+            }
             policy.workspace_boundaries.push(root);
             policy.workspace_root = cwd.to_owned();
         }
@@ -203,6 +212,12 @@ impl SwitchEngine {
         has_open_shell: impl Fn(&str) -> bool + Send + Sync + 'static,
     ) {
         let _ = self.open_shells.set(Box::new(has_open_shell));
+    }
+
+    pub fn has_open_workspace_shell(&self, session_id: &str) -> bool {
+        self.open_shells
+            .get()
+            .is_some_and(|check| check(session_id))
     }
 
     pub async fn session_workspace(&self, session: &Session) -> Result<PathBuf, SwitchError> {
@@ -228,7 +243,7 @@ impl SwitchEngine {
         session: &Session,
         root: &Path,
     ) -> Result<(String, PathBuf), SwitchError> {
-        let runtime = self.runtime(&session.id).await;
+        let runtime = self.runtime(&session.id).await?;
         runtime
             .last_workspace_use
             .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
@@ -368,7 +383,7 @@ impl SwitchEngine {
         {
             return Ok(());
         }
-        let runtime = self.runtime(session_id).await;
+        let runtime = self.runtime(session_id).await?;
         let member_lock = Arc::clone(
             runtime
                 .member_locks
@@ -380,7 +395,9 @@ impl SwitchEngine {
         let Ok(_member) = member_lock.try_lock() else {
             return Ok(());
         };
-        if self.supervisor.has_member_client(session_id, handle).await {
+        if self.supervisor.has_member_client(session_id, handle).await
+            || self.supervisor.session_has_worker_scope(session_id)
+        {
             return Ok(());
         }
         let session = self.store.get_session(session_id)?;
@@ -404,7 +421,13 @@ impl SwitchEngine {
             dunce::canonicalize(&executor),
         ) && dunce::canonicalize(path).is_ok_and(|actual| actual == expected)
         {
-            dehydrate_merged_worktree(&root, &executor, branch).await?;
+            dehydrate_worktree_with_storage(
+                &root,
+                &executor,
+                branch,
+                Some(&self.app_paths.data_dir),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -425,7 +448,22 @@ impl SwitchEngine {
             {
                 continue;
             }
-            let runtime = self.runtime(&session.id).await;
+            let runtime = if let Some(runtime) = self.get_runtime(&session.id).await {
+                runtime
+            } else {
+                // After a restart a dormant session may still have a physical
+                // checkout to dehydrate. Reserve an actual checkout only.
+                let Some(path) = session.integration_wt_path.as_deref().map(Path::new) else {
+                    continue;
+                };
+                if !path.is_dir() || has_open_pty(&session.id) {
+                    continue;
+                }
+                let Ok(runtime) = self.runtime(&session.id).await else {
+                    continue;
+                };
+                runtime
+            };
             let Ok(_lifecycle) = runtime.lifecycle_lock.try_lock() else {
                 continue;
             };
@@ -449,6 +487,7 @@ impl SwitchEngine {
                 continue;
             };
             if has_open_pty(&session.id)
+                || self.supervisor.session_has_worker_scope(&session.id)
                 || runtime.last_workspace_use.load(Ordering::Acquire) > cutoff
                 || self.store.get_session(&session.id)?.updated_at > cutoff
             {
@@ -462,7 +501,13 @@ impl SwitchEngine {
                     if mh_acp::ssh_worktrees::is_remote(&root) {
                         return Ok(());
                     }
-                    dehydrate_merged_worktree(&root, Path::new(path), branch).await?;
+                    dehydrate_worktree_with_storage(
+                        &root,
+                        Path::new(path),
+                        branch,
+                        Some(&self.app_paths.data_dir),
+                    )
+                    .await?;
                     Ok::<_, SwitchError>(())
                 }
                 .await;
@@ -510,9 +555,6 @@ mod tests {
         let (common, git_dir) = scoped_git_directories(&integration.path).await.unwrap();
         let flat = integration.branch.clone();
         let nested = "refs/heads/mh/session/worktrees/integration/head";
-        let active_log = common.join("logs").join(nested);
-        let sibling_log = common.join("logs/refs/heads").join(&sibling.branch);
-        assert!(!active_log.exists());
         let store = Store::open_in_memory().unwrap();
         let project = store
             .upsert_project("project", root.to_str().unwrap(), true)
@@ -556,16 +598,9 @@ mod tests {
             .unwrap();
         assert_eq!(worker.workspace_root, root);
         assert!(worker.workspace_boundaries.contains(&boundary));
-        assert_eq!(
-            worker.branch_refs_dir,
-            Some(common.join("refs/heads/mh/session/worktrees/integration"))
-        );
-        assert_eq!(worker.branch_log_file.as_ref(), Some(&active_log));
-        assert_ne!(worker.branch_log_file.as_ref(), Some(&sibling_log));
+        assert!(worker.worker_git.is_none());
         assert_eq!(worker.git_common_dir, Some(common));
         assert_eq!(worker.worktree_git_dir, Some(git_dir));
-        assert!(active_log.is_file());
-        assert!(!sibling_log.exists());
 
         let check = switch
             .post_merge_fs_policy(&session, &integration.path)

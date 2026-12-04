@@ -502,6 +502,8 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound(format!("session {id}")));
         }
+        self.trajectory_activity()
+            .retain(|_, activity| activity.session_id != id);
         Ok(())
     }
 

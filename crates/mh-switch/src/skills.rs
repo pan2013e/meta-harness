@@ -467,7 +467,7 @@ impl SwitchEngine {
                 let _ = self.events_tx.send(WsEvent::TrajectoryEvent {
                     session_id: session_id.to_string(),
                     turn_id: turn_id.to_string(),
-                    event,
+                    event: event.bound_workspace_payload(),
                 });
             }
         }

@@ -15,6 +15,7 @@ import { chatAdapterAvailable, composerDraftKey, useAppStore, type ComposerDraft
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
+import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
 import { MessageRow } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 
@@ -86,6 +87,7 @@ function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pendi
 export function ChatPane() {
   const {
     projects,
+    sessions,
     activeProjectId,
     activeSession,
     sessionLoading,
@@ -108,6 +110,7 @@ export function ChatPane() {
     memberStatuses,
   } = useAppStore(useShallow((state) => ({
     projects: state.projects,
+    sessions: state.sessions,
     activeProjectId: state.activeProjectId,
     activeSession: state.activeSession,
     sessionLoading: state.sessionLoading,
@@ -138,6 +141,15 @@ export function ChatPane() {
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [projPickerOpen, setProjPickerOpen] = useState(false);
   const [draftPreset, setDraftPreset] = useState<ComposerPreset | null>(null);
+  const [doctorDismissed, setDoctorDismissed] = useState(() => {
+    try { return window.localStorage.getItem(DOCTOR_DISMISSAL_KEY) === "1"; }
+    catch { return false; }
+  });
+  const dismissDoctor = () => {
+    try { window.localStorage.setItem(DOCTOR_DISMISSAL_KEY, "1"); }
+    catch { /* Keep the dismissal for this tab if persistent storage is unavailable. */ }
+    setDoctorDismissed(true);
+  };
   const clearDraftPreset = useCallback(() => setDraftPreset(null), []);
   const quoteInComposer = useCallback((sessionId: string, text: string, author: string) => {
     if (useAppStore.getState().activeSession?.id === sessionId) {
@@ -151,6 +163,7 @@ export function ChatPane() {
   );
 
   const readyCount = probes.filter((p) => chatAdapterAvailable(p, remoteAccess)).length;
+  const showDoctor = readyCount === 0 || (!doctorDismissed && projects.length === 0 && sessions.length === 0);
 
   const { visibleMessages, repliesByParent, legacySkillsByTurn, turnsWithText } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
@@ -245,12 +258,10 @@ export function ChatPane() {
                 <h2 className="text-2xl font-bold tracking-tight text-ink">
                   What would you like to build?
                 </h2>
-                {readyCount === 0 && (
-                  <p className="text-xs text-ink-muted max-w-md mx-auto">
-                    {remoteAccess ? "Sign in to an installed harness in Settings to start." : "Configure an ACP CLI harness in Settings to start."}
-                  </p>
-                )}
               </div>
+
+              {showDoctor && <FirstRunDoctor probes={probes} remote={remoteAccess}
+                onDismiss={readyCount > 0 ? dismissDoctor : undefined} />}
 
               {/* Interactive Project Pill Switcher */}
               <div className="flex flex-wrap items-center justify-center gap-2 relative">

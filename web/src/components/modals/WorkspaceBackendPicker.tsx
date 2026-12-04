@@ -24,9 +24,10 @@ export function WorkspaceBackendPicker({ label, value, onChange, inherit, disabl
           : event.currentTarget.value === "vfs" ? "vfs" : "native")}>
         {inherit && <option value="inherit">Use project default</option>}
         <option value="native">Native Git worktree</option>
-        <option value="vfs" disabled={!status?.available}>Virtual copy-on-write worktree</option>
+        <option value="vfs" disabled={!status?.available}>Virtual copy-on-write worktree (Beta)</option>
       </select>
     </label>
+    {value === "vfs" && <p className="text-xs text-ink-muted">Requires a compatible virtual filesystem driver.</p>}
     {status && !status.available && <p className="text-xs text-ink-muted">{status.detail}</p>}
   </div>;
 }

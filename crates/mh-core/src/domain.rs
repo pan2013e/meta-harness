@@ -412,6 +412,15 @@ pub struct TurnTrajectory {
     pub diff_stat: DiffStat,
     pub started_at: i64,
     pub finished_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_activity: Option<TrajectoryActivity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrajectoryActivity {
+    pub kind: TrajectoryEventKind,
+    pub label: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -644,6 +653,10 @@ pub struct StorageSummary {
     pub cache_and_orphans_bytes: u64,
     #[serde(default)]
     pub blob_cache_bytes: u64,
+    #[serde(default)]
+    pub recovered_workspace_bytes: u64,
+    #[serde(default)]
+    pub accounting_incomplete: bool,
     pub orphan_dirs_count: u32,
     pub data_dir: String,
     pub workspaces_dir: String,
@@ -774,6 +787,8 @@ pub enum WsEvent {
         tool_calls: u32,
         file_edits: u32,
         thoughts: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        latest_activity: Option<TrajectoryActivity>,
     },
     #[serde(rename = "git.branch_updated")]
     GitBranchUpdated {

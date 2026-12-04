@@ -64,6 +64,7 @@ pub async fn check() -> Json<OutboundProxyStatus> {
         let online = proxy_reaches_internet(&proxy).await;
         *last = Some(Instant::now());
         if outbound_proxy::record_health(online) {
+            crate::diagnostics::record(crate::diagnostics::EventCode::ProxyStatusChanged);
             announce_route();
         }
     }
@@ -126,6 +127,7 @@ pub async fn update(
     })?;
     outbound_proxy::activate(candidate, reachable, desktop_override);
     *last = reachable.map(|_| Instant::now());
+    crate::diagnostics::record(crate::diagnostics::EventCode::ProxyStatusChanged);
     announce_route();
     Ok(Json(ProxyUpdateResult {
         saved: true,

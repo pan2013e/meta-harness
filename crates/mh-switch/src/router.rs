@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock as SyncRwLock};
 use std::time::Duration;
 
@@ -14,7 +14,12 @@ use mh_acp::{
     QuotaTracker, TurnActivity, TurnStreamListener, build_mcp_bridge_spec, builtin_adapter_catalog,
     commit_worktree_if_dirty, get_head_sha, get_session_diff_summary, init_git_repo,
     integrate_member_turn,
-    worktree::{ScopedWorkspaceBaseline, capture_scoped_workspace, revert_out_of_scope},
+    worktree::{
+        ScopedWorkspaceBaseline, VerifiedCheckout, capture_scoped_workspace,
+        merge_published_member, revert_out_of_scope, revert_out_of_scope_in_view,
+        verify_managed_checkout,
+        worker_git::{WorkerGitStage, reconcile_retained_publication},
+    },
 };
 use mh_core::{
     ActivityNotificationKind, AppConfig, AppPaths, ChatImage, ChatMessage, DiffStat,
@@ -23,6 +28,7 @@ use mh_core::{
     SessionContextReport, SessionMember, SkillSummary, TokenizerFamily, TrajectoryEventKind,
     TurnModelSelection, TurnStatus, WaitForGraph, WsEvent, context_window_for_model,
     parse_mentions, parse_slash_tokens, parse_user_mentions,
+    trajectory_activity::TrajectoryActivityTracker,
 };
 use mh_store::{
     NewMessageParams, PatchSessionParams, RecordEpisodicJobParams, StartTrajectoryParams, Store,
@@ -109,6 +115,7 @@ enum TurnContext {
     Resume {
         chain: String,
         inherited_access: Vec<mh_core::AccessScopeSpec>,
+        private_git: Option<Box<PrivateTurnResume>>,
     },
     Failover(Vec<mh_core::AccessScopeSpec>),
     Consult {
@@ -127,6 +134,25 @@ impl TurnContext {
             _ => &[],
         }
     }
+
+    fn private_git(&self) -> Option<&PrivateTurnResume> {
+        match self {
+            Self::Resume { private_git, .. } => private_git.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct PrivateTurnResume {
+    stage_id: String,
+    baseline_id: String,
+    checkout: PathBuf,
+    initially_dirty: bool,
+    scoped: bool,
+    member_access: mh_core::AccessScopeSpec,
+    clean_head: Option<String>,
+    recovery_material: Option<PathBuf>,
 }
 
 fn carry_access(
@@ -138,6 +164,12 @@ fn carry_access(
         scopes.push(member.clone());
     }
     scopes
+}
+
+async fn verify_turn_checkout(repo: &Path, checkout: &Path) -> Result<VerifiedCheckout, AcpError> {
+    let checkout = verify_managed_checkout(repo, checkout).await?;
+    checkout.require_managed_head()?;
+    Ok(checkout)
 }
 
 enum IntegrationGuard {
@@ -231,6 +263,48 @@ pub struct ChainState {
     pub paused_targets: Vec<DispatchTaskSpec>,
     paused_dispatches: Vec<PendingDispatch>,
     paused_conflicts: Vec<(ConflictResolution, ConflictResolver)>,
+    in_flight_tasks: Arc<AtomicUsize>,
+}
+
+struct ChainTask(Arc<AtomicUsize>);
+
+impl Clone for ChainTask {
+    fn clone(&self) -> Self {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl Drop for ChainTask {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ChainState {
+    fn new(chain_id: &str, max_hops: u32) -> Self {
+        Self {
+            chain_id: chain_id.to_owned(),
+            max_hops,
+            hops_used: 0,
+            cancelled: false,
+            paused_targets: Vec::new(),
+            paused_dispatches: Vec::new(),
+            paused_conflicts: Vec::new(),
+            in_flight_tasks: Arc::default(),
+        }
+    }
+
+    fn reserve(&self) -> ChainTask {
+        self.in_flight_tasks.fetch_add(1, Ordering::AcqRel);
+        ChainTask(Arc::clone(&self.in_flight_tasks))
+    }
+
+    fn paused(&self) -> bool {
+        !self.paused_targets.is_empty()
+            || !self.paused_dispatches.is_empty()
+            || !self.paused_conflicts.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -255,6 +329,7 @@ pub struct PendingDispatch {
 }
 
 pub struct SessionRuntime {
+    retiring: AtomicBool,
     pub git_merge_lock: Mutex<()>,
     // Turns that edit or merge into the integration checkout reserve it exclusively.
     pub integration_checkout: Arc<RwLock<()>>,
@@ -264,6 +339,8 @@ pub struct SessionRuntime {
     pub lifecycle_lock: Mutex<()>,
     shared_cwd_lock: Mutex<()>,
     read_only_scope: Mutex<std::sync::Weak<ScopedWorkspaceBaseline>>,
+    retained_private_baselines: Mutex<HashMap<String, Arc<ScopedWorkspaceBaseline>>>,
+    private_baseline_revision: AtomicU64,
     client_message_locks: Mutex<HashMap<uuid::Uuid, std::sync::Weak<Mutex<()>>>>,
     pub member_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub wait_for_graph: Mutex<WaitForGraph>,
@@ -283,9 +360,36 @@ pub struct SessionRuntime {
     prompt_accounting: RwLock<HashMap<String, PromptAccounting>>,
 }
 
+pub struct CheckoutCleanupGuard<'a> {
+    _integration: tokio::sync::OwnedRwLockWriteGuard<()>,
+    _members: Vec<tokio::sync::OwnedMutexGuard<()>>,
+    _registry: tokio::sync::MutexGuard<'a, HashMap<String, Arc<Mutex<()>>>>,
+}
+
+#[derive(Debug)]
+enum CheckoutCleanupBlocker {
+    Registry,
+    Integration,
+    Member {
+        handle: String,
+        lock: Arc<Mutex<()>>,
+    },
+}
+
+impl CheckoutCleanupBlocker {
+    fn description(&self) -> String {
+        match self {
+            Self::Registry => "member reservation registry".into(),
+            Self::Integration => "integration checkout".into(),
+            Self::Member { handle, .. } => format!("@{handle}'s checkout"),
+        }
+    }
+}
+
 impl Default for SessionRuntime {
     fn default() -> Self {
         Self {
+            retiring: AtomicBool::new(false),
             git_merge_lock: Mutex::new(()),
             integration_checkout: Arc::new(RwLock::new(())),
             workspace_restore: Mutex::new(()),
@@ -294,6 +398,8 @@ impl Default for SessionRuntime {
             lifecycle_lock: Mutex::new(()),
             shared_cwd_lock: Mutex::new(()),
             read_only_scope: Mutex::default(),
+            retained_private_baselines: Mutex::default(),
+            private_baseline_revision: AtomicU64::default(),
             client_message_locks: Mutex::default(),
             member_locks: Mutex::new(HashMap::new()),
             wait_for_graph: Mutex::new(WaitForGraph::new()),
@@ -316,6 +422,156 @@ impl Default for SessionRuntime {
 }
 
 impl SessionRuntime {
+    async fn chain_task(&self, chain_id: &str, max_hops: u32) -> Result<ChainTask, SwitchError> {
+        let mut chains = self.chains.lock().await;
+        let chain = chains
+            .entry(chain_id.to_owned())
+            .or_insert_with(|| ChainState::new(chain_id, max_hops));
+        if chain.cancelled {
+            return Err(SwitchError::Cancelled);
+        }
+        Ok(chain.reserve())
+    }
+
+    fn reap_completed_chains(&self) {
+        if let Ok(mut locks) = self.client_message_locks.try_lock() {
+            locks.retain(|_, weak| weak.strong_count() != 0);
+        }
+        let (Ok(mut chains), Ok(dispatches), Ok(dispatched), Ok(git_check)) = (
+            self.chains.try_lock(),
+            self.pending_dispatches.try_lock(),
+            self.orchestrator_dispatched_turn.try_lock(),
+            self.git_check.try_lock(),
+        ) else {
+            return;
+        };
+        let pending = dispatches
+            .values()
+            .map(|dispatch| dispatch.chain_id.as_str())
+            .collect::<HashSet<_>>();
+        chains.retain(|id, chain| {
+            chain.in_flight_tasks.load(Ordering::Acquire) != 0
+                || chain.paused()
+                || pending.contains(id.as_str())
+                || dispatched.contains(id)
+                || git_check.pending_chain() == Some(id.as_str())
+        });
+        if let Ok(mut active) = self.active_member_chain.try_write() {
+            active.retain(|_, chain| chains.contains_key(chain));
+        }
+    }
+
+    fn idle_for_reclamation(&self) -> bool {
+        self.chains.try_lock().is_ok_and(|chains| chains.is_empty())
+            && self
+                .pending_permissions
+                .try_lock()
+                .is_ok_and(|pending| pending.is_empty())
+            && self
+                .pending_dispatches
+                .try_lock()
+                .is_ok_and(|pending| pending.is_empty())
+            && self
+                .orchestrator_dispatched_turn
+                .try_lock()
+                .is_ok_and(|pending| pending.is_empty())
+            && self
+                .user_questions
+                .try_lock()
+                .is_ok_and(|questions| questions.is_idle())
+            && self
+                .wait_for_graph
+                .try_lock()
+                .is_ok_and(|graph| graph.is_empty())
+            && self
+                .git_check
+                .try_lock()
+                .is_ok_and(|check| check.pending_chain().is_none())
+            && self
+                .active_turn_tokens
+                .try_read()
+                .is_ok_and(|turns| turns.is_empty())
+            && self
+                .active_turn_cancellations
+                .try_lock()
+                .is_ok_and(|turns| turns.is_empty())
+            && Arc::strong_count(&self.integration_checkout) == 1
+            && self
+                .member_locks
+                .try_lock()
+                .is_ok_and(|locks| locks.values().all(|lock| Arc::strong_count(lock) == 1))
+    }
+
+    /// Try the entire reservation atomically. On a failed try every acquired
+    /// guard is released before the caller can wait for the contended lock.
+    fn try_checkout_cleanup_guard<'a>(
+        &self,
+        member_handles: impl IntoIterator<Item = &'a str>,
+    ) -> Result<CheckoutCleanupGuard<'_>, CheckoutCleanupBlocker> {
+        let mut registry = self
+            .member_locks
+            .try_lock()
+            .map_err(|_| CheckoutCleanupBlocker::Registry)?;
+        for handle in member_handles {
+            registry.entry(handle.to_owned()).or_default();
+        }
+        let integration = Arc::clone(&self.integration_checkout)
+            .try_write_owned()
+            .map_err(|_| CheckoutCleanupBlocker::Integration)?;
+        let members = registry
+            .iter()
+            .map(|(handle, lock)| {
+                Arc::clone(lock)
+                    .try_lock_owned()
+                    .map_err(|_| CheckoutCleanupBlocker::Member {
+                        handle: handle.clone(),
+                        lock: Arc::clone(lock),
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(CheckoutCleanupGuard {
+            _integration: integration,
+            _members: members,
+            _registry: registry,
+        })
+    }
+
+    /// Archive and delete hold the lifecycle lock and have canceled the
+    /// session. Wait on only one checkout lock at a time because an
+    /// executor can hold its member lock while finishing integration.
+    pub async fn wait_for_checkout_cleanup<'a, 'b>(
+        &'a self,
+        member_handles: impl IntoIterator<Item = &'b str>,
+        deadline: tokio::time::Instant,
+    ) -> Result<CheckoutCleanupGuard<'a>, String> {
+        let member_handles = member_handles.into_iter().collect::<Vec<_>>();
+        loop {
+            let blocker = match self.try_checkout_cleanup_guard(member_handles.iter().copied()) {
+                Ok(guard) => return Ok(guard),
+                Err(blocker) => blocker,
+            };
+            // Observe this lock's release without holding another reservation
+            // that the finalizer may need.
+            let wait = async {
+                match &blocker {
+                    CheckoutCleanupBlocker::Registry => drop(self.member_locks.lock().await),
+                    CheckoutCleanupBlocker::Integration => {
+                        drop(self.integration_checkout.write().await)
+                    }
+                    CheckoutCleanupBlocker::Member { lock, .. } => drop(lock.lock().await),
+                }
+            };
+            if tokio::time::timeout_at(deadline, wait).await.is_err() {
+                return Err(blocker.description());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return self
+                    .try_checkout_cleanup_guard(member_handles.iter().copied())
+                    .map_err(|last_blocker| last_blocker.description());
+            }
+        }
+    }
+
     fn enter_turn_role<'a>(&'a self, handle: &'a str, purpose: &TurnPurpose) -> TurnRoleGuard<'a> {
         self.turn_roles
             .write()
@@ -371,6 +627,26 @@ impl SessionRuntime {
                 .get(&turn.chain_id)
                 .is_some_and(|chain| chain.cancelled)
     }
+
+    /// Decide whether publication may start under the same fences as Stop and
+    /// direct guidance. The accepted operation performs its I/O after return.
+    async fn accept_turn_publication<T>(
+        &self,
+        turn: &ActiveMemberTurn,
+        supervisor: &AcpSupervisor,
+        accept: impl FnOnce() -> T,
+    ) -> Result<T, AcpError> {
+        let epoch = self.cancel_epoch.read().await;
+        let _guidance = self.active_turn_cancellations.lock().await;
+        if *epoch != turn.cancel_epoch
+            || turn.cancellation.has_changed().unwrap_or(true)
+            || (turn.github_generation.is_some()
+                && turn.github_generation != supervisor.agent_github_generation())
+        {
+            return Err(AcpError::Cancelled);
+        }
+        Ok(accept())
+    }
 }
 
 #[derive(Clone)]
@@ -378,6 +654,7 @@ pub(crate) struct ActiveMemberTurn {
     pub(crate) turn_id: String,
     pub(crate) chain_id: String,
     cancel_epoch: u64,
+    github_generation: Option<u64>,
     cancellation: watch::Receiver<u64>,
     _cancellation_signal: watch::Sender<u64>,
     finished: watch::Receiver<()>,
@@ -407,6 +684,46 @@ struct TurnRoleGuard<'a> {
     handle: &'a str,
 }
 
+struct TurnCancellationRegistration {
+    runtime: Arc<SessionRuntime>,
+    handle: String,
+    signal: watch::Sender<u64>,
+}
+
+impl TurnCancellationRegistration {
+    fn remove(
+        signals: &mut HashMap<String, watch::Sender<u64>>,
+        handle: &str,
+        signal: &watch::Sender<u64>,
+    ) {
+        if signals
+            .get(handle)
+            .is_some_and(|current| current.same_channel(signal))
+        {
+            signals.remove(handle);
+        }
+    }
+}
+
+impl Drop for TurnCancellationRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut signals) = self.runtime.active_turn_cancellations.try_lock() {
+            Self::remove(&mut signals, &self.handle, &self.signal);
+        } else {
+            let runtime = Arc::clone(&self.runtime);
+            let handle = self.handle.clone();
+            let signal = self.signal.clone();
+            tokio::spawn(async move {
+                Self::remove(
+                    &mut *runtime.active_turn_cancellations.lock().await,
+                    &handle,
+                    &signal,
+                );
+            });
+        }
+    }
+}
+
 impl Drop for TurnRoleGuard<'_> {
     fn drop(&mut self) {
         self.runtime
@@ -428,11 +745,13 @@ pub struct SwitchEngine {
     bridge_token: String,
     pub app_paths: AppPaths,
     pub(crate) remote_project_root: Option<PathBuf>,
+    pub(crate) agent_github: crate::agent_github::AgentGitHubAccess,
     preview_ports: OnceLock<String>,
     pub(crate) open_shells: OnceLock<crate::workspace::OpenShellCheck>,
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
+    runtime_generation: AtomicU64,
 }
 
 impl SwitchEngine {
@@ -494,6 +813,7 @@ impl SwitchEngine {
         remote_project_root: Option<PathBuf>,
     ) -> Arc<Self> {
         crate::skills::ensure_builtin_skills(&app_paths, &store);
+        let agent_github = crate::agent_github::AgentGitHubAccess::new();
         let (events_tx, _) = broadcast::channel(1024);
         let engine = Arc::new(Self {
             config: RwLock::new(config),
@@ -506,11 +826,13 @@ impl SwitchEngine {
             bridge_token,
             app_paths,
             remote_project_root,
+            agent_github,
             preview_ports: OnceLock::new(),
             open_shells: OnceLock::new(),
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
             runtimes: Mutex::new(HashMap::new()),
+            runtime_generation: AtomicU64::new(0),
         });
         engine
             .supervisor
@@ -541,9 +863,10 @@ impl SwitchEngine {
         let root = if let Some(ref pid) = session.project_id {
             self.project_workspace_root(&self.store.get_project(pid)?)?
         } else {
-            let path = self.app_paths.standalone_session_root(&session.id);
+            let base = mh_core::normalize_for_create(&self.app_paths.workspaces_dir)?;
+            // Resolve aliases in the configured base without following the session directory.
+            let path = base.join(&session.id);
             if self.remote_project_root.is_some() {
-                let base = mh_core::normalize_for_create(&self.app_paths.workspaces_dir)?;
                 let candidate = mh_core::normalize_for_create(&path)?;
                 if candidate.parent() != Some(base.as_path())
                     || candidate.file_name() != Some(session.id.as_ref())
@@ -621,20 +944,175 @@ impl SwitchEngine {
         hex::encode(signature.sign().as_ref())
     }
 
-    pub async fn runtime(&self, session_id: &str) -> Arc<SessionRuntime> {
-        let mut guard = self.runtimes.lock().await;
-        Arc::clone(
-            guard
-                .entry(session_id.to_string())
-                .or_insert_with(|| Arc::new(SessionRuntime::default())),
-        )
+    pub async fn get_runtime(&self, session_id: &str) -> Option<Arc<SessionRuntime>> {
+        self.runtimes
+            .lock()
+            .await
+            .get(session_id)
+            .filter(|runtime| !runtime.retiring.load(Ordering::Acquire))
+            .cloned()
+    }
+
+    pub async fn runtime_count(&self) -> usize {
+        self.runtimes.lock().await.len()
+    }
+
+    pub async fn runtime(&self, session_id: &str) -> Result<Arc<SessionRuntime>, SwitchError> {
+        loop {
+            let generation = self.runtime_generation.load(Ordering::Acquire);
+            if let Some(runtime) = self.runtimes.lock().await.get(session_id).cloned() {
+                if runtime.retiring.load(Ordering::Acquire) {
+                    return Err(SwitchError::Cancelled);
+                }
+                return Ok(runtime);
+            }
+            let store = self.store.clone();
+            let id = session_id.to_owned();
+            tokio::task::spawn_blocking(move || store.get_session(&id))
+                .await
+                .map_err(std::io::Error::other)?
+                .map_err(|error| match error {
+                    mh_store::StoreError::NotFound(message) => SwitchError::NotFound(message),
+                    error => error.into(),
+                })?;
+            let mut runtimes = self.runtimes.lock().await;
+            // An overlapping deletion could have removed the row after the
+            // read. In that case validate again instead of reviving the ID.
+            if generation != self.runtime_generation.load(Ordering::Acquire) {
+                continue;
+            }
+            let runtime = runtimes
+                .entry(session_id.to_owned())
+                .or_insert_with(|| Arc::new(SessionRuntime::default()));
+            if runtime.retiring.load(Ordering::Acquire) {
+                return Err(SwitchError::Cancelled);
+            }
+            return Ok(Arc::clone(runtime));
+        }
+    }
+
+    pub async fn delete_session_state(
+        self: &Arc<Self>,
+        session_id: &str,
+    ) -> Result<(), SwitchError> {
+        let runtime = self.runtime(session_id).await?;
+        if runtime.retiring.swap(true, Ordering::AcqRel) {
+            return Err(SwitchError::Cancelled);
+        }
+        let engine = Arc::clone(self);
+        let id = session_id.to_owned();
+        // Complete the transition even if the originating HTTP request ends.
+        tokio::spawn(async move {
+            let store = engine.store.clone();
+            let delete_id = id.clone();
+            let result =
+                match tokio::task::spawn_blocking(move || store.delete_session(&delete_id)).await {
+                    Ok(deleted) => deleted.map_err(SwitchError::from),
+                    Err(error) => Err(std::io::Error::other(error).into()),
+                };
+            let result = match result {
+                Ok(()) => Ok(()),
+                Err(SwitchError::Store(mh_store::StoreError::NotFound(message))) => {
+                    Err(SwitchError::NotFound(message))
+                }
+                Err(error) => {
+                    engine.supervisor.reopen_session(&id).await;
+                    runtime.retiring.store(false, Ordering::Release);
+                    return Err(error);
+                }
+            };
+            {
+                let mut runtimes = engine.runtimes.lock().await;
+                runtimes.remove(&id);
+                engine.runtime_generation.fetch_add(1, Ordering::Release);
+            }
+            engine.supervisor.forget_session(&id).await;
+            result
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    pub async fn reap_idle_runtimes(&self) -> usize {
+        let candidates = {
+            let runtimes = self.runtimes.lock().await;
+            runtimes
+                .iter()
+                .filter_map(|(id, runtime)| {
+                    runtime.reap_completed_chains();
+                    (Arc::strong_count(runtime) == 1
+                        && runtime.idle_for_reclamation()
+                        && runtime
+                            .retained_private_baselines
+                            .try_lock()
+                            .is_ok_and(|baselines| !baselines.is_empty()))
+                    .then(|| {
+                        (
+                            id.clone(),
+                            Arc::clone(runtime),
+                            runtime.private_baseline_revision.load(Ordering::Acquire),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut retired = Vec::new();
+        if !candidates.is_empty() {
+            let ids: Vec<_> = candidates.iter().map(|(id, _, _)| id.clone()).collect();
+            let store = self.store.clone();
+            let results = tokio::task::spawn_blocking(move || {
+                ids.iter()
+                    .map(|id| store.resumable_private_baselines(id))
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            if let Ok(results) = results {
+                let runtimes = self.runtimes.lock().await;
+                for ((id, runtime, revision), result) in candidates.into_iter().zip(results) {
+                    let Ok(live) = result.inspect_err(|error| warn!(%error, session_id = id, "Could not reconcile private resume baselines")) else { continue; };
+                    // The registry and this candidate are the only owners. Check
+                    // for a successor which retained the same baseline while the
+                    // database was being read off-thread.
+                    if runtimes
+                        .get(&id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+                        && Arc::strong_count(&runtime) == 2
+                        && runtime.idle_for_reclamation()
+                        && runtime.private_baseline_revision.load(Ordering::Acquire) == revision
+                        && let Ok(mut baselines) = runtime.retained_private_baselines.try_lock()
+                    {
+                        let live: HashSet<_> = live.into_iter().collect();
+                        retired.extend(baselines.extract_if(|id, _| !live.contains(id)));
+                    }
+                }
+            }
+        }
+        if !retired.is_empty() {
+            tokio::task::spawn_blocking(move || drop(retired));
+        }
+        let mut runtimes = self.runtimes.lock().await;
+        let before = runtimes.len();
+        runtimes.retain(|id, runtime| {
+            runtime.reap_completed_chains();
+            Arc::strong_count(runtime) != 1
+                || !runtime.idle_for_reclamation()
+                || !runtime
+                    .retained_private_baselines
+                    .try_lock()
+                    .is_ok_and(|baselines| baselines.is_empty())
+                || self.supervisor.session_has_acp_clients(id)
+                || self.has_open_workspace_shell(id)
+        });
+        before - runtimes.len()
     }
 
     pub async fn get_member_statuses(
         &self,
         session_id: &str,
     ) -> HashMap<String, (MemberStatus, Option<String>)> {
-        let rt = self.runtime(session_id).await;
+        let Some(rt) = self.get_runtime(session_id).await else {
+            return HashMap::new();
+        };
         let guard = rt.member_statuses.read().await;
         guard.clone()
     }
@@ -653,7 +1131,14 @@ impl SwitchEngine {
     }
 
     pub(crate) async fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
-        self.runtime(&session.id).await.tool_scope(session, caller)
+        self.get_runtime(&session.id).await.map_or_else(
+            || SwitchToolScope {
+                is_orchestrator: session.orchestrator_member.as_deref() == Some(caller),
+                isolation_mode: session.isolation_mode,
+                has_project_memory: session.project_id.is_some(),
+            },
+            |runtime| runtime.tool_scope(session, caller),
+        )
     }
 
     pub(crate) async fn require_active_mcp_turn(
@@ -662,7 +1147,10 @@ impl SwitchEngine {
         caller: &str,
         expected: Option<&ActiveMemberTurn>,
     ) -> Result<ActiveMemberTurn, SwitchError> {
-        let runtime = self.runtime(session_id).await;
+        let runtime = self
+            .get_runtime(session_id)
+            .await
+            .ok_or(SwitchError::Cancelled)?;
         let token = || {
             runtime
                 .active_turn_tokens
@@ -688,7 +1176,10 @@ impl SwitchEngine {
         turn: &ActiveMemberTurn,
         record: impl FnOnce() -> Result<(), SwitchError>,
     ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await;
+        let rt = self
+            .get_runtime(session_id)
+            .await
+            .ok_or(SwitchError::Cancelled)?;
         let epoch = rt.cancel_epoch.read().await;
         let chains = rt.chains.lock().await;
         let active = rt
@@ -710,13 +1201,17 @@ impl SwitchEngine {
     }
 
     pub async fn list_pending_permissions(&self, session_id: &str) -> Vec<PendingPermissionView> {
-        let rt = self.runtime(session_id).await;
+        let Some(rt) = self.get_runtime(session_id).await else {
+            return Vec::new();
+        };
         let guard = rt.pending_permissions.lock().await;
         guard.values().map(|e| e.view.clone()).collect()
     }
 
     pub async fn active_chain_for_member(&self, session_id: &str, handle: &str) -> String {
-        let rt = self.runtime(session_id).await;
+        let Some(rt) = self.get_runtime(session_id).await else {
+            return "chain_mcp".into();
+        };
         rt.active_member_chain
             .read()
             .await
@@ -790,7 +1285,7 @@ impl SwitchEngine {
             ));
         }
         let session = self.store.get_session(session_id)?;
-        let rt = self.runtime(session_id).await;
+        let rt = self.runtime(session_id).await?;
         let _client_message_guard = if let Some(id) = client_context.id {
             let lock = {
                 let mut locks = rt.client_message_locks.lock().await;
@@ -957,18 +1452,9 @@ impl SwitchEngine {
             (message, should_auto_title)
         };
 
-        rt.chains.lock().await.insert(
-            chain_id.clone(),
-            ChainState {
-                chain_id: chain_id.clone(),
-                max_hops: session.max_hops.max(1),
-                hops_used: 0,
-                cancelled: false,
-                paused_targets: Vec::new(),
-                paused_dispatches: Vec::new(),
-                paused_conflicts: Vec::new(),
-            },
-        );
+        let chain = ChainState::new(&chain_id, session.max_hops.max(1));
+        let chain_task = chain.reserve();
+        rt.chains.lock().await.insert(chain_id.clone(), chain);
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: user_msg.clone(),
         });
@@ -1071,7 +1557,9 @@ impl SwitchEngine {
                 content
             };
             let title_member = first_task.target.clone();
+            let queued = chain_task.clone();
             tokio::spawn(async move {
+                let _task = queued;
                 engine
                     .trigger_auto_session_title(&sid, &title_member, &raw_prompt)
                     .await;
@@ -1083,7 +1571,9 @@ impl SwitchEngine {
             let sid = session_id.to_string();
             let cid = chain_id.clone();
             let context = TurnContext::UserMessage(user_msg.id.clone());
+            let queued = chain_task.clone();
             tokio::spawn(async move {
+                let _task = queued;
                 let _ = engine
                     .execute_member_turn_with_context(&sid, &cid, task, purpose, context)
                     .await;
@@ -1098,7 +1588,7 @@ impl SwitchEngine {
         session_id: &str,
         message_id: &str,
     ) -> Result<ChatMessage, SwitchError> {
-        let rt = self.runtime(session_id).await;
+        let rt = self.runtime(session_id).await?;
         let _lifecycle = rt.lifecycle_lock.lock().await;
         let session = self.store.get_session(session_id)?;
         if session.archived_at.is_some() {
@@ -1140,27 +1630,80 @@ impl SwitchEngine {
                 "Choose a cancelled or failed turn to resume.".into(),
             ));
         }
-        if self.store.has_newer_user_message(session_id, source.seq)? {
-            return Err(SwitchError::Validation(
-                "A newer message superseded this turn.".into(),
-            ));
-        }
+        let check_current = || {
+            let resume_seq = source.metadata["resume_anchor_seq"]
+                .as_i64()
+                .unwrap_or(source.seq);
+            if self.store.has_newer_user_message(session_id, resume_seq)? {
+                return Err(SwitchError::Validation(
+                    "A newer message superseded this turn.".into(),
+                ));
+            }
+            Ok(())
+        };
         if let Some(existing) = self.store.resume_notice(session_id, turn_id)? {
+            let recovered_publication = existing.sender_kind == SenderKind::System
+                && existing.sender_id == "git-broker"
+                && existing.kind == MessageKind::MergeNotice
+                && existing.metadata["recovered_git_commit"].is_string();
+            if !recovered_publication {
+                check_current()?;
+            }
             return Ok(existing);
         }
         let member = self.store.get_member(session_id, &turn.member_handle)?;
-        validate_available_targets(
-            [member.handle.as_str()],
-            &self.available_members(std::slice::from_ref(&member)).await,
-        )?;
         let is_orchestrator = source.sender_kind == SenderKind::Orchestrator
             || (source.kind == MessageKind::SystemNotice
                 && session.orchestrator_member.as_deref() == Some(&member.handle));
+        let private_git = source
+            .metadata
+            .get("resume_private_git")
+            .map(|value| {
+                serde_json::from_value::<PrivateTurnResume>(value.clone()).map_err(|error| {
+                    SwitchError::Validation(format!(
+                        "Could not read private Git recovery information: {error}"
+                    ))
+                })
+            })
+            .transpose()?;
+        // An accepted publication may already have advanced the ref. Repair
+        // its journal even if this transcript is no longer eligible to launch.
+        if let Some(recovery) = &private_git
+            && let Some(commit) = self
+                .reconcile_private_resume(&rt, &session, &member, is_orchestrator, recovery)
+                .await?
+        {
+            let message = self.store.append_message(NewMessageParams {
+                id: None,
+                session_id: session_id.to_owned(),
+                chain_id: source.chain_id.clone(),
+                parent_msg_id: Some(source.id.clone()),
+                sender_kind: SenderKind::System,
+                sender_id: "git-broker".into(),
+                recipients: vec![member.handle.clone()],
+                kind: MessageKind::MergeNotice,
+                content: format!(
+                    "Recovered the earlier Git publication for @{} at `{commit}`.",
+                    member.handle
+                ),
+                turn_id: Some(turn_id.to_owned()),
+                metadata: json!({"resumed_turn_id":turn_id,"recovered_git_commit":commit}),
+            })?;
+            let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+                message: message.clone(),
+            });
+            return Ok(message);
+        }
+        check_current()?;
         if is_orchestrator && session.orchestrator_member.as_deref() != Some(&member.handle) {
             return Err(SwitchError::Validation(
                 "The orchestrator changed. Restore that role before resuming this turn.".into(),
             ));
         }
+        validate_available_targets(
+            [member.handle.as_str()],
+            &self.available_members(std::slice::from_ref(&member)).await,
+        )?;
         let original_chain = source.metadata["resume_chain_id"]
             .as_str()
             .unwrap_or(&source.chain_id)
@@ -1202,6 +1745,30 @@ impl SwitchEngine {
             })?,
             None => Vec::new(),
         };
+        if let Some(recovery) = &private_git {
+            let effective = mh_core::EffectiveAccessScope::resolve_with_inherited(
+                &member.access,
+                &access,
+                &inherited_access,
+            )
+            .map_err(|error| SwitchError::Validation(error.to_string()))?;
+            let has_original = rt
+                .retained_private_baselines
+                .lock()
+                .await
+                .contains_key(&recovery.baseline_id);
+            if effective.read_only
+                || (effective.has_restrictions() && !recovery.scoped)
+                || (recovery.scoped
+                    && recovery.clean_head.is_none()
+                    && (!has_original || recovery.member_access != member.access))
+            {
+                return Err(self.private_resume_error(
+                    recovery,
+                    "The original write scope or rollback baseline is unavailable for this resume.",
+                ));
+            }
+        }
         let chain_id = format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let message = self.store.append_message(NewMessageParams {
             id: None,
@@ -1216,18 +1783,9 @@ impl SwitchEngine {
             turn_id: None,
             metadata: json!({ "resumed_turn_id": turn_id }),
         })?;
-        rt.chains.lock().await.insert(
-            chain_id.clone(),
-            ChainState {
-                chain_id: chain_id.clone(),
-                max_hops: session.max_hops.max(1),
-                hops_used: 0,
-                cancelled: false,
-                paused_targets: Vec::new(),
-                paused_dispatches: Vec::new(),
-                paused_conflicts: Vec::new(),
-            },
-        );
+        let chain = ChainState::new(&chain_id, session.max_hops.max(1));
+        let queued = chain.reserve();
+        rt.chains.lock().await.insert(chain_id.clone(), chain);
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: message.clone(),
         });
@@ -1235,6 +1793,7 @@ impl SwitchEngine {
         let sid = session_id.to_owned();
         let resume_notice_id = message.id.clone();
         tokio::spawn(async move {
+            let _task = queued;
             let task = DispatchTaskSpec {
                 access,
                 target: member.handle,
@@ -1252,6 +1811,7 @@ impl SwitchEngine {
                     TurnContext::Resume {
                         chain: original_chain,
                         inherited_access,
+                        private_git: private_git.map(Box::new),
                     },
                 )
                 .await
@@ -1277,6 +1837,86 @@ impl SwitchEngine {
             }
         });
         Ok(message)
+    }
+
+    fn private_resume_error(&self, recovery: &PrivateTurnResume, reason: &str) -> SwitchError {
+        let stage = WorkerGitStage::retained_location(&self.app_paths.data_dir, &recovery.stage_id)
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| format!("the private Git stage for {}", recovery.stage_id));
+        let mut detail = format!(
+            "{reason} Preserve a copy of the workspace at {} and the private Git state at {stage} before resetting or deleting the checkout. Review and recover the private commits in a separate worktree.",
+            recovery.checkout.display()
+        );
+        if let Some(material) = &recovery.recovery_material {
+            detail.push_str(&format!(
+                " The original protected files and index records are saved at {}.",
+                material.display()
+            ));
+        }
+        SwitchError::Validation(detail)
+    }
+
+    async fn reconcile_private_resume(
+        &self,
+        runtime: &SessionRuntime,
+        session: &Session,
+        member: &SessionMember,
+        is_orchestrator: bool,
+        recovery: &PrivateTurnResume,
+    ) -> Result<Option<String>, SwitchError> {
+        let root = self.resolve_session_repo_root(session)?;
+        let checkout = if is_orchestrator {
+            mh_acp::worktree::integration_worktree_path(&root, &session.id)
+        } else {
+            mh_acp::worktree::member_worktree_path(&root, &session.id, &member.handle)
+        };
+        if checkout != recovery.checkout {
+            return Err(self.private_resume_error(
+                recovery,
+                "The previous turn belongs to a different checkout.",
+            ));
+        }
+        let member_lock = Arc::clone(
+            runtime
+                .member_locks
+                .lock()
+                .await
+                .entry(member.handle.clone())
+                .or_default(),
+        );
+        // Never wait on one checkout owner while holding the other reservation.
+        let busy = || {
+            SwitchError::Validation(
+                "The checkout is busy. Resume after the active turn finishes.".into(),
+            )
+        };
+        let _integration = if is_orchestrator {
+            Some(
+                runtime
+                    .integration_checkout
+                    .try_write()
+                    .map_err(|_| busy())?,
+            )
+        } else {
+            None
+        };
+        let _member = member_lock.try_lock().map_err(|_| busy())?;
+        let verified = verify_turn_checkout(&root, &checkout)
+            .await
+            .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
+        if reconcile_retained_publication(&verified, &self.app_paths.data_dir, &recovery.stage_id)
+            .await
+            .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?
+        {
+            runtime
+                .retained_private_baselines
+                .lock()
+                .await
+                .remove(&recovery.baseline_id);
+            Ok(Some(verified.head().to_owned()))
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) async fn send_peer_message(
@@ -1363,6 +2003,16 @@ impl SwitchEngine {
         context_turn_id: Option<String>,
         turn: &ActiveMemberTurn,
     ) -> Result<Value, SwitchError> {
+        let runtime = self
+            .get_runtime(session_id)
+            .await
+            .ok_or(SwitchError::Cancelled)?;
+        let queued = runtime
+            .chain_task(
+                &turn.chain_id,
+                self.store.get_session(session_id)?.max_hops.max(1),
+            )
+            .await?;
         let engine = Arc::clone(self);
         let session_id = session_id.to_owned();
         let caller = caller.to_owned();
@@ -1373,6 +2023,7 @@ impl SwitchEngine {
         // target turn and runs its normal ACP and trajectory cleanup to completion.
         let (_request, dropped) = oneshot::channel();
         tokio::spawn(async move {
+            let _task = queued;
             engine
                 .run_peer_consult_task(
                     &session_id,
@@ -1416,7 +2067,10 @@ impl SwitchEngine {
         self.try_consume_hop(session_id, chain_id, vec![], &[], None)
             .await?;
 
-        let rt = self.runtime(session_id).await;
+        let rt = self
+            .get_runtime(session_id)
+            .await
+            .ok_or(SwitchError::Cancelled)?;
         {
             let mut dag = rt.wait_for_graph.lock().await;
             if let Err(cycle) = dag.try_acquire_edge(caller, target) {
@@ -1634,7 +2288,9 @@ impl SwitchEngine {
         turn_id: &str,
         status: MemberStatus,
     ) {
-        let rt = self.runtime(session_id).await;
+        let Some(rt) = self.get_runtime(session_id).await else {
+            return;
+        };
         let graph = rt.wait_for_graph.lock().await;
         if status == MemberStatus::Thinking && graph.has_pending_consult(caller) {
             return;
@@ -1685,7 +2341,9 @@ impl SwitchEngine {
         } else {
             self.active_chain_for_member(session_id, caller).await
         };
-        let rt = self.runtime(session_id).await;
+        let rt = self.runtime(session_id).await?;
+        let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
+        let _task = rt.chain_task(&chain_id, max_hops).await?;
         // Serialize publication with Stop All so a cancelled turn cannot leave a
         // newly actionable card behind after its chain has been stopped.
         let chains = rt.chains.lock().await;
@@ -1694,10 +2352,12 @@ impl SwitchEngine {
         {
             return Err(SwitchError::Cancelled);
         }
-        rt.orchestrator_dispatched_turn
-            .lock()
-            .await
-            .insert(chain_id.clone());
+        if turn.is_some() {
+            rt.orchestrator_dispatched_turn
+                .lock()
+                .await
+                .insert(chain_id.clone());
+        }
 
         let dispatch_id = format!("dsp_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let status = if session.confirm_before_dispatch {
@@ -1764,7 +2424,7 @@ impl SwitchEngine {
         session_id: &str,
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
-        let (_, pending) = self
+        let (_, pending, _task) = self
             .take_dispatch_decision(session_id, dispatch_id, "pending")
             .await?;
         self.launch_dispatch_tasks(session_id, pending).await
@@ -1775,12 +2435,12 @@ impl SwitchEngine {
         session_id: &str,
         dispatch_id: &str,
         status: &str,
-    ) -> Result<(ChatMessage, PendingDispatch), SwitchError> {
+    ) -> Result<(ChatMessage, PendingDispatch, Option<ChainTask>), SwitchError> {
         let session = self.store.get_session(session_id)?;
         if session.archived_at.is_some() {
             return Err(SwitchError::Cancelled);
         }
-        let rt = self.runtime(session_id).await;
+        let rt = self.runtime(session_id).await?;
         let mut chains = rt.chains.lock().await;
         let mut pending_dispatches = rt.pending_dispatches.lock().await;
         let (card, payload) = self
@@ -1797,20 +2457,13 @@ impl SwitchEngine {
                 rationale: card.content.clone(),
                 dispatches: payload.dispatches,
             });
-        if status == "pending" {
+        let task = (status == "pending").then(|| {
             chains
                 .entry(pending.chain_id.clone())
-                .or_insert_with(|| ChainState {
-                    chain_id: pending.chain_id.clone(),
-                    max_hops: session.max_hops.max(1),
-                    hops_used: 0,
-                    cancelled: false,
-                    paused_targets: Vec::new(),
-                    paused_dispatches: Vec::new(),
-                    paused_conflicts: Vec::new(),
-                });
-        }
-        Ok((card, pending))
+                .or_insert_with(|| ChainState::new(&pending.chain_id, session.max_hops.max(1)))
+                .reserve()
+        });
+        Ok((card, pending, task))
     }
 
     fn update_dispatch_status(
@@ -1856,7 +2509,7 @@ impl SwitchEngine {
         session_id: &str,
         dispatch_id: &str,
     ) -> Result<(), SwitchError> {
-        let (message, pending) = self
+        let (message, pending, _) = self
             .take_dispatch_decision(session_id, dispatch_id, "cancelled")
             .await?;
         self.publish_dispatch_status(message, &pending, "cancelled");
@@ -1895,13 +2548,17 @@ impl SwitchEngine {
         cards: &[PendingDispatch],
     ) -> Result<(), SwitchError> {
         let result = async {
+            let runtime = self.runtime(session_id).await?;
+            let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
+            let task = runtime.chain_task(chain_id, max_hops).await?;
             self.validate_dispatch_targets(session_id, &specs).await?;
             self.try_consume_hop(session_id, chain_id, specs.clone(), cards, None)
-                .await
+                .await?;
+            Ok(task)
         }
         .await;
         let status = match &result {
-            Ok(()) => Some("dispatched"),
+            Ok(_) => Some("dispatched"),
             Err(SwitchError::Cancelled) => Some("cancelled"),
             Err(SwitchError::HopLimitReached { .. }) => None,
             Err(_) => Some("failed"),
@@ -1911,7 +2568,7 @@ impl SwitchEngine {
                 self.update_dispatch_status(card, status)?;
             }
         }
-        result?;
+        let task = result?;
 
         let mut sequential = Vec::new();
         for spec in specs {
@@ -1921,7 +2578,9 @@ impl SwitchEngine {
                 let engine = Arc::clone(self);
                 let sid = session_id.to_string();
                 let cid = chain_id.to_string();
+                let queued = task.clone();
                 tokio::spawn(async move {
+                    let _task = queued;
                     let _ = engine
                         .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
                         .await;
@@ -1934,6 +2593,7 @@ impl SwitchEngine {
             let sid = session_id.to_string();
             let cid = chain_id.to_string();
             tokio::spawn(async move {
+                let _task = task;
                 for spec in sequential {
                     if engine
                         .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
@@ -1957,17 +2617,12 @@ impl SwitchEngine {
         cards: &[PendingDispatch],
         conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
     ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await;
+        let rt = self.runtime(session_id).await?;
+        let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
         let mut chains = rt.chains.lock().await;
-        let chain = chains.entry(chain_id.to_string()).or_insert(ChainState {
-            chain_id: chain_id.to_string(),
-            max_hops: self.config.read().await.switch.max_agent_hops_per_user_turn,
-            hops_used: 0,
-            cancelled: false,
-            paused_targets: Vec::new(),
-            paused_dispatches: Vec::new(),
-            paused_conflicts: Vec::new(),
-        });
+        let chain = chains
+            .entry(chain_id.to_string())
+            .or_insert_with(|| ChainState::new(chain_id, max_hops));
 
         if chain.cancelled {
             return Err(SwitchError::Cancelled);
@@ -2007,6 +2662,15 @@ impl SwitchEngine {
         chain_id: &str,
         conflict: ConflictResolution,
     ) {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return;
+        };
+        let Ok(session) = self.store.get_session(session_id) else {
+            return;
+        };
+        let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+            return;
+        };
         if self
             .try_consume_hop(
                 session_id,
@@ -2028,6 +2692,7 @@ impl SwitchEngine {
         let session = session_id.to_owned();
         let chain = chain_id.to_owned();
         tokio::spawn(async move {
+            let _task = queued;
             let task = DispatchTaskSpec {
                 access: Default::default(),
                 target: conflict.member_handle.clone(),
@@ -2065,16 +2730,12 @@ impl SwitchEngine {
         if session.archived_at.is_some() {
             return;
         }
-        let runtime = self.runtime(session_id).await;
-        if runtime
-            .chains
-            .lock()
-            .await
-            .get(chain_id)
-            .is_some_and(|chain| chain.cancelled)
-        {
+        let Some(runtime) = self.get_runtime(session_id).await else {
             return;
-        }
+        };
+        let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+            return;
+        };
         let orchestrator = session
             .orchestrator_member
             .as_deref()
@@ -2099,6 +2760,7 @@ impl SwitchEngine {
             let session = session_id.to_owned();
             let chain = chain_id.to_owned();
             tokio::spawn(async move {
+                let _task = queued;
                 let _ = engine.execute_member_turn(
                     &session, &chain,
                     DispatchTaskSpec {
@@ -2128,17 +2790,24 @@ impl SwitchEngine {
         chain_id: &str,
         extra_hops: u32,
     ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await;
-        let (pending_specs, cards, conflicts) = {
+        let rt = self
+            .get_runtime(session_id)
+            .await
+            .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
+        let (pending_specs, cards, conflicts, _task) = {
             let mut chains = rt.chains.lock().await;
             let chain = chains
                 .get_mut(chain_id)
                 .ok_or_else(|| SwitchError::NotFound(format!("chain {chain_id}")))?;
+            if chain.cancelled {
+                return Err(SwitchError::Cancelled);
+            }
             chain.max_hops = chain.max_hops.saturating_add(extra_hops.max(1));
             (
                 std::mem::take(&mut chain.paused_targets),
                 std::mem::take(&mut chain.paused_dispatches),
                 std::mem::take(&mut chain.paused_conflicts),
+                chain.reserve(),
             )
         };
         for (conflict, resolver) in conflicts {
@@ -2167,7 +2836,10 @@ impl SwitchEngine {
         option_id: String,
         allow_pattern: Option<String>,
     ) -> Result<(), SwitchError> {
-        let rt = self.runtime(session_id).await;
+        let rt = self
+            .get_runtime(session_id)
+            .await
+            .ok_or_else(|| SwitchError::NotFound(format!("permission {request_id}")))?;
         let mut pending = rt.pending_permissions.lock().await;
         let view = &pending
             .get(request_id)
@@ -2206,9 +2878,35 @@ impl SwitchEngine {
         Ok(())
     }
 
+    pub(crate) async fn cancel_github_turns(&self, members: Vec<(String, String)>) {
+        for (session, member) in members {
+            if let Some(runtime) = self.get_runtime(&session).await {
+                let _fence = runtime.active_turn_cancellations.lock().await;
+                let turns = runtime
+                    .active_turn_tokens
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(turn) = turns.get(&member)
+                    && turn.github_generation.is_some()
+                {
+                    turn._cancellation_signal
+                        .send_modify(|generation| *generation = generation.wrapping_add(1));
+                }
+            }
+        }
+    }
+
     pub async fn cancel_all_in_session(&self, session_id: &str) {
-        let rt = self.runtime(session_id).await;
-        rt.git_check.lock().await.cancel();
+        let rt = {
+            let runtimes = self.runtimes.lock().await;
+            let Some(rt) = runtimes.get(session_id) else {
+                // A recovered card still needs to become non-actionable.
+                // Serialize this with creation of a runtime for confirmation.
+                self.cancel_persisted_dispatches(session_id);
+                return;
+            };
+            Arc::clone(rt)
+        };
         {
             let mut epoch = rt.cancel_epoch.write().await;
             *epoch += 1;
@@ -2217,49 +2915,61 @@ impl SwitchEngine {
                 signal.send_replace(*epoch);
             }
         }
+        rt.git_check.lock().await.cancel();
         {
             let mut chains = rt.chains.lock().await;
-            rt.pending_dispatches.lock().await.clear();
-            match self.store.cancel_awaiting_dispatches(session_id) {
-                Ok(messages) => {
-                    for message in messages {
-                        if let Ok(payload) = serde_json::from_value::<
-                            mh_store::PendingDispatchPayload,
-                        >(message.metadata.clone())
-                        {
-                            let pending = PendingDispatch {
-                                dispatch_id: payload.dispatch_id,
-                                message_id: message.id.clone(),
-                                chain_id: message.chain_id.clone(),
-                                caller: message.sender_id.clone(),
-                                rationale: message.content.clone(),
-                                dispatches: payload.dispatches,
-                            };
-                            self.publish_dispatch_status(message, &pending, "cancelled");
-                            continue;
+            rt.orchestrator_dispatched_turn.lock().await.clear();
+            if self.cancel_persisted_dispatches(session_id) {
+                rt.pending_dispatches.lock().await.clear();
+            }
+            for c in chains.values_mut() {
+                c.cancelled = true;
+                c.paused_targets.clear();
+                c.paused_conflicts.clear();
+                c.paused_dispatches.retain(|card| {
+                    match self.update_dispatch_status(card, "cancelled") {
+                        Ok(()) => false,
+                        Err(error) => {
+                            warn!(%error, "Could not cancel a dispatch card");
+                            true
                         }
+                    }
+                });
+            }
+        }
+        self.cancel_permissions(session_id, &rt, None).await;
+        self.close_questions(session_id, None).await;
+    }
+
+    fn cancel_persisted_dispatches(&self, session_id: &str) -> bool {
+        match self.store.cancel_awaiting_dispatches(session_id) {
+            Ok(messages) => {
+                for message in messages {
+                    if let Ok(payload) = serde_json::from_value::<mh_store::PendingDispatchPayload>(
+                        message.metadata.clone(),
+                    ) {
+                        let pending = PendingDispatch {
+                            dispatch_id: payload.dispatch_id,
+                            message_id: message.id.clone(),
+                            chain_id: message.chain_id.clone(),
+                            caller: message.sender_id.clone(),
+                            rationale: message.content.clone(),
+                            dispatches: payload.dispatches,
+                        };
+                        self.publish_dispatch_status(message, &pending, "cancelled");
+                    } else {
                         let _ = self
                             .events_tx
                             .send(WsEvent::ChatMessageCompleted { message });
                     }
                 }
-                Err(error) => warn!(%error, "Could not cancel awaiting dispatch cards"),
+                true
             }
-            let mut cards = Vec::new();
-            for c in chains.values_mut() {
-                c.cancelled = true;
-                c.paused_targets.clear();
-                c.paused_conflicts.clear();
-                cards.append(&mut c.paused_dispatches);
-            }
-            for card in cards {
-                if let Err(error) = self.update_dispatch_status(&card, "cancelled") {
-                    warn!(%error, "Could not cancel a dispatch card");
-                }
+            Err(error) => {
+                warn!(%error, "Could not cancel awaiting dispatch cards");
+                false
             }
         }
-        self.cancel_permissions(session_id, &rt, None).await;
-        self.close_questions(session_id, None).await;
     }
 
     async fn cancel_permissions(
@@ -2308,13 +3018,15 @@ impl SwitchEngine {
         context: TurnContext,
     ) -> BoxTurnFuture<'a> {
         Box::pin(async move {
-            let rt = self.runtime(session_id).await;
+            let rt = self.runtime(session_id).await?;
+            let epoch_at_start = *rt.cancel_signal.borrow();
+            let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
+            let _task = rt.chain_task(chain_id, max_hops).await?;
             let deadline = match &purpose {
                 TurnPurpose::PeerConsult { deadline, .. }
                 | TurnPurpose::MemoryCuration { deadline } => Some(*deadline),
                 _ => None,
             };
-            let epoch_at_start = *rt.cancel_signal.borrow();
             let (consult_cancellation, borrowed_checkout) = match &context {
                 TurnContext::Consult {
                     cancellation,
@@ -2473,6 +3185,11 @@ impl SwitchEngine {
                     .insert(member.handle.clone(), signal.clone());
                 (signal, receiver)
             };
+            let _cancellation_registration = TurnCancellationRegistration {
+                runtime: Arc::clone(&rt),
+                handle: member.handle.clone(),
+                signal: turn_cancel_signal.clone(),
+            };
 
             rt.active_member_chain
                 .write()
@@ -2498,42 +3215,171 @@ impl SwitchEngine {
                         .map(Path::new)
                         .is_some_and(|previous| previous != dunce::simplified(&work_cwd))
                     || (member.worktree_branch.is_some() && member.worktree_branch != work_branch));
+            let managed_local = session.isolation_mode == IsolationMode::WorktreePerMember
+                && !mh_acp::ssh_worktrees::is_remote(&project_root);
+            let visible_turn = !matches!(
+                purpose,
+                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+            );
+            let mut fs_isolation = self
+                .worker_fs_policy(
+                    &session,
+                    &project_root,
+                    &work_cwd,
+                    access.read_only || !visible_turn,
+                )
+                .await?;
+            if let Some(policy) = &mut fs_isolation
+                && !policy.read_only_workspace
+                && !mh_acp::ssh_worktrees::is_remote(&project_root)
+                && matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch)
+            {
+                let github_allowed = !access.has_restrictions();
+                self.configure_agent_development(
+                    policy,
+                    session_id,
+                    &member.handle,
+                    github_allowed,
+                )
+                .await?;
+            }
+            let verified = if managed_local {
+                Some(verify_turn_checkout(&project_root, &work_cwd).await?)
+            } else {
+                None
+            };
+            // An existing worktree may have been recorded with an alias in its parent path.
+            let scope_cwd = verified
+                .as_ref()
+                .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
             if integration_write && mh_acp::worktree::worktree_has_merge(&work_cwd).await? {
                 return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
             }
-            let protected_baseline = if access.read_only && uses_integration {
+            let private_checkout = verified.as_ref().filter(|_| {
+                cfg!(target_os = "linux")
+                    && fs_isolation.is_some()
+                    && !access.read_only
+                    && visible_turn
+            });
+            let resume_git = context.private_git();
+            if let Some(recovery) = resume_git
+                && (private_checkout
+                    .is_none_or(|checkout| checkout.checkout() != recovery.checkout)
+                    || (access.has_restrictions() && !recovery.scoped))
+            {
+                return Err(self.private_resume_error(
+                    recovery,
+                    "The previous turn's private checkout is unavailable.",
+                ));
+            }
+            let turn_id = format!("turn_{}", uuid::Uuid::new_v4().simple());
+            let scratch = self.app_paths.data_dir.join("tmp");
+            let mut recovery_material = None;
+            let protected_baseline = if let Some(recovery) =
+                resume_git.filter(|resume| resume.scoped)
+            {
+                let checkout = private_checkout.ok_or_else(|| {
+                    self.private_resume_error(
+                        recovery,
+                        "The original checkout could not be verified.",
+                    )
+                })?;
+                let retained = rt
+                    .retained_private_baselines
+                    .lock()
+                    .await
+                    .get(&recovery.baseline_id)
+                    .cloned();
+                if let Some(baseline) = retained
+                    && recovery.member_access == member.access
+                {
+                    Some(baseline)
+                } else if let Some(head) = &recovery.clean_head {
+                    Some(Arc::new(
+                        ScopedWorkspaceBaseline::from_clean_verified_checkout(
+                            checkout, head, &scratch,
+                        )
+                        .await
+                        .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?,
+                    ))
+                } else {
+                    return Err(self.private_resume_error(
+                        recovery,
+                        "The original rollback baseline or write scope is unavailable.",
+                    ));
+                }
+            } else if access.read_only && uses_integration {
                 // Concurrent readers must restore from the same pre-turn snapshot.
                 // A nested consult can use it without waiting for the caller's turn.
                 let mut shared = rt.read_only_scope.lock().await;
                 if let Some(baseline) = shared.upgrade() {
                     Some(baseline)
                 } else {
-                    let baseline = Arc::new(
-                        capture_scoped_workspace(
-                            &work_cwd,
-                            &access,
-                            &self.app_paths.data_dir.join("tmp"),
-                        )
-                        .await?,
-                    );
+                    let baseline =
+                        Arc::new(capture_scoped_workspace(scope_cwd, &access, &scratch).await?);
                     *shared = Arc::downgrade(&baseline);
                     Some(baseline)
                 }
-            } else if access.has_restrictions() {
-                Some(Arc::new(
-                    capture_scoped_workspace(
-                        &work_cwd,
-                        &access,
-                        &self.app_paths.data_dir.join("tmp"),
-                    )
-                    .await?,
-                ))
+            } else if access.has_restrictions()
+                || (private_checkout.is_some() && resume_git.is_none())
+            {
+                let mut baseline = capture_scoped_workspace(scope_cwd, &access, &scratch).await?;
+                if visible_turn && access.has_restrictions() && private_checkout.is_some() {
+                    recovery_material = baseline.retain_recovery().await?;
+                }
+                Some(Arc::new(baseline))
             } else {
                 None
             };
-            let fs_isolation = self
-                .worker_fs_policy(&session, &project_root, &work_cwd, access.read_only)
-                .await?;
+            let current_private_resume = private_checkout.map(|checkout| {
+                let mut recovery = resume_git.cloned().unwrap_or_else(|| PrivateTurnResume {
+                    stage_id: turn_id.clone(),
+                    baseline_id: turn_id.clone(),
+                    checkout: checkout.checkout().to_owned(),
+                    initially_dirty: protected_baseline
+                        .as_ref()
+                        .is_some_and(|baseline| baseline.initially_dirty()),
+                    scoped: access.has_restrictions(),
+                    member_access: member.access.clone(),
+                    clean_head: protected_baseline
+                        .as_ref()
+                        .and_then(|baseline| baseline.clean_head())
+                        .map(str::to_owned),
+                    recovery_material,
+                });
+                recovery.stage_id.clone_from(&turn_id);
+                recovery
+            });
+            let worker_git_stage =
+                if let (Some(checkout), Some(policy)) = (private_checkout, fs_isolation.as_mut()) {
+                    let stage = WorkerGitStage::prepare_with_github_origin(
+                        checkout,
+                        &self.app_paths.data_dir,
+                        &turn_id,
+                        resume_git.map(|recovery| recovery.stage_id.as_str()),
+                        policy.github.is_some(),
+                    )
+                    .await
+                    .map_err(|error| match resume_git {
+                        Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
+                        None => SwitchError::Acp(error),
+                    })?;
+                    policy.worker_git = Some(stage.launch_policy());
+                    if let (Some(recovery), Some(baseline)) =
+                        (&current_private_resume, &protected_baseline)
+                        && visible_turn
+                        && recovery.scoped
+                    {
+                        rt.retained_private_baselines
+                            .lock()
+                            .await
+                            .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
+                        rt.private_baseline_revision.fetch_add(1, Ordering::Release);
+                    }
+                    Some(stage)
+                } else {
+                    None
+                };
 
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
@@ -2568,7 +3414,7 @@ impl SwitchEngine {
             };
 
             let traj = self.store.start_trajectory(StartTrajectoryParams {
-                turn_id: None,
+                turn_id: Some(turn_id),
                 session_id: session_id.to_string(),
                 member_handle: member.handle.clone(),
                 adapter_id: member.adapter_id.clone(),
@@ -2598,10 +3444,6 @@ impl SwitchEngine {
                 touched_files: Mutex::new(HashSet::new()),
                 counters: Mutex::new(TurnCounters::default()),
             });
-            let visible_turn = !matches!(
-                purpose,
-                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
-            );
             let resume_brief = match &purpose {
                 TurnPurpose::ConflictResolution(conflict) => conflict.prompt(),
                 _ => task.task_brief.clone(),
@@ -2614,6 +3456,9 @@ impl SwitchEngine {
             let carried_access = carry_access(inherited, &member.access);
             if !carried_access.is_empty() {
                 chat_metadata["resume_inherited_access"] = json!(carried_access);
+            }
+            if let Some(recovery) = &current_private_resume {
+                chat_metadata["resume_private_git"] = json!(recovery);
             }
             if let TurnPurpose::ConflictResolution(conflict) = &purpose {
                 chat_metadata["conflict_resolution"] = json!(conflict);
@@ -2645,6 +3490,9 @@ impl SwitchEngine {
                 closed: AtomicBool::new(false),
                 callbacks: Arc::clone(&callbacks),
             };
+            if worker_git_stage.is_some() && visible_turn {
+                stream_listener.start_recovery_segment().await?;
+            }
 
             let profile_dir = adapter_cfg.profile_dir.clone();
             let preserve_fork = !temporary_checkout
@@ -2692,7 +3540,12 @@ impl SwitchEngine {
                         .await
                 }
             };
-            let (mut launched, pre_head_sha) = tokio::join!(launch(), get_head_sha(&work_cwd));
+            let pre_head_sha = if let Some(checkout) = &verified {
+                Some(checkout.head().to_owned())
+            } else {
+                get_head_sha(&work_cwd).await
+            };
+            let mut launched = launch().await;
             for delay in [Duration::from_secs(1), Duration::from_secs(3)] {
                 let Err(error) = &launched else {
                     break;
@@ -2910,6 +3763,11 @@ impl SwitchEngine {
                 turn_id: turn_id.clone(),
                 chain_id: chain_id.to_owned(),
                 cancel_epoch: epoch_at_start,
+                github_generation: spawn_spec
+                    .fs_isolation
+                    .as_ref()
+                    .and_then(|policy| policy.github.as_ref())
+                    .map(|grant| grant.generation),
                 cancellation: cancellation.clone(),
                 _cancellation_signal: turn_cancel_signal,
                 finished,
@@ -2918,6 +3776,12 @@ impl SwitchEngine {
                 activity: Arc::clone(&activity),
             };
             let active_turn = rt.enter_active_turn(&member.handle, turn.clone(), turn_lifetime);
+            if turn.github_generation.is_some()
+                && turn.github_generation != self.supervisor.agent_github_generation()
+            {
+                turn._cancellation_signal
+                    .send_modify(|generation| *generation = generation.wrapping_add(1));
+            }
             let timeout = Duration::from_secs(cfg.switch.stream_inactivity_timeout_secs);
             activity.record();
             let prompt = managed.prompt(
@@ -2977,7 +3841,8 @@ impl SwitchEngine {
             if matches!(
                 prompt_res,
                 Err(AcpError::Cancelled | AcpError::Timeout(_) | AcpError::Network(_))
-            ) {
+            ) || (worker_git_stage.is_some() && prompt_res.is_err())
+            {
                 self.cancel_permissions(session_id, &rt, Some(&turn_id))
                     .await;
                 let _ =
@@ -2986,7 +3851,50 @@ impl SwitchEngine {
                     .retire_member(session_id, &member.handle)
                     .await;
             }
-            if integration_write {
+            let verified_after = if let Some(before) = &verified {
+                match verify_turn_checkout(&project_root, &work_cwd).await {
+                    Ok(current)
+                        if current.git_dir() == before.git_dir()
+                            && current.common_dir() == before.common_dir()
+                            && current.managed_ref() == before.managed_ref()
+                            && (worker_git_stage.is_none() || current.head() == before.head()) =>
+                    {
+                        Some(current)
+                    }
+                    result => {
+                        let error = result.err().unwrap_or_else(|| AcpError::Git(
+                            "The managed checkout changed during the turn. Review its Git state before continuing.".into(),
+                        ));
+                        if prompt_res.is_ok() {
+                            prompt_res = Err(error);
+                        } else {
+                            warn!(%error, "Could not verify the checkout after the turn");
+                        }
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let public_git_safe = !managed_local || verified_after.is_some();
+            let sealed_git = if let Some(stage) = &worker_git_stage
+                && public_git_safe
+            {
+                match stage.seal().await {
+                    Ok(sealed) => Some(sealed),
+                    Err(error) if prompt_res.is_ok() => {
+                        prompt_res = Err(error);
+                        None
+                    }
+                    Err(error) => {
+                        warn!(%error, "Could not seal the interrupted private Git state");
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            if integration_write && public_git_safe && worker_git_stage.is_none() {
                 match mh_acp::worktree::worktree_has_merge(&work_cwd).await {
                     Ok(true) => {
                         let result = mh_acp::worktree::abort_worktree_merge(&work_cwd).await;
@@ -3004,23 +3912,46 @@ impl SwitchEngine {
                 }
             }
 
-            let preserve_workspace = protected_baseline
-                .as_ref()
-                .is_some_and(|baseline| baseline.initially_dirty());
-            if let Some(baseline) = protected_baseline {
+            let preserve_workspace = current_private_resume.as_ref().map_or_else(
+                || {
+                    protected_baseline
+                        .as_ref()
+                        .is_some_and(|baseline| baseline.initially_dirty())
+                },
+                |recovery| recovery.initially_dirty,
+            );
+            let merge_target = match &purpose {
+                TurnPurpose::ExecutorConflictResolution(conflict) => conflict
+                    .integration_commit
+                    .as_deref()
+                    .zip(session.integration_branch.as_deref()),
+                _ => None,
+            };
+            let mut private_scope_verified = !access.has_restrictions();
+            if let Some(baseline) = &protected_baseline
+                && access.has_restrictions()
+                && public_git_safe
+                && (worker_git_stage.is_none() || sealed_git.is_some())
+            {
                 let _shared_restore = if access.read_only && uses_integration {
                     Some(rt.read_only_scope.lock().await)
                 } else {
                     None
                 };
-                let merge_target = match &purpose {
-                    TurnPurpose::ExecutorConflictResolution(conflict) => conflict
-                        .integration_commit
-                        .as_deref()
-                        .zip(session.integration_branch.as_deref()),
-                    _ => None,
+                let reverted = if let Some(sealed) = &sealed_git {
+                    revert_out_of_scope_in_view(
+                        scope_cwd,
+                        baseline,
+                        &access,
+                        merge_target,
+                        sealed.git_environment(),
+                    )
+                    .await
+                } else {
+                    revert_out_of_scope(scope_cwd, baseline, &access, merge_target).await
                 };
-                match revert_out_of_scope(&work_cwd, &baseline, &access, merge_target).await {
+                private_scope_verified = reverted.is_ok();
+                match reverted {
                     Ok(paths) if !paths.is_empty() => {
                         let paths: Vec<_> = paths
                             .iter()
@@ -3054,27 +3985,89 @@ impl SwitchEngine {
                 }
             }
 
+            let expected_merge = match &purpose {
+                TurnPurpose::ConflictResolution(conflict) => Some(conflict.member_commit.as_str()),
+                TurnPurpose::ExecutorConflictResolution(conflict) => {
+                    conflict.integration_commit.as_deref()
+                }
+                _ => None,
+            };
             if prompt_res.is_ok()
-                && let TurnPurpose::ConflictResolution(conflict) = &purpose
+                && let Some(sha) = expected_merge
             {
-                match mh_acp::worktree::worktree_contains_commit(&work_cwd, &conflict.member_commit)
-                    .await
-                {
+                let contains = if let Some(sealed) = &sealed_git {
+                    sealed.contains_commit(sha).await
+                } else {
+                    mh_acp::worktree::worktree_contains_commit(&work_cwd, sha).await
+                };
+                match contains {
                     Ok(true) => {}
-                    Ok(false) => {
-                        prompt_res = Err(AcpError::UnresolvedMerge(conflict.member_commit.clone()))
-                    }
+                    Ok(false) => prompt_res = Err(AcpError::UnresolvedMerge(sha.to_owned())),
                     Err(error) => prompt_res = Err(error),
                 }
             }
-            if prompt_res.is_ok()
-                && let TurnPurpose::ExecutorConflictResolution(conflict) = &purpose
-                && let Some(sha) = &conflict.integration_commit
-            {
-                match mh_acp::worktree::worktree_contains_commit(&work_cwd, sha).await {
-                    Ok(true) => {}
-                    Ok(false) => prompt_res = Err(AcpError::UnresolvedMerge(sha.clone())),
-                    Err(error) => prompt_res = Err(error),
+            let mut published_head = None;
+            if let Some(sealed) = sealed_git {
+                if private_scope_verified && let Err(error) = sealed.retain_for_resume().await {
+                    if prompt_res.is_ok() {
+                        prompt_res = Err(error);
+                    } else {
+                        warn!(%error, "Could not retain the sealed Git state for resume");
+                    }
+                }
+                if prompt_res.is_ok()
+                    && let Some(current) = &verified_after
+                {
+                    let publish = async {
+                        if rt.turn_cancelled(&turn).await {
+                            return Err(AcpError::Cancelled);
+                        }
+                        if sealed.has_unfinished_merge().await? {
+                            return Err(AcpError::Git("The harness left a merge unfinished in the private checkout. Resume the turn to finish it.".into()));
+                        }
+                        if !preserve_workspace {
+                            sealed.checkpoint_if_dirty(&member.handle, &task.task_brief).await?;
+                            if access.has_restrictions() {
+                                let baseline = protected_baseline.as_ref().ok_or_else(|| {
+                                    AcpError::Git("The private checkout's original write-scope baseline is unavailable.".into())
+                                })?;
+                                let late_changes = revert_out_of_scope_in_view(
+                                    scope_cwd, baseline, &access, merge_target, sealed.git_environment(),
+                                ).await?;
+                                if !late_changes.is_empty() {
+                                    return Err(AcpError::Git(
+                                        "The worktree changed outside the turn's write scope during checkpointing. Resume the retained private turn after reviewing the workspace.".into(),
+                                    ));
+                                }
+                            }
+                        }
+                        if let Some(sha) = expected_merge
+                            && !sealed.contains_commit(sha).await?
+                        {
+                            return Err(AcpError::UnresolvedMerge(sha.to_owned()));
+                        }
+                        if rt.turn_cancelled(&turn).await {
+                            return Err(AcpError::Cancelled);
+                        }
+                        let prepared = sealed.prepare_publication(current).await?;
+                        let current = verify_turn_checkout(&project_root, &work_cwd).await?;
+                        let candidate = prepared.candidate().to_owned();
+                        let accepted = rt.accept_turn_publication(&turn, &self.supervisor, || prepared.accept()).await?;
+                        accepted.publish(&current).await?;
+                        Ok(candidate)
+                    }.await;
+                    match publish {
+                        Ok(candidate) => {
+                            published_head = Some(candidate);
+                            if let Some(recovery) = &current_private_resume {
+                                rt.retained_private_baselines
+                                    .lock()
+                                    .await
+                                    .remove(&recovery.baseline_id);
+                            }
+                        }
+                        Err(error) => prompt_res = Err(error),
+                    }
                 }
             }
 
@@ -3122,7 +4115,12 @@ impl SwitchEngine {
                         .cloned()
                         .collect();
                     let summary_short = truncate_str(&reply_text, 400);
-                    let head_sha = get_head_sha(&work_cwd).await;
+                    let has_published_worker_git = published_head.is_some();
+                    let head_sha = if has_published_worker_git {
+                        published_head
+                    } else {
+                        get_head_sha(&work_cwd).await
+                    };
                     let _ = self.store.finish_trajectory(
                         &turn_id,
                         TurnStatus::Completed,
@@ -3176,6 +4174,7 @@ impl SwitchEngine {
                         access.read_only,
                         preserve_workspace,
                         already_dispatched,
+                        has_published_worker_git,
                     )
                     .await;
                     if let Some(accounting) = accounting
@@ -3431,8 +4430,11 @@ impl SwitchEngine {
         read_only: bool,
         preserve_workspace: bool,
         skip_mention_routing: bool,
+        has_published_worker_git: bool,
     ) {
-        let rt = self.runtime(&session.id).await;
+        let Some(rt) = self.get_runtime(&session.id).await else {
+            return;
+        };
         if matches!(
             purpose,
             TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
@@ -3463,6 +4465,7 @@ impl SwitchEngine {
             let int_wt = PathBuf::from(int_wt_str);
             let mut committed_dirty = false;
             if !preserve_workspace
+                && !has_published_worker_git
                 && let Ok(Some((_, _, files))) =
                     commit_worktree_if_dirty(&int_wt, &member.handle, task_brief).await
             {
@@ -3561,36 +4564,43 @@ impl SwitchEngine {
                 return;
             }
             let outcome = if auto_merge {
-                integrate_member_turn(
-                    &int_wt,
-                    int_br,
-                    work_cwd,
-                    mem_br,
-                    &member.handle,
-                    task_brief,
-                    false,
-                )
-                .await
-            } else {
-                commit_worktree_if_dirty(work_cwd, &member.handle, task_brief)
+                if has_published_worker_git {
+                    merge_published_member(&int_wt, int_br, mem_br, false).await
+                } else {
+                    integrate_member_turn(
+                        &int_wt,
+                        int_br,
+                        work_cwd,
+                        mem_br,
+                        &member.handle,
+                        task_brief,
+                        false,
+                    )
                     .await
-                    .map(|checkpoint| {
-                        if checkpoint.is_some() || committed_in_turn {
-                            if let Some((_, _, files)) = checkpoint
-                                && !files.is_empty()
-                            {
-                                merged_files = files;
-                            }
-                            notice(
-                                format!(
-                                    "@{} saved changes on `{mem_br}` for manual integration.",
-                                    member.handle
-                                ),
-                                json!({ "member_branch": mem_br }),
-                            );
+                }
+            } else {
+                let checkpoint = if has_published_worker_git {
+                    Ok(None)
+                } else {
+                    commit_worktree_if_dirty(work_cwd, &member.handle, task_brief).await
+                };
+                checkpoint.map(|checkpoint| {
+                    if checkpoint.is_some() || committed_in_turn {
+                        if let Some((_, _, files)) = checkpoint
+                            && !files.is_empty()
+                        {
+                            merged_files = files;
                         }
-                        MergeOutcome::NoChanges
-                    })
+                        notice(
+                            format!(
+                                "@{} saved changes on `{mem_br}` for manual integration.",
+                                member.handle
+                            ),
+                            json!({ "member_branch": mem_br }),
+                        );
+                    }
+                    MergeOutcome::NoChanges
+                })
             };
             match outcome {
                 Ok(MergeOutcome::NoChanges) => {}
@@ -3770,7 +4780,9 @@ impl SwitchEngine {
             return;
         };
         let curation_mode = self.config.read().await.memory.curation_mode.clone();
-        let runtime = self.runtime(&session.id).await;
+        let Some(runtime) = self.get_runtime(&session.id).await else {
+            return;
+        };
         if runtime.turn_cancelled(turn).await {
             return;
         }
@@ -3801,6 +4813,9 @@ impl SwitchEngine {
         if curation_mode == "orchestrator_llm"
             && let Some(orch) = session.orchestrator_member.clone()
         {
+            let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+                return;
+            };
             let prompt = build_memory_curation_prompt(MemoryCurationPromptInput {
                 member_handle: &member.handle,
                 adapter_id: &member.adapter_id,
@@ -3824,6 +4839,7 @@ impl SwitchEngine {
             let turn = turn.clone();
 
             tokio::spawn(async move {
+                let _task = queued;
                 if runtime.turn_cancelled(&turn).await {
                     return;
                 }
@@ -3942,6 +4958,12 @@ impl SwitchEngine {
         if let Some(alt) =
             pick_fallback_executor(&members, &quotas, &ready, Some(&failed_member.adapter_id))
         {
+            let Some(runtime) = self.get_runtime(&session.id).await else {
+                return;
+            };
+            let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
+                return;
+            };
             let notice = self.store.append_message(NewMessageParams {
                 id: None,
                 session_id: session.id.clone(),
@@ -3980,6 +5002,7 @@ impl SwitchEngine {
                 _ => TurnPurpose::Normal,
             };
             tokio::spawn(async move {
+                let _task = queued;
                 let _ = engine
                     .execute_member_turn_with_context(
                         &sid,
@@ -4000,7 +5023,9 @@ impl SwitchEngine {
         status: MemberStatus,
         turn_id: Option<String>,
     ) {
-        let rt = self.runtime(session_id).await;
+        let Some(rt) = self.get_runtime(session_id).await else {
+            return;
+        };
         rt.member_statuses
             .write()
             .await
@@ -4033,13 +5058,10 @@ impl SwitchEngine {
         let session = self.store.get_session(session_id)?;
         let members = self.store.list_members(session_id)?;
         let available = self.available_members(&members).await;
-        let accounting = self
-            .runtime(session_id)
-            .await
-            .prompt_accounting
-            .read()
-            .await
-            .clone();
+        let accounting = match self.get_runtime(session_id).await {
+            Some(runtime) => runtime.prompt_accounting.read().await.clone(),
+            None => HashMap::new(),
+        };
         let mut context_members = Vec::new();
         for member in members
             .into_iter()
@@ -4189,7 +5211,7 @@ impl SwitchEngine {
         session_id: &str,
         client_message_id: Option<uuid::Uuid>,
     ) -> Result<ChatMessage, SwitchError> {
-        let rt = self.runtime(session_id).await;
+        let rt = self.runtime(session_id).await?;
         let _lifecycle = rt.lifecycle_lock.lock().await;
         let session = self.store.get_session(session_id)?;
         if session.archived_at.is_some() {
@@ -4689,6 +5711,392 @@ fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
 }
 
 #[cfg(test)]
+mod reclamation_tests {
+    use super::*;
+    use mh_core::PermissionPolicy;
+    use mh_store::{CreateSessionParams, UpsertMemberParams};
+
+    fn fixture() -> (tempfile::TempDir, Arc<SwitchEngine>, Session) {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = SwitchEngine::new_with_paths(
+            AppConfig::default(),
+            Store::open_in_memory().unwrap(),
+            AcpSupervisor::new(300),
+            Arc::new(QuotaTracker::new()),
+            PathBuf::new(),
+            String::new(),
+            "fixture".into(),
+            AppPaths {
+                config_dir: temp.path().join("config"),
+                data_dir: temp.path().join("data"),
+                workspaces_dir: temp.path().join("workspaces"),
+            },
+        );
+        let session = engine
+            .store
+            .create_session(CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "Runtime test".into(),
+                base_branch: None,
+                base_commit_sha: None,
+                integration_branch: None,
+                integration_wt_path: None,
+                isolation_mode: IsolationMode::SharedCwd,
+                orchestrator_member: None,
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: PermissionPolicy::RequireApproval,
+            })
+            .unwrap();
+        (temp, engine, session)
+    }
+
+    fn task() -> DispatchTaskSpec {
+        DispatchTaskSpec {
+            access: Default::default(),
+            target: "mock".into(),
+            model: None,
+            effort: None,
+            task_brief: "Queued fixture".into(),
+            mode: "parallel".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn reaper_keeps_queued_and_paused_chains_and_reclaims_finished_state() {
+        let (_temp, engine, session) = fixture();
+        let sid = &session.id;
+        engine
+            .store
+            .upsert_member(UpsertMemberParams {
+                session_id: sid.clone(),
+                handle: "mock".into(),
+                adapter_id: "mock".into(),
+                display_name: "Mock".into(),
+                role: MemberRole::Executor,
+                persona_prompt: String::new(),
+                worktree_branch: None,
+                worktree_path: None,
+                access: Default::default(),
+            })
+            .unwrap();
+        let runtime = engine.runtime(sid).await.unwrap();
+        let member = Arc::new(Mutex::new(()));
+        runtime
+            .member_locks
+            .lock()
+            .await
+            .insert("mock".into(), Arc::clone(&member));
+        let blocked = member.lock_owned().await;
+        let mut paused = ChainState::new("paused", 2);
+        paused.paused_targets.push(task());
+        {
+            let mut chains = runtime.chains.lock().await;
+            chains.insert("finished".into(), ChainState::new("finished", 2));
+            chains.insert("paused".into(), paused);
+            chains.insert("confirmation".into(), ChainState::new("confirmation", 2));
+        }
+        runtime.pending_dispatches.lock().await.insert(
+            "dispatch".into(),
+            PendingDispatch {
+                dispatch_id: "dispatch".into(),
+                message_id: "message".into(),
+                chain_id: "confirmation".into(),
+                caller: "mock".into(),
+                rationale: String::new(),
+                dispatches: vec![task()],
+            },
+        );
+        let weak_id = uuid::Uuid::new_v4();
+        runtime
+            .client_message_locks
+            .lock()
+            .await
+            .insert(weak_id, std::sync::Weak::new());
+
+        let queued = tokio::spawn({
+            let engine = Arc::clone(&engine);
+            let sid = sid.clone();
+            async move {
+                engine
+                    .execute_member_turn(&sid, "queued", task(), TurnPurpose::Normal)
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if runtime
+                    .chains
+                    .lock()
+                    .await
+                    .get("queued")
+                    .is_some_and(|chain| chain.in_flight_tasks.load(Ordering::Acquire) == 1)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        {
+            let chains = runtime.chains.lock().await;
+            assert_eq!(chains.len(), 3);
+            for id in ["paused", "confirmation", "queued"] {
+                assert!(chains.contains_key(id));
+            }
+        }
+        assert!(
+            !runtime
+                .client_message_locks
+                .lock()
+                .await
+                .contains_key(&weak_id)
+        );
+
+        engine.cancel_all_in_session(sid).await;
+        assert!(matches!(queued.await.unwrap(), Err(SwitchError::Cancelled)));
+        drop(blocked);
+        drop(runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 1);
+        assert!(engine.get_runtime(sid).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn stop_signals_other_turns_while_an_accepted_publication_finishes() {
+        let (_temp, engine, session) = fixture();
+        let runtime = engine.runtime(&session.id).await.unwrap();
+        let (cancel, cancellation) = watch::channel(0);
+        let (_finished, finished) = watch::channel(());
+        let turn = ActiveMemberTurn {
+            turn_id: "publisher".into(),
+            chain_id: "publishing".into(),
+            cancel_epoch: 0,
+            github_generation: None,
+            cancellation,
+            _cancellation_signal: cancel.clone(),
+            finished,
+            checkout: None,
+            workspace: PathBuf::new(),
+            activity: Arc::new(TurnActivity::default()),
+        };
+        let (other_signal, mut unrelated) = watch::channel(0);
+        runtime.active_turn_cancellations.lock().await.extend([
+            ("publisher".into(), cancel),
+            ("unrelated".into(), other_signal),
+        ]);
+        let (entered, entering) = oneshot::channel();
+        let (release, release_waiter) = oneshot::channel();
+        let accepted = runtime
+            .accept_turn_publication(&turn, &engine.supervisor, || async move {
+                entered.send(()).unwrap();
+                release_waiter.await.unwrap();
+            })
+            .await
+            .unwrap();
+        let publishing = tokio::spawn(accepted);
+        entering.await.unwrap();
+        let check = runtime.git_check.lock().await;
+        let stop_engine = Arc::clone(&engine);
+        let stop =
+            tokio::spawn(async move { stop_engine.cancel_all_in_session(&session.id).await });
+        tokio::time::timeout(Duration::from_secs(1), unrelated.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*unrelated.borrow(), 1);
+        drop(check);
+        stop.await.unwrap();
+        assert!(matches!(
+            runtime
+                .accept_turn_publication(&turn, &engine.supervisor, || ())
+                .await,
+            Err(AcpError::Cancelled)
+        ));
+        assert!(!publishing.is_finished());
+        release.send(()).unwrap();
+        publishing.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_runtime_is_pinned_by_its_owner_and_open_shells() {
+        let (_temp, engine, session) = fixture();
+        let shell_open = Arc::new(AtomicBool::new(true));
+        engine.set_open_shell_check({
+            let shell_open = Arc::clone(&shell_open);
+            move |_| shell_open.load(Ordering::Acquire)
+        });
+        let runtime = engine.runtime(&session.id).await.unwrap();
+        let weak = Arc::downgrade(&runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        drop(runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        assert!(weak.upgrade().is_some());
+        shell_open.store(false, Ordering::Release);
+        assert_eq!(engine.reap_idle_runtimes().await, 1);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn pending_consults_and_private_resume_baselines_pin_runtime_state() {
+        let (temp, engine, session) = fixture();
+        let workspace_base = &engine.app_paths.workspaces_dir;
+        #[cfg(unix)]
+        {
+            let target = temp.path().join("real-workspaces");
+            std::fs::create_dir(&target).unwrap();
+            std::os::unix::fs::symlink(&target, workspace_base).unwrap();
+        }
+        let root = engine.resolve_session_repo_root(&session).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(
+            root,
+            mh_core::normalize_path(workspace_base)
+                .unwrap()
+                .join(&session.id)
+        );
+        std::fs::write(root.join("existing.txt"), "recoverable").unwrap();
+        let scope = mh_core::EffectiveAccessScope::resolve(
+            &mh_core::AccessScopeSpec {
+                read_only: true,
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let baseline = capture_scoped_workspace(&root, &scope, &temp.path().join("scratch"))
+            .await
+            .unwrap();
+        let runtime = engine.runtime(&session.id).await.unwrap();
+        runtime
+            .wait_for_graph
+            .lock()
+            .await
+            .try_acquire_edge("mock", "peer")
+            .unwrap();
+        drop(runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+
+        let runtime = engine.get_runtime(&session.id).await.unwrap();
+        runtime
+            .retained_private_baselines
+            .lock()
+            .await
+            .insert("interrupted".into(), Arc::new(baseline));
+        runtime
+            .wait_for_graph
+            .lock()
+            .await
+            .release_edge("mock", "peer");
+        let append = |sender_kind, turn_id, metadata| {
+            engine
+                .store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.id.clone(),
+                    chain_id: "baseline-test".into(),
+                    parent_msg_id: None,
+                    sender_kind,
+                    sender_id: "mock".into(),
+                    recipients: Vec::new(),
+                    kind: MessageKind::Text,
+                    content: "fixture".into(),
+                    turn_id,
+                    metadata,
+                })
+                .unwrap()
+        };
+        let failed = |turn_id: &str| {
+            engine
+                .store
+                .start_trajectory(StartTrajectoryParams {
+                    turn_id: Some(turn_id.into()),
+                    session_id: session.id.clone(),
+                    member_handle: "mock".into(),
+                    adapter_id: "mock".into(),
+                    model: None,
+                    effort: None,
+                    worktree_branch: None,
+                })
+                .unwrap();
+            engine
+                .store
+                .finish_trajectory(
+                    turn_id,
+                    TurnStatus::Failed,
+                    "failure",
+                    &[],
+                    &DiffStat::default(),
+                    None,
+                )
+                .unwrap();
+            append(
+                SenderKind::Member,
+                Some(turn_id.into()),
+                json!({"error": true, "resume_private_git":{"baseline_id":"interrupted","stage_id":turn_id}}),
+            )
+        };
+        failed("earlier");
+        append(SenderKind::User, None, json!({}));
+        let latest = failed("latest");
+        drop(runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        let runtime = engine.get_runtime(&session.id).await.unwrap();
+        let chain = ChainState::new("pending", 6);
+        let queued = chain.reserve();
+        runtime.chains.lock().await.insert("pending".into(), chain);
+        let weak = Arc::downgrade(&runtime);
+        append(SenderKind::User, None, json!({}));
+        drop(runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        assert!(
+            !weak
+                .upgrade()
+                .unwrap()
+                .retained_private_baselines
+                .lock()
+                .await
+                .is_empty()
+        );
+        drop(queued);
+        assert_eq!(engine.reap_idle_runtimes().await, 1);
+        assert_eq!(
+            engine.store.get_message(&latest.id).unwrap().metadata["resume_private_git"],
+            latest.metadata["resume_private_git"]
+        );
+    }
+
+    #[tokio::test]
+    async fn read_queries_and_deleted_ids_do_not_create_runtime_entries() {
+        let (_temp, engine, session) = fixture();
+        let sid = &session.id;
+        assert!(engine.get_member_statuses(sid).await.is_empty());
+        assert!(engine.list_pending_permissions(sid).await.is_empty());
+        assert_eq!(
+            engine.active_chain_for_member(sid, "mock").await,
+            "chain_mcp"
+        );
+        engine.compute_session_context(sid).await.unwrap();
+        engine.cancel_all_in_session(sid).await;
+        assert!(engine.get_runtime(sid).await.is_none());
+
+        let original = engine.runtime(sid).await.unwrap();
+        engine.supervisor.shutdown_session(sid).await;
+        engine.delete_session_state(sid).await.unwrap();
+        assert!(engine.get_runtime(sid).await.is_none());
+        assert!(matches!(
+            engine.runtime(sid).await,
+            Err(SwitchError::NotFound(_))
+        ));
+        assert!(engine.get_member_statuses(sid).await.is_empty());
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        assert_eq!(Arc::strong_count(&original), 1);
+    }
+}
+
+#[cfg(test)]
 mod prompt_and_tool_scope_tests {
     use super::*;
     use crate::list_switch_tools_for_scope;
@@ -4739,6 +6147,93 @@ mod prompt_and_tool_scope_tests {
         let (updates, _) = format_group_chat_updates("Project", "codex", &batch);
         assert!(updates.contains(&format!(">{handoff}</msg>")));
         assert!(updates.contains("[truncated 800/1000 chars"));
+    }
+
+    #[tokio::test]
+    async fn session_cleanup_reserves_actual_turn_worktrees_without_waiting() {
+        let runtime = SessionRuntime::default();
+        let active_lock = Arc::clone(
+            runtime
+                .member_locks
+                .lock()
+                .await
+                .entry("active".into())
+                .or_default(),
+        );
+        let active = active_lock.lock().await;
+        assert!(
+            runtime
+                .try_checkout_cleanup_guard(["active", "queued"])
+                .is_err()
+        );
+        assert!(runtime.integration_checkout.try_write().is_ok());
+        let queued = Arc::clone(runtime.member_locks.lock().await.get("queued").unwrap());
+        drop(active);
+
+        let cleanup = runtime
+            .try_checkout_cleanup_guard(["active", "queued"])
+            .unwrap();
+        assert!(active_lock.try_lock().is_err());
+        assert!(queued.try_lock().is_err());
+        assert!(runtime.integration_checkout.try_read().is_err());
+        assert!(runtime.member_locks.try_lock().is_err());
+        drop(cleanup);
+        assert!(active_lock.try_lock().is_ok());
+        assert!(queued.try_lock().is_ok());
+        assert!(runtime.integration_checkout.try_write().is_ok());
+    }
+
+    #[tokio::test]
+    async fn cleanup_wait_does_not_block_the_integration_needed_by_a_finalizer() {
+        let runtime = SessionRuntime::default();
+        let member = Arc::clone(
+            runtime
+                .member_locks
+                .lock()
+                .await
+                .entry("executor".into())
+                .or_default(),
+        );
+        let busy = member.lock().await;
+        let (cleanup, ()) = tokio::join!(
+            runtime.wait_for_checkout_cleanup(
+                ["executor"],
+                tokio::time::Instant::now() + Duration::from_secs(1)
+            ),
+            async {
+                let integration = runtime.integration_checkout.write().await;
+                drop(integration);
+                drop(busy);
+            },
+        );
+        let cleanup = cleanup.unwrap();
+        assert!(member.try_lock().is_err());
+        assert!(runtime.integration_checkout.try_read().is_err());
+        drop(cleanup);
+        assert!(member.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn cleanup_timeout_identifies_the_held_checkout() {
+        let runtime = SessionRuntime::default();
+        let member = Arc::clone(
+            runtime
+                .member_locks
+                .lock()
+                .await
+                .entry("executor".into())
+                .or_default(),
+        );
+        let _busy = member.lock().await;
+        let result = runtime
+            .wait_for_checkout_cleanup(
+                ["executor"],
+                tokio::time::Instant::now() + Duration::from_millis(10),
+            )
+            .await;
+        assert!(matches!(result, Err(ref blocker) if blocker == "@executor's checkout"));
+        assert!(runtime.integration_checkout.try_write().is_ok());
+        assert!(runtime.member_locks.try_lock().is_ok());
     }
 
     #[tokio::test]
@@ -4811,7 +6306,7 @@ mod prompt_and_tool_scope_tests {
             })
             .unwrap()
             .turn_id;
-        let listener = SwitchStreamListener {
+        let mut listener = SwitchStreamListener {
             engine: Arc::downgrade(&engine),
             session_id: session.id.clone(),
             member_handle: "reviewer".into(),
@@ -4842,8 +6337,52 @@ mod prompt_and_tool_scope_tests {
                 counters: Mutex::default(),
             }),
         };
+        listener.start_recovery_segment().await.unwrap();
+        let anchor = engine
+            .store
+            .list_messages(&session.id, None, 10)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(anchor.content.is_empty());
+        let later = engine
+            .store
+            .append_message(NewMessageParams {
+                sender_id: "peer".into(),
+                content: "Later chat message".into(),
+                turn_id: None,
+                metadata: json!({}),
+                ..listener.chat.clone().unwrap()
+            })
+            .unwrap();
+        let unseen_before = engine.store.list_unseen_deltas(&session.id, 0, 10).unwrap();
+        assert_eq!(unseen_before.last().unwrap().seq, later.seq);
+        let chat = listener.chat.as_mut().unwrap();
+        chat.metadata["model"] = json!("applied-model");
+        chat.metadata["effort"] = json!("applied-effort");
         listener
             .on_text_delta(&turn, "Before completion".into(), false)
+            .await;
+        let unseen = engine
+            .store
+            .list_unseen_deltas(&session.id, later.seq, 10)
+            .unwrap();
+        assert_eq!(unseen.len(), 1);
+        assert_eq!(unseen[0].id, anchor.id);
+        assert_eq!(unseen[0].content, "Before completion");
+        assert_eq!(unseen[0].metadata["model"], "applied-model");
+        assert_eq!(unseen[0].metadata["effort"], "applied-effort");
+        assert_eq!(unseen[0].metadata["resume_anchor_seq"], anchor.seq);
+        assert!(unseen[0].metadata.get("stream_revision").is_none());
+        listener
+            .on_text_delta(&turn, " plus one".into(), false)
+            .await;
+        assert_eq!(
+            engine.store.get_message(&anchor.id).unwrap().metadata["stream_revision"],
+            1
+        );
+        listener
+            .on_text_delta(&turn, " plus two".into(), false)
             .await;
         listener
             .on_thought_delta(&turn, "Visible thought".into())
@@ -4864,10 +6403,39 @@ mod prompt_and_tool_scope_tests {
             .await;
         listener.finish_chat(None).await.unwrap();
         let messages = engine.store.list_messages(&session.id, None, 10).unwrap();
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].content, "Before completion");
-        assert_eq!(messages[0].metadata["streaming"], false);
-        assert_eq!(messages[0].metadata["turn_complete"], true);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content, "Before completion plus one plus two");
+        assert_eq!(messages[1].seq, unseen[0].seq);
+        assert_eq!(messages[1].metadata["stream_revision"], 2);
+        assert_eq!(messages[1].metadata["streaming"], false);
+        assert_eq!(messages[1].metadata["turn_complete"], true);
+
+        let with_image = listener.chat.clone().unwrap();
+        let image = ChatImage {
+            mime_type: "image/png".into(),
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        };
+        let image_anchor = engine
+            .store
+            .append_message_with_images(with_image.clone(), &[image])
+            .unwrap();
+        assert!(
+            engine
+                .store
+                .materialize_recovery_anchor(&image_anchor.id, with_image)
+                .is_err()
+        );
+        assert_eq!(
+            engine.store.get_message(&image_anchor.id).unwrap().seq,
+            image_anchor.seq
+        );
+        assert!(
+            engine
+                .store
+                .get_message_image(&session.id, &image_anchor.id, 0)
+                .unwrap()
+                .is_some()
+        );
 
         let hidden = SwitchStreamListener {
             chat: None,
@@ -5032,24 +6600,35 @@ struct TurnCounters {
     tool_calls: u32,
     file_edits: u32,
     thoughts: u32,
+    activity: TrajectoryActivityTracker,
 }
 
 impl TurnCounters {
     fn record(&mut self, kind: TrajectoryEventKind, payload: &Value) -> bool {
-        match kind {
+        let previous = self.activity.latest().cloned();
+        self.activity.observe(kind, payload);
+        let changed_count = match kind {
             TrajectoryEventKind::ToolCall => {
-                if let Some(id) = payload.get("toolCallId").and_then(Value::as_str)
-                    && !self.tool_ids.insert(id.to_string())
-                {
-                    return false;
+                let added = payload
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| self.tool_ids.insert(id.to_string()));
+                if added {
+                    self.tool_calls = self.tool_calls.saturating_add(1);
                 }
-                self.tool_calls += 1;
+                added
             }
-            TrajectoryEventKind::Diff => self.file_edits += 1,
-            TrajectoryEventKind::Thought => self.thoughts += 1,
-            _ => return false,
-        }
-        true
+            TrajectoryEventKind::Diff => {
+                self.file_edits = self.file_edits.saturating_add(1);
+                true
+            }
+            TrajectoryEventKind::Thought => {
+                self.thoughts = self.thoughts.saturating_add(1);
+                true
+            }
+            _ => false,
+        };
+        changed_count || previous.as_ref() != self.activity.latest()
     }
 }
 
@@ -5109,7 +6688,10 @@ impl BrokerCallbacks for SwitchCallbacks {
         let _pause = self.activity.pause();
         let (tx, rx) = oneshot::channel();
         let req_id = prompt.request_id.clone();
-        let rt = engine.runtime(&self.session_id).await;
+        let rt = engine
+            .get_runtime(&self.session_id)
+            .await
+            .ok_or(AcpError::Cancelled)?;
         let turn_id = prompt.turn_id.clone();
         let chain_id = engine
             .active_chain_for_member(&self.session_id, &self.member_handle)
@@ -5217,7 +6799,7 @@ impl BrokerCallbacks for SwitchCallbacks {
                 let _ = engine.events_tx.send(WsEvent::TrajectoryEvent {
                     session_id: self.session_id.clone(),
                     turn_id: turn_id.to_string(),
-                    event: ev,
+                    event: ev.bound_workspace_payload(),
                 });
             }
         }
@@ -5229,6 +6811,7 @@ impl BrokerCallbacks for SwitchCallbacks {
                 tool_calls: counters.tool_calls,
                 file_edits: counters.file_edits,
                 thoughts: counters.thoughts,
+                latest_activity: counters.activity.latest().cloned(),
             });
         }
     }
@@ -5263,9 +6846,26 @@ struct SwitchStreamListener {
 struct ChatSegment {
     message_id: Option<String>,
     finalized: bool,
+    recovery_anchor: bool,
+    resume_anchor_seq: Option<i64>,
 }
 
 impl SwitchStreamListener {
+    async fn start_recovery_segment(&self) -> Result<(), SwitchError> {
+        let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
+            return Ok(());
+        };
+        let mut segment = self.segment.lock().await;
+        let message = engine.store.append_message(chat.clone())?;
+        segment.message_id = Some(message.id.clone());
+        segment.recovery_anchor = true;
+        segment.resume_anchor_seq = Some(message.seq);
+        let _ = engine
+            .events_tx
+            .send(WsEvent::ChatMessageCreated { message });
+        Ok(())
+    }
+
     async fn close_updates(&self) {
         self.closed.store(true, Ordering::Release);
         // Drain a callback already committing an update before finishing the turn.
@@ -5360,6 +6960,9 @@ impl SwitchStreamListener {
         };
         let previous = segment.message_id.take();
         let mut params = chat.clone();
+        if let Some(seq) = segment.resume_anchor_seq {
+            params.metadata["resume_anchor_seq"] = json!(seq);
+        }
         params.metadata["streaming"] = json!(false);
         params.metadata["turn_complete"] = json!(true);
         if let Some((error, stage)) = notice {
@@ -5418,6 +7021,13 @@ impl SwitchStreamListener {
             params.metadata["continuation"] = json!(previous.is_some());
         }
         if let Some(id) = previous.as_deref() {
+            if segment.recovery_anchor {
+                let message = engine.store.materialize_recovery_anchor(id, params)?;
+                let _ = engine
+                    .events_tx
+                    .send(WsEvent::ChatMessageCompleted { message });
+                return Ok(());
+            }
             if let Some((AcpError::ModelUnavailable(detail), _)) = notice {
                 let existing = engine.store.get_message(id)?;
                 if existing.content.trim() == detail.trim() {
@@ -5458,10 +7068,31 @@ impl TurnStreamListener for SwitchStreamListener {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        if new_segment || segment.message_id.is_none() {
+        if segment.recovery_anchor
+            && let Some(id) = segment.message_id.as_deref()
+        {
+            if delta.is_empty() {
+                return;
+            }
+            let mut params = chat.clone();
+            params.content = delta;
+            params.metadata["resume_anchor_seq"] = json!(segment.resume_anchor_seq);
+            match engine.store.materialize_recovery_anchor(id, params) {
+                Ok(message) => {
+                    segment.recovery_anchor = false;
+                    let _ = engine
+                        .events_tx
+                        .send(WsEvent::ChatMessageCreated { message });
+                }
+                Err(error) => warn!(%error, %turn_id, "could not publish the first chat segment"),
+            }
+        } else if new_segment || segment.message_id.is_none() {
             let mut params = chat.clone();
             params.content = delta;
             params.metadata["continuation"] = json!(segment.message_id.is_some());
+            if let Some(seq) = segment.resume_anchor_seq {
+                params.metadata["resume_anchor_seq"] = json!(seq);
+            }
             match engine.store.append_message(params) {
                 Ok(message) => {
                     if let Some(previous) = segment.message_id.replace(message.id.clone())
@@ -5478,9 +7109,10 @@ impl TurnStreamListener for SwitchStreamListener {
         } else if let Some(msg_id) = segment.message_id.as_ref()
             && let Ok(revision) = engine.store.append_message_delta(msg_id, &delta, false)
         {
+            let message_id = msg_id.clone();
             let _ = engine.events_tx.send(WsEvent::ChatMessageDelta {
                 session_id: self.session_id.clone(),
-                message_id: msg_id.clone(),
+                message_id,
                 turn_id: turn_id.to_string(),
                 member_handle: self.member_handle.clone(),
                 delta,

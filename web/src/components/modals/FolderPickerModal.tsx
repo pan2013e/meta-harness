@@ -15,7 +15,10 @@ import {
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
+import { GitHubRepositoryPicker } from "./GitHubRepositoryPicker";
 import type { FsEntry, SshProjectLocation, VfsDriverStatus } from "../../types/api";
+
+const betaBadge = "shrink-0 rounded border border-warn/30 bg-warn-soft px-1 py-0.5 text-[9px] leading-none text-warn";
 
 function stripOuterQuotes(raw: string): string {
   const s = raw.trim();
@@ -69,7 +72,7 @@ export function FolderPickerModal({
   onClose: () => void;
   purpose?: "project" | "skill";
   onSelect: (path: string, signal: AbortSignal) => Promise<void>;
-  onClone?: (source: string, destination: string, signal: AbortSignal) => Promise<void>;
+  onClone?: (source: string, destination: string, signal: AbortSignal, githubRepository?: string) => Promise<void>;
   onOpenSsh?: (location: SshProjectLocation, signal: AbortSignal) => Promise<void>;
   initialMode?: "open" | "clone" | "ssh";
 }) {
@@ -93,7 +96,11 @@ export function FolderPickerModal({
   const [sshError, setSshError] = useState("");
   const location = { ssh_target: sshTarget.trim(), ssh_remote_path: sshPath.trim() };
   const sshReady = Boolean(location.ssh_target && location.ssh_remote_path);
-  const [repository, setRepository] = useState("");
+  const [manualRepository, setManualRepository] = useState("");
+  const [cloneSource, setCloneSource] = useState<"url" | "github">("url");
+  const [githubRepository, setGithubRepository] = useState<string | null>(null);
+  const githubSelection = cloneSource === "github" ? githubRepository : null;
+  const repository = cloneSource === "url" ? manualRepository : githubSelection ? `https://github.com/${githubSelection}.git` : "";
   const [destinationDraft, setDestinationDraft] = useState<string | null>(null);
   const [cloneError, setCloneError] = useState("");
   const [sharedRoot, setSharedRoot] = useState<string | null>(null);
@@ -187,7 +194,9 @@ export function FolderPickerModal({
   const submitClone = () => {
     if (!onClone || !repository.trim() || !destination) return;
     setCloneError("");
-    void submit((signal) => onClone(repository.trim(), destination, signal), (error) => {
+    void submit((signal) => githubSelection
+      ? onClone(repository.trim(), destination, signal, githubSelection)
+      : onClone(repository.trim(), destination, signal), (error) => {
       setCloneError(error instanceof Error ? error.message : String(error));
     });
   };
@@ -258,7 +267,7 @@ export function FolderPickerModal({
   };
 
   return (
-    <ModalDialog label={pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+    <ModalDialog label={remote ? pickerTitle + " (Beta)" : pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-elevated/60">
@@ -268,6 +277,7 @@ export function FolderPickerModal({
             </div>
             <div className="flex items-center gap-1">
               <h2 className="text-sm font-semibold text-ink">{pickerTitle}</h2>
+              {remote && <span aria-hidden="true" className={betaBadge}>Beta</span>}
               <HelpBubble topic={pickerTitle}>
                 {pickingSkill ? "Browse directories or paste the path to a skill folder." : remote
                   ? "Connect using your existing OpenSSH configuration and host keys. Enter a Git repository path on the remote host."
@@ -304,11 +314,13 @@ export function FolderPickerModal({
               {(["open", "ssh"] as const).map((location) => (
                 <button key={location} ref={location === "open" ? localTab : remoteTab}
                   id={`${locationId}-${location}`} type="button" role="tab"
+                  aria-label={location === "ssh" ? "Remote SSH (Beta)" : undefined}
                   aria-controls={`${locationId}-panel`} aria-selected={location === activeLocation}
                   tabIndex={location === activeLocation ? 0 : -1} disabled={locationUnavailable}
-                  className="min-w-0 rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
+                  className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
                   onClick={() => pickLocation(location)}>
                   {location === "open" ? "Local Folder" : "Remote SSH"}
+                  {location === "ssh" && <span aria-hidden="true" className={betaBadge}>Beta</span>}
                 </button>
               ))}
             </div>
@@ -318,6 +330,7 @@ export function FolderPickerModal({
           <div id={`${locationId}-panel`} role="tabpanel" aria-labelledby={`${locationId}-ssh`} className="min-h-0 overflow-y-auto">
             <form id={sshFormId} aria-label="Remote SSH" className="grid gap-3 p-4 text-xs"
               onSubmit={(event) => { event.preventDefault(); submitSsh(); }}>
+              <p className="text-ink-muted">Harnesses run on the Meta-Harness host, which needs FUSE on Linux, WinFsp on Windows, or FUSE-T on macOS.</p>
               <label className="grid gap-1.5">
                 <span className="font-medium">SSH target</span>
                 <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
@@ -428,14 +441,24 @@ export function FolderPickerModal({
           {cloning && (
             <form id={cloneFormId} className="space-y-2.5 rounded-xl border border-line bg-elevated/50 p-3 text-xs"
               onSubmit={(event) => { event.preventDefault(); submitClone(); }}>
-              <label className="block space-y-1">
+              <div role="group" aria-label="Repository source" className="flex flex-wrap gap-2">
+                <button type="button" aria-pressed={cloneSource === "url"} disabled={submitting}
+                  className="settings-button aria-pressed:border-brand/50 aria-pressed:bg-brand-soft aria-pressed:text-ink"
+                  onClick={() => { setCloneSource("url"); setCloneError(""); }}>Repository URL</button>
+                <button type="button" aria-pressed={cloneSource === "github"} disabled={submitting}
+                  className="settings-button aria-pressed:border-brand/50 aria-pressed:bg-brand-soft aria-pressed:text-ink"
+                  onClick={() => { setCloneSource("github"); setCloneError(""); }}>GitHub</button>
+              </div>
+              {cloneSource === "github" ? <fieldset disabled={submitting} className="min-w-0">
+                <GitHubRepositoryPicker selected={githubRepository} onSelect={setGithubRepository} />
+              </fieldset> : <label className="block space-y-1">
                 <span className="font-medium text-ink">Repository URL</span>
-                <input autoFocus type="text" value={repository} disabled={submitting} autoCapitalize="off" spellCheck={false}
-                  placeholder="https://github.com/owner/repo.git" onChange={(event) => { setRepository(event.target.value); setCloneError(""); }}
+                <input autoFocus type="text" value={manualRepository} disabled={submitting} autoCapitalize="off" spellCheck={false}
+                  placeholder="https://github.com/owner/repo.git" onChange={(event) => { setManualRepository(event.target.value); setCloneError(""); }}
                   className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
-              </label>
+              </label>}
               <div className="flex flex-wrap items-end gap-2">
-                <label className="min-w-36 flex-1 space-y-1">
+                <label className="w-full space-y-1 sm:min-w-36 sm:flex-1">
                   <span className="block font-medium text-ink">Destination folder</span>
                   <input type="text" value={destinationDraft ?? suggestedDestination} disabled={submitting} spellCheck={false}
                     placeholder="New or empty folder" onChange={(event) => selectCloneDestination(event.target.value)}

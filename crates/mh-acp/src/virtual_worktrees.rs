@@ -41,6 +41,96 @@ struct MonitorAuth {
 
 type Mounts = HashMap<PathBuf, Arc<Registration>>;
 static MOUNTS: OnceLock<SyncMutex<Mounts>> = OnceLock::new();
+type CheckoutLocks = HashMap<PathBuf, std::sync::Weak<Mutex<()>>>;
+static CHECKOUT_LOCKS: OnceLock<SyncMutex<CheckoutLocks>> = OnceLock::new();
+
+pub(crate) async fn lock_checkout(
+    path: &Path,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, AcpError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AcpError::Git("Missing checkout parent.".into()))?;
+    let parent = parent.to_owned();
+    let name = path
+        .file_name()
+        .ok_or_else(|| AcpError::Git("Missing checkout name.".into()))?
+        .to_owned();
+    let key = tokio::task::spawn_blocking(move || {
+        mh_core::normalize_for_create(&parent).map(|parent| parent.join(name))
+    })
+    .await
+    .map_err(io::Error::other)??;
+    let lock = {
+        let mut locks = CHECKOUT_LOCKS
+            .get_or_init(SyncMutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        let entry = locks.entry(key).or_default();
+        if let Some(lock) = entry.upgrade() {
+            lock
+        } else {
+            let lock = Arc::new(Mutex::new(()));
+            *entry = Arc::downgrade(&lock);
+            lock
+        }
+    };
+    Ok(lock.lock_owned().await)
+}
+
+pub(crate) async fn mount_for_recovery(
+    repo: &Path,
+    verified: &crate::worktree::VerifiedCheckout,
+    data_dir: &Path,
+) -> Result<(), AcpError> {
+    let path = verified.checkout();
+    let _lock = lock_checkout(path).await?;
+    if workspace(path).is_some() {
+        return Ok(());
+    }
+    ensure_native_mount_idle(path)?;
+    let marker =
+        marker(path).ok_or_else(|| AcpError::Git("Missing virtual recovery marker.".into()))?;
+    let upper = marker
+        .parent()
+        .ok_or_else(|| AcpError::Git("Missing virtual recovery backing.".into()))?;
+    let source = Arc::new(LocalGitSource::new(repo).map_err(vfs_error)?);
+    let view = Arc::new(
+        VirtualWorkspace::open(source, verified.head(), data_dir, upper)
+            .await
+            .map_err(vfs_error)?,
+    );
+    let pointer = path.join(".git");
+    let contents = tokio::task::spawn_blocking(move || -> io::Result<Vec<u8>> {
+        use std::io::Read;
+        let mut contents = Vec::new();
+        mh_core::scoped_file::open_read(&pointer)?
+            .take(16_385)
+            .read_to_end(&mut contents)?;
+        if contents.len() > 16_384 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(contents)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    let git = RelPath::try_from(".git".to_owned()).map_err(vfs_error)?;
+    view.replace_file(&git, &contents)
+        .await
+        .map_err(vfs_error)?;
+    let mounted = MountedWorkspace::mount_git_worktree(Arc::clone(&view), path)
+        .await
+        .map_err(vfs_error)?;
+    map().lock().unwrap_or_else(PoisonError::into_inner).insert(
+        path.to_owned(),
+        Arc::new(Registration {
+            monitor: None,
+            workspace: view,
+            mount: Mutex::new(Some(mounted)),
+        }),
+    );
+    Ok(())
+}
 
 fn map() -> &'static SyncMutex<Mounts> {
     MOUNTS.get_or_init(SyncMutex::default)
@@ -403,7 +493,9 @@ pub(crate) async fn mount_existing(
     path: &Path,
     branch: &str,
     options: &VfsWorktreeOptions,
+    initialize_index: bool,
 ) -> Result<(), AcpError> {
+    let _lock = lock_checkout(path).await?;
     if workspace(path).is_some() {
         return Ok(());
     }
@@ -416,7 +508,14 @@ pub(crate) async fn mount_existing(
         .ok_or_else(|| AcpError::Git("Virtual worktree has no checkout name.".into()))?;
     let upper = session.join(".vfs-upper").join(name);
     let source = Arc::new(LocalGitSource::new(repo).map_err(vfs_error)?);
-    let revision = git_value(repo, &["rev-parse", "--verify", branch]).await?;
+    let revision = if initialize_index {
+        git_value(repo, &["rev-parse", "--verify", branch]).await?
+    } else {
+        crate::worktree::verify_managed_checkout(repo, &path)
+            .await?
+            .head()
+            .to_owned()
+    };
     let seeds = (!options.seed_dirs.is_empty()).then_some((repo, options.seed_dirs.as_slice()));
     let workspace = Arc::new(
         VirtualWorkspace::open_with_seeds(source, &revision, &options.data_dir, &upper, seeds)
@@ -490,7 +589,9 @@ pub(crate) async fn mount_existing(
         )
         .await?;
         git_change(&path, &["config", "--worktree", "core.fsmonitor", &hook]).await?;
-        git_change(&path, &["reset", "--quiet", "HEAD"]).await?;
+        if initialize_index {
+            git_change(&path, &["reset", "--quiet", "HEAD"]).await?;
+        }
         Ok::<_, AcpError>(())
     }
     .await;
@@ -504,6 +605,7 @@ pub(crate) async fn mount_ssh(
     path: &Path,
     workspace: Arc<VirtualWorkspace>,
 ) -> Result<(), AcpError> {
+    let _lock = lock_checkout(path).await?;
     let path = dunce::canonicalize(path)?;
     let mounted = MountedWorkspace::mount(Arc::clone(&workspace), &path)
         .await
@@ -641,7 +743,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn virtual_replacement_is_visible_through_an_existing_winfsp_mount() {
-        if !probe_vfs_driver().available {
+        if !probe_vfs_driver().available_for_test().unwrap() {
             return;
         }
         let temp = tempfile::tempdir().unwrap();

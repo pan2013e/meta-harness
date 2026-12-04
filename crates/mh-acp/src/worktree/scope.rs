@@ -373,6 +373,110 @@ impl ScopedWorkspaceBaseline {
     pub fn initially_dirty(&self) -> bool {
         self.git.as_ref().is_some_and(|git| git.dirty)
     }
+
+    pub fn clean_head(&self) -> Option<&str> {
+        let git = self.git.as_ref()?;
+        if self.remote || git.dirty || !git.index.is_empty() || !self.snapshot.files.is_empty() {
+            return None;
+        }
+        git.head.as_deref()
+    }
+
+    pub async fn from_clean_verified_checkout(
+        verified: &super::VerifiedCheckout,
+        expected_head: &str,
+        scratch: &Path,
+    ) -> Result<Self, AcpError> {
+        verified.require_managed_head()?;
+        if verified.head() != expected_head {
+            return Err(AcpError::Git(
+                "The public checkout changed after the original scoped turn.".into(),
+            ));
+        }
+        let scratch = scratch.to_owned();
+        let scratch_root = tokio::task::spawn_blocking(move || private_temp_root(&scratch))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(Self {
+            git: Some(GitScope {
+                head: Some(expected_head.to_owned()),
+                tree: expected_head.to_owned(),
+                dirty: false,
+                index: BTreeMap::new(),
+            }),
+            remote: false,
+            scratch_root,
+            snapshot: Arc::new(DiskSnapshot {
+                files: BTreeMap::new(),
+                _backup: None,
+            }),
+        })
+    }
+
+    pub async fn retain_recovery(&mut self) -> Result<Option<PathBuf>, AcpError> {
+        if self.clean_head().is_some() {
+            return Ok(None);
+        }
+        let snapshot = Arc::get_mut(&mut self.snapshot).ok_or_else(|| {
+            AcpError::Git("Publish the rollback backup before sharing its snapshot.".into())
+        })?;
+        let paths = snapshot.files.iter().map(|(path, file)| serde_json::json!({
+            "path": recovery_path(path),
+            "entry": match file {
+                DiskFile::Missing => serde_json::json!({ "kind": "missing" }),
+                DiskFile::OpaqueDirectory => serde_json::json!({ "kind": "opaque_directory" }),
+                DiskFile::Directory => serde_json::json!({ "kind": "directory" }),
+                DiskFile::Link(target, is_directory) => serde_json::json!({
+                    "kind": "symlink", "target": recovery_path(target), "directory": is_directory,
+                }),
+                DiskFile::Regular(saved, permissions) => {
+                    #[cfg(unix)]
+                    let mode = std::os::unix::fs::PermissionsExt::mode(permissions);
+                    #[cfg(not(unix))]
+                    let mode = if permissions.readonly() { 0o444 } else { 0o644 };
+                    serde_json::json!({ "kind": "file", "saved": saved.file_name().and_then(|name| name.to_str()), "mode": mode })
+                }
+                DiskFile::Mounted(file) => file.recovery_entry(),
+            }
+        })).collect::<Vec<_>>();
+        let git = self.git.as_ref().map(|git| {
+            serde_json::json!({
+                "head": git.head,
+                "tree": git.tree,
+                "initially_dirty": git.dirty,
+                "index": git.index.iter().map(|(path, records)| serde_json::json!({
+                    "path": recovery_path(path),
+                    "stage_records_hex": records.iter().map(hex::encode).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            })
+        });
+        let bytes = serde_json::to_vec_pretty(&serde_json::json!({
+            "version": 1, "git": git, "paths": paths,
+        }))?;
+        let root = self.scratch_root.clone();
+        let backup = snapshot._backup.take();
+        let (backup, manifest) = tokio::task::spawn_blocking(move || {
+            let mut backup = match backup {
+                Some(backup) => backup,
+                None => tempfile::Builder::new()
+                    .prefix("scope-backup-")
+                    .tempdir_in(root)?,
+            };
+            // Keep the original files even if writing the manual manifest fails.
+            backup.disable_cleanup(true);
+            let manifest = backup.path().join("recovery.json");
+            scoped_file::replace(&manifest, &bytes)?;
+            Ok::<_, io::Error>((backup, manifest))
+        })
+        .await
+        .map_err(io::Error::other)??;
+        snapshot._backup = Some(backup);
+        Ok(Some(manifest))
+    }
+}
+
+fn recovery_path(path: &Path) -> serde_json::Value {
+    serde_json::json!({ "text": path.to_string_lossy(), "encoded_hex": hex::encode(path.as_os_str().as_encoded_bytes()) })
 }
 
 fn checked(output: std::process::Output) -> Result<Vec<u8>, AcpError> {
@@ -533,6 +637,7 @@ pub async fn capture_scoped_workspace(
     scope: &EffectiveAccessScope,
     scratch_root: &Path,
 ) -> Result<ScopedWorkspaceBaseline, AcpError> {
+    super::verify_managed_head_if_owned(cwd).await?;
     let scratch_root = scratch_root.to_owned();
     let scratch_root = tokio::task::spawn_blocking(move || private_temp_root(&scratch_root))
         .await
@@ -748,10 +853,15 @@ async fn repair_merge(
 ) -> Result<(), AcpError> {
     // Prepare the corrected merge using a private index. Keep both branches in its
     // parents while leaving unrelated staged and unstaged work in the live index.
-    scoped_file::create_dir_all(scratch_root)?;
-    let scratch = tempfile::Builder::new()
-        .prefix("scope-merge-")
-        .tempdir_in(scratch_root)?;
+    let scratch_root = scratch_root.to_owned();
+    let scratch = tokio::task::spawn_blocking(move || {
+        scoped_file::create_dir_all(&scratch_root)?;
+        tempfile::Builder::new()
+            .prefix("scope-merge-")
+            .tempdir_in(scratch_root)
+    })
+    .await
+    .map_err(io::Error::other)??;
     let index = scratch.path().join("index");
     checked(
         workspace_git(cwd, &["read-tree", head])
@@ -910,10 +1020,14 @@ fn case_only_changes(
         }
         let mut directory = cwd.to_owned();
         for name in path.iter() {
-            if !scoped_file::read_dir_names(&directory)?
-                .iter()
-                .any(|actual| actual == name)
-            {
+            let exact = match scoped_file::read_dir_names(&directory) {
+                Ok(names) => names.iter().any(|actual| actual == name),
+                Err(error) if missing(&error) || error.kind() == io::ErrorKind::InvalidInput => {
+                    false
+                }
+                Err(error) => return Err(error),
+            };
+            if !exact {
                 changed.insert(path.clone());
                 break;
             }
@@ -990,6 +1104,7 @@ pub async fn revert_out_of_scope(
     scope: &EffectiveAccessScope,
     merge_target: Option<(&str, &str)>,
 ) -> Result<Vec<PathBuf>, AcpError> {
+    super::verify_managed_head_if_owned(cwd).await?;
     let ScopedWorkspaceBaseline {
         git,
         remote,
@@ -1254,6 +1369,21 @@ pub async fn revert_out_of_scope(
         .map_err(io::Error::other)??;
     }
     Ok(blocked.into_iter().collect())
+}
+
+pub async fn revert_out_of_scope_in_view(
+    cwd: &Path,
+    baseline: &ScopedWorkspaceBaseline,
+    scope: &EffectiveAccessScope,
+    merge_target: Option<(&str, &str)>,
+    git_environment: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Result<Vec<PathBuf>, AcpError> {
+    super::WORKER_GIT_VIEW
+        .scope(
+            (cwd.to_owned(), git_environment.to_vec()),
+            revert_out_of_scope(cwd, baseline, scope, merge_target),
+        )
+        .await
 }
 
 async fn revert_overlay(
@@ -1550,7 +1680,7 @@ mod tests {
             WorkspaceBackend, create_integration_with_backend, discard_new_integration_worktree,
         };
         use crate::virtual_worktrees::{VfsWorktreeOptions, probe_vfs_driver, workspace};
-        if !probe_vfs_driver().available {
+        if !probe_vfs_driver().available_for_test().unwrap() {
             return;
         }
         let temp = tempfile::tempdir().unwrap();

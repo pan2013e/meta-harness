@@ -9,15 +9,16 @@ Follow this guide when modifying Meta-Harness itself (including when using Meta-
 Verify tool versions before building:
 
 ```sh
-node -v    # Node.js 24 recommended
+node -v    # Node.js 24
 npm -v
 git --version
 cargo --version
 ```
 
-- **Windows:** Requires either Visual Studio C++ Build Tools (`stable-x86_64-pc-windows-msvc`) or WinLibs MinGW-w64 (`stable-x86_64-pc-windows-gnu` with `gcc.exe` on `PATH` for `rusqlite`'s bundled SQLite build).
-- **macOS:** `xcode-select --install` + `rustup`.
-- **Linux:** `build-essential` (or equivalent C toolchain) + `rustup`.
+- **Windows.** Use Visual Studio C++ Build Tools for `stable-x86_64-pc-windows-msvc` or WinLibs MinGW-w64 for `stable-x86_64-pc-windows-gnu`. Make the matching C and C++ tools available to Cargo. Bundled SQLite and tokenizer code use the native compiler.
+- **macOS.** Install Xcode Command Line Tools with `xcode-select --install` and install stable Rust with `rustup`.
+- **Linux.** Install the distribution's C and C++ development tools and install stable Rust with `rustup`.
+- **Meta-Harness Docker image.** GitHub CLI, Node.js, npm, the native compilers, and stable Rust with Cargo, rustfmt, and Clippy are included. Use the installed toolchain in the read-only image. Run the web gates before Cargo so the embedded assets match the checkout. Keep test data and listeners separate from the running workspace.
 
 Install frontend dependencies once:
 
@@ -31,10 +32,10 @@ npm --prefix web ci
 
 Because Meta-Harness uses Git worktrees (`.meta-harness/worktrees/<session_id>/_integration` and `_exec_<handle>`):
 
-1. **Test against ephemeral ports & isolated dirs:** When running `cargo run` or launching a test binary while an existing `meta-harness` instance is serving your UI on `:4410`, ALWAYS pass distinct `--bind 127.0.0.1:<FREE_PORT>`, `--data-dir <TEMP_DIR>`, `--no-open`, `--no-tray` (or set `MH_DATA_DIR`, `MH_CONFIG_DIR`, `MH_WORKSPACE_DIR`) so you do not overwrite your active database or conflict on port `4410`.
+1. **Use a separate development instance.** Set `MH_DATA_DIR`, `MH_CONFIG_DIR`, and `MH_WORKSPACE_DIR` to test directories. Launch with `--bind 127.0.0.1:<FREE_PORT> --no-open --no-tray`. The instance then uses its own settings and database and leaves any existing server on port `4410` available. For hot reload, run `npm --prefix web run dev`. Set both proxy targets in your local `web/vite.config.ts` to the test backend port when it differs from `4410`.
 2. **Rebuild `web/dist` before embedding:** `crates/mh-server/src/lib.rs` embeds `../../web/dist` via `RustEmbed` at compile time. Whenever files under `web/` change, run `npm --prefix web run build` BEFORE `cargo build` or `cargo test --locked --workspace`.
 3. **Mirror DTO changes across Rust & TypeScript:** Keep serde field names in `crates/mh-core/src/domain.rs` (and `crates/mh-core/src/skills.rs`) aligned 1:1 with `web/src/types/api.ts` and `web/src/api/client.ts`.
-4. **Normalize path & newline behavior across OSes:** Use `/` when storing relative paths in SQLite/JSON; normalize CRLF -> LF when hashing files so Windows `core.autocrlf` checkouts behave identically to macOS/Linux.
+4. **Normalize paths and skill hashes across operating systems.** Use `/` for workspace-relative paths in stored or wire data. Normalize CRLF to LF when hashing skill text so repository checkout settings yield the same skill fingerprint.
 
 ---
 
@@ -50,7 +51,9 @@ Meta-Harness supports deterministic integration testing without external AI subs
   - `[MOCK:ORCH_AUTO]`, `[MOCK:CURATE]`, `[MOCK:SLEEP ms=... until="..."]`, `[MOCK:429]`, `[MOCK:CHILD_UPDATE]` — Cover quota-aware dispatch, memory curation, `<250 ms` cancellation, 429 failover, and child-session filtering.
 - See `crates/mh-server/tests/e2e_switch.rs` and `crates/mh-acp/tests/acp_integration.rs` for full end-to-end fixtures.
 - Server integration tests launch the mock agent and bridge from `mh-test-fixture`. Release builds package only the `meta-harness` executable and enforce the startup privilege check.
-- SSH integration tests use the fixture's local SSH shim and a temporary Git repository. Run on a host with a working virtual filesystem driver to exercise the full mount, delta sync, merge, and promotion flow. `MH_SSH_BIN` can select that shim for test binaries.
+- The server's offline SSH tests use a local shim and a temporary Git repository. A debug server test fixture can select its shim with `MH_SSH_BIN`. Linux CI also runs `ssh_loopback_uses_real_openssh_and_fuse` in `mh-acp` with a real loopback OpenSSH listener, temporary identities, strict host-key checking, and FUSE.
+- Linux CI exports the Docker deployment stage through the normal `.dockerignore` and checks its Compose configurations with `scripts/test-deployment-compose.sh`. That check validates the shipped transport and FUSE combinations without starting containers. Release smoke runs the same check on the bundle copied from the built image.
+- To require the same Linux coverage locally, provide FUSE 3, read and write access to `/dev/fuse`, `ssh`, `ssh-keygen`, and the packaged `sshd` with its runtime files. The fixture starts its own loopback listener as a standard user. Set `MH_REQUIRE_LINUX_FUSE=1` and `MH_REQUIRE_LOOPBACK_SSH=1` for the workspace test run. Each strict flag makes missing prerequisites a test failure.
 - For native mount changes, verify the driver is present before interpreting a green test run. Without a driver, the smoke test exercises the unavailable-driver response. With a driver, also run the local virtual checkout and SSH cases in `e2e_switch` to cover Git discovery, the shell, and teardown.
 
 ---
@@ -81,7 +84,8 @@ cargo test --locked --workspace
   ```
   *(Keeps `Cargo.toml`, `Cargo.lock`, `web/package.json`, `desktop/package.json`, and lockfiles synchronized. Omit `--locked` only intentionally when updating `Cargo.lock`.)*
 - Record notable changes under `## Unreleased` in `CHANGELOG.md`. Move them to the versioned section for milestone releases, and update `docs/SPECIFICATION.md`, `docs/USAGE.md`, and this bundled skill when their workflows change.
-- **Release packages:**
+- Run the manual checks in `docs/RELEASE-CHECKLIST.md` on the cumulative candidate before publishing. Record evidence from the native packages, live harnesses, Docker, and workspace soak. Keep virtual worktrees and SSH workspaces marked **Beta** until each feature has its own cross-platform evidence.
+- **Release packages**
   - `node scripts/build.mjs` -> Electron desktop installer/archive (`dist/desktop`) + standalone binary (`dist/cli`).
   - `node scripts/build.mjs --cli-only` -> Standalone binary (`dist/cli`).
   - Use `--unpacked` for an Electron packaging smoke build.

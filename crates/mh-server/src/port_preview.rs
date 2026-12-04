@@ -99,6 +99,20 @@ pub struct OpenPreview {
     embedded: bool,
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum EmbeddedPreview {
+    Ready { src: String, expires_at: u64 },
+    Stopped,
+    Disabled,
+    Inactive,
+    Invalid,
+}
+
+fn embedded_response(status: EmbeddedPreview) -> Response {
+    private(axum::Json(status).into_response())
+}
+
 pub async fn open(
     State(state): State<AppState>,
     Extension(login): Extension<SessionAccess>,
@@ -106,7 +120,16 @@ pub async fn open(
     Query(query): Query<OpenPreview>,
     request: Request,
 ) -> Response {
-    if !allowed(&state, port) || !session_open(&state, &id) {
+    if !allowed(&state, port) {
+        if query.embedded {
+            return embedded_response(EmbeddedPreview::Disabled);
+        }
+        return unavailable();
+    }
+    if !session_open(&state, &id) {
+        if query.embedded {
+            return embedded_response(EmbeddedPreview::Inactive);
+        }
         return unavailable();
     }
     let Some(authority) = authority_from(request.uri(), request.headers()) else {
@@ -120,13 +143,39 @@ pub async fn open(
         || target.len() > 4096
         || path.parse::<axum::http::uri::PathAndQuery>().is_err()
     {
+        if query.embedded {
+            return embedded_response(EmbeddedPreview::Invalid);
+        }
         return unavailable();
+    }
+    if query.embedded {
+        // Probe only TCP. The iframe remains the only HTTP request to the demo.
+        let connected = tokio::select! {
+            () = login.clone().expires() => return private(StatusCode::UNAUTHORIZED.into_response()),
+            result = tokio::time::timeout(Duration::from_secs(2), connect_loopback(port)) =>
+                result.is_ok_and(|result| result.is_ok()),
+        };
+        if !session_open(&state, &id) {
+            return embedded_response(EmbeddedPreview::Inactive);
+        }
+        if !connected {
+            // A normal JSON status survives reverse proxies that substitute
+            // their own HTML for a raw 502 response.
+            return embedded_response(EmbeddedPreview::Stopped);
+        }
+        let (grant, expires) = web_preview::issue_with_expiry(
+            &format!("port:{port}"),
+            &id,
+            authority.as_str(),
+            &login,
+        );
+        return embedded_response(EmbeddedPreview::Ready {
+            src: format!("/port-preview/{port}/{grant}{target}"),
+            expires_at: expires.saturating_mul(1_000),
+        });
     }
     let grant = web_preview::issue(&format!("port:{port}"), &id, authority.as_str(), &login);
     let src = format!("/port-preview/{port}/{grant}{target}");
-    if query.embedded {
-        return private(axum::Json(serde_json::json!({ "src": src })).into_response());
-    }
     let src = src
         .replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -281,6 +330,18 @@ fn sandboxed(mut response: Response) -> Response {
     private(response)
 }
 
+async fn connect_loopback(port: u16) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    match tokio::net::TcpStream::connect(address).await {
+        Ok(stream) => Ok((stream, address)),
+        Err(_) => {
+            let fallback = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
+            let stream = tokio::net::TcpStream::connect(fallback).await?;
+            Ok((stream, fallback))
+        }
+    }
+}
+
 async fn proxy(
     state: AppState,
     mut request: Request,
@@ -306,22 +367,12 @@ async fn proxy(
     );
     *request.version_mut() = axum::http::Version::HTTP_11;
     let send = async {
-        let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let (stream, address) = match tokio::net::TcpStream::connect(address).await {
-            Ok(stream) => (stream, address),
-            Err(_) => {
-                let fallback = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port));
-                let stream = tokio::net::TcpStream::connect(fallback)
-                    .await
-                    .map_err(|error| {
-                        (
-                            "Could not connect to the demo on this loopback port.",
-                            std::io::Error::other(error),
-                        )
-                    })?;
-                (stream, fallback)
-            }
-        };
+        let (stream, address) = connect_loopback(port).await.map_err(|error| {
+            (
+                "Could not connect to the demo on this loopback port.",
+                error,
+            )
+        })?;
         if let Ok(value) = HeaderValue::from_str(&address.to_string()) {
             request.headers_mut().insert(header::HOST, value);
         }
@@ -530,7 +581,10 @@ mod tests {
     async fn proxy_requires_a_live_login_and_cannot_forward_reserved_ports() {
         use mh_core::{AppConfig, AppPaths, IsolationMode, PermissionPolicy};
         use mh_store::{Store, sessions::CreateSessionParams};
-        use std::sync::Arc;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -542,6 +596,8 @@ mod tests {
             let (mut stream, _) = empty_reply.accept().await.unwrap();
             let _ = stream.read(&mut [0; 2048]).await;
         });
+        let asset_requests = Arc::new(AtomicUsize::new(0));
+        let served_assets = Arc::clone(&asset_requests);
         let upstream_task = tokio::spawn(async move {
             axum::serve(
                 upstream,
@@ -557,10 +613,14 @@ mod tests {
                     )
                     .route(
                         "/deep/asset",
-                        axum::routing::get(|headers: HeaderMap| async move {
-                            assert!(!headers.contains_key(header::AUTHORIZATION));
-                            assert!(!headers.contains_key(header::COOKIE));
-                            "demo asset"
+                        axum::routing::get(move |headers: HeaderMap| {
+                            let served_assets = Arc::clone(&served_assets);
+                            async move {
+                                assert!(!headers.contains_key(header::AUTHORIZATION));
+                                assert!(!headers.contains_key(header::COOKIE));
+                                served_assets.fetch_add(1, Ordering::Relaxed);
+                                "demo asset"
+                            }
                         }),
                     )
                     .route(
@@ -625,6 +685,8 @@ mod tests {
             switch,
             auth,
             harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
         };
         let server = tokio::spawn(async move {
             axum::serve(listener, crate::build_router(state))
@@ -695,6 +757,9 @@ mod tests {
             .await
             .unwrap();
         let embedded_src = embedded["src"].as_str().unwrap();
+        assert_eq!(embedded["status"], "ready");
+        assert!(embedded["expires_at"].as_u64().is_some());
+        assert_eq!(asset_requests.load(Ordering::Relaxed), 0);
         assert!(embedded_src.starts_with(&format!("/port-preview/{port}/")));
         let embedded_asset = format!("{root}{embedded_src}");
         assert_eq!(
@@ -708,6 +773,7 @@ mod tests {
                 .unwrap(),
             "demo asset"
         );
+        assert_eq!(asset_requests.load(Ordering::Relaxed), 1);
         let issued = client
             .get(&launch)
             .header(header::COOKIE, paired_cookie)
@@ -756,6 +822,15 @@ mod tests {
         );
 
         let prefix = path.strip_suffix("/deep/asset").unwrap();
+        assert_eq!(
+            client
+                .get(format!("{root}{prefix}/missing"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
         let document = client.get(format!("{root}{prefix}/")).send().await.unwrap();
         assert_eq!(document.status(), StatusCode::OK);
         assert!(!document.headers().contains_key(header::SET_COOKIE));
@@ -814,6 +889,77 @@ mod tests {
                 .contains("accepted the connection")
         );
         empty_reply_task.await.unwrap();
+        upstream_task.abort();
+        upstream_task.await.unwrap_err();
+        let embedded_url = format!("{launch}&embedded=true");
+        let stopped = client
+            .get(&embedded_url)
+            .header(header::COOKIE, paired_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stopped.status(), StatusCode::OK);
+        assert_eq!(
+            stopped.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        assert_eq!(
+            stopped.json::<serde_json::Value>().await.unwrap(),
+            serde_json::json!({"status":"stopped"})
+        );
+        assert_eq!(
+            client.get(&asset).send().await.unwrap().status(),
+            StatusCode::BAD_GATEWAY
+        );
+
+        let restarted = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let restarted = tokio::spawn(async move {
+            axum::serve(
+                restarted,
+                axum::Router::new().route(
+                    "/deep/asset",
+                    axum::routing::get(|| async { "restarted demo" }),
+                ),
+            )
+            .await
+            .unwrap();
+        });
+        let retry = client
+            .get(&embedded_url)
+            .header(header::COOKIE, paired_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(retry["status"], "ready");
+        assert_eq!(
+            client
+                .get(format!("{root}{}", retry["src"].as_str().unwrap()))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "restarted demo"
+        );
+        let disabled = client
+            .get(format!(
+                "{root}/api/sessions/{}/ports/4410/open?embedded=true",
+                session.id
+            ))
+            .header(header::COOKIE, paired_cookie)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(disabled, serde_json::json!({"status":"disabled"}));
         assert!(
             client
                 .post(format!("{root}/api/auth/logout"))
@@ -832,8 +978,27 @@ mod tests {
             client.get(embedded_asset).send().await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
-        upstream_task.abort();
+        restarted.abort();
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn preview_availability_can_connect_to_an_ipv6_only_demo() {
+        let listener = match tokio::net::TcpListener::bind(("::1", 0)).await {
+            Ok(listener) => listener,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::AddrNotAvailable | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                return;
+            }
+            Err(error) => panic!("could not set up IPv6 test loopback: {error}"),
+        };
+        let address = listener.local_addr().unwrap();
+        let (_client, connected) = connect_loopback(address.port()).await.unwrap();
+        assert_eq!(connected, address);
     }
 
     #[test]

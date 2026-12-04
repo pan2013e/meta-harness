@@ -97,6 +97,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
           <ChevronRight size={13} className="shrink-0 text-ink-muted group-open:rotate-90" />
         </summary>
         <div className="space-y-2 border-t border-line p-3">
+          {entry.payloadTruncated && <p className="text-ink-muted">Large step shortened. The chat export includes the full details.</p>}
           {entry.cwd && <p className="break-all select-text font-mono text-[11px] text-ink-muted">{entry.cwd}</p>}
           {showCommand && <pre className="whitespace-pre-wrap break-words rounded-lg bg-inset p-2 font-mono text-ink-soft">{command}</pre>}
           {subagent && typeof input.Prompt === "string" && (
@@ -158,6 +159,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
         <span className="font-medium capitalize">{label}</span>
         <time className="text-[10px]">{new Date(event.created_at).toLocaleTimeString()}</time>
       </div>
+      {payload.truncated === true && <p className="text-ink-muted">Large step shortened. The chat export includes the full details.</p>}
       {plan ? (
         <ul className="space-y-1.5">
           {plan.map((item, index) => <li key={index} className="flex items-start gap-2"><ListChecks size={13} className="shrink-0 text-brand-ink" /><div className="min-w-0 flex-1"><MarkdownBlock content={String(item.content ?? "").trim()} sessionId={sessionId} /></div><span className="shrink-0 text-ink-muted">{String(item.status ?? "").replaceAll("_", " ")}</span></li>)}

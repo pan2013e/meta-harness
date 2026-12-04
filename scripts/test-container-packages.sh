@@ -49,6 +49,15 @@ done
 docker exec "$container" sh -ec 'command -v codex-acp; command -v claude-agent-acp'
 test "$(curl -ksS -o /dev/null -w '%{http_code}' "$base/api/settings/packages")" = 401
 api() { curl -kfSs -H "Authorization: Bearer $token" "$@"; }
+revision=$(docker image inspect --format '{{with index .Config.Labels "org.opencontainers.image.revision"}}{{.}}{{end}}' "$image")
+if [[ -n "$revision" ]]; then
+  [[ "$revision" =~ ^[[:xdigit:]]{6,}$ ]]
+  api "$base/api/health" | jq -e --arg commit "${revision:0:6}" '.commit == $commit' >/dev/null
+fi
+api "$base/api/settings/github" | jq -e '
+  .status == "signed_out" and .login == null and
+  .agents == {available: true, enabled: false, revocation_pending: false}
+' >/dev/null
 test "$(curl -ksS -H "Authorization: Bearer $token" -X POST -o /dev/null -w '%{http_code}' "$base/api/settings/packages/unlisted-probe")" = 404
 MH_TEST_TOKEN="$token" docker exec -i -e MH_TEST_TOKEN \
   -e NODE_EXTRA_CA_CERTS=/home/node/.local/share/meta-harness/tls/cert.pem \

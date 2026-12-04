@@ -1,31 +1,34 @@
 # Deploy a remote workspace
 
-Meta-Harness runs the public workspace, harnesses, Git and web shell as the unprivileged `node` user inside a Linux container. The native Mac app and its database stay separate. Start the container alongside the native service and switch the proxy upstream after verifying pairing and a test chat. Use a current Docker Engine and Compose with support for the `!reset` override.
+Meta-Harness runs the remote workspace, harnesses, Git, and local Web Shell as the unprivileged `node` user inside a Linux container. The native Mac app and its database stay separate. Start the container alongside the native service and switch the proxy upstream after verifying pairing and a test chat. Use a current Docker Engine and Compose with support for the `!reset` override. [Compose merge rules](https://docs.docker.com/reference/compose-file/merge/#reset-value)
 
 The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, Linux 6.12 or newer) enabled in the Docker VM or host. On startup the server checks the kernel and container runtime before accepting connections. Each app-launched shell, agent, package installer and Git process tree can signal its descendants. The kernel rejects signals from those jobs to the backend, container init, forwarding helpers and sibling jobs. The backend can still cancel turns, and the Docker operator can stop or replace containers. Run Mutagen in the supplied `share` helper, which has a separate PID namespace. [Linux Landlock signal scopes](https://docs.kernel.org/userspace-api/landlock.html)
 
 ## Security model and responsibilities
 
-Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Worker launches strip ambient provider and service credentials. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`.
+Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Worker launches strip ambient provider and service credentials. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`. The owner's interactive Web Shell uses the container account's filesystem permissions and also runs under Landlock signal restrictions.
 
 For a writable linked checkout, Git needs to create and rename lock files beside its branch ref. Container worktrees use a separate ref directory for each checkout. The familiar `mh/<session>/integration` and `mh/<session>/exec-<handle>` names resolve to the corresponding commits. Git can report the longer backing branch name inside the checkout. The server converts existing refs when preparing the writable checkout. Custom container images need Git with [symbolic ref transactions](https://git-scm.com/docs/git-update-ref/2.46.0). This isolation requires Git's `files` ref backend. The server rejects writable linked checkouts using `reftable`, which stores multiple refs together.
 
-Workers can create loose Git objects. Landlock denies removal and truncation in the shared object directory. Git still needs file write permission there, so this policy does not guarantee object immutability. Git can leave temporary `tmp_obj_*` links after publishing objects because the worker cannot unlink them. Include these in operator storage reviews when the repository is idle. Keep repository-wide operations such as packing refs outside worker turns.
+In a writable local linked checkout, the container worker and its brokered terminals use private Git state. They can read existing shared objects. New objects, the index, and branch updates stay private until the broker verifies an accepted turn. Before publishing, the broker rechecks the checkout and expected branch. Git publishes the revision only if the branch still points to the expected prior commit. Post-merge check commits stay in their private Git state.
+
+The broker imports verified objects before it updates the branch. If publication stops between those operations, Git can retain unreachable objects. Use normal repository maintenance only when the workspace is idle. A stopped or interrupted turn can retain private state under `worker-git` in the app data directory. Leave it intact while reviewing or resuming the turn.
+
+Working files still live in the assigned checkout. A background service can keep running and changing those files. Keep generated output separate from files you want to integrate. The SSH host enforces its own account permissions.
 
 For a shared folder with a `.git` directory, use brokered writes to create files directly at the project root. Native commands can edit existing files and write inside permitted subdirectories, but granting creation across the root would also grant it inside `.git`.
 
 The server checks brokered file requests against the container policy even in Full access mode. A configured skill or profile can grant specific reads. Writes stay inside the writable checkout. Private rollback copies and temporary Git indices live under the server data directory. Allow space there for protected local files, including ignored build outputs.
 
 > [!CAUTION]
-> **Exposing a remote coding workspace to the public Internet carries real risk.** Meta-Harness is built as a **single-owner workspace**, not a multi-tenant service. Before publishing it on a public hostname, review this section and the [Web security audit](SECURITY-AUDIT.md).
+> **Exposing a remote coding workspace to the public Internet carries real risk.** Meta-Harness is a **single-owner workspace**. Before publishing it on a public hostname, review this section and the [security audit](https://github.com/pan2013e/meta-harness/blob/main/docs/SECURITY-AUDIT.md).
 
-- **One owner per deployment:** Every paired browser, passkey login, or API bearer token represents the workspace owner. Signed-in users have interactive Bash shell access, read/write access to `/workspace`, and access to the container's runtime account (`node`), including SQLite transcripts, saved tokens, and signed-in AI harness credentials. Do not share a deployment or runtime volume across untrusted users; run a separate deployment and volume for each trust boundary.
-- **Prefer private network access:** When you do not need unauthenticated reachability from arbitrary networks, prefer [Tailnet-only access](#tailnet-only-access) or an authenticating reverse proxy (such as Tailscale, Cloudflare Access, or SSO/mTLS) rather than exposing the sign-in screen directly to the public Internet.
-- **Harden your reverse proxy and rate limiting:** The operator is responsible for HTTPS termination, DNS, TLS certificate renewal, and keeping proxy private keys secure. When placing the container behind a reverse proxy, configure `MH_TRUSTED_PROXIES` with narrow CIDR ranges for your controlled proxy hops so failed sign-in cooldowns apply per client instead of grouping all traffic under the proxy address.
-- **Protect secrets and mount boundaries:** Treat pairing URLs, `--auth-token` values, `pairing-token`, and the `runtime` Docker volume as sensitive account credentials. Never bind-mount sensitive host directories (such as `~/.ssh`, cloud/API credentials, or host application data) into the container. When syncing Mac folders with `scripts/share-workspace.mjs`, pass any extra private subdirectories explicitly.
-- **Untrusted repositories and third-party toolchains:** The container image bundles Debian OS packages, Python/uv, Node.js/npm, and vendor AI CLIs alongside Meta-Harness; upstream advisories in those toolchains are distinct from Meta-Harness's own code. Update the container image regularly (`node scripts/update-container.mjs`), review the [Web security audit](SECURITY-AUDIT.md) and per-release `image-audit-*` Actions artifacts, and keep **Require approval** enabled when working with untrusted code or external inputs (avoid **Full access** on untrusted repos).
-- **Agent collaboration** The embedded MCP bridge stays on loopback and authenticates each session member separately. Its tool catalog follows the member's current turn role, workspace isolation, and access to project memory.
-- **Operator responsibility:** You are responsible for host OS and Docker updates, kernel Landlock availability, proxy hardening, backups, and deciding whether public exposure fits your threat model.
+- Every paired browser, passkey login, and API bearer token represents the workspace owner. An authenticated owner can use Web Shell to access `/workspace` and the runtime home, which contains SQLite transcripts, saved tokens, and signed-in harness profiles. Run separate deployments and volumes for separate trust groups.
+- Use [tailnet-only access](#tailnet-only-access) or an authenticating reverse proxy when only known users need network access to the sign-in page. Use HTTPS on the browser-facing hostname, including when the backend listens on a private loopback route.
+- The operator manages DNS, TLS certificates and keys, host and Docker updates, Landlock availability, and backups. Set `MH_TRUSTED_PROXIES` to narrow CIDRs for controlled proxy hops so the app can apply failed sign-in cooldowns to the forwarded client address.
+- Protect pairing URLs, `--auth-token` values, `pairing-token`, and the `runtime` Docker volume. Keep the host’s SSH identities, cloud credentials, and application data outside the container. Pass additional private paths to `scripts/share-workspace.mjs` as exclusions.
+- Keep **Require approval** enabled when working with untrusted repositories or external inputs. The image also includes Debian, Python and uv, Node.js and npm, and vendor harnesses. Review the per-release `image-audit-*` artifacts and keep the image current. [Security audit](https://github.com/pan2013e/meta-harness/blob/main/docs/SECURITY-AUDIT.md)
+- The embedded MCP bridge stays on loopback and authenticates each session member separately. Its tool catalog follows the member's current turn role, workspace isolation, and access to project memory.
 
 ## Download a release
 
@@ -144,7 +147,15 @@ If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the d
 
 To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` to the deployment’s `.env` and recreate `app`. Choose a positive whole number in MiB. The backend checks its resident memory before reporting readiness and once per second afterward, and exits with an error if a sample exceeds the limit. Leave the value empty to disable the guard. To cap total memory across the backend, agents, and terminal processes, set a separate container memory limit in Docker Compose.
 
+## Workspace lifetime and recovery
+
 After restarting the container, interrupted streaming replies offer **Resume**. Dispatch cards awaiting confirmation keep their actions. The backend waits for the user's decision before starting recovered work.
+
+Archive and deletion close the session's connected and reconnectable Web Shells. Removing a member closes that member's shells. The server waits up to ten seconds for shell cleanup, including process exit and final SSH synchronization. If it cannot confirm cleanup, it keeps the checkout and reports the error. A later cleanup attempt can retry a failed SSH synchronization.
+
+Archive checkpoints work on the managed branch and keeps the branch and chat history after pruning the checkout. Delete prunes managed checkouts and session branches. Detached or switched checkouts are preserved separately. A recovery notice can identify a Git ref under `mh-recovered/`, a private copy under `workspace-recovery` in the app data directory, or a retained Quick Session under `.mh-recovered` in the workspace directory. Keep the notice with the original revision. If recovery cannot be verified or private turn state needs attention, cleanup stops. For SSH repositories, inspect the saved Git refs on the SSH host. [Recovery instructions](https://github.com/pan2013e/meta-harness/blob/main/docs/USAGE.md#archiving-restoring--deleting-sessions)
+
+The idle workspace scan can remove a clean local integration checkout and recreate it on demand. `git.idle_integration_ttl_hours` defaults to 72 hours. Set it to `0` to keep idle checkouts mounted or on disk. Open shells and active work prevent this cleanup. SSH workspaces stay outside the idle scan's removal path.
 
 Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
@@ -181,17 +192,21 @@ services:
 
 Add this file last in the `-f` arguments or `COMPOSE_FILE`. The FUSE override resets the app's security options, so include any other application security options you need in the final file. Keep the rest of the deployment confined and use native worktrees if the host cannot allow FUSE within its policy.
 
-Choose **Virtual** in the workspace backend controls. Native worktrees remain the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
+Choose **Virtual** in the workspace backend controls to use virtual worktrees (Beta). Native worktrees remain the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 
 ### Connect to a Git repository over SSH
 
-The **Remote SSH** project option opens Git repositories through OpenSSH from the machine running the backend. In a container, the operator must set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch mode, so provision a working identity or agent before testing the connection. Only the target and repository path are stored in project records.
+**SSH workspaces (Beta)** open Git repositories through system OpenSSH on the backend machine. In a container, set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch authentication and strict host-key checking. Agent and X11 forwarding and SSH port forwards are disabled. The project records store the target and absolute repository path. Use **Test Connection & Driver** to verify the SSH connection and the local filesystem driver.
 
 For brokered SSH terminals and remote post-merge checks, the local OpenSSH process receives read access to the container user's `$HOME/.ssh`. This grant applies only to the transport. Keep the files OpenSSH needs under that directory.
 
-Include the [FUSE Compose override](#enable-virtual-worktrees-in-docker) before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
+Apply the [FUSE Compose override](#enable-virtual-worktrees-in-docker) before opening an SSH project. The SSH host needs a POSIX shell, Git with the `files` ref backend, and permission to create linked worktrees. Enable SSH terminal allocation for Web Shell. Harness sign-in and inference processes live on the backend. Workspace commands and checks execute in linked worktrees with the SSH account's permissions. An ACP member needs an unrestricted writable turn and a command directory inside its checkout to use its SSH terminal. Browser preview ports refer to the backend container’s loopback interface.
 
-An open SSH Web Shell shares its remote checkout with session commands and Git operations. Avoid editing the same file in both places at once. Sync includes newly created files unless Git ignores them. Add build outputs to the remote repository's ignore rules if you want them to stay on the SSH host.
+The broker sends file changes and deletions before launching a command. It pulls back tracked changes and new non-ignored files when the command exits. An open SSH Web Shell shares its remote checkout with session commands and Git operations. The final Web Shell pull preserves newer edits on the local mount. Avoid editing the same file in both places at once. Use the remote repository's ignore rules for new build outputs that should stay on the SSH host.
+
+Stop external edits before archiving or deleting an SSH checkout. Move separate nested repositories somewhere safe first. Cleanup rechecks the saved branch, revision, staged entries, and working files before removal. It uses `mktemp`, `mkfifo`, and a SHA-256 utility (`sha256sum`, `shasum`, or `sha256`). Preserving and checking untracked or ignored files requires a `tar` implementation that accepts a NUL-delimited file list and `--no-recursion`. Large build directories can take time to check.
+
+If synchronization is unconfirmed, let the remote operation finish and retry. If a disconnected host leaves a stale synchronization lock, preserve the checkout and have the host administrator verify that no operation is still using it before clearing the stale lock.
 
 ## Preview a demo running in the container
 
@@ -199,7 +214,9 @@ Turn this on only for remote Docker deployments. Native CLI and desktop users ca
 
 1. Set `MH_PORT_PREVIEW_PORTS=5173,8000-8010,9999` in the deployment’s `.env`, then recreate `app`. Enable only the ports you intend to preview using comma-separated ports and inclusive ranges. Meta-Harness excludes privileged ports, `4410`, `4411`, the configured published app port, the running backend listener, and the embedded MCP bridge port. The existing workspace hostname and reverse proxy serve the preview paths.
 2. The agent reads `MH_PORT_PREVIEW_PORTS` from its environment, starts an HTTP server on an allowed loopback port, and posts its URL, such as `http://localhost:9999/`, in chat. Agent processes and their brokered commands receive the filtered value after reserved ports are removed.
-3. Click the rewritten link while signed in. The demo opens in a sandboxed workspace tab inside Meta-Harness. Its access expires within 30 minutes and ends if the originating login is revoked or the chat is archived. Common root-relative assets and WebSocket-based reload work through the prefix. Apps that require browser storage, service workers, upstream login cookies, or an origin-root router may need a preview-friendly configuration.
+3. Click the rewritten link while signed in. The demo opens in a sandboxed workspace tab inside Meta-Harness. The signed grant binds access to the workspace hostname, session, port, and originating login. Its lifetime is up to 30 minutes, with earlier revocation on logout, session archive, or login revocation. Active HTTP streams and WebSockets recheck the grant at least every ten seconds. Common root-relative assets and WebSocket-based reload work through the prefix. Apps that require browser storage, service workers, upstream login cookies, or an origin-root router may need a preview-friendly configuration.
+
+If the connection check fails, the workspace tab displays **No demo is responding on port …**. Start the demo on that port and choose **Retry**. If you return to a loaded preview and the background check fails, the tab keeps the existing page visible. Choose **Refresh preview** to reload it or renew an expired link. The initial connection check opens TCP without requesting a demo page. A direct preview URL or a server that stops after the check can still produce HTTP 502. A running demo's HTTP 404 is forwarded to the preview.
 
 A detached demo can keep running while its agent hibernates. Ask the same session member to stop the demo when you are done. Archiving the chat, removing the member, or stopping Meta-Harness also stops its detached processes.
 
@@ -209,11 +226,15 @@ For a demo that should survive hibernation, redirect stdin from `/dev/null` and 
 
 Run `docker compose -f compose.yaml up --no-build -d` to use the base configuration. Docker publishes HTTPS on **host** `127.0.0.1:4411`. Only this configuration uses `0.0.0.0:4410` **inside** the container so the Docker bridge can deliver connections. Set `MH_REMOTE_PORT` in `.env` to change the host port. The image alone defaults to a loopback listener.
 
-Copy the upstream certificate with `docker compose -f compose.yaml cp app:/home/node/.local/share/meta-harness/tls/cert.pem ./mh-upstream.pem`. Configure your local HTTPS reverse proxy to trust this certificate, verify the upstream name `localhost`, preserve the browser's Host header and forward WebSockets. The generated certificate is valid for one year. You can supply your own managed certificate using the server’s `--tls-cert` and `--tls-key` flags. For Tailscale already installed on this host, `tailscale serve --bg https+insecure://localhost:4411` also supports the generated loopback certificate. Substitute the configured host port if you changed it. [Tailscale local HTTPS targets](https://tailscale.com/docs/reference/tailscale-cli/serve)
+Copy the upstream certificate with `docker compose -f compose.yaml cp app:/home/node/.local/share/meta-harness/tls/cert.pem ./mh-upstream.pem`. Configure your local HTTPS reverse proxy to trust this certificate, verify the upstream name `localhost`, preserve the browser's Host header and forward WebSockets. The generated certificate is valid for one year. You can supply your own managed certificate using the server’s `--tls-cert` and `--tls-key` flags. On a host running Tailscale, `tailscale serve --bg https+insecure://localhost:4411` skips certificate verification on the loopback hop. Substitute the configured host port if you changed it. [Tailscale local HTTPS targets](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
 ## Update a deployment
 
 Use **Settings → About → Check for image update** to compare the running Meta-Harness version with the latest stable release and its GHCR image for the running architecture. **Check CLI version** in Harnesses & Models reports installed and published agent versions. The web UI offers version checks for image-supplied binaries. Replace the container on the Docker host to install the new versions.
+
+Before replacing the container, back up the `workspace` and `runtime` volumes. A schema upgrade also creates a private SQLite snapshot in `backups/` beside the database. The snapshot includes committed write-ahead log changes. The backend verifies it before migrating. A database rollback requires restoring the database separately from the image. [Database backup and restore instructions](https://github.com/pan2013e/meta-harness/blob/main/docs/USAGE.md#database-upgrade-backups)
+
+Use **Settings → About → Export diagnostics** before restarting to preserve the available operational events. The downloadable JSON includes version, platform, availability, and resource counts, with up to 500 predefined events from the current process. Review it before sharing. Keep database backups and settings exports private. [Diagnostics report](https://github.com/pan2013e/meta-harness/blob/main/docs/USAGE.md#sharing-a-diagnostics-report)
 
 If you use the Mutagen helper and are upgrading from v0.18.2, use the manual procedure below to refresh `compose.yaml` from the new image. The updated Compose file gives the helper its own home directory.
 
@@ -244,7 +265,7 @@ docker compose up --no-build -d
 
 For Mac loopback forwarding, keep `compose.loopback.yaml` in `COMPOSE_FILE` and include `--profile share`. For the Docker Tailscale sidecar, keep `compose.tailscale.yaml`. Preserve the [FUSE and AppArmor override order](#enable-virtual-worktrees-in-docker) if you use either override. Verify the active URL and pairing after the containers are recreated.
 
-Version 0.18.2 uses Debian 13 and its system Python. Recreate project virtual environments that reference the previous image’s system interpreter. The host update continues to reuse the workspace and runtime volumes.
+If you are upgrading from a pre-0.18.2 Debian 12 image, recreate project virtual environments that reference its system Python. The current image uses Debian 13. The host update continues to reuse the workspace and runtime volumes.
 
 ## Pairing, passkeys and logout
 
@@ -277,6 +298,26 @@ node scripts/share-workspace.mjs "$HOME/Projects" "$HOME/Projects/private-client
 The helper synchronizes ordinary files and new directories in both directions. The app and agents see a Docker volume. The host runs Mutagen with the exclusions, and the transfer helper has its own home directory. In the Mac loopback setup it shares the app’s network namespace to forward traffic. In the base setup its network is disabled. Whole-home sharing skips top-level dotfiles and dot-directories, Library, Applications, AppData and bin. The deployment directory is private. Known credential, harness and Meta-Harness directories are also excluded below the chosen root. Symlinks and VCS metadata are excluded from synchronization. Initialize Git inside the container for an imported folder, or clone in the container when you need its original history. Use `mutagen sync list` to inspect initial progress and any conflicting edits. Large home folders require space for a second copy of the included files. [Mutagen ignores](https://mutagen.io/documentation/synchronization/ignores/) and [Docker transport](https://mutagen.io/documentation/transports/docker/)
 
 In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`. The shell’s `$HOME` is `/home/node`. The app, its agents and tools use that separate persistent home for settings, SQLite, harness credentials, Quick Sessions and user-installed programs. Sign in to the harnesses in this instance. A paired remote user has shell access as that container user and can access its runtime data. The Mac's native profile and application data stay on the Mac.
+
+## Develop Meta-Harness in its own workspace
+
+The image includes GitHub CLI and stable Rust with Cargo, rustfmt, and Clippy on AMD64 and ARM64. The toolchain is part of the read-only image. Upgrade the image to update it. Package downloads and build products need writable space. Allow several GiB for a clean build.
+
+Ordinary local coding turns get their own Cargo and npm caches, separate from the owner's shell and from other members. A change in GitHub access can also start a fresh cache. **Storage & Data** includes these files in its totals. Cache cleanup preserves active worker caches and can reclaim caches from previous backend runs and retired GitHub grants. Build output in a checkout, such as `target` and `node_modules`, still occupies workspace space.
+
+Use **Settings → GitHub** to sign in on the container, then **Clone repository** to open a project under `/workspace`. A public repository also works by URL without signing in. GitHub CLI can store the login in plaintext in the persistent runtime volume. Protect that volume. Leave agent access off unless you intend to delegate the account's repository permissions. See the [GitHub connection guide](https://github.com/pan2013e/meta-harness/blob/main/docs/USAGE.md#connect-github).
+
+In a local Web Shell at the Meta-Harness checkout root, run
+
+```sh
+node scripts/version.mjs --check
+(cd web && npm ci && npm run typecheck && npm test && npm run build)
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+The server embeds the built web assets. Build the web app first whenever they change. On a small machine, lower Cargo parallelism with `CARGO_BUILD_JOBS=2`. Use separate data, configuration, workspace directories, and a different port for a development instance. Keep the running workspace available while testing. For the full Linux mount and SSH integration checks, use a host with FUSE and a loopback OpenSSH server as in CI.
 
 ## Install development tools
 

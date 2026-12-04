@@ -85,6 +85,17 @@ async fn remove_replacement(workspace: &VirtualWorkspace, path: &RelPath) -> Res
 }
 
 impl FileSnapshot {
+    pub(super) fn recovery_entry(&self) -> serde_json::Value {
+        let contents = match &self.contents {
+            Contents::Data(path) => {
+                serde_json::json!({"saved": path.file_name().and_then(|name| name.to_str()) })
+            }
+            Contents::Link(bytes) => serde_json::json!({"symlink_hex": hex::encode(bytes) }),
+            Contents::Directory => serde_json::Value::Null,
+        };
+        serde_json::json!({ "kind": "mounted", "metadata": self.meta, "contents": contents })
+    }
+
     pub(super) async fn capture(
         workspace: &VirtualWorkspace,
         path: &RelPath,
@@ -146,6 +157,9 @@ impl FileSnapshot {
                 let size = current.size;
                 Ok(tokio::task::spawn_blocking(move || {
                     let saved = mh_core::scoped_file::open_read(&saved)?;
+                    if saved.metadata()?.len() != size {
+                        return Ok(false);
+                    }
                     same_file_bytes(file, saved, size)
                 })
                 .await

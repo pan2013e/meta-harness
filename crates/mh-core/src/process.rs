@@ -114,6 +114,15 @@ impl ProcessTreeGuard {
     }
 
     pub fn kill_tree(&mut self) {
+        self.terminate_tree(false);
+    }
+
+    /// Completes the process-group termination sequence on a blocking thread.
+    pub fn kill_tree_blocking(&mut self) {
+        self.terminate_tree(true);
+    }
+
+    fn terminate_tree(&mut self, #[cfg_attr(windows, allow(unused_variables))] wait: bool) {
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::JobObjects::TerminateJobObject;
@@ -131,13 +140,18 @@ impl ProcessTreeGuard {
                 unsafe {
                     libc::killpg(pgid, libc::SIGTERM);
                 }
-                std::thread::spawn(move || {
+                let escalate = move || {
                     std::thread::sleep(std::time::Duration::from_millis(120));
                     // SAFETY: Escalate to SIGKILL if any grandchild ignored SIGTERM.
                     unsafe {
                         libc::killpg(pgid, libc::SIGKILL);
                     }
-                });
+                };
+                if wait {
+                    escalate();
+                } else {
+                    std::thread::spawn(escalate);
+                }
             }
         }
     }

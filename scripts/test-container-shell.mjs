@@ -44,6 +44,13 @@ const command = "python3 -c \"import base64;exec(base64.b64decode('" + Buffer.fr
 const result = await api(path + "/run-command", { command });
 assert.equal(result.exit_code, 0, result.stderr);
 assert.match(result.stdout, /SIGNAL_SCOPE_OK/);
+const rustTools = [
+  'test "$(rustc --print sysroot)" = /usr/local/lib/meta-harness-rust',
+  "rustc --version",
+  "cargo --version",
+  "cargo fmt --version",
+  "cargo clippy --version",
+].join(" && ");
 const socket = new WebSocket(base.replace("http","ws") + "/api/" + path + "/pty?cols=100&rows=24", { headers });
 let output = "", cwd = "", sent = false;
 try {
@@ -57,7 +64,7 @@ try {
       output += msg.data;
       if (!sent && output.includes("\x1b]133;B;mh\x07")) {
         sent = true;
-        socket.send(JSON.stringify({ type:"input", data: command + " && mkdir -p one/two/three && cd one/two/three\r" }));
+        socket.send(JSON.stringify({ type:"input", data: command + " && " + rustTools + " && mkdir -p one/two/three && cd one/two/three\r" }));
       }
       if (sent && output.includes("SIGNAL_SCOPE_OK") && output.includes("Integration/…/two/three")) {
         clearTimeout(timeout); resolve();
@@ -68,4 +75,7 @@ try {
 } finally { socket.close(); }
 assert.ok(cwd && output.includes("\x1b]9;9;" + cwd + "/one/two/three\x07"));
 assert.doesNotMatch(output, /warning: setlocale/);
-console.log("Web PTY prompt, UTF-8 startup, directory reporting and subprocess signal boundaries verified.");
+for (const tool of ["rustc", "cargo", "rustfmt", "clippy"]) {
+  assert.match(output, new RegExp(`\\b${tool} \\d+\\.\\d+\\.\\d+`));
+}
+console.log("Web PTY prompt, UTF-8 startup, directory reporting, subprocess signal boundaries, and Rust tools verified.");

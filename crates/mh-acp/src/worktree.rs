@@ -110,6 +110,10 @@ fn workspace_git(dir: &Path, args: &[&str]) -> tokio::process::Command {
     workspace_git_with_config(dir, &[], args)
 }
 
+tokio::task_local! {
+    static WORKER_GIT_VIEW: (PathBuf, Vec<(std::ffi::OsString, std::ffi::OsString)>);
+}
+
 fn workspace_git_with_config(
     dir: &Path,
     config: &[&str],
@@ -132,6 +136,11 @@ fn workspace_git_with_config(
     } else {
         command.args(["-c", "core.fsmonitor=false"]);
     }
+    let _ = WORKER_GIT_VIEW.try_with(|(checkout, environment)| {
+        if checkout == dir {
+            command.envs(environment.iter().map(|(key, value)| (key, value)));
+        }
+    });
     for setting in config {
         command.args(["-c", setting]);
     }
@@ -164,6 +173,43 @@ pub struct CloneOptions<'a> {
     pub shallow: bool,
     pub allow_local: bool,
     pub timeout: std::time::Duration,
+    pub github_cli: Option<&'a Path>,
+}
+
+pub fn isolate_github_cli_environment(command: &mut tokio::process::Command) {
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GH_HOST",
+        "GH_REPO",
+        "GH_FORCE_TTY",
+        "CLICOLOR_FORCE",
+        "GH_DEBUG",
+        "DEBUG",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("NO_COLOR", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+}
+
+fn github_clone_helper(cli: &Path) -> Result<String, AcpError> {
+    let path = dunce::simplified(cli);
+    #[cfg(windows)]
+    let path = path.to_str().map(|path| path.replace('\\', "/"));
+    #[cfg(not(windows))]
+    let path = path.to_str().map(str::to_owned);
+    let path =
+        path.ok_or_else(|| AcpError::Git("The GitHub CLI path is unavailable to Git.".into()))?;
+    Ok(format!(
+        "credential.https://github.com.helper=!'{}' auth git-credential",
+        path.replace('\'', "'\\''")
+    ))
 }
 
 pub async fn clone_repository(
@@ -181,10 +227,39 @@ pub async fn clone_repository(
         "core.hooksPath=/dev/null",
         "-c",
         "core.fsmonitor=false",
-        "clone",
-        "--no-local",
-        "--no-recurse-submodules",
     ]);
+    if let Some(cli) = options.github_cli {
+        if !source.starts_with("https://github.com/") || options.allow_local {
+            return Err(AcpError::Git(
+                "The GitHub credential helper requires a GitHub HTTPS clone.".into(),
+            ));
+        }
+        command.args([
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper=",
+            "-c",
+            &github_clone_helper(cli)?,
+            "-c",
+            "http.followRedirects=false",
+        ]);
+        isolate_github_cli_environment(&mut command);
+        command.env("GIT_ASKPASS", "");
+        // Keep the user's CA and proxy settings while dropping inherited tracing.
+        for name in [
+            "GIT_TRACE",
+            "GIT_TRACE_CURL",
+            "GIT_TRACE_PACKET",
+            "GIT_TRACE2",
+            "GIT_TRACE2_EVENT",
+            "GIT_TRACE2_PERF",
+            "GIT_CURL_VERBOSE",
+        ] {
+            command.env_remove(name);
+        }
+    }
+    command.args(["clone", "--no-local", "--no-recurse-submodules"]);
     if options.shallow {
         command.args(["--depth", "1"]);
     }
@@ -196,7 +271,9 @@ pub async fn clone_repository(
         .arg(dunce::simplified(destination))
         .env(
             "GIT_ALLOW_PROTOCOL",
-            if options.allow_local {
+            if options.github_cli.is_some() {
+                "https"
+            } else if options.allow_local {
                 "https:http:ssh:file"
             } else {
                 "https:http:ssh"
@@ -205,7 +282,11 @@ pub async fn clone_repository(
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(if options.github_cli.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .kill_on_drop(true);
     crate::platform::prepare_isolated_command(&mut command);
     let mut child = command.spawn()?;
@@ -233,6 +314,9 @@ pub async fn clone_repository(
     };
     if status.success() {
         return Ok(());
+    }
+    if options.github_cli.is_some() {
+        return Err(AcpError::Git("GitHub could not clone this repository. Check the connected account and its repository access.".into()));
     }
     let error = String::from_utf8_lossy(&stderr);
     let error = error.trim();
@@ -328,6 +412,52 @@ pub async fn inspect_repo(project_root: &Path) -> RepoStatus {
         head_sha,
         is_dirty,
     }
+}
+
+/// Decide whether deleting a Quick Session's root would discard user work.
+pub async fn quick_workspace_needs_preservation(
+    root: &Path,
+    session: &str,
+    baseline_branch: Option<&str>,
+) -> Result<bool, AcpError> {
+    match tokio::fs::symlink_metadata(root.join(".git")).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return match tokio::fs::read_dir(root).await {
+                Ok(mut entries) => Ok(entries.next_entry().await?.is_some()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            };
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let status = git_value(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=traditional",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    if !status.is_empty() {
+        return Ok(true);
+    }
+    let head = git_output(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
+    if head.status.code() == Some(1) {
+        return Ok(true);
+    }
+    if !head.status.success() {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&head.stderr).trim().into(),
+        ));
+    }
+    if baseline_branch.is_none_or(|branch| branch.as_bytes() != head.stdout.trim_ascii_end()) {
+        return Ok(true);
+    }
+    has_session_recovery_refs(root, session).await
 }
 
 /// Resolves the worktree containing a directory, including linked worktrees.
@@ -541,12 +671,36 @@ pub async fn create_integration_with_backend(
     create_reserved_integration(project_root, session_id, None, backend).await
 }
 
+/// Managed checkouts verify direct refs and require Git's files ref backend.
+pub async fn require_files_ref_backend(project_root: &Path) -> Result<(), AcpError> {
+    let config = workspace_git(
+        project_root,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--get-all",
+            "extensions.refStorage",
+        ],
+    )
+    .output()
+    .await?;
+    if config.status.code() == Some(1)
+        || (config.status.success()
+            && matches!(config.stdout.as_slice(), b"files\n" | b"files\r\n"))
+    {
+        return Ok(());
+    }
+    Err(AcpError::Git("Meta-Harness managed worktrees require Git's files ref backend. Use a repository with files refs (git init --ref-format=files) or Shared Folder mode.".into()))
+}
+
 async fn create_reserved_integration(
     project_root: &Path,
     session_id: &str,
     base: Option<(Option<String>, String)>,
     backend: WorkspaceBackend<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
+    require_files_ref_backend(project_root).await?;
     let dir = session_worktree_dir(project_root, session_id);
     tokio::fs::create_dir_all(project_root.join(".meta-harness/worktrees")).await?;
     // Reserve this session ID without adopting another session's files or archived branch.
@@ -565,6 +719,9 @@ async fn setup_integration_worktree(
     base: Option<(Option<String>, String)>,
     backend: WorkspaceBackend<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
+    if !fresh {
+        require_files_ref_backend(project_root).await?;
+    }
     let (base_branch, base_sha) = if let Some(base) = base {
         base
     } else {
@@ -781,6 +938,7 @@ pub async fn ensure_member_with_backend(
     handle: &str,
     backend: WorkspaceBackend<'_>,
 ) -> Result<MemberWorktree, AcpError> {
+    require_files_ref_backend(project_root).await?;
     let sid = sanitize_ref_component(session_id);
     let h = sanitize_ref_component(handle);
     let branch = format!("mh/{sid}/exec-{h}");
@@ -872,7 +1030,7 @@ async fn add_worktree(
             )
             .await?;
             if let Err(error) =
-                crate::virtual_worktrees::mount_existing(root, path, branch, options).await
+                crate::virtual_worktrees::mount_existing(root, path, branch, options, true).await
             {
                 if crate::virtual_worktrees::workspace(path).is_none()
                     && crate::virtual_worktrees::ensure_native_mount_idle(path).is_err()
@@ -963,7 +1121,7 @@ async fn restore_workspace_backend(
     match backend {
         WorkspaceBackend::Vfs(_) if mount => {}
         WorkspaceBackend::Vfs(options) if marker => {
-            crate::virtual_worktrees::mount_existing(root, path, branch, options).await?;
+            crate::virtual_worktrees::mount_existing(root, path, branch, options, false).await?;
         }
         WorkspaceBackend::Vfs(_) => {
             let status = mh_vfs::probe_vfs_driver();
@@ -1027,7 +1185,33 @@ pub async fn dehydrate_merged_worktree(
     path: &Path,
     integration_ref: &str,
 ) -> Result<bool, AcpError> {
-    if !path.join(".git").is_file() || clean_worktree_head(path).await.is_err() {
+    dehydrate_worktree_with_storage(root, path, integration_ref, None).await
+}
+
+pub async fn dehydrate_worktree_with_storage(
+    root: &Path,
+    path: &Path,
+    integration_ref: &str,
+    data_dir: Option<&Path>,
+) -> Result<bool, AcpError> {
+    if !tokio::fs::symlink_metadata(path.join(".git"))
+        .await
+        .is_ok_and(|info| info.is_file())
+    {
+        return Ok(false);
+    }
+    let _lock = crate::virtual_worktrees::lock_checkout(path).await?;
+    let verified = verify_managed_checkout(root, path).await?;
+    if !verified.is_managed_head()
+        || crate::virtual_worktrees::workspace(path)
+            .is_some_and(|workspace| !workspace.dirty_paths().is_empty())
+        || clean_worktree_head(path).await.is_err()
+    {
+        return Ok(false);
+    }
+    if let Some(data) = data_dir
+        && pending_worker_stage(&verified, data).await?
+    {
         return Ok(false);
     }
     let check = git_output(
@@ -1057,6 +1241,7 @@ pub async fn sync_member_worktree(
     member_wt: &Path,
     integration_branch: &str,
 ) -> Result<(), AcpError> {
+    verify_managed_head_if_owned(member_wt).await?;
     let remote = crate::ssh_worktrees::lookup(member_wt);
     let _remote = if let Some(remote) = &remote {
         let Ok(guard) = remote.try_lock() else {
@@ -1127,6 +1312,23 @@ pub async fn integrate_member_turn(
     keep_conflict_for_orchestrator: bool,
 ) -> Result<MergeOutcome, AcpError> {
     commit_worktree_if_dirty(member_wt, handle, summary).await?;
+    merge_published_member(
+        integration_wt,
+        integration_branch,
+        member_branch,
+        keep_conflict_for_orchestrator,
+    )
+    .await
+}
+
+/// Integrate an already accepted member commit without checkpointing live files.
+pub async fn merge_published_member(
+    integration_wt: &Path,
+    integration_branch: &str,
+    member_branch: &str,
+    keep_conflict_for_orchestrator: bool,
+) -> Result<MergeOutcome, AcpError> {
+    verify_managed_head_if_owned(integration_wt).await?;
     let remote = crate::ssh_worktrees::lookup(integration_wt);
     let _remote = if let Some(remote) = &remote {
         let guard = remote.try_lock()?;
@@ -1244,6 +1446,7 @@ pub async fn worktree_contains_commit(path: &Path, commit: &str) -> Result<bool,
 }
 
 pub async fn get_head_sha(wt_path: &Path) -> Option<String> {
+    verify_managed_head_if_owned(wt_path).await.ok()?;
     run_git(wt_path, &["rev-parse", "HEAD"])
         .await
         .ok()
@@ -1360,9 +1563,32 @@ async fn apply_worker_ref_transaction(
     Ok(())
 }
 
+mod archive;
 mod recovery;
+pub(crate) use archive::preserve_upper;
+pub use archive::{
+    CleanupIntent, cleanup_member_checkout, cleanup_session_checkouts, pending_worker_stage,
+};
+mod metadata;
+pub use metadata::{VerifiedCheckout, verify_managed_checkout};
+pub mod worker_git;
+
+pub async fn verify_managed_head_if_owned(path: &Path) -> Result<(), AcpError> {
+    if let Some(remote) = crate::ssh_worktrees::lookup(path) {
+        return remote.verify_managed_head().await;
+    }
+    if let Some(repo) = metadata::managed_root(path) {
+        verify_managed_checkout(repo, path)
+            .await?
+            .require_managed_head()?;
+    }
+    Ok(())
+}
 mod scope;
-pub use scope::{ScopedWorkspaceBaseline, capture_scoped_workspace, revert_out_of_scope};
+pub use scope::{
+    ScopedWorkspaceBaseline, capture_scoped_workspace, revert_out_of_scope,
+    revert_out_of_scope_in_view,
+};
 
 fn raw_git_path(input: &[u8]) -> Result<PathBuf, AcpError> {
     #[cfg(unix)]
@@ -1387,6 +1613,7 @@ fn raw_git_path(input: &[u8]) -> Result<PathBuf, AcpError> {
 }
 
 pub async fn clean_worktree_head(path: &Path) -> Result<String, AcpError> {
+    verify_managed_head_if_owned(path).await?;
     if crate::ssh_worktrees::lookup(path).is_some_and(|checkout| checkout.has_local_edits()) {
         return Err(AcpError::Git(
             "Commit SSH workspace changes before forking the session.".into(),
@@ -1425,6 +1652,7 @@ pub async fn commit_worktree_if_dirty(
     handle: &str,
     summary: &str,
 ) -> Result<Option<(String, DiffStat, Vec<String>)>, AcpError> {
+    verify_managed_head_if_owned(wt_path).await?;
     if let Some(remote) = crate::ssh_worktrees::lookup(wt_path) {
         return remote.commit(wt_path, handle, summary).await;
     }
@@ -1627,6 +1855,7 @@ pub async fn checkpoint_session_worktrees(
 /// Resets an integration worktree to match a newly promoted commit SHA so subsequent
 /// session diffs measure cleanly from the promoted state.
 pub async fn reset_worktree_to_sha(wt_path: &Path, sha: &str) -> Result<(), AcpError> {
+    verify_managed_head_if_owned(wt_path).await?;
     let (ok, _, err) = run_git(wt_path, &["reset", "--hard", sha]).await?;
     if !ok {
         return Err(AcpError::Git(format!(
@@ -2185,6 +2414,36 @@ pub async fn prune_session_worktree_checkouts(
     let root = dunce::canonicalize(project_root)?;
     let session_wt_dir = session_worktree_dir(&root, session_id);
     let managed = recovery::recover_checkouts(&root, session_id, None).await?;
+    // This rollback-only entry point has no recovery storage. Require the
+    // regular lifecycle to preserve changed or off-branch checkouts first.
+    for path in &managed {
+        if crate::virtual_worktrees::workspace(path).is_none()
+            && tokio::fs::symlink_metadata(path)
+                .await
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            continue;
+        }
+        verify_managed_checkout(&root, path)
+            .await?
+            .require_managed_head()?;
+        if crate::virtual_worktrees::workspace(path)
+            .is_some_and(|workspace| !workspace.dirty_paths().is_empty())
+        {
+            return Err(AcpError::Git(
+                "Preserve the virtual worktree before pruning it.".into(),
+            ));
+        }
+        if !crate::virtual_worktrees::has_virtual_backing(path)
+            || crate::virtual_worktrees::workspace(path).is_some()
+        {
+            clean_worktree_head(path).await?;
+        } else if crate::virtual_worktrees::has_dirty_backing(path)? {
+            return Err(AcpError::Git(
+                "Preserve the unmounted virtual worktree before pruning it.".into(),
+            ));
+        }
+    }
 
     if session_wt_dir.exists() {
         for attempt in 0..6 {
@@ -2198,25 +2457,33 @@ pub async fn prune_session_worktree_checkouts(
                     {
                         crate::virtual_worktrees::unmount(&p).await?;
                         let p_str = dunce::simplified(&p).to_string_lossy().into_owned();
-                        let _ =
-                            run_git(project_root, &["worktree", "remove", "--force", &p_str]).await;
+                        git_change(project_root, &["worktree", "remove", "--force", &p_str])
+                            .await?;
+                        crate::virtual_worktrees::discard_new_backing(&p).await?;
                     } else if kind.is_file()
                         && matches!(entry.file_name().to_str(), Some(".DS_Store" | "Thumbs.db"))
                     {
                         tokio::fs::remove_file(p).await?;
+                    } else if kind.is_dir()
+                        && entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with(".mh-vfs-checkout-"))
+                    {
+                        match mh_core::scoped_file::remove_empty_dir(&p) {
+                            Ok(()) => {}
+                            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
                     }
                 }
             }
             crate::virtual_worktrees::ensure_native_mount_idle(&session_wt_dir)?;
-            let upper = session_wt_dir.join(".vfs-upper");
-            if let Ok(info) = tokio::fs::symlink_metadata(&upper).await
-                && info.is_dir()
-                && !info.file_type().is_symlink()
-                && dunce::canonicalize(&upper)?
-                    == dunce::canonicalize(&session_wt_dir)?.join(".vfs-upper")
-                && !crate::virtual_worktrees::any_mounted_under(&session_wt_dir)
-            {
-                tokio::fs::remove_dir_all(&upper).await?;
+            if crate::virtual_worktrees::any_mounted_under(&session_wt_dir) {
+                return Err(AcpError::Git(
+                    "A virtual checkout is still mounted in the session directory.".into(),
+                ));
             }
             if tokio::fs::remove_dir(&session_wt_dir).await.is_ok() || !session_wt_dir.exists() {
                 break;
@@ -2242,6 +2509,13 @@ pub async fn prune_session_worktrees(
     session_id: &str,
 ) -> Result<(), AcpError> {
     prune_session_worktree_checkouts(project_root, session_id).await?;
+    remove_session_git_refs(project_root, session_id).await
+}
+
+pub async fn remove_session_git_refs(
+    project_root: &Path,
+    session_id: &str,
+) -> Result<(), AcpError> {
     let status = inspect_repo(project_root).await;
     if !status.is_git_repo {
         return Ok(());
@@ -2263,6 +2537,20 @@ pub async fn prune_session_worktrees(
     for branch in branches
         .lines()
         .filter_map(|name| name.strip_prefix("refs/heads/"))
+        .filter(|branch| {
+            let prefix = format!("mh/{sid}/");
+            let Some(role) = branch.strip_prefix(&prefix) else {
+                return false;
+            };
+            let role = role
+                .strip_prefix("worktrees/")
+                .and_then(|role| role.strip_suffix("/head"))
+                .unwrap_or(role);
+            role == "integration"
+                || role.strip_prefix("exec-").is_some_and(|handle| {
+                    !handle.is_empty() && sanitize_ref_component(handle) == handle
+                })
+        })
     {
         // Git refuses deletion when another checkout still has the branch open.
         if let Err(error) = git_change(project_root, &["branch", "-D", "--", branch]).await {
@@ -2279,9 +2567,70 @@ pub async fn prune_session_worktrees(
     }
 }
 
+pub async fn has_session_recovery_refs(
+    project_root: &Path,
+    session_id: &str,
+) -> Result<bool, AcpError> {
+    let prefix = format!(
+        "refs/heads/mh-recovered/{}/",
+        sanitize_ref_component(session_id)
+    );
+    Ok(!git_value(
+        project_root,
+        &["for-each-ref", "--count=1", "--format=%(refname)", &prefix],
+    )
+    .await?
+    .is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn quick_preservation_checks_untracked_ignored_and_failed_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        init_git_repo(&root).await.unwrap();
+        git_change(&root, &["config", "status.showUntrackedFiles", "no"])
+            .await
+            .unwrap();
+        std::fs::create_dir_all(root.join(".meta-harness/worktrees")).unwrap();
+        assert!(
+            !quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .unwrap()
+        );
+        let draft = root.join("draft.txt");
+        std::fs::write(&draft, "keep the draft").unwrap();
+        assert!(
+            quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .unwrap()
+        );
+        std::fs::write(root.join(".git/info/exclude"), "draft.txt\n").unwrap();
+        assert!(
+            quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .unwrap()
+        );
+        std::fs::write(root.join(".git/HEAD"), "invalid HEAD").unwrap();
+        assert!(
+            quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(draft).unwrap(), "keep the draft");
+    }
+
+    #[test]
+    fn github_clone_helper_quotes_the_resolved_executable_for_git_shell() {
+        let cli = Path::new("tools/GitHub CLI's/gh");
+        assert_eq!(
+            github_clone_helper(cli).unwrap(),
+            "credential.https://github.com.helper=!'tools/GitHub CLI'\\''s/gh' auth git-credential"
+        );
+    }
 
     #[tokio::test]
     async fn a_racing_git_switch_cannot_stage_files_during_promotion() {

@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -15,9 +16,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
+use mh_acp::worktree::{
+    CleanupIntent, cleanup_member_checkout, cleanup_session_checkouts,
+    quick_workspace_needs_preservation, remove_session_git_refs,
+};
 use mh_acp::{
-    checkpoint_session_worktrees, commit_worktree_if_dirty, get_session_diff, init_git_repo,
-    inspect_repo, prune_session_worktree_checkouts, prune_session_worktrees, sync_member_worktree,
+    commit_worktree_if_dirty, get_session_diff, init_git_repo, inspect_repo,
+    prune_session_worktrees, sync_member_worktree,
 };
 use mh_core::{
     ChatImage, ChatImageInput, DiffStat, GuidanceMode, IsolationMode, MemberRole, MemberStatus,
@@ -25,7 +30,8 @@ use mh_core::{
     expand_user_path, is_path_within, normalize_path,
 };
 use mh_store::{
-    CreateSessionParams, PatchSessionParams, UpsertMemberParams, projects::PatchProjectParams,
+    CreateSessionParams, PatchSessionParams, TrajectoryCursor, UpsertMemberParams,
+    projects::PatchProjectParams,
 };
 use mh_switch::{SwitchError, execute_mcp_tool, list_switch_tools_for_scope};
 
@@ -50,11 +56,27 @@ fn map_switch_err(err: SwitchError) -> (StatusCode, Json<Value>) {
     }
 }
 
-pub async fn health(State(state): State<AppState>, request: axum::extract::Request) -> Json<Value> {
+#[derive(Debug, Deserialize)]
+pub struct HealthQuery {
+    #[serde(default)]
+    refresh_git: bool,
+}
+
+pub async fn health(
+    State(state): State<AppState>,
+    Query(query): Query<HealthQuery>,
+    request: axum::extract::Request,
+) -> Json<Value> {
     if !state.auth.authenticated(&request) {
         return Json(json!({ "status": "ok" }));
     }
-    let active_procs = state.switch.supervisor.active_process_count().await;
+    let (active_procs, git) = tokio::join!(state.switch.supervisor.active_process_count(), async {
+        if query.refresh_git {
+            crate::git_status::refresh().await
+        } else {
+            crate::git_status::status().await
+        }
+    });
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -64,6 +86,9 @@ pub async fn health(State(state): State<AppState>, request: axum::extract::Reque
         "active_subprocesses": active_procs,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "git_available": git.git_available,
+        "git_inconclusive": git.git_inconclusive,
+        "git_version": git.git_version,
     }))
 }
 
@@ -649,9 +674,13 @@ pub(crate) async fn workspace_bootstrap(
     )
     .await?;
     let cfg = state.switch.config.read().await.clone();
-    let probes = state.switch.supervisor.adapter_probe_status(&cfg).await;
+    let (probes, git) = tokio::join!(
+        state.switch.supervisor.adapter_probe_status(&cfg),
+        crate::git_status::status()
+    );
     Ok(
-        json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes}),
+        json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes,
+            "git_available": git.git_available, "git_inconclusive": git.git_inconclusive, "git_version": git.git_version}),
     )
 }
 
@@ -892,14 +921,19 @@ pub async fn delete_project(
             // A fork holds its source lifecycle lock through insertion. Drain children
             // published during this pass before deleting the project row.
             for session in sessions {
-                let runtime = state.switch.runtime(&session.id).await;
+                let runtime = match state.switch.runtime(&session.id).await {
+                    Ok(runtime) => runtime,
+                    Err(SwitchError::NotFound(_)) => continue,
+                    Err(error) => return Err(map_switch_err(error)),
+                };
                 let _lifecycle = runtime.lifecycle_lock.lock().await;
                 let session = match store.get_session(&session.id) {
                     Ok(session) => session,
                     Err(mh_store::StoreError::NotFound(_)) => continue,
                     Err(error) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
                 };
-                let (removed, session_warnings) = remove_session(&state, &session).await?;
+                let (removed, session_warnings) = remove_session(&state, &session).await
+                    .map_err(|error| with_prior_recovery(error, &warnings))?;
                 warnings.extend(session_warnings.into_iter().map(|warning| format!("Session {}. {warning}", session.id)));
                 if !removed {
                     pruned = false;
@@ -1442,8 +1476,9 @@ pub async fn get_session(
             discovered_options.insert(m.handle.clone(), opts);
         }
     }
-    let runtime = state.switch.runtime(&session_id).await;
-    let hop_paused = runtime.chains.lock().await.values()
+    let runtime = state.switch.get_runtime(&session_id).await;
+    let hop_paused = if let Some(runtime) = runtime {
+        runtime.chains.lock().await.values()
         .filter(|chain| !chain.cancelled && !chain.paused_targets.is_empty())
         .min_by_key(|chain| &chain.chain_id)
         .map(|chain| json!({
@@ -1451,7 +1486,10 @@ pub async fn get_session(
             "hops_used": chain.hops_used,
             "max_hops": chain.max_hops,
             "pending_targets": chain.paused_targets.iter().map(|task| &task.target).collect::<Vec<_>>()
-        }));
+        }))
+    } else {
+        None
+    };
     let mut detail = json!({
         "session": sess,
         "members": members,
@@ -1626,7 +1664,11 @@ pub async fn patch_session(
     Json(body): Json<PatchSessionRequest>,
 ) -> ApiResult<Value> {
     let check_command_override = validate_check_command(body.check_command_override)?;
-    let runtime = state.switch.runtime(&session_id).await;
+    let runtime = state
+        .switch
+        .runtime(&session_id)
+        .await
+        .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     if let Some(Some(handle)) = body.orchestrator_member.as_ref() {
         state
@@ -1659,25 +1701,39 @@ pub async fn patch_session(
         existing.isolation_mode == IsolationMode::WorktreePerMember,
     )?;
     let mut archived_at_patch: Option<Option<i64>> = None;
+    let mut recovery_warnings = Vec::new();
+    let _shell_cleanup;
     if let Some(archive) = body.archived {
         if archive && existing.archived_at.is_none() {
             let repo_root = state
                 .switch
                 .resolve_session_repo_root(&existing)
                 .map_err(map_switch_err)?;
-            state.switch.cancel_all_in_session(&session_id).await;
-            state.switch.supervisor.shutdown_session(&session_id).await;
-            let saved = async {
-                checkpoint_session_worktrees(&repo_root, &session_id, &existing.title).await?;
-                prune_session_worktree_checkouts(&repo_root, &session_id).await
-            }
-            .await;
-            if let Err(error) = saved {
-                state.switch.supervisor.reopen_session(&session_id).await;
-                return Err(err_resp(
-                    StatusCode::CONFLICT,
-                    format!("Could not archive the session: {error}"),
-                ));
+            _shell_cleanup = close_session_processes(&state, &session_id).await?;
+            let _reservations = match reserve_worktree_cleanup(&state, &session_id, &runtime).await
+            {
+                Ok(reservations) => reservations,
+                Err(error) => {
+                    state.switch.supervisor.reopen_session(&session_id).await;
+                    return Err(error);
+                }
+            };
+            match cleanup_session_checkouts(
+                &repo_root,
+                &session_id,
+                &state.switch.app_paths.data_dir,
+                CleanupIntent::Archive(&existing.title),
+            )
+            .await
+            {
+                Ok(locations) => recovery_warnings = locations,
+                Err(error) => {
+                    state.switch.supervisor.reopen_session(&session_id).await;
+                    return Err(err_resp(
+                        StatusCode::CONFLICT,
+                        format!("Could not archive the session: {error}"),
+                    ));
+                }
             }
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1775,7 +1831,7 @@ pub async fn patch_session(
         state.switch.supervisor.reopen_session(&session_id).await;
     }
     let sess = patched.map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
-    let harness_warnings = match archived_at_patch {
+    recovery_warnings.extend(match archived_at_patch {
         Some(Some(_)) => {
             sync_harness_conversations(&state, &session_id, HarnessConversationAction::Archive)
                 .await
@@ -1788,12 +1844,12 @@ pub async fn patch_session(
             warnings
         }
         None => Vec::new(),
-    };
+    });
     let _ = state.switch.events_tx.send(WsEvent::SessionUpdated {
         session: sess.clone(),
     });
     Ok(Json(
-        json!({ "session": sess, "harness_warnings": harness_warnings }),
+        json!({ "session": sess, "harness_warnings": recovery_warnings }),
     ))
 }
 
@@ -1990,7 +2046,7 @@ pub async fn delete_session(
 ) -> ApiResult<Value> {
     // Closing the browser or abandoning the request must not interrupt cleanup.
     tokio::spawn(async move {
-        let runtime = state.switch.runtime(&session_id).await;
+        let runtime = state.switch.runtime(&session_id).await.map_err(map_switch_err)?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
         let session = state.switch.store.get_session(&session_id)
             .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
@@ -2007,42 +2063,184 @@ async fn remove_session(
     session: &Session,
 ) -> Result<(bool, Vec<String>), (StatusCode, Json<Value>)> {
     let session_id = &session.id;
-    state.switch.cancel_all_in_session(session_id).await;
-    state.switch.supervisor.shutdown_session(session_id).await;
-    let warnings =
-        sync_harness_conversations(state, session_id, HarnessConversationAction::Delete).await;
-    let removed_checkout = match state.switch.resolve_session_repo_root(session) {
-        Ok(repo_root) => {
-            let pruned = prune_session_worktrees(&repo_root, session_id)
-                .await
-                .is_ok();
-            if session.project_id.is_none() {
-                let mut removed = false;
-                for attempt in 0..4 {
-                    if tokio::fs::remove_dir_all(&repo_root).await.is_ok() || !repo_root.exists() {
-                        removed = true;
-                        break;
-                    }
-                    if attempt < 3 {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    }
-                }
-                removed
-            } else {
-                pruned
-            }
-        }
-        Err(_) => false,
-    };
-    state
+    let runtime = state
         .switch
-        .store
-        .delete_session(session_id)
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .runtime(session_id)
+        .await
+        .map_err(map_switch_err)?;
+    let _shell_cleanup = close_session_processes(state, session_id).await?;
+    let _reservations = match reserve_worktree_cleanup(state, session_id, &runtime).await {
+        Ok(reservations) => reservations,
+        Err(error) => {
+            state.switch.supervisor.reopen_session(session_id).await;
+            return Err(error);
+        }
+    };
+    let preserved = async {
+        let root = state.switch.resolve_session_repo_root(session)?;
+        let mut warnings = cleanup_session_checkouts(
+            &root,
+            session_id,
+            &state.switch.app_paths.data_dir,
+            CleanupIntent::Delete,
+        )
+        .await
+        .map_err(SwitchError::from)?;
+        if session.project_id.is_none() {
+            let retain = !warnings.is_empty()
+                || quick_workspace_needs_preservation(
+                    &root,
+                    session_id,
+                    session.base_branch.as_deref(),
+                )
+                .await?;
+            if let Some(path) = finish_quick_workspace(
+                &root,
+                &state.switch.app_paths.workspaces_dir,
+                session_id,
+                retain,
+            )
+            .await?
+            {
+                warnings.push(format!(
+                    "Preserved the Quick Session workspace at {}.",
+                    path.display()
+                ));
+            }
+        } else {
+            remove_session_git_refs(&root, session_id)
+                .await
+                .map_err(SwitchError::from)?;
+        }
+        Ok::<_, SwitchError>(warnings)
+    }
+    .await;
+    let mut warnings = match preserved {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            state.switch.supervisor.reopen_session(session_id).await;
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                format!("Could not delete the session safely: {error}"),
+            ));
+        }
+    };
+    warnings.extend(
+        sync_harness_conversations(state, session_id, HarnessConversationAction::Delete).await,
+    );
+    if let Err(error) = state.switch.delete_session_state(session_id).await {
+        state.switch.supervisor.reopen_session(session_id).await;
+        return Err(with_prior_recovery(map_switch_err(error), &warnings));
+    }
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
     });
-    Ok((removed_checkout, warnings))
+    Ok((true, warnings))
+}
+
+const WEB_SHELL_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Callers hold the lifecycle lock. Cancel ACP first so an SSH shell can
+// finish synchronizing even when an agent still holds the remote checkout.
+async fn close_session_processes(
+    state: &AppState,
+    session_id: &str,
+) -> Result<crate::pty::PtyCloseGuard, (StatusCode, Json<Value>)> {
+    state.switch.cancel_all_in_session(session_id).await;
+    let (shells, ()) = tokio::join!(
+        state
+            .terminals
+            .close_session(session_id, WEB_SHELL_CLOSE_TIMEOUT),
+        state.switch.supervisor.shutdown_session(session_id),
+    );
+    match shells {
+        Ok(guard) => Ok(guard),
+        Err(error) => {
+            state.switch.supervisor.reopen_session(session_id).await;
+            Err(err_resp(StatusCode::CONFLICT, error.to_string()))
+        }
+    }
+}
+
+fn with_prior_recovery(
+    (status, Json(mut body)): (StatusCode, Json<Value>),
+    warnings: &[String],
+) -> (StatusCode, Json<Value>) {
+    if !warnings.is_empty() {
+        let message = body["error"]
+            .as_str()
+            .unwrap_or("Workspace cleanup failed.");
+        body["error"] = json!(format!("{message}\n{}", warnings.join("\n")));
+        body["harness_warnings"] = json!(warnings);
+    }
+    (status, Json(body))
+}
+
+async fn reserve_worktree_cleanup<'a>(
+    state: &AppState,
+    session_id: &str,
+    runtime: &'a mh_switch::router::SessionRuntime,
+) -> Result<mh_switch::router::CheckoutCleanupGuard<'a>, (StatusCode, Json<Value>)> {
+    let members = state
+        .switch
+        .store
+        .list_members(session_id)
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    runtime.wait_for_checkout_cleanup(
+        members.iter().map(|member| member.handle.as_str()),
+        tokio::time::Instant::now() + Duration::from_secs(8),
+    ).await.map_err(|blocker| {
+        tracing::debug!(%session_id, %blocker, "Timed out waiting for worktree cleanup");
+        err_resp(
+            StatusCode::CONFLICT,
+            format!("A turn is still finishing workspace changes. Try again after it finishes. Waiting for {blocker}."),
+        )
+    })
+}
+
+fn worktree_cleanup_busy() -> (StatusCode, Json<Value>) {
+    err_resp(
+        StatusCode::CONFLICT,
+        "A turn is still finishing workspace changes. Try again after it finishes.",
+    )
+}
+
+async fn finish_quick_workspace(
+    root: &Path,
+    workspace_root: &Path,
+    session: &str,
+    retain: bool,
+) -> Result<Option<PathBuf>, SwitchError> {
+    let root = root.to_owned();
+    let base = workspace_root.to_owned();
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let base = dunce::canonicalize(base)?;
+        let actual = match dunce::canonicalize(&root) {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if actual.parent() != Some(base.as_path())
+            || actual.file_name() != Some(session.as_ref())
+            || root.symlink_metadata()?.is_symlink()
+        {
+            return Err(SwitchError::Validation(
+                "The Quick Session path no longer identifies its managed workspace.".into(),
+            ));
+        }
+        if !retain {
+            std::fs::remove_dir_all(&actual)?;
+            return Ok(None);
+        }
+        let recovery = base.join(".mh-recovered");
+        mh_core::scoped_file::create_dir_all(&recovery)?;
+        let saved = recovery.join(format!("{session}-{}", uuid::Uuid::new_v4().simple()));
+        mh_core::scoped_file::rename(&actual, &saved)?;
+        Ok(Some(saved))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 pub(crate) fn unavailable_member_adapter(id: &str) -> (StatusCode, Json<Value>) {
@@ -2119,7 +2317,12 @@ pub async fn delete_session_member(
     State(state): State<AppState>,
     AxumPath((session_id, handle)): AxumPath<(String, String)>,
 ) -> ApiResult<Value> {
-    let runtime = state.switch.runtime(&session_id).await;
+    let runtime = state
+        .switch
+        .runtime(&session_id)
+        .await
+        .map_err(map_switch_err)?;
+    let _lifecycle = runtime.lifecycle_lock.lock().await;
     let member_lock = {
         let mut locks = runtime.member_locks.lock().await;
         std::sync::Arc::clone(locks.entry(handle.clone()).or_default())
@@ -2130,6 +2333,45 @@ pub async fn delete_session_member(
             "Stop this persona's turn before removing it.",
         )
     })?;
+    let session = state
+        .switch
+        .store
+        .get_session(&session_id)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    state
+        .switch
+        .store
+        .get_member(&session_id, &handle)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    let _shell_cleanup = state
+        .terminals
+        .close_member(&session_id, &handle, WEB_SHELL_CLOSE_TIMEOUT)
+        .await
+        .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+    let mut recovery = Vec::new();
+    if session.isolation_mode == IsolationMode::WorktreePerMember {
+        let _integration = runtime
+            .integration_checkout
+            .try_write()
+            .map_err(|_| worktree_cleanup_busy())?;
+        state
+            .switch
+            .supervisor
+            .remove_member(&session_id, &handle)
+            .await;
+        let root = state
+            .switch
+            .resolve_session_repo_root(&session)
+            .map_err(map_switch_err)?;
+        recovery = cleanup_member_checkout(
+            &root,
+            &session_id,
+            &handle,
+            &state.switch.app_paths.data_dir,
+        )
+        .await
+        .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+    }
     state
         .switch
         .store
@@ -2146,7 +2388,9 @@ pub async fn delete_session_member(
         .switch
         .events_tx
         .send(WsEvent::SessionRosterChanged { session_id });
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(
+        json!({ "deleted": true, "harness_warnings": recovery }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2954,7 +3198,11 @@ async fn promote_session_changes(
     session_id: String,
     body: PromoteRequest,
 ) -> ApiResult<Value> {
-    let runtime = state.switch.runtime(&session_id).await;
+    let runtime = state
+        .switch
+        .runtime(&session_id)
+        .await
+        .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     let (_checkout, _merge) = tokio::time::timeout(Duration::from_secs(5), async {
         let checkout = runtime.integration_checkout.write().await;
@@ -3089,19 +3337,40 @@ pub async fn list_trajectories(
     Ok(Json(json!({ "trajectories": list })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TrajectoryPageQuery {
+    pub before_id: Option<i64>,
+    pub after_id: Option<i64>,
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub omit_total: bool,
+}
+
 pub async fn get_trajectory(
     State(state): State<AppState>,
     AxumPath(turn_id): AxumPath<String>,
+    Query(q): Query<TrajectoryPageQuery>,
 ) -> ApiResult<Value> {
+    let cursor = match (q.before_id, q.after_id) {
+        (None, None) => TrajectoryCursor::Latest,
+        (Some(id), None) if id > 0 => TrajectoryCursor::Before(id),
+        (None, Some(id)) if id >= 0 => TrajectoryCursor::After(id),
+        _ => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Use a valid before_id or after_id cursor.",
+            ));
+        }
+    };
     let traj = state
         .switch
         .store
         .get_trajectory(&turn_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-    let events = state
+    let page = state
         .switch
         .store
-        .list_trajectory_events(&turn_id)
+        .list_trajectory_page(&turn_id, cursor, q.limit.unwrap_or(150), q.omit_total)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let resolved_questions = state
         .switch
@@ -3110,8 +3379,11 @@ pub async fn get_trajectory(
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({
         "trajectory": traj,
-        "events": events,
+        "events": page.events,
         "resolved_questions": resolved_questions,
+        "has_more": page.has_more,
+        "oldest_id": page.oldest_id,
+        "total_events": page.total_events,
     })))
 }
 
@@ -3257,40 +3529,36 @@ fn storage_link(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-async fn dir_size_bytes(root: PathBuf) -> u64 {
-    tokio::task::spawn_blocking(move || {
-        let mut total = 0u64;
-        if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !storage_link(&m)) {
-            return 0;
+fn dir_size_bytes(root: PathBuf) -> u64 {
+    let mut total = 0u64;
+    if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !storage_link(&m)) {
+        return 0;
+    }
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        if dir.file_name().is_some_and(|name| {
+            name == "_integration" || name.to_string_lossy().starts_with("_exec_")
+        }) && mh_acp::virtual_worktrees::workspace(&dir).is_some()
+        {
+            continue;
         }
-        let mut stack = vec![root];
-        while let Some(dir) = stack.pop() {
-            if dir.file_name().is_some_and(|name| {
-                name == "_integration" || name.to_string_lossy().starts_with("_exec_")
-            }) && mh_acp::virtual_worktrees::workspace(&dir).is_some()
-            {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            // DirEntry supplies metadata from the enumeration on Windows.
+            let Ok(meta) = entry.metadata() else { continue };
+            if storage_link(&meta) {
                 continue;
             }
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                // DirEntry supplies metadata from the enumeration on Windows.
-                let Ok(meta) = entry.metadata() else { continue };
-                if storage_link(&meta) {
-                    continue;
-                }
-                if meta.is_dir() {
-                    stack.push(entry.path());
-                } else if meta.is_file() {
-                    total = total.saturating_add(meta.len());
-                }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
             }
         }
-        total
-    })
-    .await
-    .unwrap_or(0)
+    }
+    total
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3323,9 +3591,24 @@ impl StorageScan {
 }
 
 async fn compute_storage_summary(
+    switch: &Arc<mh_switch::SwitchEngine>,
+    scan: StorageScan,
+) -> Result<StorageReport, mh_store::StoreError> {
+    let switch = Arc::clone(switch);
+    tokio::task::spawn_blocking(move || scan_storage(&switch, scan))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+struct StorageReport {
+    storage: StorageSummary,
+    backup_bytes: u64,
+}
+
+fn scan_storage(
     switch: &mh_switch::SwitchEngine,
     scan: StorageScan,
-) -> Result<StorageSummary, mh_store::StoreError> {
+) -> Result<StorageReport, mh_store::StoreError> {
     let db_path = switch.app_paths.db_path();
     let mut database_bytes = 0u64;
     for candidate in [
@@ -3333,10 +3616,13 @@ async fn compute_storage_summary(
         PathBuf::from(format!("{}-wal", db_path.display())),
         PathBuf::from(format!("{}-shm", db_path.display())),
     ] {
-        if let Ok(meta) = tokio::fs::metadata(&candidate).await {
+        if let Ok(meta) = std::fs::metadata(&candidate) {
             database_bytes = database_bytes.saturating_add(meta.len());
         }
     }
+    let backups = switch.store.backup_inventory();
+    let backup_bytes = backups.as_ref().map_or(0, |backup| backup.bytes);
+    database_bytes = database_bytes.saturating_add(backup_bytes);
     let projects = switch.store.list_projects()?;
     let sessions = switch.store.session_archive_states()?;
     let mut active_worktrees_bytes = 0u64;
@@ -3353,7 +3639,7 @@ async fn compute_storage_summary(
         .filter_map(|project| {
             Some((
                 switch
-                    .project_workspace_root(project)
+                    .project_local_storage_root(project)
                     .ok()?
                     .join(".meta-harness/worktrees"),
                 false,
@@ -3361,16 +3647,17 @@ async fn compute_storage_summary(
         })
         .chain(std::iter::once((ws_root.clone(), true)));
     for (root, standalone) in roots {
-        let Ok(mut rd) = tokio::fs::read_dir(&root).await else {
+        let Ok(rd) = std::fs::read_dir(&root) else {
             continue;
         };
-        while let Some(entry) = rd.next_entry().await? {
+        for entry in rd {
+            let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let state = sessions.get(name.as_ref()).copied();
             if !scan.includes(state)
                 || (state.is_none() && !is_managed_workspace_name(&name, standalone))
-                || !entry.file_type().await.is_ok_and(|kind| kind.is_dir())
+                || !entry.file_type().is_ok_and(|kind| kind.is_dir())
             {
                 continue;
             }
@@ -3378,7 +3665,7 @@ async fn compute_storage_summary(
             if !is_path_within(&path, &root) {
                 continue;
             }
-            let bytes = dir_size_bytes(path).await;
+            let bytes = dir_size_bytes(path);
             match state {
                 Some(false) if standalone => {
                     standalone_count += 1;
@@ -3399,22 +3686,26 @@ async fn compute_storage_summary(
     if scan != StorageScan::Archived {
         for sub in ["cache", "logs"] {
             cache_and_orphans_bytes = cache_and_orphans_bytes
-                .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)).await);
+                .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)));
         }
+        cache_and_orphans_bytes =
+            cache_and_orphans_bytes.saturating_add(switch.agent_tool_cache_bytes()?);
     }
 
+    let recovered_quick_bytes = dir_size_bytes(ws_root.join(".mh-recovered"));
     let total_bytes = database_bytes
         .saturating_add(active_worktrees_bytes)
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
-        .saturating_add(cache_and_orphans_bytes);
+        .saturating_add(cache_and_orphans_bytes)
+        .saturating_add(recovered_quick_bytes);
     let blob_cache_bytes = if scan == StorageScan::Archived {
         0
     } else {
-        dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs")).await
+        dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs"))
     };
 
-    Ok(StorageSummary {
+    let storage = StorageSummary {
         total_bytes,
         database_bytes,
         active_worktrees_bytes,
@@ -3425,6 +3716,8 @@ async fn compute_storage_summary(
         archived_bytes,
         cache_and_orphans_bytes,
         blob_cache_bytes,
+        recovered_workspace_bytes: recovered_quick_bytes,
+        accounting_incomplete: backups.is_err(),
         orphan_dirs_count,
         data_dir: dunce::simplified(&switch.app_paths.data_dir)
             .to_string_lossy()
@@ -3432,14 +3725,28 @@ async fn compute_storage_summary(
         workspaces_dir: dunce::simplified(&switch.app_paths.workspaces_dir)
             .to_string_lossy()
             .into_owned(),
+    };
+    Ok(StorageReport {
+        storage,
+        backup_bytes,
     })
 }
 
+pub(crate) async fn storage_summary(
+    switch: &Arc<mh_switch::SwitchEngine>,
+) -> Result<StorageSummary, mh_store::StoreError> {
+    Ok(compute_storage_summary(switch, StorageScan::All)
+        .await?
+        .storage)
+}
+
 pub async fn get_storage_handler(State(state): State<AppState>) -> ApiResult<Value> {
-    let storage = compute_storage_summary(&state.switch, StorageScan::All)
+    let report = compute_storage_summary(&state.switch, StorageScan::All)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "storage": storage })))
+    Ok(Json(
+        json!({ "storage": report.storage, "accounting_incomplete": report.storage.accounting_incomplete }),
+    ))
 }
 
 fn is_managed_workspace_name(name: &str, standalone: bool) -> bool {
@@ -3509,8 +3816,22 @@ pub async fn cleanup_storage_handler(
                     }
                     let name = entry.file_name().to_string_lossy().into_owned();
                     if is_managed_workspace_name(&name, false) && !sessions.contains_key(&name) {
-                        match prune_session_worktrees(&project_root, &name).await {
-                            Ok(()) if !p.exists() => removed_dirs += 1,
+                        let cleanup = async {
+                            let warnings = cleanup_session_checkouts(
+                                &project_root,
+                                &name,
+                                &state.switch.app_paths.data_dir,
+                                CleanupIntent::Delete,
+                            )
+                            .await?;
+                            harness_warnings.extend(warnings);
+                            remove_session_git_refs(&project_root, &name).await
+                        }
+                        .await;
+                        match cleanup {
+                            Ok(()) if !tokio::fs::try_exists(&p).await.unwrap_or(true) => {
+                                removed_dirs += 1
+                            }
                             Ok(()) => {
                                 harness_warnings.insert(format!(
                                     "Retained unrecognized files under {}.",
@@ -3538,17 +3859,49 @@ pub async fn cleanup_storage_handler(
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_managed_workspace_name(&name, true)
-                    && !sessions.contains_key(&name)
-                    && tokio::fs::remove_dir_all(&p).await.is_ok()
-                {
-                    removed_dirs += 1;
+                if is_managed_workspace_name(&name, true) && !sessions.contains_key(&name) {
+                    let cleanup = async {
+                        let warnings = cleanup_session_checkouts(
+                            &p,
+                            &name,
+                            &state.switch.app_paths.data_dir,
+                            CleanupIntent::Delete,
+                        )
+                        .await?;
+                        let has_preserved_checkout = !warnings.is_empty();
+                        harness_warnings.extend(warnings);
+                        let retain = has_preserved_checkout
+                            || quick_workspace_needs_preservation(&p, &name, Some("main")).await?;
+                        finish_quick_workspace(&p, ws_root, &name, retain).await
+                    }
+                    .await;
+                    match cleanup {
+                        Ok(Some(saved)) => {
+                            removed_dirs += 1;
+                            harness_warnings.insert(format!(
+                                "Preserved the orphaned Quick Session workspace at {}.",
+                                saved.display()
+                            ));
+                        }
+                        Ok(None) => removed_dirs += 1,
+                        Err(error) => {
+                            harness_warnings.insert(format!(
+                                "Could not finish cleaning {}: {error}",
+                                p.display()
+                            ));
+                        }
+                    }
                 }
             }
         }
         clear_storage_caches(&state.switch.app_paths.data_dir)
             .await
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        state
+            .switch
+            .clear_stale_agent_tool_caches()
+            .await
+            .map_err(map_switch_err)?;
     } else {
         let archived = state
             .switch
@@ -3559,13 +3912,20 @@ pub async fn cleanup_storage_handler(
             .iter()
             .filter(|session| session.archived_at.is_some())
         {
-            let runtime = state.switch.runtime(&session.id).await;
+            let runtime = match state.switch.runtime(&session.id).await {
+                Ok(runtime) => runtime,
+                Err(SwitchError::NotFound(_)) => continue,
+                Err(error) => return Err(map_switch_err(error)),
+            };
             let _lifecycle = runtime.lifecycle_lock.lock().await;
             let Ok(session) = state.switch.store.get_session(&session.id) else {
                 continue;
             };
             if session.archived_at.is_some() {
-                let (removed_checkout, warnings) = remove_session(&state, &session).await?;
+                let prior = harness_warnings.iter().cloned().collect::<Vec<_>>();
+                let (removed_checkout, warnings) = remove_session(&state, &session)
+                    .await
+                    .map_err(|error| with_prior_recovery(error, &prior))?;
                 removed_sessions += 1;
                 removed_dirs += usize::from(removed_checkout);
                 harness_warnings.extend(warnings);
@@ -3586,7 +3946,24 @@ pub async fn cleanup_storage_handler(
     let after = compute_storage_summary(&state.switch, StorageScan::All)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let freed_bytes = scan.bytes(&before).saturating_sub(scan.bytes(&after));
+    let freed_bytes = scan
+        .bytes(&before.storage)
+        .saturating_sub(before.backup_bytes)
+        .saturating_sub(
+            scan.bytes(&after.storage)
+                .saturating_sub(after.backup_bytes),
+        )
+        .saturating_sub(
+            after
+                .storage
+                .recovered_workspace_bytes
+                .saturating_sub(before.storage.recovered_workspace_bytes),
+        );
+    let accounting_incomplete =
+        before.storage.accounting_incomplete || after.storage.accounting_incomplete;
+    if accounting_incomplete {
+        harness_warnings.insert("Storage accounting is incomplete because the database backup inventory could not be read.".into());
+    }
     Ok(Json(json!({
         "result": {
             "action": action,
@@ -3594,8 +3971,9 @@ pub async fn cleanup_storage_handler(
             "removed_dirs": removed_dirs,
             "freed_bytes": freed_bytes,
             "harness_warnings": harness_warnings,
+            "accounting_incomplete": accounting_incomplete,
         },
-        "storage": after,
+        "storage": after.storage,
     })))
 }
 

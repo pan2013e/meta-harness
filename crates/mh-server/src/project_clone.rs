@@ -25,12 +25,36 @@ type ApiError = (StatusCode, Json<Value>);
 pub struct CloneProjectRequest {
     source: String,
     destination: String,
+    github_repository: Option<String>,
 }
 
 pub async fn clone_project(
     State(state): State<AppState>,
     Json(request): Json<CloneProjectRequest>,
 ) -> ApiResult<Value> {
+    let github_cli = if let Some(full_name) = &request.github_repository {
+        require_picker_source(&request.source, full_name)?;
+        let cli = state.github.executable().await.ok_or_else(|| {
+            err_resp(
+                StatusCode::CONFLICT,
+                "Install GitHub CLI on the machine running Meta-Harness.",
+            )
+        })?;
+        if cfg!(windows)
+            && cli
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
+        {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "GitHub picker cloning needs gh.exe on PATH. Install the native GitHub CLI or enter a repository URL manually.",
+            ));
+        }
+        Some(cli)
+    } else {
+        None
+    };
     let (source, local) = clone_source(&request.source, state.auth.workspace_root.is_none())?;
     let destination = clone_path(&state, &request.destination)?;
 
@@ -48,6 +72,7 @@ pub async fn clone_project(
                 shallow: false,
                 allow_local: local,
                 timeout: Duration::from_secs(600),
+                github_cli: github_cli.as_deref(),
             },
         )
         .await
@@ -78,6 +103,16 @@ pub async fn clone_project(
     .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
 
     Ok(Json(json!({"project": project})))
+}
+
+fn require_picker_source(source: &str, full_name: &str) -> Result<(), ApiError> {
+    if crate::github::github_clone_url(full_name).is_some_and(|expected| source == expected) {
+        return Ok(());
+    }
+    Err(err_resp(
+        StatusCode::BAD_REQUEST,
+        "The clone URL does not match the selected GitHub repository.",
+    ))
 }
 
 fn clone_path(state: &AppState, raw: &str) -> Result<PathBuf, ApiError> {
@@ -352,6 +387,37 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_clone_requires_the_canonical_url_for_the_selected_repository() {
+        let valid = "https://github.com/acme-org/private_repo.git";
+        assert!(require_picker_source(valid, "acme-org/private_repo").is_ok());
+        for (source, full_name) in [
+            (valid, "acme-org/other"),
+            (valid, "acme-org/../private_repo"),
+            (
+                "https://github.com.example/acme-org/private_repo.git",
+                "acme-org/private_repo",
+            ),
+            (
+                "https://github.com/acme-org/private_repo.git?x=y",
+                "acme-org/private_repo",
+            ),
+            (
+                "git@github.com:acme-org/private_repo.git",
+                "acme-org/private_repo",
+            ),
+        ] {
+            assert_eq!(
+                require_picker_source(source, full_name).unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            clone_source(valid, false).unwrap(),
+            (valid.to_owned(), false)
+        );
+    }
 
     #[test]
     fn clone_publication_keeps_a_file_added_to_the_destination() {

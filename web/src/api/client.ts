@@ -11,6 +11,12 @@ import type {
   DiscoveredConfigOption,
   EpisodicJob,
   FsEntry,
+  GitHubAgentAccess,
+  GitHubLoginStatus,
+  GitHubLoginTicket,
+  GitHubRepositoryPage,
+  GitHubSettings,
+  GitStatus,
   GlobalPersona,
   HarnessCliVersion,
   HarnessOperation,
@@ -69,7 +75,16 @@ export interface ChatSnapshot {
   context?: SessionContextReport | null;
 }
 
-export interface WorkspaceBootstrap {
+export interface TrajectoryPage {
+  trajectory: TurnTrajectory;
+  events: TrajectoryEvent[];
+  resolved_questions?: ChatMessage[];
+  has_more?: boolean;
+  oldest_id?: number | null;
+  total_events?: number | null;
+}
+
+export interface WorkspaceBootstrap extends Partial<GitStatus> {
   projects: Project[];
   project_id: string | null;
   sessions: Session[];
@@ -87,7 +102,7 @@ export interface GitSkillUpdate {
 
 export interface HarnessConfigDocument { path: string; content: string; revision: string }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiRequest(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type") && init?.body) {
     headers.set("Content-Type", "application/json");
@@ -107,7 +122,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(msg, resp.status, Number(resp.headers.get("Retry-After")) || 0);
   }
-  return (await resp.json()) as T;
+  return resp;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await apiRequest(path, init);
+  return (await response.json()) as T;
 }
 
 function encodeFilePath(relPath: string): string {
@@ -136,8 +156,12 @@ export function portPreviewOpenUrl(sessionId: string, port: number, path: string
   return `/api/sessions/${encodeURIComponent(sessionId)}/ports/${port}/open?${new URLSearchParams({ path })}`;
 }
 
+export type PortPreviewOpenResult =
+  | { status: "ready"; src: string; expires_at: number }
+  | { status: "stopped" | "disabled" | "inactive" | "invalid" };
+
 export function loadPortPreview(sessionId: string, port: number, path: string, signal: AbortSignal) {
-  return apiFetch<{ src: string }>(`${portPreviewOpenUrl(sessionId, port, path)}&embedded=true`, { signal });
+  return apiFetch<PortPreviewOpenResult>(`${portPreviewOpenUrl(sessionId, port, path)}&embedded=true`, { signal });
 }
 
 export function ptyWsUrl(
@@ -258,6 +282,8 @@ export const api = {
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { method: "POST" }),
   buildInfo: (signal?: AbortSignal) =>
     apiFetch<{ version: string; commit: string | null; release_build: boolean; deployment?: "native_cli" | "desktop" | "container" }>("/api/health", { signal }),
+  refreshGitStatus: () => apiFetch<GitStatus>("/api/health?refresh_git=true", { cache: "no-store" }),
+  exportDiagnostics: async () => (await apiRequest("/api/diagnostics", { cache: "no-store" })).blob(),
   checkForUpdate: (kind: "cli" | "desktop" | "container") =>
     apiFetch<AppUpdateCheck>(`/api/update?kind=${kind}`),
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>
@@ -266,6 +292,25 @@ export const api = {
     apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; workspace?: WorkspaceBootstrap; preview_port_ranges?: PreviewPortRange[] }>(
       workspace ? "/api/auth/status?view=workspace" : "/api/auth/status"
     ),
+  githubSettings: (signal?: AbortSignal) => apiFetch<GitHubSettings>("/api/settings/github", { cache: "no-store", signal }),
+  setGithubAgentAccess: (enabled: boolean) => apiFetch<GitHubAgentAccess>("/api/settings/github/agents", {
+    method: "PUT", body: JSON.stringify({ enabled }), cache: "no-store",
+  }),
+  startGithubLogin: () => apiFetch<GitHubLoginTicket>("/api/settings/github/login", {
+    method: "POST", body: "{}", cache: "no-store",
+  }),
+  githubLogin: ({ id, ticket }: GitHubLoginTicket, signal?: AbortSignal) =>
+    apiFetch<GitHubLoginStatus>(`/api/settings/github/login/${encodeURIComponent(id)}`, {
+      headers: { "X-MH-GitHub-Ticket": ticket }, cache: "no-store", signal,
+    }),
+  cancelGithubLogin: async ({ id, ticket }: GitHubLoginTicket) => {
+    await apiRequest(`/api/settings/github/login/${encodeURIComponent(id)}`, {
+      method: "DELETE", headers: { "X-MH-GitHub-Ticket": ticket }, cache: "no-store",
+    });
+  },
+  setupGithubGit: () => apiFetch<{ ok: true }>("/api/settings/github/setup-git", { method: "POST", body: "{}" }),
+  githubRepositories: (page: number, signal?: AbortSignal) =>
+    apiFetch<GitHubRepositoryPage>(`/api/github/repositories?page=${page}`, { cache: "no-store", signal }),
   createAuthSession: (token: string, device?: DeviceOptions) =>
     apiFetch<{ authenticated: boolean }>("/api/auth/session", {
       method: "POST",
@@ -465,9 +510,9 @@ export const api = {
       body: JSON.stringify({ root_path, name }),
       signal,
     }),
-  cloneProject: (source: string, destination: string, signal?: AbortSignal) =>
+  cloneProject: (source: string, destination: string, signal?: AbortSignal, github_repository?: string) =>
     apiFetch<{ project: Project }>("/api/projects/clone", {
-      method: "POST", body: JSON.stringify({ source, destination }), signal,
+      method: "POST", body: JSON.stringify({ source, destination, github_repository }), signal,
     }),
   checkSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) =>
     apiFetch<import("../types/api").SshProjectLocation & { driver: VfsDriverStatus }>("/api/projects/ssh-check", {
@@ -589,7 +634,7 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) }
     ),
   deleteMember: (sessionId: string, handle: string) =>
-    apiFetch<{ deleted: boolean }>(
+    apiFetch<{ deleted: boolean; harness_warnings?: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/members/${encodeURIComponent(handle)}`,
       { method: "DELETE" }
     ),
@@ -705,10 +750,13 @@ export const api = {
     apiFetch<{ trajectories: TurnTrajectory[] }>(
       `/api/trajectories?session_id=${encodeURIComponent(sessionId)}`, { signal }
     ),
-  getTrajectory: (turnId: string) =>
-    apiFetch<{ trajectory: TurnTrajectory; events: TrajectoryEvent[]; resolved_questions?: ChatMessage[] }>(
-      `/api/trajectories/${encodeURIComponent(turnId)}`
-    ),
+  getTrajectory: (turnId: string, cursor?: { before_id?: number; after_id?: number; limit?: number; omit_total?: boolean }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (cursor) for (const [key, value] of Object.entries(cursor)) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    return apiFetch<TrajectoryPage>(`/api/trajectories/${encodeURIComponent(turnId)}${params.size ? `?${params}` : ""}`, { signal });
+  },
 
   getMemory: (projectId: string, q?: string) =>
     apiFetch<{ jobs: EpisodicJob[]; facts: ProjectFact[] }>(
@@ -751,12 +799,15 @@ export class WsHubClient {
   private lastResponse = 0;
   private sessionId: string | null = null;
   private subscribedTurn: string | null = null;
+  private subscribedTurns: readonly string[] | null = null;
+  private subscriptionRequest = 0;
   private closed = false;
 
   constructor(
     private readonly onEvent: (ev: WsEvent) => void,
     private readonly onConnected?: () => void,
     private readonly onSessionExpired?: () => void,
+    private readonly onTrajectorySubscribed?: (turnIds: readonly string[]) => void,
   ) {}
 
   connect(sessionId: string | null) {
@@ -777,10 +828,20 @@ export class WsHubClient {
 
   subscribeTrajectory(turnId: string | null) {
     this.subscribedTurn = turnId;
+    this.subscribedTurns = null;
+    this.sendTrajectorySubscription();
+  }
+
+  subscribeTrajectories(turnIds: readonly string[]) {
+    this.subscribedTurns = [...turnIds];
+    this.sendTrajectorySubscription();
+  }
+
+  private sendTrajectorySubscription() {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({ type: "subscribe_trajectory", turn_id: turnId })
-      );
+      this.ws.send(JSON.stringify(this.subscribedTurns === null
+        ? { type: "subscribe_trajectory", turn_id: this.subscribedTurn }
+        : { type: "subscribe_trajectory", turn_ids: this.subscribedTurns, request_id: ++this.subscriptionRequest }));
     }
   }
 
@@ -837,7 +898,7 @@ export class WsHubClient {
       this.reconnectAttempts = 0;
       this.lastResponse = Date.now();
       this.setSession(this.sessionId);
-      this.subscribeTrajectory(this.subscribedTurn);
+      this.sendTrajectorySubscription();
       this.onConnected?.();
     };
 
@@ -845,8 +906,13 @@ export class WsHubClient {
       if (this.ws !== socket) return;
       this.lastResponse = Date.now();
       try {
-        const ev = JSON.parse(String(msg.data)) as WsEvent | { type: "pong" };
-        if (ev.type !== "pong") this.onEvent(ev);
+        const ev = JSON.parse(String(msg.data)) as WsEvent | { type: "pong" }
+          | { type: "trajectory.subscription"; request_id: number };
+        if (ev.type === "trajectory.subscription") {
+          if (ev.request_id === this.subscriptionRequest && this.subscribedTurns !== null) {
+            this.onTrajectorySubscribed?.(this.subscribedTurns);
+          }
+        } else if (ev.type !== "pong") this.onEvent(ev);
       } catch {
         // ignore malformed frames
       }

@@ -10,6 +10,26 @@ pub struct DriverStatus {
     pub detail: &'static str,
 }
 
+impl DriverStatus {
+    /// Converts an unavailable FUSE driver into a test failure on strict Linux runs.
+    #[doc(hidden)]
+    pub fn available_for_test(&self) -> Result<bool, VfsError> {
+        let required = cfg!(target_os = "linux")
+            && std::env::var_os("MH_REQUIRE_LINUX_FUSE").is_some_and(|value| value == "1");
+        self.availability_with_requirement(required)
+    }
+
+    fn availability_with_requirement(&self, required: bool) -> Result<bool, VfsError> {
+        if required && !self.available {
+            return Err(VfsError::Unavailable(format!(
+                "MH_REQUIRE_LINUX_FUSE=1 requires an accessible Linux FUSE driver. {}",
+                self.detail
+            )));
+        }
+        Ok(self.available)
+    }
+}
+
 pub fn probe_vfs_driver() -> DriverStatus {
     #[cfg(target_os = "linux")]
     {
@@ -208,10 +228,32 @@ impl MountedWorkspace {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn strict_fuse_requirement_rejects_an_unavailable_driver() {
+        let unavailable = DriverStatus {
+            driver: "fixture",
+            available: false,
+            detail: "The device could not be opened.",
+        };
+        assert!(!unavailable.availability_with_requirement(false).unwrap());
+        assert!(matches!(
+            unavailable.availability_with_requirement(true),
+            Err(VfsError::Unavailable(message)) if message.contains(unavailable.detail)
+        ));
+
+        let available = DriverStatus {
+            available: true,
+            ..unavailable
+        };
+        assert!(available.availability_with_requirement(false).unwrap());
+        assert!(available.availability_with_requirement(true).unwrap());
+    }
+
+    #[cfg(windows)]
     #[test]
     fn winfsp_library_follows_the_process_architecture() {
         assert_eq!(winfsp_library("x86"), Some("winfsp-x86.dll"));

@@ -814,7 +814,7 @@ impl WorkspaceBroker {
                 .is_some_and(|policy| policy.read_only_workspace);
         let read_kind = kind == "read";
         let write_kind = matches!(kind, "edit" | "write" | "fs" | "delete" | "move");
-        let paths = tool_call_paths(&params.tool_call);
+        let (paths, incomplete_locations) = tool_call_paths(&params.tool_call);
         if read_only && !read_kind {
             return Err(AcpError::PermissionDenied(
                 "Read-only turns cannot approve commands or file mutations.".into(),
@@ -822,7 +822,7 @@ impl WorkspaceBroker {
         }
         if write_kind && scoped || filesystem_scoped && (read_kind || !paths.is_empty()) {
             let mut affected = std::collections::HashSet::with_capacity(paths.len());
-            for path in paths {
+            for path in paths.iter().copied() {
                 let target = if matches!(kind, "delete" | "move") {
                     self.entry_target(path)?
                 } else {
@@ -835,7 +835,10 @@ impl WorkspaceBroker {
                 }
                 affected.insert(target);
             }
-            if affected.is_empty() || (kind == "move" && affected.len() < 2) {
+            if affected.is_empty()
+                || (incomplete_locations && (read_kind || write_kind))
+                || (kind == "move" && affected.len() < 2)
+            {
                 return Err(AcpError::PermissionDenied(
                     "A scoped file request must name every affected path. Ask @orchestrator if a shared change is needed.".into(),
                 ));
@@ -860,8 +863,7 @@ impl WorkspaceBroker {
         }
 
         // Check every reported path before approving a brokered read or edit.
-        if matches!(kind, "edit" | "read" | "write" | "fs") {
-            let paths = tool_call_paths(&params.tool_call);
+        if !incomplete_locations && matches!(kind, "edit" | "read" | "write" | "fs") {
             let mut skill_reads = Vec::new();
             let allow_paths = {
                 let skill_roots = self.ctx.skill_read_roots.read().await;
@@ -914,6 +916,7 @@ impl WorkspaceBroker {
         }
 
         if self.ctx.permission_policy == PermissionPolicy::FullAccess
+            && !incomplete_locations
             && (!path_scoped || read_kind || write_kind)
             && let Some(allow) = options.iter().find(|option| option.kind == "allow_once")
         {
@@ -1154,20 +1157,20 @@ fn switch_tool_name(name: &str) -> Option<&str> {
         })
 }
 
-fn tool_call_paths(tool_call: &Value) -> Vec<&str> {
+fn tool_call_paths(tool_call: &Value) -> (Vec<&str>, bool) {
     let mut paths = Vec::new();
-    if let Some(locations) = tool_call.get("locations").and_then(Value::as_array) {
-        for item in locations {
-            let Some(path) = item
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|path| !path.is_empty())
-            else {
-                return Vec::new();
-            };
-            if !paths.contains(&path) {
-                paths.push(path);
+    let mut incomplete = false;
+    if let Some(locations) = tool_call.get("locations").filter(|value| !value.is_null()) {
+        if let Some(locations) = locations.as_array() {
+            for item in locations {
+                match item.get("path").and_then(nonempty_tool_path) {
+                    Some(path) if !paths.contains(&path) => paths.push(path),
+                    Some(_) => {}
+                    None => incomplete = true,
+                }
             }
+        } else {
+            incomplete = true;
         }
     }
     if let Some(input) = tool_call.get("rawInput") {
@@ -1191,17 +1194,20 @@ fn tool_call_paths(tool_call: &Value) -> Vec<&str> {
             &["path", "file_path", "filePath"]
         };
         for key in keys {
-            if let Some(path) = input
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|path| !path.is_empty())
-                && !paths.contains(&path)
-            {
-                paths.push(path);
+            if let Some(value) = input.get(key) {
+                match nonempty_tool_path(value) {
+                    Some(path) if !paths.contains(&path) => paths.push(path),
+                    Some(_) => {}
+                    None => incomplete = true,
+                }
             }
         }
     }
-    paths
+    (paths, incomplete)
+}
+
+fn nonempty_tool_path(value: &Value) -> Option<&str> {
+    value.as_str().filter(|path| !path.is_empty())
 }
 
 pub fn suggest_command_pattern(cmd: &str) -> String {
@@ -1224,6 +1230,18 @@ pub fn wildcard_match(pattern: &str, candidate: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_location_reports_keep_other_declared_paths() {
+        let call = json!({
+            "kind":"move",
+            "locations":[{"path":"source.txt"}, {}, {"path":"destination.txt"}],
+            "rawInput":{"sourcePath":"source.txt","filePath":"related.txt"},
+        });
+        let (paths, incomplete) = tool_call_paths(&call);
+        assert_eq!(paths, ["source.txt", "destination.txt", "related.txt"]);
+        assert!(incomplete);
+    }
 
     #[test]
     fn terminal_output_retains_the_latest_complete_characters_within_the_requested_limit() {
@@ -1450,9 +1468,19 @@ mod tests {
             ssh_config_dir: Some(ssh),
             data_dir: data.clone(),
             worktree_git_dir: None,
-            branch_refs_dir: None,
-            branch_log_file: None,
+            worker_git: None,
+            github: None,
+            tool_cache: None,
         };
+        #[cfg(unix)]
+        {
+            let alias = base.join("data-alias");
+            std::os::unix::fs::symlink(&data, &alias).unwrap();
+            let mut aliased = policy.clone();
+            aliased.data_dir = alias;
+            aliased.allowed_profile_dir = Some(data.clone());
+            assert!(!aliased.allows_broker_read(&profile, &member, None));
+        }
         let broker = WorkspaceBroker::new(
             MemberBrokerContext {
                 session_id: "s1".into(),
@@ -1536,6 +1564,18 @@ mod tests {
         }
         broker.handle_write_text_file(write(&marker)).await.unwrap();
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "changed");
+        let mut incomplete = permission("unexpected", json!({"filePath":denied[0]}));
+        incomplete.tool_call["locations"] = json!([{}]);
+        assert!(matches!(
+            broker.handle_request_permission(incomplete).await,
+            Err(AcpError::PermissionDenied(_))
+        ));
+        let mut incomplete = permission("unexpected", json!({"filePath":marker}));
+        incomplete.tool_call["locations"] = json!([{}, {"path":marker}]);
+        assert_eq!(
+            broker.handle_request_permission(incomplete).await.unwrap()["outcome"]["outcome"],
+            "cancelled"
+        );
         assert_eq!(
             broker
                 .handle_request_permission(permission("execute", json!({})))

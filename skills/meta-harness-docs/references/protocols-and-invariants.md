@@ -16,12 +16,29 @@ Any code change to Meta-Harness **must preserve every invariant** defined in `AG
 
 - **Zero External Script Runtimes:** `meta-harness mcp-bridge` runs inside the Rust binary and forwards stdio JSON-RPC to a separate loopback listener (`POST /internal/mcp`). Its `MH_BRIDGE_TOKEN` is scoped to the active session member. Keep the bridge off the public listener.
 - **Tool scope** Apply the same role, isolation, and project-memory rules to tool discovery and execution. Use the active turn role when available.
+- **Runtime lifetime.** Reserve queued chain work before spawning it. Reclaim idle session state under the registry lock with sole ownership and after checking pending work, live clients, open terminals, and recovery state. The supervisor owns detached worker scopes independently. Wait for terminal exit and SSH cleanup before pruning worktrees.
 - **Turn lifetime** Fence mutating MCP calls, activity records, and post-turn Git changes with the active turn and cancellation epoch. Close finished chat segments to late deltas. Pause the stream watchdog during permissions, user questions, peer consultations, and ACP terminal exit waits.
 - **Post-merge checks** Read configured commands from SQLite. Hold the merge lock only for Git operations. Supersede older checks when integration advances and sync idle peers after a successful check for the current commit.
 - **Workspace access** Intersect persona and dispatch writable globs and apply every read-only list. Carry restrictions from prior personas through quota failover and resume. A temporary read-only review shares integration without assigning it as the executor checkout. Keep rollback copies in server-private storage. Preserve pre-existing edits, including protected ignored files, and integration merge parents. Enforce container file policies in the broker even under Full access.
 - **Hop Guard (`max_hops`):** Every user message creates a `chain_id` with `max_hops` (default `6`, tunable `2–16`). Agent-initiated `@mentions`, `chat_send_message`, and `peer_consult` increment `hops_used`; reaching `max_hops` pauses further routing and emits `switch.hop_limit_paused` so the UI offers **Continue**.
 - **Wait-For Graph Deadlock Prevention:** Before blocking on `peer_consult(caller -> target)`, check `WaitForGraph::would_create_cycle(caller, target)`. Reject cycles immediately with structured MCP guidance advising asynchronous `chat_send_message` instead.
 - **Prompt Cancellation:** `POST /api/sessions/{id}/cancel` advances the cancellation epoch, stops active chains, closes pending permissions and user questions, and clears the consult graph. Active prompt cleanup signals ACP `session/cancel` within its cancellation budget.
+
+### Trajectory REST and WebSocket contract
+
+`GET /api/trajectories?session_id=<id>` lists turn summaries. `GET /api/trajectories/{turn_id}` returns a bounded page in ascending event ID order. The default is the newest 150 events. `limit` accepts up to 500, subject to a 512 KiB event data budget. Large individual payloads are shortened for the interactive view at 16 KiB.
+
+| Query | Rows returned |
+| --- | --- |
+| Omit both cursors | The newest events |
+| `before_id=<id>` | The nearest older events, excluding the cursor |
+| `after_id=<id>` | The next newer events, excluding the cursor. Use `after_id=0` to start from the beginning. |
+
+Supply a single cursor per request. The response retains `trajectory`, `events`, and `resolved_questions`, and adds `oldest_id`, `has_more`, and `total_events`. `oldest_id` is null for an empty page. `has_more` refers to the direction queried. Continue backward from `oldest_id` or forward from the last returned event ID.
+
+Set the active session when opening `/api/ws?session_id=<id>` or send a `set_session` command. Changing the active session clears trajectory subscriptions. `subscribe_trajectory` replaces the subscription with up to 128 turn IDs. The existing `turn_id` form still subscribes to a single turn. Use `turn_ids: []` or `turn_id: null` to clear it. A supplied `request_id` is echoed as `trajectory.subscription` after the server applies the subscription.
+
+The active session receives `trajectory.counters` with optional `latest_activity` previews up to 160 characters. `trajectory.event` is sent only for subscribed turns in that session. On reconnect, restore subscriptions, catch up with `after_id`, and deduplicate events by ID before grouping tool calls. The session JSON export includes the full persisted event payloads. MCP `trajectory_read` keeps its existing `detail` and zero-based `page` contract with a 16 KiB page budget.
 
 ---
 
@@ -36,6 +53,8 @@ Any code change to Meta-Harness **must preserve every invariant** defined in `AG
 
 - **Main Checkout Untouched** Keep the user's primary checkout untouched until explicit promotion. The integration lock protects merge, squash, and patch promotion. Clean merges integrate without a model call. Abort a conflicting merge and first ask the executor to resolve it in its own checkout, with orchestrator fallback.
 - **Virtual checkout lifecycle** WinFsp needs an unused mount path. Preserve the linked checkout's Git pointer while mounted and restore the backing directory after teardown or startup failure. Unmount before pruning checkout storage. Keep SSH manifest caches while their sources are active. Only local virtual Git mounts have filesystem monitor credentials.
+- **Checkout recovery** Verify the registered checkout and its Git metadata before accepting changes. A detached or switched checkout can belong to a session without being safe to commit. Preserve that work separately or stop cleanup and report what needs attention.
+- **Container Git.** Writable workers on managed local Git checkouts use private refs, an index, and object storage. Keep shared objects read-only for workers. Check the checkout identity, verify the sealed successful result, import accepted objects, and check the expected previous revision before advancing its ref. Interrupted state can be retained for explicit Resume. A recovery error names the checkout, private Git state, and any protected baseline material to preserve. Post-merge checks publish their results, and background updates stay private. The design record is `docs/adr/0001-private-worker-git-state.md` in the source checkout.
 - **SSH execution** Use verified OpenSSH host keys and batch authentication. The project stores only connection coordinates. The container needs operator opt-in. Keep ACP harnesses local, sync sparse edits before remote commands, and pull tracked changes and new non-ignored files when the command finishes. Keep diagnostics separate from file bytes. Release the command lock after the Web Shell's initial sync. Brokered SSH terminals require unrestricted access.
 - **Managed Git:** Use the worktree broker for Git operations. Its commands suppress hooks and filesystem monitor callbacks. Diffs disable external diff tools and text conversion.
 - **Canonical Path Containment:** Always resolve filesystem targets via `expand_user_path`, `dunce::canonicalize` / `normalize_for_create`, `is_path_within`, and directory-handle-scoped opens (`mh-core::scoped_file`) that reject substituted symlinks/links (preventing `..` traversal, symlink swap races, and Windows verbatim `\\?\` prefixes that break Git and Node).

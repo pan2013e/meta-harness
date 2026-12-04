@@ -35,6 +35,7 @@ impl TreeSource for Fixture {
 async fn mounted_workspace_serves_real_file_operations_or_reports_the_missing_driver() {
     let result = probe_vfs_driver();
     eprintln!("{}: {}", result.driver, result.detail);
+    let available = result.available_for_test().unwrap();
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("mounted");
     std::fs::create_dir(&target).unwrap();
@@ -48,7 +49,7 @@ async fn mounted_workspace_serves_real_file_operations_or_reports_the_missing_dr
         .await
         .unwrap(),
     );
-    if !result.available {
+    if !available {
         assert!(!result.detail.is_empty());
         assert!(matches!(
             MountedWorkspace::mount(workspace, &target).await,
@@ -108,7 +109,7 @@ async fn mounted_workspace_serves_real_file_operations_or_reports_the_missing_dr
 async fn windows_restores_git_backing_after_mount_failure_unmount_and_drop() {
     let result = probe_vfs_driver();
     eprintln!("{}: {}", result.driver, result.detail);
-    if !result.available {
+    if !result.available_for_test().unwrap() {
         return;
     }
     let temp = tempfile::tempdir().unwrap();

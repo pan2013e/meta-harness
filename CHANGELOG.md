@@ -2,9 +2,50 @@
 
 ## Unreleased
 
-- Bundle the FUSE mount helper and an opt-in Compose override for Docker virtual and SSH workspaces.
-- Include the override in the Docker build context, preserve existing network overlays, and document host-specific AppArmor requirements.
-- Align Windows MSVC runtime linkage and record npm install-script choices for the pinned web build dependencies.
+### GitHub and development
+
+- Connect GitHub from Settings using GitHub CLI. Choose an accessible public, private, or organization repository in the clone picker, or keep using a repository URL.
+- Keep GitHub access for container agents off by default. The workspace owner can enable it in Settings for eligible agent turns.
+- Include GitHub CLI, stable Rust, Cargo, rustfmt, and Clippy in the Docker image. Run the installed tools directly on the read-only filesystem. Test the packaged development environment on both Linux architectures.
+- Let container build tools move files between writable checkout directories while preserving worker filesystem and signal restrictions.
+- Show **Require sign-in** when an installed harness needs authentication.
+- Update the HTML sanitizer used by the Monaco editor.
+- Recognize GitHub CLI sign-in prompts that report copying the code to the clipboard. Retry a failed repository page even after clearing the search.
+
+The Docker images include third-party packages with outstanding advisory matches. Review the [container inventory and limitations](https://github.com/pan2013e/meta-harness/blob/main/docs/SECURITY-AUDIT.md#container-dependency-inventory) and the release workflow reports before deployment.
+
+### Setup and upgrades
+
+- Check Git, harness readiness, and workspace setup from the first-run screen. Add installation steps for the unsigned Apple Silicon app.
+- Save a private SQLite snapshot before upgrading an existing database schema. Keep up to five verified migration backups separately from disposable caches. The database filesystem must support hard links for upgrades. Allow space for a snapshot.
+- Export a local diagnostics report with bounded operational events and selected status fields. The export omits raw logs, conversation content, credentials, environment variables, and host paths.
+- Require a real Linux FUSE mount and a loopback OpenSSH round trip in CI. Add a manual release checklist for live harnesses, native packages, containers, and Beta workspace testing.
+- Align the Windows MSVC build with the tokenizer's static C runtime and record npm install-script choices for the pinned web build dependencies.
+- Bundle the FUSE mount helper and an opt-in Compose override for Docker virtual and SSH workspaces. Verify the deployment files in CI and document how to retain existing network and AppArmor settings.
+- Retain the snapshot from the current upgrade even if the system clock moves backward.
+
+### Sessions and client compatibility
+
+- Open SSH repositories initialized without Git templates, where the repository's `info` directory may be missing.
+- Close affected Web Shells before archiving a chat, deleting a session or project, or removing a member. Cleanup waits for shell exit and SSH synchronization.
+- Show a compact live activity summary in collapsed turns. Expand a turn to fetch its steps, then load older steps as needed. Session exports retain the full history.
+- Reclaim completed routing chains and idle session runtimes while preserving queued work, pending decisions, and active shells.
+- Deliver the first streamed reply to peers that already saw its empty placeholder. WebSocket clients should replace a placeholder when `chat.message_created` repeats its ID with a higher sequence and reorder the reply.
+- Let Stop All signal other turns while an already accepted Git publication finishes. Retire obsolete in-memory recovery snapshots while preserving saved recovery records.
+- **API change.** Trajectory detail reads default to the latest 150 events. Page backward with `before_id` and catch up with `after_id`. WebSocket clients must subscribe to receive detailed events and restore their subscriptions after reconnecting. The existing single-turn subscription still works.
+
+### Workspaces and recovery
+
+- Mark virtual worktrees and SSH workspaces as **Beta**. Native Git worktrees remain the default.
+- Put **Refresh** beside the **Skills** heading and keep the directory path and installation actions readable on small screens.
+- Show the port and a retry action when a workspace preview cannot reach a stopped demo. Direct requests keep gateway errors and preserve the demo's own HTTP status when it responds.
+- Give writable container workers private Git state. The broker verifies successful work before updating a session branch. Shared Git objects remain read-only to workers.
+- Check the checkout's Git metadata before saving a turn. Preserve detached and switched-branch work separately during cleanup and stop if recovery cannot be verified.
+- Handle incomplete tool permission requests and file replacements during scoped rollback more conservatively.
+- Preserve Quick Session drafts hidden by Git status preferences and stop SSH cleanup when it would discard a nested repository.
+- Keep SSH worktrees available when remote synchronization is still unconfirmed. Report recovery locations and count retained Quick Session files in storage.
+- Respect repository-local Git exclusions in private checkouts and verify the branch while recovering an interrupted index update.
+- Keep an already loaded demo visible when a background availability check fails. Refresh explicitly to reload it.
 
 ## 0.28.6
 

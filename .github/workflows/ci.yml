@@ -43,6 +43,37 @@ jobs:
           trap 'rm -rf -- "$deployment"' EXIT
           docker buildx build --target deployment --output "type=local,dest=$deployment" .
           bash scripts/test-deployment-compose.sh "$deployment"
+      - name: Prepare Linux FUSE and loopback SSH tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          # Prevent package installation from starting the system SSH listener.
+          sudo systemctl mask --runtime ssh.socket ssh.service sshd.service
+          for unit in ssh.socket ssh.service sshd.service; do
+            if systemctl is-active --quiet "$unit"; then
+              sudo systemctl stop "$unit"
+            fi
+          done
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends fuse3 openssh-server
+          if systemctl is-active --quiet ssh.socket ssh.service sshd.service; then
+            echo 'The system SSH listener unexpectedly started.' >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /run/sshd
+          test -x /usr/sbin/sshd
+          command -v ssh
+          command -v ssh-keygen
+          command -v fusermount3
+          if [[ ! -c /dev/fuse ]]; then
+            sudo modprobe fuse
+            sudo udevadm settle
+          fi
+          if [[ ! -c /dev/fuse ]] || ! : <>/dev/fuse; then
+            echo 'The CI user must be able to open /dev/fuse for reading and writing.' >&2
+            exit 1
+          fi
+          printf '%s\n' MH_REQUIRE_LINUX_FUSE=1 MH_REQUIRE_LOOPBACK_SSH=1 >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace

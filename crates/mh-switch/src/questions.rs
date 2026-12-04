@@ -15,6 +15,12 @@ pub(crate) struct UserQuestions {
     pending: HashMap<String, PendingQuestion>,
 }
 
+impl UserQuestions {
+    pub(crate) fn is_idle(&self) -> bool {
+        self.active_turns.is_empty() && self.pending.is_empty()
+    }
+}
+
 struct PendingQuestion {
     turn_id: String,
     question: Question,
@@ -28,7 +34,9 @@ impl SwitchEngine {
         caller: &str,
         question: Question,
     ) -> Result<QuestionResponse, SwitchError> {
-        let runtime = self.runtime(session_id).await;
+        let runtime = self.get_runtime(session_id).await.ok_or_else(|| {
+            SwitchError::Validation("Questions require an active chat turn.".into())
+        })?;
         let turn_id = runtime
             .member_statuses
             .read()
@@ -79,7 +87,10 @@ impl SwitchEngine {
         id: &str,
         mut answer: QuestionResponse,
     ) -> Result<ChatMessage, SwitchError> {
-        let runtime = self.runtime(session_id).await;
+        let runtime = self
+            .get_runtime(session_id)
+            .await
+            .ok_or_else(|| SwitchError::NotFound("This question is no longer open.".into()))?;
         let mut state = runtime.user_questions.lock().await;
         let request = state
             .pending
@@ -106,7 +117,9 @@ impl SwitchEngine {
     }
 
     pub(crate) async fn close_questions(&self, session_id: &str, turn: Option<&str>) {
-        let runtime = self.runtime(session_id).await;
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return;
+        };
         let ids = {
             let mut state = runtime.user_questions.lock().await;
             if let Some(turn) = turn {
@@ -146,12 +159,17 @@ impl SwitchEngine {
         {
             return;
         }
-        let runtime = self.runtime(session_id).await;
-        let state = runtime.user_questions.lock().await;
+        let runtime = self.get_runtime(session_id).await;
+        let state = match &runtime {
+            Some(runtime) => Some(runtime.user_questions.lock().await),
+            None => None,
+        };
         for message in messages {
             if message.kind == MessageKind::UserQuestion
                 && message.metadata["question_state"] == "pending"
-                && !state.pending.contains_key(&message.id)
+                && !state
+                    .as_ref()
+                    .is_some_and(|state| state.pending.contains_key(&message.id))
             {
                 if let Ok(current) = self.store.get_message(&message.id) {
                     message.metadata = current.metadata;

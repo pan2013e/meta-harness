@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Crown,
+  Github,
   Globe,
   HardDrive,
   KeyRound,
@@ -26,10 +27,10 @@ import {
 import { api } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type SettingsSection } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
+import { saveGeneratedFile } from "../common/FileDownload";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
-import { HelpBubble } from "../common/HelpBubble";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
 import { MemberAccessEditor } from "../common/AccessScopeFields";
@@ -40,6 +41,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { AuthenticationSettings } from "./AuthenticationSettings";
 import { PackagesSettings } from "./PackagesSettings";
 import { NetworkSettings } from "./NetworkSettings";
+import { GitHubSettings } from "./GitHubSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
@@ -52,6 +54,7 @@ const allSections = [
   ["appearance", "Appearance", Palette],
   ["notifications", "Notifications", Bell],
   ["network", "Network", Globe],
+  ["github", "GitHub", Github],
   ["authentication", "Authentication", KeyRound],
   ["packages", "Packages", Package],
   ["storage", "Storage & Data", HardDrive],
@@ -76,6 +79,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
@@ -84,6 +88,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
   const [showUninstalled, setShowUninstalled] = useState(false);
   const [buildInfo, setBuildInfo] = useState<Awaited<ReturnType<typeof api.buildInfo>> | null>(null);
+
+  const exportDiagnostics = async () => {
+    setExportingDiagnostics(true);
+    try {
+      await saveGeneratedFile("meta-harness-diagnostics.json", api.exportDiagnostics);
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      setExportingDiagnostics(false);
+    }
+  };
 
   const [personaHandle, setPersonaHandle] = useState("codex-reviewer");
   const [personaAdapter, setPersonaAdapter] = useState("codex");
@@ -273,7 +288,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     const sid = activeSession.id;
     setSaving(handle);
     try {
-      await api.deleteMember(sid, handle);
+      const result = await api.deleteMember(sid, handle);
+      if (result.harness_warnings?.length) notifyInApp(result.harness_warnings.join("\n"), "warning");
       if (useAppStore.getState().activeSession?.id === sid) {
         await selectSession(sid);
       }
@@ -341,14 +357,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </nav>
 
           <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-5 sm:px-7 sm:py-6">
-            {section === "personas" ? <GlobalPersonas /> : <header className="mb-5 border-b border-line pb-4">
+            {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
+              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-5 border-b border-line pb-4">
               <div className="flex items-center gap-1">
                 <h2 className="text-lg font-semibold tracking-tight text-ink">
                   {sections.find(([id]) => id === section)?.[1]}
                 </h2>
-                {section === "skills" && <HelpBubble topic="Skills">
-                  Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
-                </HelpBubble>}
               </div>
               {section === "session" && activeSession && <p className="mt-1 truncate text-xs text-ink-soft">{activeSession.title}</p>}
             </header>}
@@ -356,6 +370,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {remote && section === "authentication" && <AuthenticationSettings />}
             {remote && section === "packages" && <PackagesSettings />}
             {section === "network" && <NetworkSettings />}
+            {section === "github" && <GitHubSettings />}
             {section === "about" && (showLicenses ? (
               <LicenseNotices onBack={() => setShowLicenses(false)} />
             ) : (
@@ -380,6 +395,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </div>
                 {remote ? <AboutUpdates container /> : (window.metaHarnessDesktop?.windowsStore ||
                   (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || window.metaHarnessDesktop))) && <AboutUpdates />}
+                <div className="space-y-2 border-t border-line pt-4">
+                  <h3 className="font-medium">Diagnostics</h3>
+                  <p className="text-xs text-ink-muted">Download system and app status to include in a support report.</p>
+                  <button type="button" className="settings-button" disabled={exportingDiagnostics}
+                    onClick={() => void exportDiagnostics()}>
+                    {exportingDiagnostics ? "Preparing diagnostics…" : "Export diagnostics"}
+                  </button>
+                </div>
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Licenses</h3>
                   <button type="button" className="settings-button" onClick={() => setShowLicenses(true)}>Third-party license notices</button>
@@ -429,6 +452,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       </div>
                     </div>
 
+                    {storageSummary.accounting_incomplete && (
+                      <p className="text-ink-muted text-xs">Storage totals exclude database backups because their inventory is unavailable.</p>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="rounded-xl border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">SQLite Database &amp; WAL</div>
@@ -460,6 +486,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           {formatBytes(storageSummary.archived_bytes)}
                         </div>
                       </div>
+                      {(storageSummary.recovered_workspace_bytes ?? 0) > 0 && (
+                        <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2">
+                          <div className="text-ink-muted text-[11px]">Recovered workspaces</div>
+                          <div className="font-mono text-sm font-semibold text-ink mt-0.5">
+                            {formatBytes(storageSummary.recovered_workspace_bytes ?? 0)}
+                          </div>
+                          <p className="text-ink-muted text-xs mt-1">Cleanup retains these files and excludes them from reclaimed space.</p>
+                        </div>
+                      )}
                       <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
                         <div>
                           <div className="text-ink-muted text-[11px]">
@@ -603,6 +638,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   installedProbes.map((probe) => {
                     const quota = quotas[probe.adapter_id];
                     const adapter = adapters[probe.adapter_id];
+                    const needsSignIn = !probe.auth_detected && probe.auth_required === true;
                     const isAntigravityCli = adapter?.quota_provider === "google_local"
                       && /(?:^|[\\/])(?:agy|antigravity)(?:\.(?:exe|cmd|bat|ps1))?$/i.test(probe.resolved_command ?? "");
                     const catalog = adapterCatalogs[probe.adapter_id];
@@ -663,8 +699,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               </p>
                             )}
                           </div>
-                          <span className="rounded-full px-2 py-0.5 text-[11px] bg-pos-soft text-pos shrink-0">
-                            Available
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                            needsSignIn ? "bg-warn-soft text-warn" : probe.auth_detected ? "bg-pos-soft text-pos" : "bg-inset text-ink-muted"
+                          }`}>
+                            {needsSignIn ? "Require sign-in" : probe.auth_detected ? "Available" : "Sign-in unverified"}
                           </span>
                         </div>
                         <HarnessMaintenance
@@ -807,7 +845,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               </div>
             )}
 
-            {section === "skills" && <SkillsSettings key={activeProjectId ?? "standalone"} />}
 
             {section === "session" && (
               <div className="space-y-5 text-xs">

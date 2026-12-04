@@ -18,7 +18,10 @@ pub(super) async fn recover_checkouts(
     session: &str,
     only: Option<&Path>,
 ) -> Result<BTreeSet<PathBuf>, AcpError> {
-    let repo = dunce::canonicalize(repo)?;
+    let repo = repo.to_owned();
+    let repo = tokio::task::spawn_blocking(move || dunce::canonicalize(repo))
+        .await
+        .map_err(io::Error::other)??;
     let session_dir = session_worktree_dir(&repo, session);
     if mh_core::normalize_for_create(&session_dir)? != session_dir {
         return Err(AcpError::Git(
@@ -57,26 +60,38 @@ pub(super) async fn recover_checkouts(
         let branch = record
             .iter()
             .find_map(|field| std::str::from_utf8(field.strip_prefix(b"branch ")?).ok());
-        let (Some(path), Some(branch)) = (path, branch) else {
+        let head = record
+            .iter()
+            .find_map(|field| std::str::from_utf8(field.strip_prefix(b"HEAD ")?).ok());
+        let (Some(path), Some(head)) = (path, head) else {
             continue;
         };
         if path.parent() != Some(session_dir.as_path())
             || only.as_ref().is_some_and(|only| only != &path)
-            || !managed_branch(&path, branch, &branch_prefix)
+            || super::metadata::role(&path).is_none()
+            || !super::metadata::oid(head)
+            || (branch.is_none() && !record.contains(&b"detached".as_slice()))
         {
             continue;
         }
         managed.insert(path.clone());
+        let _lock = crate::virtual_worktrees::lock_checkout(&path).await?;
         if crate::virtual_worktrees::workspace(&path).is_some() {
             continue;
         }
         crate::virtual_worktrees::ensure_native_mount_idle(&path)?;
-        if recover_backing(&repo, &session_dir, &path, branch, &branch_prefix).await? {
+        if recover_backing(&repo, &session_dir, &path, head, branch, &branch_prefix).await? {
             continue;
         }
         match tokio::fs::symlink_metadata(&path).await {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 crate::virtual_worktrees::ensure_native_mount_idle(&path)?;
+                if branch.is_none() || crate::virtual_worktrees::has_virtual_backing(&path) {
+                    return Err(AcpError::Git(format!(
+                        "Could not restore the backing pointer for {} at {head}; the checkout registration has been retained.",
+                        path.display()
+                    )));
+                }
                 let arg = dunce::simplified(&path).to_string_lossy();
                 // Git removes the single matching registration and leaves its
                 // branch intact. No live checkout is passed to this command.
@@ -118,7 +133,8 @@ async fn recover_backing(
     repo: &Path,
     parent: &Path,
     path: &Path,
-    branch: &str,
+    listed_head: &str,
+    branch: Option<&str>,
     branch_prefix: &str,
 ) -> Result<bool, AcpError> {
     let mut siblings = match tokio::fs::read_dir(parent).await {
@@ -150,46 +166,84 @@ async fn recover_backing(
     let mut recovered = false;
     for backup in candidates {
         let backup_pointer = backup.join("git-pointer");
-        let Some(saved) = read_pointer(&backup_pointer)? else {
+        let Ok(Some(saved)) = read_pointer(&backup_pointer).await else {
             continue;
         };
         let Some(directory) = saved.strip_prefix("gitdir: ").map(str::trim_end) else {
             continue;
         };
         let directory = path.join(directory);
-        let Ok(metadata) = dunce::canonicalize(&directory) else {
+        let Ok(metadata) = tokio::task::spawn_blocking(move || dunce::canonicalize(directory))
+            .await
+            .map_err(io::Error::other)?
+        else {
             continue;
         };
         if metadata.parent() != Some(common_worktrees.as_path()) {
             continue;
         }
-        let Some(head) = read_pointer(&metadata.join("HEAD"))? else {
+        let Ok(Some(common_pointer)) = read_pointer(&metadata.join("commondir")).await else {
             continue;
         };
-        let Some(head) = head.trim_end().strip_prefix("ref: ") else {
+        let candidate = metadata.join(common_pointer.trim_end());
+        let Ok(recovered_common) =
+            tokio::task::spawn_blocking(move || dunce::canonicalize(candidate))
+                .await
+                .map_err(io::Error::other)?
+        else {
             continue;
         };
-        if head != branch {
-            if !managed_branch(path, head, branch_prefix) {
-                continue;
-            }
-            let resolves_to_branch = git_value(repo, &["symbolic-ref", "--quiet", head])
-                .await
-                .is_ok_and(|resolved| resolved == branch);
-            let resolves_to_head = git_value(repo, &["symbolic-ref", "--quiet", branch])
-                .await
-                .is_ok_and(|resolved| resolved == head);
-            if !resolves_to_branch && !resolves_to_head {
-                continue;
-            }
+        if Some(recovered_common.as_path()) != common_worktrees.parent() {
+            continue;
         }
-        let Some(back) = read_pointer(&metadata.join("gitdir"))? else {
+        let Ok(Some(head)) = read_pointer(&metadata.join("HEAD")).await else {
+            continue;
+        };
+        let raw = head.trim_end();
+        if let Some(branch) = branch {
+            let Some(reference) = raw.strip_prefix("ref: ") else {
+                continue;
+            };
+            if reference != branch {
+                if !managed_branch(path, reference, branch_prefix)
+                    || !managed_branch(path, branch, branch_prefix)
+                {
+                    continue;
+                }
+                let forward = git_value(
+                    repo,
+                    &["symbolic-ref", "--quiet", "--no-recurse", reference],
+                )
+                .await
+                .is_ok_and(|value| value == branch);
+                let backward =
+                    git_value(repo, &["symbolic-ref", "--quiet", "--no-recurse", branch])
+                        .await
+                        .is_ok_and(|value| value == reference);
+                if !forward && !backward {
+                    continue;
+                }
+            }
+            if !git_value(repo, &["rev-parse", "--verify", branch])
+                .await
+                .is_ok_and(|oid| oid == listed_head)
+            {
+                continue;
+            }
+        } else if raw != listed_head {
+            continue;
+        }
+        let Ok(Some(back)) = read_pointer(&metadata.join("gitdir")).await else {
             continue;
         };
         if mh_core::normalize_for_create(&metadata.join(back.trim_end()))? != pointer {
             continue;
         }
-        match read_pointer(&pointer)? {
+        if crate::virtual_worktrees::workspace(path).is_some() {
+            return Ok(false);
+        }
+        crate::virtual_worktrees::ensure_native_mount_idle(path)?;
+        match read_pointer(&pointer).await? {
             Some(current) if current == saved => {}
             Some(_) => continue,
             None => {
@@ -224,8 +278,9 @@ async fn recover_backing(
     Ok(recovered)
 }
 
-fn read_pointer(path: &Path) -> io::Result<Option<String>> {
-    match mh_core::scoped_file::open_read(path) {
+async fn read_pointer(path: &Path) -> io::Result<Option<String>> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || match mh_core::scoped_file::open_read(&path) {
         Ok(file) => {
             let mut text = String::new();
             file.take(POINTER_LIMIT + 1).read_to_string(&mut text)?;
@@ -236,7 +291,9 @@ fn read_pointer(path: &Path) -> io::Result<Option<String>> {
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
-    }
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 async fn ensure_empty_checkout(path: &Path) -> Result<(), AcpError> {
@@ -368,5 +425,45 @@ mod tests {
             std::fs::read(unrelated.join("user-note")).unwrap(),
             b"leave this file alone"
         );
+    }
+
+    #[tokio::test]
+    async fn detached_and_switched_backing_recovery_skip_malformed_sibling_pointers() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = dunce::canonicalize(temp.path()).unwrap();
+        init_git_repo(&repo).await.unwrap();
+        for (session, switch) in [
+            ("detached-pointer", vec!["switch", "--detach"]),
+            ("switched-pointer", vec!["switch", "-c", "foreign-backup"]),
+        ] {
+            let checkout = ensure_session_integration_worktree(&repo, session)
+                .await
+                .unwrap();
+            git_change(&checkout.path, &switch).await.unwrap();
+            let head = git_value(&checkout.path, &["rev-parse", "HEAD"])
+                .await
+                .unwrap();
+            let parent = checkout.path.parent().unwrap();
+            let bad = parent.join(".mh-vfs-checkout-aaa");
+            let good = parent.join(".mh-vfs-checkout-good");
+            std::fs::create_dir(&bad).unwrap();
+            std::fs::write(bad.join("git-pointer"), [0xff, 0xfe]).unwrap();
+            std::fs::create_dir(&good).unwrap();
+            std::fs::rename(checkout.path.join(".git"), good.join("git-pointer")).unwrap();
+            std::fs::remove_dir(&checkout.path).unwrap();
+            recover_checkouts(&repo, session, Some(&checkout.path))
+                .await
+                .unwrap();
+            let verified = super::super::verify_managed_checkout(&repo, &checkout.path)
+                .await
+                .unwrap();
+            assert_eq!(verified.head(), head);
+            assert!(!verified.is_managed_head());
+            assert!(!good.exists());
+            assert_eq!(
+                std::fs::read(bad.join("git-pointer")).unwrap(),
+                [0xff, 0xfe]
+            );
+        }
     }
 }

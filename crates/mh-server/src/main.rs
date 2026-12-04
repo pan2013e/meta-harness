@@ -9,12 +9,18 @@ use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{
+    Layer,
+    filter::{FilterExt, filter_fn},
+    layer::SubscriberExt,
+    util::SubscriberInitExt,
+};
 
 use mh_acp::{AcpSupervisor, QuotaTracker, open_url_in_browser};
 use mh_core::{AppConfig, AppPaths};
 use mh_server::auth::{AuthConfig, generate_random_hex_token, load_or_save_pairing_token};
 use mh_server::mcp_bridge::run_mcp_bridge;
-use mh_server::{AppState, build_bridge_router, build_router};
+use mh_server::{AppState, build_bridge_router, build_router, diagnostics};
 use mh_store::Store;
 use mh_switch::SwitchEngine;
 use tokio::sync::oneshot;
@@ -264,9 +270,16 @@ async fn run(
         return Ok(run_mcp_bridge(url, session, caller).await?);
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+    tracing_subscriber::registry()
+        .with(diagnostics::layer())
+        .with(
+            tracing_subscriber::fmt::layer().with_filter(
+                EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| EnvFilter::new("info"))
+                    .and(filter_fn(|metadata| {
+                        metadata.target() != diagnostics::TARGET
+                    })),
+            ),
         )
         .init();
 
@@ -340,9 +353,15 @@ async fn run(
         _ => None,
     };
 
-    let store = Store::open(&paths.db_path())?;
-    let recovered = store.reconcile_startup_state()?;
+    let database_path = paths.db_path();
+    let (store, recovered) = tokio::task::spawn_blocking(move || {
+        let store = Store::open(&database_path)?;
+        let recovered = store.reconcile_startup_state()?;
+        Ok::<_, mh_store::StoreError>((store, recovered))
+    })
+    .await??;
     if recovered != mh_store::StartupReconciliation::default() {
+        diagnostics::record(diagnostics::EventCode::InterruptedTurnRecovery);
         tracing::info!(?recovered, "Reconciled interrupted sessions");
     }
     if auth.workspace_root.is_some() {
@@ -386,6 +405,7 @@ async fn run(
         paths,
         auth.workspace_root.clone(),
     );
+    switch.load_agent_github_access().await?;
 
     let proxy_health_task = tokio::spawn(mh_server::proxy_health::run_periodically());
 
@@ -399,11 +419,15 @@ async fn run(
         switch: Arc::clone(&switch),
         auth: auth.clone(),
         harness_jobs: Default::default(),
+        github: Default::default(),
+        terminals: Default::default(),
     };
+    let github = state.github.clone();
 
     let bridge_router = build_bridge_router(state.clone());
     let bridge_task = tokio::spawn(async move {
         if let Err(error) = axum::serve(bridge_listener, bridge_router).await {
+            diagnostics::record(diagnostics::EventCode::BridgeListenerFailed);
             warn!(%error, "local MCP listener stopped");
         }
     });
@@ -427,6 +451,7 @@ async fn run(
     let display_url = display_url.as_str().to_string();
 
     check_backend_memory(memory_limit)?;
+    diagnostics::record(diagnostics::EventCode::ServerStarted);
     info!("Meta-Harness listening on {scheme}://{local_addr}");
     if cli.desktop_child {
         use std::io::Write;
@@ -448,7 +473,11 @@ async fn run(
     }
 
     let app = build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let shutdown = shutdown_signal(tray_shutdown, cli.desktop_child);
+    let stop_github = github.clone();
+    let shutdown = async move {
+        shutdown_signal(tray_shutdown, cli.desktop_child).await;
+        stop_github.signal_shutdown();
+    };
     let serving = async {
         if let Some(tls) = tls {
             let handle = axum_server::Handle::new();
@@ -473,6 +502,7 @@ async fn run(
     };
 
     info!("shutting down ACP child processes...");
+    github.shutdown().await;
     supervisor.shutdown_all().await;
     mh_acp::virtual_worktrees::unmount_all().await;
     bridge_task.abort();
@@ -520,6 +550,7 @@ async fn watch_backend_memory(limit: Option<NonZeroU32>) -> anyhow::Error {
     loop {
         samples.tick().await;
         if let Err(error) = check_backend_memory(limit) {
+            diagnostics::record(diagnostics::EventCode::MemoryGuardStoppedBackend);
             warn!(%error, "Stopping the backend under its RAM guard");
             return error;
         }

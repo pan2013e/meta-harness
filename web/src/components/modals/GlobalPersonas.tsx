@@ -1,12 +1,13 @@
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import type { GlobalPersona } from "../../types/api";
 import { PersonaModelFields } from "./PersonaModelFields";
 import { AccessScopeBadges, AccessScopeFields, normalizeAccessScope } from "../common/AccessScopeFields";
+import { HelpBubble } from "../common/HelpBubble";
 
 const fieldClass = "w-full min-w-0 rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink";
 const actionClass = "settings-button";
@@ -29,6 +30,7 @@ export function GlobalPersonas() {
   })));
   const [editor, setEditor] = useState<{ persona: GlobalPersona; creating: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
+  const headingId = useId();
   const adapterIds = Object.keys(adapters);
 
   const run = async (action: () => Promise<void>) => {
@@ -81,13 +83,23 @@ export function GlobalPersonas() {
   };
 
   return (
-    <section className="space-y-4 text-xs">
-      <div className="flex justify-end">
-        <button type="button" className={actionClass} disabled={saving || !adapterIds.length}
-          onClick={startCreating}>
-          <Plus className="mr-1 inline h-3.5 w-3.5" /> New global persona
+    <section aria-labelledby={headingId} className="space-y-4 text-xs">
+      <header className="flex items-center justify-between gap-2 border-b border-line pb-4 sm:gap-3">
+        <div className="flex min-w-0 items-center gap-1">
+          <h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink sm:text-lg">
+            Global Personas
+          </h2>
+          <HelpBubble topic="Global personas">
+            New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
+          </HelpBubble>
+        </div>
+        <button type="button" aria-label="New global persona" className={`${actionClass} shrink-0`}
+          disabled={saving || !adapterIds.length} onClick={startCreating}>
+          <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          <span className="sm:hidden">New</span>
+          <span className="hidden sm:inline">New global persona</span>
         </button>
-      </div>
+      </header>
       {editor && (
         <form className="settings-card space-y-3"
           onSubmit={(event) => { event.preventDefault(); void save(); }}>
@@ -165,7 +177,7 @@ export function GlobalPersonas() {
             {(persona.active_model || persona.active_effort) && (
               <p className="break-words text-ink-soft">{[persona.active_model, persona.active_effort].filter(Boolean).join(" · ")}</p>
             )}
-            {persona.persona_prompt && <p className="line-clamp-2 break-words text-ink-muted">{persona.persona_prompt}</p>}
+            {persona.persona_prompt && <p className="line-clamp-2 select-text break-words text-ink-muted">{persona.persona_prompt}</p>}
             <AccessScopeBadges value={persona} />
           </article>
         );

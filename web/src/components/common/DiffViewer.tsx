@@ -164,7 +164,7 @@ export function DiffViewer({
             </button>
 
             {!isClosed && (
-              <div className="overflow-x-auto font-mono text-[11.5px] leading-5 py-1 max-w-full">
+              <div className="overflow-x-auto select-text font-mono text-[11.5px] leading-5 py-1 max-w-full">
                 {sec.lines.map((line, li) => {
                   const isHunk = line.startsWith("@@");
                   const isAdd = !sec.binary && line.startsWith("+");

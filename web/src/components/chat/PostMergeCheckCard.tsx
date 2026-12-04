@@ -19,14 +19,14 @@ export function PostMergeCheckCard({ message, currentCommit }: { message: ChatMe
   };
   return <aside className="mx-auto my-2 max-w-[50rem] space-y-2 rounded-xl border border-neg/25 bg-neg-soft p-3 text-xs">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <p className="font-semibold text-neg">{message.content}</p>
+      <p className="select-text font-semibold text-neg">{message.content}</p>
       {typeof commit === "string" && currentCommit === commit && <button type="button"
         className="rounded-lg border border-line bg-panel px-3 py-1.5 font-medium text-ink disabled:opacity-60"
         disabled={fix !== "idle"} onClick={() => void request()}>
         {fix === "requested" ? "Fix requested" : fix === "requesting" ? "Requesting fix…" : "Fix"}
       </button>}
     </div>
-    {typeof command === "string" && <code className="block break-all text-ink-soft">{command}</code>}
+    {typeof command === "string" && <code className="block break-all select-text text-ink-soft">{command}</code>}
     {typeof output === "string" && output.length > 0 && <details className="text-ink-muted">
       <summary className="cursor-pointer">Check output</summary>
       <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words">{output}</pre>

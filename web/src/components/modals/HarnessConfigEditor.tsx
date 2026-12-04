@@ -45,7 +45,7 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
       <p className="text-warn">Changes affect the active profile. Incorrect settings may prevent the harness from starting or change its permissions, MCP servers, and commands. Keep this file and any settings backup private.</p>
       {error && <p role="alert" className="text-neg break-words">{error}</p>}
       {file ? <>
-        <label htmlFor={input} className="block break-all font-mono text-ink-muted">{file.path}</label>
+        <label htmlFor={input} className="block break-all select-text font-mono text-ink-muted">{file.path}</label>
         <textarea id={input} value={content} onChange={(event) => setContent(event.target.value)}
           spellCheck={false} rows={9} disabled={busy} className="w-full resize-y rounded-lg border border-line bg-inset px-2.5 py-2 font-mono text-ink" />
         <button type="button" className="settings-button" disabled={busy || content === file.content} onClick={() => void save()}>{busy ? "Saving…" : "Save configuration"}</button>

@@ -19,7 +19,7 @@ function QuestionStep({ message }: { message: ChatMessage }) {
         <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-ink-muted group-open:rotate-90" />
       </summary>
       <div className="space-y-2 border-t border-line p-3">
-        <p className="whitespace-pre-wrap break-words">{message.content}</p>
+        <p className="select-text whitespace-pre-wrap break-words">{message.content}</p>
         {state === "accept" && (
           <dl className="space-y-2">
             {fields.map((field) => {
@@ -31,7 +31,7 @@ function QuestionStep({ message }: { message: ChatMessage }) {
               return (
                 <div key={field.key} className="whitespace-pre-wrap break-words">
                   <dt className="font-medium text-ink">{field.label}</dt>
-                  <dd className="mt-0.5 text-ink-soft">{label}</dd>
+                  <dd className="mt-0.5 select-text text-ink-soft">{label}</dd>
                 </div>
               );
             })}
@@ -97,7 +97,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
           <ChevronRight size={13} className="shrink-0 text-ink-muted group-open:rotate-90" />
         </summary>
         <div className="space-y-2 border-t border-line p-3">
-          {entry.cwd && <p className="break-all font-mono text-[11px] text-ink-muted">{entry.cwd}</p>}
+          {entry.cwd && <p className="break-all select-text font-mono text-[11px] text-ink-muted">{entry.cwd}</p>}
           {showCommand && <pre className="whitespace-pre-wrap break-words rounded-lg bg-inset p-2 font-mono text-ink-soft">{command}</pre>}
           {subagent && typeof input.Prompt === "string" && (
             <div><h4 className="mb-1 text-ink-muted">Task</h4><MarkdownBlock content={input.Prompt} sessionId={sessionId} /></div>
@@ -170,7 +170,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
       {payload.kind === "network" && typeof payload.detail === "string" && (
         <details className="text-ink-muted">
           <summary>Details</summary>
-          <p className="mt-1 whitespace-pre-wrap break-words font-mono">{payload.detail}</p>
+          <p className="mt-1 select-text whitespace-pre-wrap break-words font-mono">{payload.detail}</p>
         </details>
       )}
     </div>

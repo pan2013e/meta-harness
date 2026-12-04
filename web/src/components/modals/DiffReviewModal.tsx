@@ -100,11 +100,11 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
                 Review Session Changes
               </h2>
               <div className="flex items-center gap-2 text-[11px] font-mono text-ink-muted truncate">
-                <span>{sessionDiff?.integration_branch ?? activeSession.integration_branch}</span>
+                <span className="select-text">{sessionDiff?.integration_branch ?? activeSession.integration_branch}</span>
                 {activeSession.project_id ? (
                   <>
                     <span>→</span>
-                    <span className="text-ink">{baseBranch}</span>
+                    <span className="select-text text-ink">{baseBranch}</span>
                   </>
                 ) : (
                   <span className="text-ink-muted">(standalone workspace)</span>
@@ -195,9 +195,9 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
         </header>
         {ready && activeSession.project_id && sessionDiff && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-panel px-5 py-2.5 text-xs">
-            {base && <span className="text-ink-muted">Session base <code title={base} className="ml-1 text-ink-soft">{base.slice(0, 8)}</code></span>}
-            {head && <span className="min-w-0 break-all text-ink-muted">Project checkout <code title={head} className="ml-1 text-ink-soft">{checkout?.branch ?? "Detached HEAD"} · {head.slice(0, 8)}</code></span>}
-            {blockedReason ? <p className="flex w-full items-start gap-1.5 text-warn"><CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{blockedReason}</p>
+            {base && <span className="text-ink-muted">Session base <code title={base} className="ml-1 select-text text-ink-soft">{base.slice(0, 8)}</code></span>}
+            {head && <span className="min-w-0 break-all text-ink-muted">Project checkout <code title={head} className="ml-1 select-text text-ink-soft">{checkout?.branch ?? "Detached HEAD"} · {head.slice(0, 8)}</code></span>}
+            {blockedReason ? <p className="flex w-full select-text items-start gap-1.5 text-warn"><CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{blockedReason}</p>
               : baseChanged && <p className="w-full text-ink-soft">{baseBranch} has moved since this session started. Promotion applies the session changes to its current commit.</p>}
           </div>
         )}

@@ -61,10 +61,10 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
         <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="font-semibold text-neg">{title}</p>
-          {message && <p className="text-ink-soft">{message}</p>}
+          {message && <p className="select-text text-ink-soft">{message}</p>}
           {detail && <details className="text-ink-muted">
             <summary className="w-fit hover:text-ink">Details</summary>
-            <p className="mt-1 whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{detail}</p>
+            <p className="mt-1 select-text whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{detail}</p>
           </details>}
         </div>
         {action}
@@ -190,7 +190,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           {message.metadata.resumed_turn_id
             ? <Play aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />
             : <GitCommitHorizontal aria-hidden="true" className="h-3.5 w-3.5" />}
-          <span>{message.content}</span>
+          <span className="select-text">{message.content}</span>
         </div>
       </div>
     );

@@ -178,14 +178,14 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       </div>
                     </div>
 
-                    <p className="text-ink leading-relaxed">{j.curated_summary}</p>
+                    <p className="select-text text-ink leading-relaxed">{j.curated_summary}</p>
 
                     {j.touched_modules.length > 0 && (
                       <div className="flex flex-wrap gap-1">
                         {j.touched_modules.map((mod) => (
                           <span
                             key={mod}
-                            className="px-1.5 py-0.5 rounded bg-elevated border border-line font-mono text-[10.5px] text-ink-soft"
+                            className="px-1.5 py-0.5 rounded bg-elevated border border-line select-text font-mono text-[10.5px] text-ink-soft"
                           >
                             {mod}
                           </span>
@@ -262,7 +262,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                     <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
                       {f.category}
                     </span>
-                    <span className="text-ink">{f.summary}</span>
+                    <span className="select-text text-ink">{f.summary}</span>
                   </div>
                   {activeProjectId && (
                     <div className="flex shrink-0 gap-1">

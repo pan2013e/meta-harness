@@ -449,13 +449,13 @@ export function SkillsSettings() {
                       </span>
                     )}
                   </div>
-                  <p className="text-ink-soft leading-relaxed">{skill.description}</p>
+                  <p className="select-text text-ink-soft leading-relaxed">{skill.description}</p>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-muted">
                     <span>
                       {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
                     </span>
                     {skill.origin && skill.origin !== "embedded" && (
-                      <span className="truncate max-w-sm font-mono" title={skill.origin}>
+                      <span className="truncate max-w-sm select-text font-mono" title={skill.origin}>
                         {skill.origin}
                       </span>
                     )}
@@ -590,7 +590,7 @@ export function SkillsSettings() {
                       />
                       {!isProject && (
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-mono text-[10px] text-ink-muted">
+                          <span className="truncate select-text font-mono text-[10px] text-ink-muted">
                             {detail.skill.skill_dir}/{detail.file_path}
                           </span>
                           <button

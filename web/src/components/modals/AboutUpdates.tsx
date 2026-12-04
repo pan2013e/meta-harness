@@ -78,7 +78,7 @@ export function AboutUpdates({ container = false }: { container?: boolean }) {
         <a href="https://github.com/pan2013e/meta-harness/blob/main/docs/REMOTE.md#update-a-deployment"
           target="_blank" rel="noreferrer" className="text-brand-ink underline">Update the container image</a>
       </div>}
-      {available && !container && !desktop && <p className="text-xs text-ink-muted">Run <code>meta-harness update</code> on the machine hosting this app.</p>}
+      {available && !container && !desktop && <p className="text-xs text-ink-muted">Run <code className="select-all">meta-harness update</code> on the machine hosting this app.</p>}
       {available && desktop && <p className="text-xs text-ink-muted">Meta-Harness will close before opening the installer.</p>}
       {result && result.status !== "current" && (
         <a href={result.release_url} target="_blank" rel="noreferrer" className="text-xs text-brand-ink underline">View GitHub releases</a>

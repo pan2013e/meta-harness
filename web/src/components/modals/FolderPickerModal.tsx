@@ -81,6 +81,11 @@ export function FolderPickerModal({
   const pickerTitle = pickingSkill ? "Select Skill Folder" : remote ? "Open SSH Repository" : cloning ? "Clone Repository" : "Open Project Folder";
   const cloneFormId = useId();
   const sshFormId = useId();
+  const locationId = useId();
+  const canChooseLocation = !pickingSkill && Boolean(onOpenSsh);
+  const activeLocation = remote ? "ssh" : "open";
+  const localTab = useRef<HTMLButtonElement>(null);
+  const remoteTab = useRef<HTMLButtonElement>(null);
   const [browseLocal, setBrowseLocal] = useState(!remote);
   const [sshTarget, setSshTarget] = useState("");
   const [sshPath, setSshPath] = useState("");
@@ -245,6 +250,12 @@ export function FolderPickerModal({
       : entries;
   }, [entries, filterQuery]);
   const effectiveTarget = stripOuterQuotes(manualPath || selectedPath || current);
+  const footerPath = remote ? "" : cloning ? destination : effectiveTarget;
+  const locationUnavailable = submitting || creating;
+  const pickLocation = (location: "open" | "ssh") => {
+    setMode(location);
+    if (location === "open") setBrowseLocal(true);
+  };
 
   return (
     <ModalDialog label={pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
@@ -276,37 +287,58 @@ export function FolderPickerModal({
           </button>
         </div>
 
-        {!pickingSkill && onOpenSsh && (
-          <div role="tablist" aria-label="Project location" className="flex gap-1 border-b border-line px-4 pt-2">
-            <button type="button" role="tab" aria-selected={!remote} disabled={submitting || creating}
-              className={`settings-button ${!remote ? "text-brand-ink" : ""}`} onClick={() => {
-                setMode("open");
-                setBrowseLocal(true);
-              }}>Local Folder</button>
-            <button type="button" role="tab" aria-selected={remote} disabled={submitting || creating}
-              className={`settings-button ${remote ? "text-brand-ink" : ""}`} onClick={() => setMode("ssh")}>Remote SSH</button>
+        {canChooseLocation && (
+          <div className="shrink-0 border-b border-line px-4 py-2.5 sm:px-5">
+            <div role="tablist" aria-label="Project location"
+              className="inline-grid max-w-full grid-cols-2 gap-1 rounded-xl border border-line bg-inset p-1"
+              onKeyDown={(event) => {
+                if (locationUnavailable) return;
+                const next = event.key === "Home" ? "open" : event.key === "End" ? "ssh"
+                  : event.key === "ArrowLeft" || event.key === "ArrowRight" ? (remote ? "open" : "ssh")
+                  : null;
+                if (!next) return;
+                event.preventDefault();
+                if (next !== activeLocation) pickLocation(next);
+                (next === "open" ? localTab : remoteTab).current?.focus();
+              }}>
+              {(["open", "ssh"] as const).map((location) => (
+                <button key={location} ref={location === "open" ? localTab : remoteTab}
+                  id={`${locationId}-${location}`} type="button" role="tab"
+                  aria-controls={`${locationId}-panel`} aria-selected={location === activeLocation}
+                  tabIndex={location === activeLocation ? 0 : -1} disabled={locationUnavailable}
+                  className="min-w-0 rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
+                  onClick={() => pickLocation(location)}>
+                  {location === "open" ? "Local Folder" : "Remote SSH"}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {remote ? (
-          <form id={sshFormId} aria-label="Remote SSH" className="grid gap-3 p-4 text-xs"
-            onSubmit={(event) => { event.preventDefault(); submitSsh(); }}>
-            <label className="grid gap-1.5">
-              <span className="font-medium">SSH target</span>
-              <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
-                className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); }} />
-            </label>
-            <label className="grid gap-1.5">
-              <span className="font-medium">Remote repository path</span>
-              <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" spellCheck={false} autoCapitalize="off"
-                className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); }} />
-            </label>
-            <div><button type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test Connection &amp; Driver</button></div>
-            {sshError && <p role="alert" className="break-words text-neg">{sshError}</p>}
-            {sshDriver && <p role={sshDriver.available ? "status" : "alert"} className={sshDriver.available ? "text-pos" : "text-neg"}>
-              SSH connection verified. {sshDriver.detail}
-            </p>}
-          </form>
-        ) : <div className="p-4 space-y-3 overflow-y-auto">
+          <div id={`${locationId}-panel`} role="tabpanel" aria-labelledby={`${locationId}-ssh`} className="min-h-0 overflow-y-auto">
+            <form id={sshFormId} aria-label="Remote SSH" className="grid gap-3 p-4 text-xs"
+              onSubmit={(event) => { event.preventDefault(); submitSsh(); }}>
+              <label className="grid gap-1.5">
+                <span className="font-medium">SSH target</span>
+                <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
+                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); }} />
+              </label>
+              <label className="grid gap-1.5">
+                <span className="font-medium">Remote repository path</span>
+                <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" spellCheck={false} autoCapitalize="off"
+                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); }} />
+              </label>
+              <div><button type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test Connection &amp; Driver</button></div>
+              {sshError && <p role="alert" className="select-text break-words text-neg">{sshError}</p>}
+              {sshDriver && <p role={sshDriver.available ? "status" : "alert"} className={`select-text ${sshDriver.available ? "text-pos" : "text-neg"}`}>
+                SSH connection verified. {sshDriver.detail}
+              </p>}
+            </form>
+          </div>
+        ) : <div id={canChooseLocation ? `${locationId}-panel` : undefined}
+          role={canChooseLocation ? "tabpanel" : undefined}
+          aria-labelledby={canChooseLocation ? `${locationId}-open` : undefined}
+          className="p-4 space-y-3 overflow-y-auto">
           {/* Path Input + Go */}
           <div className="flex gap-2">
             <input
@@ -412,7 +444,7 @@ export function FolderPickerModal({
                 <button type="button" className="settings-button" disabled={!folderParent || loading || submitting}
                   onClick={() => { if (folderParent) selectCloneDestination(folderParent); }}>Use current folder</button>
               </div>
-              {cloneError && <p role="alert" className="break-words text-neg">{cloneError}</p>}
+              {cloneError && <p role="alert" className="select-text break-words text-neg">{cloneError}</p>}
             </form>
           )}
 
@@ -541,8 +573,8 @@ export function FolderPickerModal({
         {/* Footer */}
         <div className="px-5 py-3 border-t border-line bg-elevated/50 flex items-center justify-between gap-3">
           <span className={`${cloning ? "hidden sm:block " : ""}truncate font-mono text-[11px] text-ink-muted`}>
-            {remote ? "" : cloning ? (destination ? `Target: ${destination}` : "Use a new or empty folder")
-              : effectiveTarget ? `Target: ${effectiveTarget}` : "Select a folder above or paste path"}
+            {footerPath ? <span className="select-text">Target: {footerPath}</span>
+              : remote ? null : cloning ? "Use a new or empty folder" : "Select a folder above or paste path"}
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <button

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Move **New global persona** into the section header and make the selected folder location easier to see. Prevent accidental text selection on controls in the browser and desktop app while keeping messages, code, and editable text selectable.
 - Restore virtual mountpoints on teardown, track file timestamps for incremental builds, and reclaim displaced overlay files. Local virtual Web Shells can use Git's filesystem monitor.
 - Keep SSH Web Shells open while agents work. Run session commands on the SSH host, sync large files and new non-ignored files, and separate SSH diagnostics from file contents.
 - Open the SSH picker without browsing local folders. Submit it with Enter, show the applicable workspace backend choices, and report shared blob cache usage in Storage & Data.

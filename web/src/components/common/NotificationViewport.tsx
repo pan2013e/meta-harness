@@ -39,7 +39,7 @@ function NotificationToast({ item }: { item: InAppNotification }) {
     >
       <Icon aria-hidden="true" className={`mt-0.5 h-4 w-4 shrink-0 ${color}`} />
       <div className="min-w-0 flex-1 space-y-2">
-        <p role={item.severity === "error" ? "alert" : "status"} className="max-h-40 overflow-auto whitespace-pre-wrap break-words">
+        <p role={item.severity === "error" ? "alert" : "status"} className="max-h-40 overflow-auto select-text whitespace-pre-wrap break-words">
           {item.message}
         </p>
         {item.action && (

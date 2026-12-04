@@ -606,6 +606,24 @@ describe("Opening project folders", () => {
     await waitFor(() => expect(list).toHaveBeenCalledOnce());
   });
 
+  it("moves selection and focus together between project location tabs", async () => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: "/", entries: [] });
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={vi.fn()} />);
+    await screen.findByText(/No subdirectories here/);
+    const tabs = within(screen.getByRole("tablist", { name: "Project location" }));
+    const local = tabs.getByRole("tab", { name: "Local Folder", selected: true });
+    const remote = tabs.getByRole("tab", { name: "Remote SSH", selected: false });
+    expect(local.tabIndex).toBe(0);
+    expect(remote.tabIndex).toBe(-1);
+    fireEvent.keyDown(local, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(remote);
+    expect(tabs.getByRole("tab", { name: "Remote SSH", selected: true })).toBe(remote);
+    expect(screen.getByRole("tabpanel", { name: "Remote SSH" }).id).toBe(remote.getAttribute("aria-controls"));
+    fireEvent.keyDown(remote, { key: "Home" });
+    expect(document.activeElement).toBe(local);
+    expect(screen.getByRole("tabpanel", { name: "Local Folder" }).id).toBe(local.getAttribute("aria-controls"));
+  });
+
   it("shows SSH badges and the remote repository address in the sidebar", () => {
     const project = { id: "ssh-project", kind: "ssh" as const, name: "Remote work", root_path: "/local/mount", ssh_target: "dev@host", ssh_remote_path: "/repo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
@@ -2716,6 +2734,31 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
     await waitFor(() => expect(patch).toHaveBeenLastCalledWith(testSession.id, { max_hops: 9 }));
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("opens the persona editor from the Global Personas heading and saves the form", async () => {
+    useAppStore.setState({
+      adapters: { codex: {
+        display_name: "Codex", accent_color: "#10a37f", enabled: true, command: "codex", args: [],
+        quota_provider: "manual", exact_quota_probe_opt_in: false,
+        characteristics: { strengths: [], latency_tier: "", context_window_tier: "" },
+      } },
+    });
+    const save = vi.spyOn(api, "saveGlobalPersona").mockImplementation(async (persona) => ({ persona }));
+    render(<SettingsDialog onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Global Personas" }));
+    const section = within(screen.getByRole("region", { name: "Global Personas" }));
+    const header = section.getByRole("heading", { name: "Global Personas", level: 2 }).closest("header");
+    expect(header).not.toBeNull();
+    if (!header) throw new Error("Global Personas heading is outside its header");
+    expect(within(header).getByRole("button", { name: "Help for Global personas" })).toBeTruthy();
+    expect(section.getByText("No global personas yet.")).toBeTruthy();
+    fireEvent.click(within(header).getByRole("button", { name: "New global persona" }));
+    fireEvent.change(section.getByRole("textbox", { name: "Handle" }), { target: { value: "@reviewer" } });
+    fireEvent.change(section.getByRole("textbox", { name: "Display name" }), { target: { value: "Reviewer" } });
+    fireEvent.click(section.getByRole("button", { name: "Save persona" }));
+    expect(await section.findByRole("heading", { name: "Reviewer" })).toBeTruthy();
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ handle: "reviewer", adapter_id: "codex" }));
   });
 
   it("renders Storage & Data tab in Settings and runs cleanup actions", async () => {

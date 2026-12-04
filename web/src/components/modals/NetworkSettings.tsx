@@ -67,7 +67,7 @@ function ServiceLatency({ generation }: { generation?: number }) {
           const result = latest?.measurements.find((item) => item.service === id);
           return <div key={id} className="rounded-lg border border-line bg-inset px-3 py-2">
             <dt className="text-xs font-medium text-ink-soft">{label}</dt>
-            <dd className="mt-0.5 font-mono tabular-nums text-ink">
+            <dd className="mt-0.5 select-text font-mono tabular-nums text-ink">
               {result?.ttfb_ms != null ? <>{result.ttfb_ms} ms</> : measuring && canMeasure ? "…" : result?.timed_out ? "Timed out" : "Unavailable"}
               {result?.http_status != null && <span className="block text-[11px] text-ink-muted">HTTP {result.http_status}</span>}
             </dd>

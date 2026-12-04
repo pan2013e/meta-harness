@@ -143,6 +143,29 @@ body {
   color: var(--mh-ink);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@layer base {
+  :where(
+    input:not([type="button"], [type="checkbox"], [type="color"], [type="file"], [type="image"], [type="radio"], [type="range"], [type="reset"], [type="submit"]),
+    textarea,
+    [contenteditable]:not([contenteditable="false"]),
+    pre,
+    [role="alert"],
+    .chat-prose,
+    .monaco-editor
+  ) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+
+  /* Top-layer dialogs and popovers need their own selection boundary. */
+  :where(dialog, [popover], button, summary, [role="button"], [role="menuitem"], [role="tab"]) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 .desktop-title-bar {

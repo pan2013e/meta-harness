@@ -405,6 +405,7 @@ async fn run(
         paths,
         auth.workspace_root.clone(),
     );
+    switch.load_agent_github_access().await?;
 
     let proxy_health_task = tokio::spawn(mh_server::proxy_health::run_periodically());
 
@@ -418,8 +419,10 @@ async fn run(
         switch: Arc::clone(&switch),
         auth: auth.clone(),
         harness_jobs: Default::default(),
+        github: Default::default(),
         terminals: Default::default(),
     };
+    let github = state.github.clone();
 
     let bridge_router = build_bridge_router(state.clone());
     let bridge_task = tokio::spawn(async move {
@@ -495,6 +498,7 @@ async fn run(
     };
 
     info!("shutting down ACP child processes...");
+    github.shutdown().await;
     supervisor.shutdown_all().await;
     mh_acp::virtual_worktrees::unmount_all().await;
     bridge_task.abort();

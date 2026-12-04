@@ -1469,6 +1469,8 @@ mod tests {
             data_dir: data.clone(),
             worktree_git_dir: None,
             worker_git: None,
+            github: None,
+            tool_cache: None,
         };
         #[cfg(unix)]
         {

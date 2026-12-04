@@ -1,12 +1,14 @@
 # Release checklist
 
-Run the manual checks on the cumulative candidate before tagging. Repeat affected checks if the code or packaging changes. Use a disposable project with a known base commit, a tracked text file, and an ignored build directory. Back up any existing app data before testing upgrades.
+Use this checklist to record manual release coverage for the cumulative candidate. Repeat affected checks if the code or packaging changes. Use a disposable project with a known base commit, a tracked text file, and an ignored build directory. Back up any existing app data before testing upgrades.
 
-Record the commit, version, date, tester, OS and architecture, driver and CLI versions, and evidence for each result. Mark each item passed, failed, or blocked. Keep pairing links, credentials, private paths, and conversation contents out of shared notes.
+Record the commit, version, date, tester, OS and architecture, driver and CLI versions, and evidence for each result. Mark each item passed, failed, blocked, or waived by the owner. Keep pairing links, credentials, private paths, and conversation contents out of shared notes.
+
+For 1.0.0 the owner waived the manual soak and authorized publication after automated verification and release review. Unchecked items remain unverified. Virtual worktrees and SSH workspaces retain their Beta labels.
 
 ## Candidate and CI
 
-- [ ] For the first stable release, start the soak with the cumulative **0.31.1** candidate or its verified successor. Record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades. Keep virtual worktrees and SSH workspaces marked **Beta** pending the evidence below.
+- [ ] When running a soak, record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades.
 - [ ] Verify the version in **About** or the authenticated health response. Match the displayed short commit, when available, to the full build revision. For container builds, use the image revision label or the source checkout used for the build. Check that revision on Windows, macOS, and Linux CI.
 - [ ] Confirm the version check, web typecheck, tests, production build, Rust formatting, Clippy with warnings denied, and workspace tests passed in that order.
 - [ ] Inspect the Ubuntu job. Both required driver flags must be enabled. Confirm an actual FUSE mount and a real loopback OpenSSH round trip ran, including host-key rejection, a large binary, promotion, and teardown.
@@ -29,6 +31,7 @@ Use owner-approved accounts and a small task budget. Repeat all three steps for 
 
 ## Session and recovery
 
+- [ ] Connect a test GitHub account, cancel a second sign-in, select an authorized private repository, and check ordinary URL cloning. In a disposable OS profile, confirm HTTPS helper setup and a permitted Git operation.
 - [ ] Start with an empty profile. Check that the setup card explains missing Git and harnesses, opens the right settings, and refreshes after sign-in. Try project and Quick Session creation.
 - [ ] Upgrade a disposable older database with committed changes still in the WAL. Verify the backup opens independently, retains those changes, and survives cache cleanup. Restart without another migration and check that no duplicate backup appears.
 - [ ] Export diagnostics. Inspect the JSON for useful status and absence of private text, paths, hostnames, and credentials. Use only synthetic markers when testing redaction.
@@ -52,6 +55,7 @@ Use owner-approved accounts and a small task budget. Repeat all three steps for 
 ### Linux Docker
 
 - [ ] Test the candidate container on AMD64 and ARM64. Follow the [deployment guide](REMOTE.md) with the local candidate image selected. Record the image ID or digest and verify the version after a restart with persistent storage.
+- [ ] Inspect both packaged development runs. Confirm GitHub CLI, Cargo, rustfmt, Clippy, and all workspace checks ran as the ordinary image user. Try the container agent GitHub switch with a disposable account and verify the setting after a restart.
 - [ ] Pair over HTTPS, enroll a passkey, sign out, and sign back in with it. Revoke a second login and confirm its shell and preview access end.
 - [ ] Verify Landlock ABI 6 or newer. In the disposable project, confirm a worker can commit privately, a successful turn integrates, and stopping a turn leaves the public branch unchanged. Confirm the server can still stop worker processes.
 - [ ] Start a demo on an enabled loopback port and open it from chat. Stop it, reopen the tab, restart it, and retry. Verify a disabled port remains unavailable.

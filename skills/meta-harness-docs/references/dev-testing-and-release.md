@@ -18,6 +18,7 @@ cargo --version
 - **Windows.** Use Visual Studio C++ Build Tools for `stable-x86_64-pc-windows-msvc` or WinLibs MinGW-w64 for `stable-x86_64-pc-windows-gnu`. Make the matching C and C++ tools available to Cargo. Bundled SQLite and tokenizer code use the native compiler.
 - **macOS.** Install Xcode Command Line Tools with `xcode-select --install` and install stable Rust with `rustup`.
 - **Linux.** Install the distribution's C and C++ development tools and install stable Rust with `rustup`.
+- **Meta-Harness Docker image.** GitHub CLI, Node.js, npm, the native compilers, and stable Rust with Cargo, rustfmt, and Clippy are included. Use the installed toolchain in the read-only image. Run the web gates before Cargo so the embedded assets match the checkout. Keep test data and listeners separate from the running workspace.
 
 Install frontend dependencies once:
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### GitHub and development
+
+- Connect GitHub from Settings using GitHub CLI. Choose an accessible public, private, or organization repository in the clone picker, or keep using a repository URL.
+- Keep GitHub access for container agents off by default. The workspace owner can enable it in Settings for eligible agent turns.
+- Include GitHub CLI, stable Rust, Cargo, rustfmt, and Clippy in the Docker image. Test the packaged development environment on both Linux architectures.
+- Let container build tools move files between writable checkout directories while preserving worker filesystem and signal restrictions.
+- Show **Require sign-in** when an installed harness needs authentication.
+- Update the HTML sanitizer used by the Monaco editor.
+
 ### Setup and upgrades
 
 - Check Git, harness readiness, and workspace setup from the first-run screen. Add installation steps for the unsigned Apple Silicon app.
@@ -19,7 +28,7 @@
 - Reclaim completed routing chains and idle session runtimes while preserving queued work, pending decisions, and active shells.
 - **API change.** Trajectory detail reads default to the latest 150 events. Page backward with `before_id` and catch up with `after_id`. WebSocket clients must subscribe to receive detailed events and restore their subscriptions after reconnecting. The existing single-turn subscription still works.
 
-### Workspace changes from the 0.29.0 checkpoint
+### Workspaces and recovery
 
 - Mark virtual worktrees and SSH workspaces as **Beta**. Native Git worktrees remain the default.
 - Put **Refresh** beside the **Skills** heading and keep the directory path and installation actions readable on small screens.

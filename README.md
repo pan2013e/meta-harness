@@ -57,6 +57,12 @@ Set `MH_MAX_BACKEND_MEMORY_MIB` before launch or pass `--max-backend-memory-mib`
 
 Use the tabs in the header to switch between a chat, its previews, and its shell.
 
+### Connect GitHub
+
+Open **Settings → GitHub** to sign in with [GitHub CLI](https://cli.github.com/). Docker includes the CLI. For a native installation, install it on the machine running Meta-Harness. Choose **Clone repository** to search repositories your account can access, including private and organization repositories. You can also paste a Git URL.
+
+Container agents have a separate access switch that defaults to off. Review the [GitHub account and permission details](docs/USAGE.md#connect-github) before enabling it. An SSH workspace uses the SSH host's own Git credentials.
+
 The [usage guide](docs/USAGE.md) covers approvals, follow-up questions, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
 
 ### Upgrades and support
@@ -66,6 +72,8 @@ Back up your projects and app data before upgrading. When the database schema ch
 To report a problem, reproduce it and choose **Settings → About → Export diagnostics** before restarting. Review the [diagnostics report](docs/USAGE.md#sharing-a-diagnostics-report) before sharing it. Keep settings exports, pairing links, and database backups private.
 
 ## Build from source
+
+You can develop Meta-Harness inside its own Docker workspace. The image includes GitHub CLI, Node.js, npm, a C/C++ compiler, and stable Rust with Cargo, rustfmt, and Clippy. [Develop inside the container](docs/REMOTE.md#develop-meta-harness-in-its-own-workspace)
 
 Use Node.js 24, npm, Git, stable Rust, and a native C/C++ toolchain. Windows supports Visual Studio C++ Build Tools or WinLibs MinGW-w64. On macOS use Xcode Command Line Tools. On Linux install your distribution’s build tools. [Toolchain setup](AGENTS.md#3-environment--toolchain-bootstrap-notes-windows-macos--linux)
 

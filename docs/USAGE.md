@@ -25,6 +25,23 @@ When opening a Git project, select the repository root or the root of a linked w
 
 SSH projects use the harness profiles on the machine running Meta-Harness. Configure a working identity and verified `known_hosts` entry for that machine's OpenSSH client before testing the connection. The Docker operator also enables SSH with `MH_ALLOW_REMOTE_SSH=1`. Workspace files open through local mounts. ACP terminal commands, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back tracked changes and new files that Git does not ignore when it exits. Use **Diff Review & Promote** to update the remote primary checkout. A harness needs unrestricted workspace access to launch an ACP terminal over SSH. [SSH workspace setup in Docker](REMOTE.md#connect-to-a-git-repository-over-ssh)
 
+### Connect GitHub
+
+1. Open **Workspace → Settings → GitHub**. The account belongs to the operating-system user running the backend. If that user already signed in with GitHub CLI, check the displayed account. Docker includes `gh`. On a native installation, install [GitHub CLI](https://cli.github.com/) and make it available to the backend.
+2. Choose **Connect to GitHub**. Follow the link to GitHub, enter the code for the sign-in you just started, and review the requested access. Finish authorization on GitHub. Keep the one-time code private.
+3. Open **Clone repository**, choose GitHub, and search by owner or repository name. Select a repository and a new or empty destination, then clone it. You can also enter a URL manually. Organization policies, SSO, and your account's repository permissions still apply.
+4. The picker uses GitHub CLI for the selected HTTPS clone. For subsequent pushes, pulls, and ordinary HTTPS Git operations, choose **Configure Git HTTPS** and confirm. This runs [`gh auth setup-git`](https://cli.github.com/manual/gh_auth_setup-git) for GitHub.com. It changes the Git credential helper for GitHub and Gist across that backend OS account. Existing SSH remotes keep their SSH authentication.
+
+GitHub CLI manages the sign-in. It uses the system credential store when available and can fall back to a plaintext file in its configuration directory. Protect the Docker runtime volume and its backups. You can use `gh auth status` in the backend's local shell to check the active account and `gh auth logout` to remove a saved login. To revoke GitHub authorization, review **Settings → Applications** on GitHub. Signing out of a Meta-Harness browser session does not sign the backend out of GitHub.
+
+**Allow container agents to use GitHub** starts off. You can use the repository picker and the owner's local Web Shell with it off. The switch applies across the deployment and persists across restarts. It covers unrestricted writable agent turns in local container workspaces. Read-only turns, turns with path restrictions, background utility prompts, and SSH workspaces stay outside this grant.
+
+Turn it on only if you trust the agents and the code they run. They can exercise the connected account's permissions, including access to other private repositories and permission to push where the account can write. Turning access off can stop affected turns and their background services. If a credential has been copied elsewhere, revoke it on GitHub. Native desktop and CLI deployments use the local OS account's permissions. An SSH workspace uses the SSH host's own credentials for commands there.
+
+An eligible container turn can use a conventional GitHub HTTPS `origin` in its private Git view. This lets `gh` identify the repository and lets Git fetch from it. Specify the intended destination and branch explicitly for a push. Custom remotes and push rules can require a separate explicit URL. A push to GitHub takes effect immediately, independently of local turn completion or promotion.
+
+Private Git settings apply to the whole agent process, even if a command changes directories. For work in another repository, open it as a separate project. For tests that create their own Git fixtures, use the owner's local Web Shell. If direct commits need an author, configure the intended name and email in the project's local Git settings.
+
 ### Archiving, Restoring, & Deleting Sessions
 
 Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete** it:

@@ -8,6 +8,7 @@ import {
   Check,
   ChevronRight,
   Crown,
+  Github,
   Globe,
   HardDrive,
   KeyRound,
@@ -40,6 +41,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { AuthenticationSettings } from "./AuthenticationSettings";
 import { PackagesSettings } from "./PackagesSettings";
 import { NetworkSettings } from "./NetworkSettings";
+import { GitHubSettings } from "./GitHubSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
@@ -52,6 +54,7 @@ const allSections = [
   ["appearance", "Appearance", Palette],
   ["notifications", "Notifications", Bell],
   ["network", "Network", Globe],
+  ["github", "GitHub", Github],
   ["authentication", "Authentication", KeyRound],
   ["packages", "Packages", Package],
   ["storage", "Storage & Data", HardDrive],
@@ -367,6 +370,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {remote && section === "authentication" && <AuthenticationSettings />}
             {remote && section === "packages" && <PackagesSettings />}
             {section === "network" && <NetworkSettings />}
+            {section === "github" && <GitHubSettings />}
             {section === "about" && (showLicenses ? (
               <LicenseNotices onBack={() => setShowLicenses(false)} />
             ) : (
@@ -622,6 +626,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                   installedProbes.map((probe) => {
                     const quota = quotas[probe.adapter_id];
                     const adapter = adapters[probe.adapter_id];
+                    const needsSignIn = !probe.auth_detected && probe.auth_required === true;
                     const isAntigravityCli = adapter?.quota_provider === "google_local"
                       && /(?:^|[\\/])(?:agy|antigravity)(?:\.(?:exe|cmd|bat|ps1))?$/i.test(probe.resolved_command ?? "");
                     const catalog = adapterCatalogs[probe.adapter_id];
@@ -682,8 +687,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               </p>
                             )}
                           </div>
-                          <span className="rounded-full px-2 py-0.5 text-[11px] bg-pos-soft text-pos shrink-0">
-                            Available
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                            needsSignIn ? "bg-warn-soft text-warn" : probe.auth_detected ? "bg-pos-soft text-pos" : "bg-inset text-ink-muted"
+                          }`}>
+                            {needsSignIn ? "Require sign-in" : probe.auth_detected ? "Available" : "Sign-in unverified"}
                           </span>
                         </div>
                         <HarnessMaintenance

@@ -76,6 +76,127 @@ fn linux_scope_available() -> bool {
 }
 
 #[tokio::test]
+async fn packaged_development_tools_run_offline_in_a_worker_scope() {
+    use mh_acp::FsIsolationPolicy;
+
+    if std::env::var_os("MH_REQUIRE_WORKER_DEVELOPMENT").as_deref() != Some("1".as_ref()) {
+        return;
+    }
+    assert!(
+        linux_scope_available(),
+        "MH_REQUIRE_WORKER_DEVELOPMENT=1 requires a non-root process and Landlock ABI 6 or later"
+    );
+
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let checkout = root.join("checkout");
+    let data = root.join("data");
+    let cache = data.join("worker-caches/development-fixture");
+    let protected = data.join("protected.txt");
+    for path in [
+        checkout.join("src"),
+        checkout.join("npm-fixture"),
+        cache.join("cargo"),
+        cache.join("npm"),
+    ] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(
+        checkout.join("Cargo.toml"),
+        "[package]\nname = \"mh-worker-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        checkout.join("src/main.rs"),
+        "fn main() {\n    println!(\"offline worker\");\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        checkout.join("npm-fixture/package.json"),
+        r#"{"name":"mh-worker-fixture","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(&protected, b"untouched fixture").unwrap();
+    let policy = FsIsolationPolicy {
+        read_only_workspace: false,
+        workspace_root: checkout.clone(),
+        workspace_boundaries: vec![checkout.clone()],
+        writable_worktree: Some(checkout.clone()),
+        git_common_dir: None,
+        allowed_profile_dir: None,
+        ssh_config_dir: None,
+        data_dir: data,
+        worktree_git_dir: None,
+        worker_git: None,
+        github: None,
+        tool_cache: Some(cache.clone()),
+    };
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    let scope = WorkerScope::start(executable).unwrap();
+    let script = r#"
+        test "$CARGO_HOME" = "$1/cargo"
+        test "$npm_config_cache" = "$1/npm"
+        export CARGO_TARGET_DIR="$PWD/target"
+        cargo check --offline
+        cargo fmt --check
+        cargo clippy --offline -- -D warnings
+        npm --offline --ignore-scripts pack ./npm-fixture
+        npm --offline --ignore-scripts cache add ./mh-worker-fixture-1.0.0.tgz
+        node - "$2" <<'JS'
+        const fs = require('node:fs');
+        const assert = require('node:assert/strict');
+        const protectedFile = process.argv[2];
+        const denied = {code: /^(EACCES|EPERM|EXDEV)$/};
+        fs.mkdirSync('rename-from');
+        fs.writeFileSync('rename-from/output.txt', 'worker write\n');
+        fs.renameSync('rename-from/output.txt', 'worker-output.txt');
+        assert.throws(() => fs.readFileSync(protectedFile), denied);
+        assert.throws(() => fs.renameSync('worker-output.txt', protectedFile), denied);
+JS
+    "#;
+    let mut worker = scope
+        .spawn_with_policy(
+            "/bin/sh".as_ref(),
+            vec![
+                "-ec".into(),
+                script.into(),
+                "worker-development-smoke".into(),
+                cache.to_str().unwrap().into(),
+                protected.to_str().unwrap().into(),
+            ],
+            checkout.clone(),
+            &[],
+            Some(&policy),
+        )
+        .await
+        .expect("Required packaged development worker could not start with its Landlock policy");
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let (code, _, _) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::try_join!(
+            worker.child.wait(),
+            worker.stdout.read_to_string(&mut stdout),
+            worker.stderr.read_to_string(&mut stderr)
+        )
+    })
+    .await
+    .expect("Packaged development commands timed out")
+    .expect("Could not collect packaged development worker results");
+    assert_eq!(
+        code, 0,
+        "Packaged development commands failed in Landlock.\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(checkout.join("target").is_dir());
+    assert!(checkout.join("Cargo.lock").is_file());
+    assert!(cache.join("npm/_cacache").is_dir());
+    assert_eq!(
+        std::fs::read(checkout.join("worker-output.txt")).unwrap(),
+        b"worker write\n"
+    );
+    assert_eq!(std::fs::read(protected).unwrap(), b"untouched fixture");
+}
+
+#[tokio::test]
 async fn restarted_member_can_stop_its_background_process_without_crossing_scopes() {
     if !linux_scope_available() {
         return;
@@ -148,7 +269,7 @@ async fn reaped_switch_runtime_reuses_the_live_detached_worker_scope() {
         .unwrap();
     let runtime = switch.runtime(&session.id).await.unwrap();
     let member = supervisor
-        .worker_scope_for_member(&session.id, "mock", "mock", executable)
+        .worker_scope_for_member(&session.id, "mock", "mock", executable, None)
         .await
         .unwrap();
     let (mut worker, detached) = start_background(&member).await;
@@ -161,7 +282,7 @@ async fn reaped_switch_runtime_reuses_the_live_detached_worker_scope() {
 
     let _next = switch.runtime(&session.id).await.unwrap();
     let reused = supervisor
-        .worker_scope_for_member(&session.id, "mock", "mock", executable)
+        .worker_scope_for_member(&session.id, "mock", "mock", executable, None)
         .await
         .unwrap();
     assert!(Arc::ptr_eq(&member, &reused));
@@ -170,6 +291,122 @@ async fn reaped_switch_runtime_reuses_the_live_detached_worker_scope() {
     drop((member, reused));
     supervisor.shutdown_session(&session.id).await;
     wait_for_exit(detached).await;
+}
+
+#[tokio::test]
+async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
+    use mh_acp::{AgentGitHubGrant, FsIsolationPolicy};
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let workspace = root.join("workspace");
+    let data = root.join("data");
+    let profile = root.join("profile");
+    let github = profile.join("gh");
+    let cache = data.join("worker-caches/current");
+    let sibling = data.join("worker-caches/sibling");
+    for path in [&workspace, &github, &cache, &sibling] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    for tool in ["cargo", "npm"] {
+        std::fs::create_dir(cache.join(tool)).unwrap();
+    }
+    std::fs::write(github.join("hosts.yml"), b"fixture credential marker").unwrap();
+    std::fs::write(sibling.join("private"), b"sibling cache").unwrap();
+    let supervisor = mh_acp::AcpSupervisor::new(300);
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    assert!(
+        supervisor
+            .worker_scope_for_member("a", "mock", "mock", executable, Some(1))
+            .await
+            .is_err()
+    );
+    supervisor.update_agent_github_generation(1).await;
+    let authorized = supervisor
+        .worker_scope_for_member("a", "mock", "mock", executable, Some(1))
+        .await
+        .unwrap();
+    let unrelated = supervisor
+        .worker_scope_for_member("b", "mock", "mock", executable, None)
+        .await
+        .unwrap();
+    let policy = FsIsolationPolicy {
+        read_only_workspace: false,
+        workspace_root: workspace.clone(),
+        workspace_boundaries: vec![],
+        writable_worktree: Some(workspace.clone()),
+        git_common_dir: None,
+        allowed_profile_dir: Some(profile.clone()),
+        ssh_config_dir: None,
+        data_dir: data.clone(),
+        worktree_git_dir: None,
+        worker_git: None,
+        github: Some(AgentGitHubGrant {
+            generation: 1,
+            config: github.clone(),
+        }),
+        tool_cache: Some(cache.clone()),
+    };
+    let mut child = authorized
+        .spawn_with_policy(
+            "/bin/sh".as_ref(),
+            vec![
+                "-ec".into(),
+                concat!(
+                    "test -z \"${GH_TOKEN-}${GH_ENTERPRISE_TOKEN-}\"; ",
+                    "test \"$GIT_CONFIG_COUNT\" = 2; ",
+                    "test \"$GH_CONFIG_DIR\" = \"$1\"; ",
+                    "test \"$(cat \"$1/hosts.yml\")\" = 'fixture credential marker'; ",
+                    "if echo forbidden >> \"$1/hosts.yml\"; then exit 1; fi; ",
+                    "if cat \"$2/private\"; then exit 1; fi; ",
+                    ": > \"$CARGO_HOME/lock\"; : > \"$npm_config_cache/lock\";",
+                )
+                .into(),
+                "test".into(),
+                github.display().to_string(),
+                sibling.display().to_string(),
+            ],
+            workspace.clone(),
+            &[
+                ("GH_TOKEN".into(), "ambient fixture".into()),
+                ("GH_ENTERPRISE_TOKEN".into(), "enterprise fixture".into()),
+            ],
+            Some(&policy),
+        )
+        .await
+        .unwrap();
+    assert_eq!(child.child.wait().await.unwrap(), 0);
+    assert_eq!(
+        std::fs::read(github.join("hosts.yml")).unwrap(),
+        b"fixture credential marker"
+    );
+    assert!(cache.join("npm/lock").is_file());
+    assert!(cache.join("cargo/lock").is_file());
+
+    let (mut worker, pid) = start_background(&authorized).await;
+    worker.child.stop();
+    worker.child.wait().await.unwrap();
+    assert!(alive(pid));
+    let (_, unrelated_pid) = start_background(&unrelated).await;
+    assert_eq!(
+        supervisor.update_agent_github_generation(0).await,
+        [("a".into(), "mock".into())]
+    );
+    supervisor.wait_for_agent_github_revocation().await;
+    assert!(!supervisor.agent_github_revocation_pending().await);
+    wait_for_exit(pid).await;
+    assert!(alive(unrelated_pid));
+    assert!(
+        supervisor
+            .worker_scope_for_member("a", "mock", "mock", executable, Some(1))
+            .await
+            .is_err()
+    );
+    drop(unrelated);
+    supervisor.shutdown_all().await;
+    wait_for_exit(unrelated_pid).await;
 }
 
 #[tokio::test]
@@ -205,6 +442,8 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
         data_dir: data.clone(),
         worktree_git_dir: None,
         worker_git: None,
+        github: None,
+        tool_cache: None,
     };
     let mut worker = scope.spawn_with_policy(
         "/bin/sh".as_ref(),
@@ -300,6 +539,8 @@ async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() 
         data_dir: data.clone(),
         worktree_git_dir: None,
         worker_git: None,
+        github: None,
+        tool_cache: None,
     };
     let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
     let scope = WorkerScope::start(executable).unwrap();
@@ -363,6 +604,8 @@ async fn ssh_transport_reads_its_config_without_granting_it_to_other_workers() {
             data_dir: root.join("data"),
             worktree_git_dir: None,
             worker_git: None,
+            github: None,
+            tool_cache: None,
         };
         let script = if transport {
             "set -e; cat \"$1\"; if printf forbidden >> \"$1\"; then exit 1; fi"
@@ -446,6 +689,8 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
         data_dir: data.clone(),
         worktree_git_dir: Some(git_dir),
         worker_git: Some(stage.launch_policy()),
+        github: None,
+        tool_cache: None,
     };
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let command = format!(
@@ -593,6 +838,8 @@ async fn executor_can_commit_but_cannot_update_peer_refs_or_delete_shared_object
         data_dir: data.clone(),
         worktree_git_dir: Some(git_dir),
         worker_git: Some(stage.launch_policy()),
+        github: None,
+        tool_cache: None,
     };
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let command = format!(
@@ -734,6 +981,8 @@ async fn private_git_stage_retains_aborted_work_and_rejects_invalid_or_stale_pub
         data_dir: data.clone(),
         worktree_git_dir: Some(verified.git_dir().into()),
         worker_git: Some(stage.launch_policy()),
+        github: None,
+        tool_cache: None,
     };
     let run = |stage, command| {
         let policy = policy(stage);
@@ -856,6 +1105,8 @@ async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
         data_dir: fixture.path().join("data"),
         worktree_git_dir: None,
         worker_git: None,
+        github: None,
+        tool_cache: None,
     };
     let (code, output) = run_post_merge_check(
         &root,

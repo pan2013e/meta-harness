@@ -11,6 +11,11 @@ import type {
   DiscoveredConfigOption,
   EpisodicJob,
   FsEntry,
+  GitHubAgentAccess,
+  GitHubLoginStatus,
+  GitHubLoginTicket,
+  GitHubRepositoryPage,
+  GitHubSettings,
   GitStatus,
   GlobalPersona,
   HarnessCliVersion,
@@ -287,6 +292,25 @@ export const api = {
     apiFetch<{ required: boolean; authenticated: boolean; remote?: boolean; workspace?: WorkspaceBootstrap; preview_port_ranges?: PreviewPortRange[] }>(
       workspace ? "/api/auth/status?view=workspace" : "/api/auth/status"
     ),
+  githubSettings: (signal?: AbortSignal) => apiFetch<GitHubSettings>("/api/settings/github", { cache: "no-store", signal }),
+  setGithubAgentAccess: (enabled: boolean) => apiFetch<GitHubAgentAccess>("/api/settings/github/agents", {
+    method: "PUT", body: JSON.stringify({ enabled }), cache: "no-store",
+  }),
+  startGithubLogin: () => apiFetch<GitHubLoginTicket>("/api/settings/github/login", {
+    method: "POST", body: "{}", cache: "no-store",
+  }),
+  githubLogin: ({ id, ticket }: GitHubLoginTicket, signal?: AbortSignal) =>
+    apiFetch<GitHubLoginStatus>(`/api/settings/github/login/${encodeURIComponent(id)}`, {
+      headers: { "X-MH-GitHub-Ticket": ticket }, cache: "no-store", signal,
+    }),
+  cancelGithubLogin: async ({ id, ticket }: GitHubLoginTicket) => {
+    await apiRequest(`/api/settings/github/login/${encodeURIComponent(id)}`, {
+      method: "DELETE", headers: { "X-MH-GitHub-Ticket": ticket }, cache: "no-store",
+    });
+  },
+  setupGithubGit: () => apiFetch<{ ok: true }>("/api/settings/github/setup-git", { method: "POST", body: "{}" }),
+  githubRepositories: (page: number, signal?: AbortSignal) =>
+    apiFetch<GitHubRepositoryPage>(`/api/github/repositories?page=${page}`, { cache: "no-store", signal }),
   createAuthSession: (token: string, device?: DeviceOptions) =>
     apiFetch<{ authenticated: boolean }>("/api/auth/session", {
       method: "POST",
@@ -486,9 +510,9 @@ export const api = {
       body: JSON.stringify({ root_path, name }),
       signal,
     }),
-  cloneProject: (source: string, destination: string, signal?: AbortSignal) =>
+  cloneProject: (source: string, destination: string, signal?: AbortSignal, github_repository?: string) =>
     apiFetch<{ project: Project }>("/api/projects/clone", {
-      method: "POST", body: JSON.stringify({ source, destination }), signal,
+      method: "POST", body: JSON.stringify({ source, destination, github_repository }), signal,
     }),
   checkSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) =>
     apiFetch<import("../types/api").SshProjectLocation & { driver: VfsDriverStatus }>("/api/projects/ssh-check", {

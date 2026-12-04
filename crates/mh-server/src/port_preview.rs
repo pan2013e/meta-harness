@@ -685,6 +685,7 @@ mod tests {
             switch,
             auth,
             harness_jobs: Default::default(),
+            github: Default::default(),
             terminals: Default::default(),
         };
         let server = tokio::spawn(async move {

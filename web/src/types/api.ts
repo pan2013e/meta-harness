@@ -419,6 +419,38 @@ export interface GitStatus {
   git_version: string | null;
 }
 
+export interface GitHubAgentAccess {
+  available: boolean;
+  enabled: boolean;
+  revocation_pending: boolean;
+}
+
+export interface GitHubSettings {
+  status: "missing" | "signed_out" | "connected" | "unavailable";
+  login: string | null;
+  agents: GitHubAgentAccess;
+}
+
+export interface GitHubLoginTicket {
+  id: string;
+  ticket: string;
+}
+
+export interface GitHubLoginStatus {
+  status: "starting" | "pending" | "connected" | "failed" | "cancelled";
+  code: string | null;
+}
+
+export interface GitHubRepository {
+  full_name: string;
+  private: boolean;
+}
+
+export interface GitHubRepositoryPage {
+  repositories: GitHubRepository[];
+  next_page: number | null;
+}
+
 export interface AdapterProbeStatus {
   adapter_id: string;
   display_name: string;
@@ -426,6 +458,7 @@ export interface AdapterProbeStatus {
   installed: boolean;
   resolved_command: string | null;
   auth_detected: boolean;
+  auth_required?: boolean;
   auth_hint: string;
   strengths: string[];
 }

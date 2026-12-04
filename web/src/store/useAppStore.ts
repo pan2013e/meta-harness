@@ -58,7 +58,7 @@ function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly Tra
   return [...events.values()].sort((a, b) => a.id - b.id);
 }
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "authentication" | "packages" | "network" | "storage" | "about";
+export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
 export interface ComposerDraft {
   text: string;
@@ -260,7 +260,7 @@ interface AppState {
   forgetRecentProject: (id: string) => Promise<void>;
   selectProject: (projectId: string | null, sessionId?: string | null, preload?: Pick<WorkspaceBootstrap, "sessions" | "chat">) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
-  cloneAndSelectProject: (source: string, destination: string, signal?: AbortSignal) => Promise<void>;
+  cloneAndSelectProject: (source: string, destination: string, signal?: AbortSignal, githubRepository?: string) => Promise<void>;
   openSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
@@ -1033,8 +1033,10 @@ export const useAppStore = create<AppState>((set, get) => {
       await openAddedProject(project, request);
     },
 
-    cloneAndSelectProject: async (source, destination, signal) => {
-      const { project } = await api.cloneProject(source, destination, signal);
+    cloneAndSelectProject: async (source, destination, signal, githubRepository) => {
+      const { project } = githubRepository
+        ? await api.cloneProject(source, destination, signal, githubRepository)
+        : await api.cloneProject(source, destination, signal);
       await openAddedProject(project, signal);
     },
 

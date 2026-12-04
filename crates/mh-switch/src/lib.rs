@@ -1,3 +1,4 @@
+mod agent_github;
 pub mod error;
 mod fork;
 mod git_checks;
@@ -7,6 +8,7 @@ pub mod router;
 pub mod skills;
 mod workspace;
 
+pub use agent_github::AgentGitHubAccessState;
 pub use error::SwitchError;
 pub use mcp::{SwitchToolScope, execute_mcp_tool, list_switch_tools, list_switch_tools_for_scope};
 pub use router::{SwitchEngine, TurnPurpose, UserMessageContext};

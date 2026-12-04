@@ -1,11 +1,16 @@
 {
   "name": "meta-harness-web",
   "private": true,
-  "version": "0.31.2",
+  "version": "0.32.0",
   "type": "module",
   "allowScripts": {
     "esbuild@0.28.2": true,
     "fsevents@2.3.3": false
+  },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "3.5.1"
+    }
   },
   "scripts": {
     "dev": "vite",

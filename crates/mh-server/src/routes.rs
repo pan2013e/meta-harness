@@ -3687,6 +3687,8 @@ fn scan_storage(
             cache_and_orphans_bytes = cache_and_orphans_bytes
                 .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)));
         }
+        cache_and_orphans_bytes =
+            cache_and_orphans_bytes.saturating_add(switch.agent_tool_cache_bytes()?);
     }
 
     let total_bytes = database_bytes
@@ -3889,6 +3891,11 @@ pub async fn cleanup_storage_handler(
         clear_storage_caches(&state.switch.app_paths.data_dir)
             .await
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        state
+            .switch
+            .clear_stale_agent_tool_caches()
+            .await
+            .map_err(map_switch_err)?;
     } else {
         let archived = state
             .switch

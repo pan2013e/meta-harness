@@ -3200,6 +3200,7 @@ async fn start_server_for_mode(
         switch: Arc::clone(&switch),
         auth: auth.clone(),
         harness_jobs: Default::default(),
+        github: Default::default(),
         terminals: Default::default(),
     };
 
@@ -4976,6 +4977,7 @@ async fn serve_test_store(
         switch: Arc::clone(&switch),
         auth,
         harness_jobs: Default::default(),
+        github: Default::default(),
         terminals: Default::default(),
     };
 

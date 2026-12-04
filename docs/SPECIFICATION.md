@@ -335,6 +335,21 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 
 `/api/ws` carries typed events with a `type` discriminator. Connect with an optional `session_id` query parameter or send `set_session` with the new `session_id`. A null ID clears the active session. Changing the active session clears trajectory subscriptions. Chat, trajectory, and context events are scoped to the active session. Quota and other global updates share the same connection. The client uses `ping` and `pong` to detect stale connections and reloads the session snapshot after reconnecting. ACP streaming updates are coalesced at 25 ms.
 
+#### GitHub connection and repository selection
+
+These endpoints use the workspace's owner access rules. GitHub CLI runs on the backend under its OS account. The connection targets GitHub.com. The [usage guide](USAGE.md#connect-github) explains the account and Git configuration effects.
+
+| Request | Behavior |
+| --- | --- |
+| `GET /api/settings/github` | Returns CLI/account status, the active login when available, and the container agent access state. |
+| `POST /api/settings/github/login` | Starts one supervised GitHub CLI browser sign-in and returns its ID and a temporary ticket. |
+| `GET` or `DELETE /api/settings/github/login/{id}` | Polls or cancels the initiating owner's job. Send the ticket in `X-MH-GitHub-Ticket`. Only the pending response contains the short user code for GitHub's device page. |
+| `POST /api/settings/github/setup-git` | After explicit confirmation in Settings, configures GitHub CLI as the HTTPS credential helper for the backend OS user. |
+| `PUT /api/settings/github/agents` | Sets the deployment's separate container permission using `enabled`. The response reports availability, the saved state, and whether revocation is pending. |
+| `GET /api/github/repositories?page=1` | Lists accessible owner, collaborator, and organization repositories. Entries contain `full_name` and `private`. Continue with `next_page` until it is null. |
+
+For a picker clone, `POST /api/projects/clone` accepts `github_repository` alongside the matching GitHub HTTPS `source` and local `destination`. The clone uses GitHub CLI for that operation. Manual URLs keep the ordinary clone behavior. GitHub CLI owns its credentials. The app keeps sign-in progress in memory and excludes it from chat, settings backups, and diagnostics.
+
 #### Reading long turns
 
 Collapsed turn cards use `trajectory.counters` and its short `latest_activity` summary. To receive `trajectory.event` rows, send `subscribe_trajectory` with the full set of expanded `turn_ids` (up to 128 per connection). Each command replaces the prior set. Send an empty list when all cards close. The legacy `turn_id` form selects a single turn when `turn_ids` is absent. Include a numeric `request_id` to match the server's `trajectory.subscription` acknowledgement. Restore subscriptions after reconnecting and fetch missed rows by event ID.
@@ -365,7 +380,7 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 - Failed and cancelled turns show their outcome in chat. **Resume** starts a continuation for the same persona with the saved task and attachments. Sending a new message removes Resume from earlier outcomes in that chat. Each explicit resume opens a fresh routing chain and leaves the original turn in the transcript.
 - Meta-Harness retries temporary connection failures during harness startup within the original startup deadline. Codex's WebSocket-to-HTTPS fallback appears in turn steps. If recovery stalls, the turn records a resumable failure and preserves prior work for an explicit continuation.
 - Startup shows connection and harness checks first. Model, quota, and workspace lookups can finish with progress indicators while the main UI is available.
-- Settings puts Harnesses & Models, Global Personas, Skills, and Session first, then Appearance and Notifications. Network and the remote-only Authentication and Packages sections sit above Storage & Data and About. The browser persists theme selection in local storage. **Skills** manages the preinstalled `meta-harness-docs` skill as well as local folder, Git URL, custom inline, and repo-local (`.agents/skills/`) skills.
+- Settings includes harnesses, personas, skills, session defaults, appearance, notifications, GitHub, network, storage, and app details. Remote deployments also show Authentication and Packages. The browser persists theme selection in local storage. **Skills** manages the preinstalled `meta-harness-docs` skill as well as local folder, Git URL, custom inline, and repo-local (`.agents/skills/`) skills.
 - The composer and dialogs fit the visible viewport as the mobile keyboard opens. Focused text fields scroll into view when the keyboard covers them.
 - The authenticated startup response includes the initial project and chat snapshot. Recent chats can display an in-memory transcript during revalidation. The composer shows a pending send immediately while workspace setup and routing finish.
 

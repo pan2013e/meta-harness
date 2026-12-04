@@ -441,6 +441,7 @@ mod tests {
                 installed: true,
                 resolved_command: Some("/private/home/cli".into()),
                 auth_detected: true,
+                auth_required: false,
                 auth_hint: "API key sk-private".into(),
                 strengths: vec!["private adapter details".into()],
             },
@@ -451,6 +452,7 @@ mod tests {
                 installed: true,
                 resolved_command: None,
                 auth_detected: false,
+                auth_required: true,
                 auth_hint: String::new(),
                 strengths: Vec::new(),
             },
@@ -548,6 +550,7 @@ mod tests {
                 switch: Arc::clone(&switch),
                 auth,
                 harness_jobs: Default::default(),
+                github: Default::default(),
                 terminals: Default::default(),
             });
             let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

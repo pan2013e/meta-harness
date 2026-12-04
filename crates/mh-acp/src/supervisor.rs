@@ -108,6 +108,14 @@ pub trait IdleMemberObserver: Send + Sync {
 struct MemberScope {
     adapter: String,
     scope: Arc<crate::worker_scope::WorkerScope>,
+    github_generation: Option<u64>,
+}
+
+#[cfg(target_os = "linux")]
+struct GitHubScope {
+    member: (String, String),
+    scope: std::sync::Weak<crate::worker_scope::WorkerScope>,
+    exited: watch::Receiver<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,6 +149,10 @@ pub struct AcpSupervisor {
     clients: Arc<Mutex<ClientMap>>,
     #[cfg(target_os = "linux")]
     worker_scopes: Mutex<HashMap<(String, String), MemberScope>>,
+    #[cfg(target_os = "linux")]
+    github_scopes: Mutex<Vec<GitHubScope>>,
+    github_launch: RwLock<()>,
+    github_generation: std::sync::atomic::AtomicU64,
     closed_sessions: Arc<RwLock<HashSet<String>>>,
     catalog_cache: Mutex<HashMap<String, CachedCatalog>>,
     adapter_activity: Mutex<HashMap<String, Arc<RwLock<()>>>>,
@@ -154,6 +166,10 @@ impl AcpSupervisor {
             clients: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(target_os = "linux")]
             worker_scopes: Mutex::default(),
+            #[cfg(target_os = "linux")]
+            github_scopes: Mutex::default(),
+            github_launch: RwLock::new(()),
+            github_generation: std::sync::atomic::AtomicU64::new(0),
             closed_sessions: Arc::new(RwLock::new(HashSet::new())),
             catalog_cache: Mutex::new(HashMap::new()),
             adapter_activity: Mutex::new(HashMap::new()),
@@ -224,6 +240,20 @@ impl AcpSupervisor {
         fork_source: Option<&str>,
         require_resume: bool,
     ) -> Result<Arc<ManagedMemberClient>, AcpError> {
+        let github_generation = spec
+            .fs_isolation
+            .as_ref()
+            .and_then(|policy| policy.github.as_ref())
+            .map(|github| github.generation);
+        let launch = self.github_launch.read().await;
+        if github_generation.is_some()
+            && (spec.effective_scope.has_restrictions() || fork_source.is_some())
+        {
+            return Err(AcpError::PermissionDenied(
+                "GitHub access requires an unrestricted turn.".into(),
+            ));
+        }
+        self.check_github_generation(github_generation)?;
         if self.closed_sessions.read().await.contains(&spec.session_id) {
             return Err(AcpError::Cancelled);
         }
@@ -304,11 +334,12 @@ impl AcpSupervisor {
         let scope = if crate::signal_scope::workers_scoped() {
             let executable = std::env::current_exe()?;
             Some(
-                self.worker_scope_for_member(
+                self.worker_scope_for_member_with_github(
                     &spec.session_id,
                     &spec.member_handle,
                     &spec.adapter_id,
                     &executable,
+                    github_generation,
                 )
                 .await?,
             )
@@ -326,6 +357,7 @@ impl AcpSupervisor {
             scope.as_ref(),
         )
         .await?;
+        drop(launch);
 
         let mcp_servers = spec.mcp_bridge_spec.into_iter().collect::<Vec<_>>();
         let setup = async {
@@ -422,8 +454,10 @@ impl AcpSupervisor {
         });
 
         let retired = {
+            let _launch = self.github_launch.read().await;
             let mut guard = self.clients.lock().await;
-            if self.closed_sessions.read().await.contains(&spec.session_id)
+            if self.check_github_generation(github_generation).is_err()
+                || self.closed_sessions.read().await.contains(&spec.session_id)
                 || spec
                     .startup_cancel
                     .as_ref()
@@ -443,6 +477,102 @@ impl AcpSupervisor {
             }
         }
         Ok(managed)
+    }
+
+    pub fn initialize_agent_github_generation(&self, generation: u64) {
+        self.github_generation
+            .store(generation, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn agent_github_generation(&self) -> Option<u64> {
+        let generation = self
+            .github_generation
+            .load(std::sync::atomic::Ordering::Acquire);
+        (generation != 0).then_some(generation)
+    }
+
+    fn check_github_generation(&self, generation: Option<u64>) -> Result<(), AcpError> {
+        if generation.is_some() && generation != self.agent_github_generation() {
+            return Err(AcpError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Updating the admission generation fences launches before closing any capable scopes.
+    pub async fn update_agent_github_generation(&self, generation: u64) -> Vec<(String, String)> {
+        let _launch = self.github_launch.write().await;
+        self.initialize_agent_github_generation(generation);
+        #[cfg(target_os = "linux")]
+        if generation == 0 {
+            let affected = {
+                let mut scopes = self.github_scopes.lock().await;
+                scopes.retain(|entry| !*entry.exited.borrow());
+                scopes
+                    .iter()
+                    .map(|entry| {
+                        if let Some(scope) = entry.scope.upgrade() {
+                            scope.close();
+                        }
+                        entry.member.clone()
+                    })
+                    .collect::<HashSet<_>>()
+            };
+            self.worker_scopes
+                .lock()
+                .await
+                .retain(|_, member| member.github_generation.is_none());
+            let clients = {
+                let mut clients = self.clients.lock().await;
+                let keys = clients
+                    .iter()
+                    .filter(|(_, client)| {
+                        client
+                            .fs_isolation
+                            .as_ref()
+                            .is_some_and(|policy| policy.github.is_some())
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect::<Vec<_>>();
+                keys.iter()
+                    .filter_map(|key| clients.remove(key))
+                    .collect::<Vec<_>>()
+            };
+            for client in clients {
+                tokio::spawn(async move { client.client.shutdown().await });
+            }
+            return affected.into_iter().collect();
+        }
+        Vec::new()
+    }
+
+    pub async fn agent_github_revocation_pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let mut scopes = self.github_scopes.lock().await;
+            scopes.retain(|entry| !*entry.exited.borrow());
+            self.agent_github_generation().is_none() && !scopes.is_empty()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    pub async fn wait_for_agent_github_revocation(&self) {
+        #[cfg(target_os = "linux")]
+        {
+            let exits = self
+                .github_scopes
+                .lock()
+                .await
+                .iter()
+                .map(|entry| entry.exited.clone())
+                .collect::<Vec<_>>();
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                for mut exit in exits {
+                    let _ = exit.wait_for(|exited| *exited).await;
+                }
+            })
+            .await;
+        }
     }
 
     pub async fn get_discovered_options(
@@ -540,10 +670,12 @@ impl AcpSupervisor {
             match entry.agy_auth {
                 Some(AgyProfileAuth::Verified) => {
                     probe.auth_detected = true;
+                    probe.auth_required = false;
                     probe.auth_hint = "Antigravity sign-in verified for this profile".into();
                 }
                 Some(AgyProfileAuth::SignInRequired) => {
                     probe.auth_detected = false;
+                    probe.auth_required = true;
                     probe.auth_hint = "Antigravity requires sign-in for this profile".into();
                 }
                 Some(AgyProfileAuth::Unavailable) => {
@@ -718,6 +850,13 @@ impl AcpSupervisor {
     pub fn session_has_worker_scope(&self, session_id: &str) -> bool {
         #[cfg(target_os = "linux")]
         {
+            if self.github_scopes.try_lock().map_or(true, |scopes| {
+                scopes
+                    .iter()
+                    .any(|entry| entry.member.0 == session_id && !*entry.exited.borrow())
+            }) {
+                return true;
+            }
             self.worker_scopes.try_lock().map_or(true, |mut scopes| {
                 scopes.retain(|(id, _), member| id != session_id || member.scope.alive());
                 scopes.keys().any(|(id, _)| id == session_id)
@@ -738,6 +877,28 @@ impl AcpSupervisor {
         handle: &str,
         adapter: &str,
         executable: &Path,
+        github_generation: Option<u64>,
+    ) -> Result<Arc<crate::worker_scope::WorkerScope>, AcpError> {
+        let _launch = self.github_launch.read().await;
+        self.check_github_generation(github_generation)?;
+        self.worker_scope_for_member_with_github(
+            session_id,
+            handle,
+            adapter,
+            executable,
+            github_generation,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn worker_scope_for_member_with_github(
+        &self,
+        session_id: &str,
+        handle: &str,
+        adapter: &str,
+        executable: &Path,
+        github_generation: Option<u64>,
     ) -> Result<Arc<crate::worker_scope::WorkerScope>, AcpError> {
         let sessions = self.closed_sessions.read().await;
         if sessions.contains(session_id) {
@@ -747,16 +908,38 @@ impl AcpSupervisor {
         let mut scopes = self.worker_scopes.lock().await;
         if let Some(member) = scopes.get(&key)
             && member.adapter == adapter
+            && member.github_generation == github_generation
             && member.scope.alive()
         {
             return Ok(Arc::clone(&member.scope));
         }
+        if let Some(previous) = scopes.get(&key)
+            && previous.github_generation.is_some()
+            && !previous.scope.exited()
+        {
+            previous.scope.close();
+            tokio::time::timeout(Duration::from_secs(5), previous.scope.wait_for_exit())
+                .await
+                .map_err(|_| {
+                    AcpError::Timeout("Stopping a previously authorized GitHub worker scope".into())
+                })??;
+        }
         let scope = Arc::new(crate::worker_scope::WorkerScope::start(executable)?);
+        if github_generation.is_some() {
+            let mut authorized = self.github_scopes.lock().await;
+            authorized.retain(|entry| !*entry.exited.borrow());
+            authorized.push(GitHubScope {
+                member: key.clone(),
+                scope: Arc::downgrade(&scope),
+                exited: scope.exit_signal(),
+            });
+        }
         scopes.insert(
             key,
             MemberScope {
                 adapter: adapter.to_owned(),
                 scope: Arc::clone(&scope),
+                github_generation,
             },
         );
         Ok(scope)

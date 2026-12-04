@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod diagnostics;
 mod git_status;
+pub mod github;
 mod harness_config;
 pub mod harness_jobs;
 pub mod mcp_bridge;
@@ -44,6 +45,7 @@ pub struct AppState {
     pub switch: Arc<SwitchEngine>,
     pub auth: AuthConfig,
     pub harness_jobs: harness_jobs::HarnessJobs,
+    pub github: github::GithubIntegration,
     pub terminals: Arc<pty::PtySessions>,
 }
 
@@ -98,6 +100,7 @@ pub fn build_router(state: AppState) -> Router {
     }
     let public_and_authed_api = Router::new()
         .merge(packages::routes())
+        .merge(github::routes())
         .route(
             "/api/sessions/{id}/ports/{port}/open",
             get(port_preview::open),

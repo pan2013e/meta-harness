@@ -563,6 +563,57 @@ describe("Opening project folders", () => {
     expect(useAppStore.getState()).toMatchObject({ projects: [project], folderModalOpen: false });
   });
 
+  it("searches beyond the first repository page and keeps the selected clone destination", async () => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ root: "/workspace", current: "/workspace", parent: null, entries: [] });
+    vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
+      available: false, enabled: false, revocation_pending: false,
+    } });
+    const pages = vi.spyOn(api, "githubRepositories")
+      .mockResolvedValueOnce({ repositories: [{ full_name: "fixture/public", private: false }], next_page: 2 })
+      .mockResolvedValueOnce({ repositories: [{ full_name: "example/team-tool", private: true }], next_page: 4 })
+      .mockResolvedValueOnce({ repositories: [{ full_name: "another-org/private-library", private: true }], next_page: null });
+    const clone = vi.fn().mockResolvedValue(undefined);
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onClone={clone} initialMode="clone" />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Repository URL" }), { target: { value: "https://git.example/manual.git" } });
+    const destination = screen.getByRole<HTMLInputElement>("textbox", { name: "Destination folder" });
+    fireEvent.change(destination, { target: { value: "/workspace/chosen" } });
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    expect(await screen.findByRole("button", { name: "fixture/public" })).toBeTruthy();
+    expect(pages.mock.calls.map(([page]) => page)).toEqual([1]);
+    const search = screen.getByRole("searchbox", { name: "Search GitHub repositories" });
+    fireEvent.change(search, { target: { value: "PRIVATE-LIBRARY" } });
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(clone).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "another-org/private-library Private" }));
+    expect(pages.mock.calls.map(([page]) => page)).toEqual([1, 2, 4]);
+    expect(destination.value).toBe("/workspace/chosen");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
+    expect(clone).toHaveBeenCalledExactlyOnceWith(
+      "https://github.com/another-org/private-library.git", "/workspace/chosen", expect.any(AbortSignal), "another-org/private-library",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Repository URL" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Repository URL" }).value).toBe("https://git.example/manual.git");
+    expect(destination.value).toBe("/workspace/chosen");
+  });
+
+  it.each([
+    { status: "missing", action: "Open GitHub settings" },
+    { status: "signed_out", action: "Connect to GitHub" },
+    { status: "unavailable", action: "Connect to GitHub" },
+  ] as const)("routes a $status GitHub picker to Settings and keeps manual URLs available", async ({ status, action }) => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: null, entries: [] });
+    vi.spyOn(api, "githubSettings").mockResolvedValue({ status, login: null, agents: {
+      available: false, enabled: false, revocation_pending: false,
+    } });
+    const pages = vi.spyOn(api, "githubRepositories");
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onClone={vi.fn()} initialMode="clone" />);
+    fireEvent.click(screen.getByRole("button", { name: "GitHub" }));
+    fireEvent.click(await screen.findByRole("button", { name: action }));
+    expect(pages).not.toHaveBeenCalled();
+    expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "github" });
+    expect(screen.getByRole("button", { name: "Repository URL" })).toBeTruthy();
+  });
+
   it("checks an SSH host and driver, displays errors, and opens the verified repository", async () => {
     vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: "/", entries: [] });
     const check = vi.spyOn(api, "checkSshProject")
@@ -2351,6 +2402,25 @@ describe("UI primitives", () => {
     expect(screen.getByText("git status")).toBeTruthy();
     expect(screen.getByText("Exit 0")).toBeTruthy();
     expect(screen.getByText("On branch main")).toBeTruthy();
+  });
+
+  it("distinguishes an installed harness requiring sign-in from ready, unverified and missing harnesses", async () => {
+    const probe = { accent_color: "#64748b", resolved_command: "/fixture/cli", auth_hint: "Probe detail", strengths: [] };
+    const ready = { ...probe, adapter_id: "codex", display_name: "Codex", installed: true, auth_detected: true };
+    const required = { ...probe, adapter_id: "claude", display_name: "Claude Code", installed: true, auth_detected: false, auth_required: true };
+    const unverified = { ...probe, adapter_id: "antigravity", display_name: "Antigravity", installed: true, auth_detected: false };
+    const missing = { ...probe, adapter_id: "fixture", display_name: "Fixture CLI", installed: false, auth_detected: false, resolved_command: null };
+    useAppStore.setState({ probes: [ready, required, unverified, missing] });
+    vi.spyOn(api, "harnessOperation").mockResolvedValue({ operation: null });
+    await act(async () => { render(<SettingsDialog onClose={() => {}} />); });
+    const harness = (name: string) => within(screen.getByRole("heading", { name }).closest("section")!);
+    expect(harness("Claude Code").getByText("Require sign-in")).toBeTruthy();
+    expect(harness("Claude Code").queryByText("Available")).toBeNull();
+    expect(harness("Codex").getByText("Available")).toBeTruthy();
+    expect(harness("Antigravity").getByText("Sign-in unverified")).toBeTruthy();
+    expect(screen.getByText("Not installed (1)")).toBeTruthy();
+    act(() => useAppStore.setState({ probes: [ready, { ...required, auth_detected: true, auth_required: false }, unverified, missing] }));
+    expect(harness("Claude Code").getByText("Available")).toBeTruthy();
   });
 
   it("rounds quota credit decimals and hides plan dropdown / live checkbox in 2-col Settings", () => {

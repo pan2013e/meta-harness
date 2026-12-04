@@ -295,6 +295,26 @@ The helper synchronizes ordinary files and new directories in both directions. T
 
 In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`. The shell’s `$HOME` is `/home/node`. The app, its agents and tools use that separate persistent home for settings, SQLite, harness credentials, Quick Sessions and user-installed programs. Sign in to the harnesses in this instance. A paired remote user has shell access as that container user and can access its runtime data. The Mac's native profile and application data stay on the Mac.
 
+## Develop Meta-Harness in its own workspace
+
+The image includes GitHub CLI and stable Rust with Cargo, rustfmt, and Clippy on AMD64 and ARM64. The toolchain is part of the read-only image. Upgrade the image to update it. Package downloads and build products need writable space. Allow several GiB for a clean build.
+
+Ordinary local coding turns get their own Cargo and npm caches, separate from the owner's shell and from other members. A change in GitHub access can also start a fresh cache. **Storage & Data** includes these files in its totals. Cache cleanup preserves active worker caches and can reclaim caches from previous backend runs and retired GitHub grants. Build output in a checkout, such as `target` and `node_modules`, still occupies workspace space.
+
+Use **Settings → GitHub** to sign in on the container, then **Clone repository** to open a project under `/workspace`. A public repository also works by URL without signing in. GitHub CLI can store the login in plaintext in the persistent runtime volume. Protect that volume. Leave agent access off unless you intend to delegate the account's repository permissions. See the [GitHub connection guide](https://github.com/pan2013e/meta-harness/blob/main/docs/USAGE.md#connect-github).
+
+In a local Web Shell at the Meta-Harness checkout root, run
+
+```sh
+node scripts/version.mjs --check
+(cd web && npm ci && npm run typecheck && npm test && npm run build)
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+The server embeds the built web assets. Build the web app first whenever they change. On a small machine, lower Cargo parallelism with `CARGO_BUILD_JOBS=2`. Use separate data, configuration, workspace directories, and a different port for a development instance. Keep the running workspace available while testing. For the full Linux mount and SSH integration checks, use a host with FUSE and a loopback OpenSSH server as in CI.
+
 ## Install development tools
 
 The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), Bubblewrap (`bwrap`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx, ripgrep, and standard Linux network, process, and file utilities (`ss`, `ip`, `ping`, `dig`, `nc`, `lsof`, `ps`, `pkill`, `fuser`, `file`, `rsync`, `zip`, `xz`). In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.

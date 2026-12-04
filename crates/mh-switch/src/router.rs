@@ -636,6 +636,7 @@ pub(crate) struct ActiveMemberTurn {
     pub(crate) turn_id: String,
     pub(crate) chain_id: String,
     cancel_epoch: u64,
+    github_generation: Option<u64>,
     cancellation: watch::Receiver<u64>,
     _cancellation_signal: watch::Sender<u64>,
     finished: watch::Receiver<()>,
@@ -726,6 +727,7 @@ pub struct SwitchEngine {
     bridge_token: String,
     pub app_paths: AppPaths,
     pub(crate) remote_project_root: Option<PathBuf>,
+    pub(crate) agent_github: crate::agent_github::AgentGitHubAccess,
     preview_ports: OnceLock<String>,
     pub(crate) open_shells: OnceLock<crate::workspace::OpenShellCheck>,
     pub skill_mutations: Mutex<()>,
@@ -793,6 +795,7 @@ impl SwitchEngine {
         remote_project_root: Option<PathBuf>,
     ) -> Arc<Self> {
         crate::skills::ensure_builtin_skills(&app_paths, &store);
+        let agent_github = crate::agent_github::AgentGitHubAccess::new();
         let (events_tx, _) = broadcast::channel(1024);
         let engine = Arc::new(Self {
             config: RwLock::new(config),
@@ -805,6 +808,7 @@ impl SwitchEngine {
             bridge_token,
             app_paths,
             remote_project_root,
+            agent_github,
             preview_ports: OnceLock::new(),
             open_shells: OnceLock::new(),
             skill_mutations: Mutex::new(()),
@@ -2793,6 +2797,24 @@ impl SwitchEngine {
         Ok(())
     }
 
+    pub(crate) async fn cancel_github_turns(&self, members: Vec<(String, String)>) {
+        for (session, member) in members {
+            if let Some(runtime) = self.get_runtime(&session).await {
+                let _fence = runtime.active_turn_cancellations.lock().await;
+                let turns = runtime
+                    .active_turn_tokens
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(turn) = turns.get(&member)
+                    && turn.github_generation.is_some()
+                {
+                    turn._cancellation_signal
+                        .send_modify(|generation| *generation = generation.wrapping_add(1));
+                }
+            }
+        }
+    }
+
     pub async fn cancel_all_in_session(&self, session_id: &str) {
         let rt = {
             let runtimes = self.runtimes.lock().await;
@@ -3126,6 +3148,20 @@ impl SwitchEngine {
                     access.read_only || !visible_turn,
                 )
                 .await?;
+            if let Some(policy) = &mut fs_isolation
+                && !policy.read_only_workspace
+                && !mh_acp::ssh_worktrees::is_remote(&project_root)
+                && matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch)
+            {
+                let github_allowed = !access.has_restrictions();
+                self.configure_agent_development(
+                    policy,
+                    session_id,
+                    &member.handle,
+                    github_allowed,
+                )
+                .await?;
+            }
             let verified = if managed_local {
                 Some(verify_turn_checkout(&project_root, &work_cwd).await?)
             } else {
@@ -3235,11 +3271,12 @@ impl SwitchEngine {
             });
             let worker_git_stage =
                 if let (Some(checkout), Some(policy)) = (private_checkout, fs_isolation.as_mut()) {
-                    let stage = WorkerGitStage::prepare(
+                    let stage = WorkerGitStage::prepare_with_github_origin(
                         checkout,
                         &self.app_paths.data_dir,
                         &turn_id,
                         resume_git.map(|recovery| recovery.stage_id.as_str()),
+                        policy.github.is_some(),
                     )
                     .await
                     .map_err(|error| match resume_git {
@@ -3644,6 +3681,11 @@ impl SwitchEngine {
                 turn_id: turn_id.clone(),
                 chain_id: chain_id.to_owned(),
                 cancel_epoch: epoch_at_start,
+                github_generation: spawn_spec
+                    .fs_isolation
+                    .as_ref()
+                    .and_then(|policy| policy.github.as_ref())
+                    .map(|grant| grant.generation),
                 cancellation: cancellation.clone(),
                 _cancellation_signal: turn_cancel_signal,
                 finished,
@@ -3652,6 +3694,12 @@ impl SwitchEngine {
                 activity: Arc::clone(&activity),
             };
             let active_turn = rt.enter_active_turn(&member.handle, turn.clone(), turn_lifetime);
+            if turn.github_generation.is_some()
+                && turn.github_generation != self.supervisor.agent_github_generation()
+            {
+                turn._cancellation_signal
+                    .send_modify(|generation| *generation = generation.wrapping_add(1));
+            }
             let timeout = Duration::from_secs(cfg.switch.stream_inactivity_timeout_secs);
             activity.record();
             let prompt = managed.prompt(
@@ -3924,7 +3972,9 @@ impl SwitchEngine {
                         // Validation and packing take place outside the fence.
                         let epoch = rt.cancel_epoch.read().await;
                         let _guidance = rt.active_turn_cancellations.lock().await;
-                        if *epoch != turn.cancel_epoch || turn.cancellation.has_changed().unwrap_or(true) {
+                        if *epoch != turn.cancel_epoch || turn.cancellation.has_changed().unwrap_or(true)
+                            || (turn.github_generation.is_some() && turn.github_generation != self.supervisor.agent_github_generation())
+                        {
                             return Err(AcpError::Cancelled);
                         }
                         let candidate = prepared.candidate().to_owned();

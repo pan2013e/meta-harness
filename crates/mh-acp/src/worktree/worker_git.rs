@@ -165,6 +165,16 @@ impl WorkerGitStage {
         turn_id: &str,
         resume_from: Option<&str>,
     ) -> Result<Self, AcpError> {
+        Self::prepare_with_github_origin(verified, data_dir, turn_id, resume_from, false).await
+    }
+
+    pub async fn prepare_with_github_origin(
+        verified: &VerifiedCheckout,
+        data_dir: &Path,
+        turn_id: &str,
+        resume_from: Option<&str>,
+        github_enabled: bool,
+    ) -> Result<Self, AcpError> {
         let identity = Identity::new(verified).await?;
         let parent = checkout_stage_root(verified, data_dir)?;
         let root = parent.join(valid_id(turn_id)?);
@@ -281,6 +291,9 @@ impl WorkerGitStage {
             } else if outcome.status.code() != Some(1) {
                 checked_output(outcome)?;
             }
+        }
+        if github_enabled {
+            seed_github_origin(&stage.identity, &directory).await?;
         }
         Ok(stage)
     }
@@ -1078,6 +1091,108 @@ async fn init_repository(identity: &Identity, directory: &Path) -> Result<(), Ac
     Ok(())
 }
 
+fn valid_github_origin(url: &str) -> bool {
+    let Some((owner, repository)) = url
+        .strip_prefix("https://github.com/")
+        .and_then(|path| path.split_once('/'))
+    else {
+        return false;
+    };
+    let repository = repository.strip_suffix(".git").unwrap_or(repository);
+    !owner.is_empty()
+        && owner.len() <= 39
+        && owner
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        && owner.as_bytes()[0].is_ascii_alphanumeric()
+        && owner.as_bytes()[owner.len() - 1].is_ascii_alphanumeric()
+        && !matches!(repository, "" | "." | "..")
+        && repository.len() <= 100
+        && repository
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+async fn seed_github_origin(identity: &Identity, directory: &Path) -> Result<(), AcpError> {
+    let fetch = common_command(
+        identity,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--null",
+            "--get-all",
+            "remote.origin.url",
+        ],
+    )
+    .output()
+    .await?;
+    let url = fetch
+        .stdout
+        .strip_suffix(&[0])
+        .and_then(|bytes| std::str::from_utf8(bytes).ok());
+    let Some(url) = url.filter(|url| fetch.status.success() && valid_github_origin(url)) else {
+        return Ok(());
+    };
+    let push = common_command(
+        identity,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--null",
+            "--get-all",
+            "remote.origin.pushurl",
+        ],
+    )
+    .output()
+    .await?;
+    let rewrite = common_command(
+        identity,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--name-only",
+            "--get-regexp",
+            r"^(include\.path|includeif\..*\.path|url\..*\.pushinsteadof)$",
+        ],
+    )
+    .output()
+    .await?;
+    let direct_push = rewrite.status.code() == Some(1)
+        && (push.status.code() == Some(1)
+            || (push.status.success() && push.stdout.strip_suffix(&[0]) == Some(url.as_bytes())));
+    for (key, value) in [
+        ("remote.origin.url", url),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("push.default", "nothing"),
+    ] {
+        text(view_command(
+            identity,
+            directory,
+            &["config", "--local", key, value],
+        ))
+        .await?;
+    }
+    if !direct_push {
+        // Keep fetch and repository discovery available without redirecting a
+        // configured push destination to the fetch repository.
+        text(view_command(
+            identity,
+            directory,
+            &[
+                "config",
+                "--local",
+                "remote.origin.pushurl",
+                "file:///dev/null",
+            ],
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
 async fn seed_refs(identity: &Identity, directory: &Path) -> Result<(), AcpError> {
     let refs = text(common_command(
         identity,
@@ -1556,5 +1671,164 @@ mod tests {
             );
         }
         assert!(!current.git_dir.join("index.lock").exists());
+    }
+}
+
+#[cfg(test)]
+mod github_tests {
+    use super::*;
+    use crate::worktree::{
+        create_session_integration_worktree, init_git_repo, verify_managed_checkout,
+    };
+
+    #[test]
+    fn github_origin_accepts_only_standard_https_repository_urls() {
+        assert!(valid_github_origin("https://github.com/Team/a.repo.git"));
+        assert!(valid_github_origin("https://github.com/a/repository"));
+        for url in [
+            "git@github.com:owner/repo.git",
+            "https://example.com/owner/repo.git",
+            "https://user@example.com/owner/repo.git",
+            "https://user:fixture@github.com/owner/repo.git",
+            "https://github.com/owner/repo.git?query",
+            "https://github.com/owner/repo.git#fragment",
+            "https://github.com/owner/repo.git/second",
+            "https://github.com/owner/..",
+            "https://github.com/owner/repo\0https://github.com/owner/second",
+        ] {
+            assert!(!valid_github_origin(url), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn github_origin_is_private_and_blocks_an_overridden_push_target() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("project");
+        let data = fixture.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("tracked"), b"fixture").unwrap();
+        init_git_repo(&root).await.unwrap();
+        let checkout = create_session_integration_worktree(&root, "github-origin")
+            .await
+            .unwrap();
+        let verified = verify_managed_checkout(&root, &checkout.path)
+            .await
+            .unwrap();
+        let identity = Identity::new(&verified).await.unwrap();
+        let origin = "https://github.com/team/fixture.git";
+        text(common_command(
+            &identity,
+            &["remote", "add", "origin", origin],
+        ))
+        .await
+        .unwrap();
+
+        let ordinary = WorkerGitStage::prepare(&verified, &data, "ordinary", None)
+            .await
+            .unwrap();
+        let ordinary_remote = view_command(
+            &identity,
+            &ordinary.launch_policy().git_dir,
+            &["remote", "get-url", "origin"],
+        )
+        .output()
+        .await
+        .unwrap();
+        assert!(!ordinary_remote.status.success());
+
+        let approved =
+            WorkerGitStage::prepare_with_github_origin(&verified, &data, "github", None, true)
+                .await
+                .unwrap();
+        let private = &approved.launch_policy().git_dir;
+        assert_eq!(
+            text(view_command(
+                &identity,
+                private,
+                &["remote", "get-url", "origin"]
+            ))
+            .await
+            .unwrap(),
+            origin
+        );
+        assert_eq!(
+            text(view_command(
+                &identity,
+                private,
+                &["config", "--get", "remote.origin.fetch"]
+            ))
+            .await
+            .unwrap(),
+            "+refs/heads/*:refs/remotes/origin/*"
+        );
+        assert_eq!(
+            text(view_command(
+                &identity,
+                private,
+                &["config", "--get", "push.default"]
+            ))
+            .await
+            .unwrap(),
+            "nothing"
+        );
+        let tracked = view_command(
+            &identity,
+            private,
+            &["config", "--get-regexp", "^branch\\."],
+        )
+        .output()
+        .await
+        .unwrap();
+        assert_eq!(tracked.status.code(), Some(1));
+
+        let distinct = "https://github.com/another-team/push-target.git";
+        text(common_command(
+            &identity,
+            &["remote", "set-url", "--push", "origin", distinct],
+        ))
+        .await
+        .unwrap();
+        let approved =
+            WorkerGitStage::prepare_with_github_origin(&verified, &data, "github-push", None, true)
+                .await
+                .unwrap();
+        let private = &approved.launch_policy().git_dir;
+        assert_eq!(
+            text(view_command(
+                &identity,
+                private,
+                &["remote", "get-url", "origin"]
+            ))
+            .await
+            .unwrap(),
+            origin
+        );
+        assert_eq!(
+            text(view_command(
+                &identity,
+                private,
+                &["remote", "get-url", "--push", "origin"]
+            ))
+            .await
+            .unwrap(),
+            "file:///dev/null"
+        );
+        assert_eq!(
+            text(common_command(
+                &identity,
+                &["remote", "get-url", "--push", "origin"]
+            ))
+            .await
+            .unwrap(),
+            distinct
+        );
+
+        let sealed = approved.seal().await.unwrap();
+        let sealed_remote =
+            view_command(&identity, &sealed.git_dir, &["remote", "get-url", "origin"])
+                .output()
+                .await
+                .unwrap();
+        assert!(!sealed_remote.status.success());
     }
 }

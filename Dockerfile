@@ -8,7 +8,10 @@ COPY deploy/tailscale/serve.json /deploy/tailscale/
 COPY scripts/share-workspace.mjs scripts/update-container.mjs /scripts/
 COPY docs/REMOTE.md /docs/
 
-FROM ${BASE_REGISTRY}/rust:trixie AS backend
+FROM ${BASE_REGISTRY}/rust:trixie AS rust-toolchain
+RUN rustup component add rustfmt clippy && chmod -R go-w /usr/local/rustup
+
+FROM rust-toolchain AS backend
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
@@ -19,15 +22,23 @@ COPY skills/ skills/
 COPY scripts/ scripts/
 COPY desktop/package*.json desktop/
 COPY web/ web/
+ARG MH_BUILD_COMMIT
 RUN node scripts/build.mjs --cli-only
 
 FROM node AS runtime
 ARG EXTRA_APT_PACKAGES=""
 RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y --no-install-recommends \
-    bash bind9-dnsutils bubblewrap build-essential ca-certificates cmake curl file fuse3 git \
+    bash bind9-dnsutils bubblewrap build-essential ca-certificates cmake curl file fuse3 gh git \
     iproute2 iputils-ping jq less libsecret-1-0 lsof net-tools netcat-openbsd openssh-client openssl \
     pipx pkg-config procps psmisc python3 python3-venv ripgrep rsync tar unzip xz-utils zip \
     ${EXTRA_APT_PACKAGES} && bwrap --version && rm -rf /var/lib/apt/lists/*
+# Copy the installed toolchain and keep Cargo's writable home under the node home volume.
+COPY --from=rust-toolchain /usr/local/rustup/toolchains/ /usr/local/rustup/toolchains/
+COPY --from=rust-toolchain /usr/local/rustup/settings.toml /usr/local/rustup/settings.toml
+COPY --from=rust-toolchain /usr/local/cargo/bin/rustup /usr/local/bin/rustup
+RUN for tool in cargo rustc rustdoc rustfmt cargo-fmt clippy-driver cargo-clippy; do \
+        ln -s rustup "/usr/local/bin/$tool"; \
+    done
 RUN case "$(dpkg --print-architecture)" in \
         arm64) arch=aarch64; sha=053b714663e5721d1362290279d66df98d3389f07cc4bb2782a9afa5a94d7ab3 ;; \
         amd64) arch=x86_64; sha=e3c34f16cb634d5f20ffd4aa60a2844b3cacbdb16b0566c2dfe1d89619f13cab ;; \
@@ -79,6 +90,7 @@ RUN chmod 755 /usr/local/bin/mh-remote && install -d -o node -g node /workspace 
 ENV LANG=C.UTF-8 \
     SHELL=/bin/bash \
     HOME=/home/node \
+    RUSTUP_HOME=/usr/local/rustup \
     NPM_CONFIG_PREFIX=/home/node/.local \
     PATH=/home/node/.pixi/bin:/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     MH_REMOTE_ROOT=/workspace

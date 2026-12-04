@@ -173,6 +173,43 @@ pub struct CloneOptions<'a> {
     pub shallow: bool,
     pub allow_local: bool,
     pub timeout: std::time::Duration,
+    pub github_cli: Option<&'a Path>,
+}
+
+pub fn isolate_github_cli_environment(command: &mut tokio::process::Command) {
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "GH_HOST",
+        "GH_REPO",
+        "GH_FORCE_TTY",
+        "CLICOLOR_FORCE",
+        "GH_DEBUG",
+        "DEBUG",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("NO_COLOR", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1");
+}
+
+fn github_clone_helper(cli: &Path) -> Result<String, AcpError> {
+    let path = dunce::simplified(cli);
+    #[cfg(windows)]
+    let path = path.to_str().map(|path| path.replace('\\', "/"));
+    #[cfg(not(windows))]
+    let path = path.to_str().map(str::to_owned);
+    let path =
+        path.ok_or_else(|| AcpError::Git("The GitHub CLI path is unavailable to Git.".into()))?;
+    Ok(format!(
+        "credential.https://github.com.helper=!'{}' auth git-credential",
+        path.replace('\'', "'\\''")
+    ))
 }
 
 pub async fn clone_repository(
@@ -190,10 +227,39 @@ pub async fn clone_repository(
         "core.hooksPath=/dev/null",
         "-c",
         "core.fsmonitor=false",
-        "clone",
-        "--no-local",
-        "--no-recurse-submodules",
     ]);
+    if let Some(cli) = options.github_cli {
+        if !source.starts_with("https://github.com/") || options.allow_local {
+            return Err(AcpError::Git(
+                "The GitHub credential helper requires a GitHub HTTPS clone.".into(),
+            ));
+        }
+        command.args([
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper=",
+            "-c",
+            &github_clone_helper(cli)?,
+            "-c",
+            "http.followRedirects=false",
+        ]);
+        isolate_github_cli_environment(&mut command);
+        command.env("GIT_ASKPASS", "");
+        // Keep the user's CA and proxy settings while dropping inherited tracing.
+        for name in [
+            "GIT_TRACE",
+            "GIT_TRACE_CURL",
+            "GIT_TRACE_PACKET",
+            "GIT_TRACE2",
+            "GIT_TRACE2_EVENT",
+            "GIT_TRACE2_PERF",
+            "GIT_CURL_VERBOSE",
+        ] {
+            command.env_remove(name);
+        }
+    }
+    command.args(["clone", "--no-local", "--no-recurse-submodules"]);
     if options.shallow {
         command.args(["--depth", "1"]);
     }
@@ -205,7 +271,9 @@ pub async fn clone_repository(
         .arg(dunce::simplified(destination))
         .env(
             "GIT_ALLOW_PROTOCOL",
-            if options.allow_local {
+            if options.github_cli.is_some() {
+                "https"
+            } else if options.allow_local {
                 "https:http:ssh:file"
             } else {
                 "https:http:ssh"
@@ -214,7 +282,11 @@ pub async fn clone_repository(
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(if options.github_cli.is_some() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
         .kill_on_drop(true);
     crate::platform::prepare_isolated_command(&mut command);
     let mut child = command.spawn()?;
@@ -242,6 +314,9 @@ pub async fn clone_repository(
     };
     if status.success() {
         return Ok(());
+    }
+    if options.github_cli.is_some() {
+        return Err(AcpError::Git("GitHub could not clone this repository. Check the connected account and its repository access.".into()));
     }
     let error = String::from_utf8_lossy(&stderr);
     let error = error.trim();
@@ -2437,6 +2512,15 @@ pub async fn has_session_recovery_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_clone_helper_quotes_the_resolved_executable_for_git_shell() {
+        let cli = Path::new("tools/GitHub CLI's/gh");
+        assert_eq!(
+            github_clone_helper(cli).unwrap(),
+            "credential.https://github.com.helper=!'tools/GitHub CLI'\\''s/gh' auth git-credential"
+        );
+    }
 
     #[tokio::test]
     async fn a_racing_git_switch_cannot_stage_files_during_promotion() {

@@ -145,6 +145,8 @@ impl SwitchEngine {
             workspace_boundaries: vec![boundary.clone(), self.app_paths.workspaces_dir.clone()],
             writable_worktree: (!read_only).then(|| cwd.to_owned()),
             worker_git: None,
+            github: None,
+            tool_cache: None,
             git_common_dir: None,
             allowed_profile_dir: None,
             ssh_config_dir: None,

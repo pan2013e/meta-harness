@@ -15,6 +15,14 @@ The deployment and permission descriptions here reflect the current implementati
 
 The disposable loopback SSH fixture and native FUSE jobs exercise integration behavior in Linux CI. Live vendor sign-ins, packaged desktop builds, and an operator's proxy and network configuration require their own verification. [Verification scope](RELEASE-CHECKLIST.md)
 
+## GitHub account access
+
+The GitHub sign-in belongs to the backend OS account. A paired owner can use that account through the local Web Shell. GitHub CLI manages authorization and can fall back to a plaintext configuration file, particularly in Docker. Treat the runtime volume and its backups as sensitive. GitHub authorization survives a Meta-Harness browser logout.
+
+The owner can separately authorize eligible container agents. This deployment-wide choice defaults to off and stays outside settings imports. When enabled, an unrestricted local worker can use the GitHub identity and its repository permissions. Read-only access to CLI configuration can still confer write access on GitHub. Disable the switch before changing accounts if that authority should end. Revoking an app or credential on GitHub is necessary to invalidate any copies outside the workspace.
+
+Native installations rely on OS account permissions. Commands on SSH hosts use the remote account's environment. See [GitHub setup](USAGE.md#connect-github).
+
 ## 0.31.0 · Upgrade and support data
 
 - A migration snapshot contains private database records. Treat it like the live database, including when copying it off the machine. Restoring an older database can also restore older authentication state.

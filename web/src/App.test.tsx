@@ -355,7 +355,7 @@ it("hides Resume on earlier outcomes after a user message and resumes the later 
     sender_kind: "member", sender_id: "codex", recipients: [], kind: "text", content: "",
     turn_id: "turn_stopped", metadata: { cancelled: true }, created_at: 0,
   };
-  const previous = { ...stopped, id: "previous", seq: 1, turn_id: "turn_previous" };
+  const previous = { ...stopped, id: "previous", seq: 5, turn_id: "turn_previous", metadata: { cancelled: true, resume_anchor_seq: 1 } };
   useAppStore.setState({
     activeSession: {
       id: stopped.session_id, project_id: null, title: "Test", base_branch: null, base_commit_sha: null,
@@ -363,10 +363,10 @@ it("hides Resume on earlier outcomes after a user message and resumes the later 
       confirm_before_dispatch: false, max_hops: 6, permission_policy: "require_approval", working_summary: "",
       created_at: 0, updated_at: 0,
     },
-    messages: [previous, stopped],
+    messages: [stopped, previous],
   });
   const resume = vi.spyOn(api, "resumeTurn").mockResolvedValue({ message: {
-    ...stopped, id: "resume", seq: 4, chain_id: "resumed", parent_msg_id: stopped.id,
+    ...stopped, id: "resume", seq: 6, chain_id: "resumed", parent_msg_id: stopped.id,
     sender_kind: "system", sender_id: "switch", kind: "system_notice", content: "Resuming @codex",
     turn_id: null, metadata: { resumed_turn_id: stopped.turn_id },
   } });
@@ -594,6 +594,30 @@ describe("Opening project folders", () => {
     fireEvent.click(screen.getByRole("button", { name: "Repository URL" }));
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Repository URL" }).value).toBe("https://git.example/manual.git");
     expect(destination.value).toBe("/workspace/chosen");
+  });
+
+  it("retries the failed GitHub page after the search is cleared", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: null, entries: [] });
+    vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
+      available: false, enabled: false, revocation_pending: false,
+    } });
+    const pages = vi.spyOn(api, "githubRepositories")
+      .mockResolvedValueOnce({ repositories: [{ full_name: "fixture/one", private: false }], next_page: 2 })
+      .mockRejectedValueOnce(new Error("temporary failure"))
+      .mockResolvedValueOnce({ repositories: [{ full_name: "fixture/two", private: false }], next_page: null });
+    await act(async () => { render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onClone={vi.fn()} initialMode="clone" />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "GitHub" })); });
+    expect(screen.getByRole("button", { name: "fixture/one" })).toBeTruthy();
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "two" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+    const retry = screen.getByRole("button", { name: "Retry loading repositories" });
+    fireEvent.change(search, { target: { value: "" } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(220); });
+    await act(async () => { fireEvent.click(retry); });
+    expect(screen.getByRole("button", { name: "fixture/two" })).toBeTruthy();
+    expect(pages.mock.calls.map(([page]) => page)).toEqual([1, 2, 2]);
   });
 
   it.each([
@@ -1170,6 +1194,16 @@ describe("First-Run Doctor", () => {
     resolved_command: "/fixture/codex", auth_detected: false, auth_hint: "Sign in", strengths: [],
   };
 
+  it("shows an explicit native sign-in requirement and an inconclusive Git check", () => {
+    useAppStore.setState({ probes: [{ ...installed, auth_required: true }],
+      gitStatus: { git_available: false, git_version: null, git_inconclusive: true } });
+    render(<ChatPane />);
+    const doctor = within(screen.getByRole("region", { name: "First-Run Doctor" }));
+    expect(doctor.getByText(/Require sign-in/)).toBeTruthy();
+    expect(doctor.getByText("Git status is unavailable. Re-check to try again.")).toBeTruthy();
+    expect(doctor.queryByText(/Shared Working Directory/)).toBeNull();
+  });
+
   it("keeps setup visible without a ready harness, with settings and workspace actions", async () => {
     localStorage.setItem(DOCTOR_DISMISSAL_KEY, "1");
     try {
@@ -1588,7 +1622,7 @@ describe("Session navigation", () => {
         type: "trajectory.event", session_id: session.id, turn_id: turn.turn_id, event: live,
       }) }));
       await waitFor(() => expect(useAppStore.getState().turnEvents.catchup).toEqual([initial, missed, live]));
-      expect(load).toHaveBeenCalledWith(turn.turn_id, { after_id: 6 }, expect.any(AbortSignal));
+      expect(load).toHaveBeenCalledWith(turn.turn_id, { after_id: 6, omit_total: true }, expect.any(AbortSignal));
 
       render(<TurnActivityTimeline turnId={turn.turn_id} sessionId={session.id} actor="@codex"
         streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
@@ -1650,6 +1684,37 @@ describe("Session navigation", () => {
       message: "Close another turn's steps before opening more.", severity: "warning",
     })]);
     expect(load).not.toHaveBeenCalled();
+  });
+
+  it("upserts a materialized recovery anchor in sequence and applies each delta once", () => {
+    const session = { ...testSession, id: "anchor-chat" };
+    const anchor: ChatMessage = {
+      ...cachedChatMessage, id: "anchor", seq: 1, session_id: session.id, sender_kind: "member", sender_id: "codex",
+      turn_id: "anchor-turn", content: "", metadata: { streaming: true, resume_private_git: { stage_id: "anchor-turn" } },
+    };
+    const later: ChatMessage = { ...cachedChatMessage, id: "later", seq: 2, session_id: session.id };
+    const reply: ChatMessage = { ...anchor, seq: 3, content: "First reply", metadata: { ...anchor.metadata, resume_anchor_seq: 1 } };
+    useAppStore.setState({ activeSession: session, messages: [anchor, later] });
+    const store = useAppStore.getState();
+    store.handleWsEvent({ type: "chat.message_created", message: reply });
+    expect(useAppStore.getState().messages.map((message) => [message.id, message.seq])).toEqual([["later", 2], ["anchor", 3]]);
+
+    const delta = {
+      type: "chat.message_delta" as const, session_id: session.id, message_id: reply.id, turn_id: "anchor-turn",
+      member_handle: "codex", delta: " plus one", revision: 1, replace: false,
+    };
+    store.handleWsEvent(delta);
+    store.handleWsEvent({ type: "chat.message_created", message: anchor });
+    store.handleWsEvent({ type: "chat.message_created", message: reply });
+    store.handleWsEvent(delta);
+    store.handleWsEvent({ ...delta, delta: " plus two", revision: 2 });
+
+    const messages = useAppStore.getState().messages;
+    expect(messages).toHaveLength(2);
+    expect(messages.at(-1)).toMatchObject({
+      id: "anchor", seq: 3, content: "First reply plus one plus two",
+      metadata: { resume_private_git: { stage_id: "anchor-turn" }, resume_anchor_seq: 1, stream_revision: 2 },
+    });
   });
 
   it("replaces streaming content when a new step starts after tool calls", () => {
@@ -2127,6 +2192,34 @@ describe("UI primitives", () => {
       "/api/sessions/cached-chat/ports/8001/open?path=%2F&embedded=true",
       expect.objectContaining({ credentials: "same-origin" }),
     );
+  });
+
+  it("preserves a demo after a failed background check and removes it when access expires", async () => {
+    const src = "/port-preview/8000/current/";
+    const ready = () => Response.json({ status: "ready", src, expires_at: Date.now() + 60_000 });
+    const request = vi.fn().mockImplementationOnce(ready)
+      .mockResolvedValueOnce(Response.json({ status: "stopped" }))
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({ workspaceTabs: [
+      { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
+      { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
+    ], activeTabId: "demo" });
+    const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
+    const frame = () => container.querySelector('iframe[title="Port 8000 preview"]');
+    await waitFor(() => expect(frame()).toBeTruthy());
+    const initial = frame();
+    fireEvent.click(screen.getByRole("button", { name: "Other tab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Port 8000 preview" }));
+    expect(await screen.findByText(/No demo is responding/)).toBeTruthy();
+    expect(frame()).toBe(initial);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Could not check the demo connection/)).toBeTruthy();
+    expect(frame()).toBe(initial);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/Sign in to Meta-Harness/)).toBeTruthy();
+    expect(frame()).toBeNull();
   });
 
   it("preserves the nested lists, headings, and mixed inline markup in Antigravity replies", () => {
@@ -3119,7 +3212,7 @@ describe("UI primitives", () => {
 
     vi.spyOn(api, "getStorage").mockResolvedValue({
       storage: {
-        total_bytes: 5 * 1024 * 1024,
+        total_bytes: 5 * 1024 * 1024 + 64 * 1024,
         database_bytes: 512 * 1024,
         active_worktrees_bytes: 2 * 1024 * 1024,
         active_worktrees_count: 1,
@@ -3129,6 +3222,8 @@ describe("UI primitives", () => {
         archived_bytes: 1024 * 1024,
         cache_and_orphans_bytes: 512 * 1024,
         blob_cache_bytes: 128 * 1024,
+        recovered_workspace_bytes: 64 * 1024,
+        accounting_incomplete: true,
         orphan_dirs_count: 1,
         data_dir: "/home/user/.local/share/meta-harness",
         workspaces_dir: "/home/user/.meta-harness/workspaces",
@@ -3162,10 +3257,13 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Storage & Data" }));
 
     await waitFor(() => {
-      expect(screen.getByText("5.00 MB")).toBeTruthy();
+      expect(screen.getByText("5.06 MB")).toBeTruthy();
       expect(screen.getByText("Archived Sessions (2)")).toBeTruthy();
       expect(screen.getByText("Git Blob Cache")).toBeTruthy();
       expect(screen.getByText("128.0 KB")).toBeTruthy();
+      expect(screen.getByText("Recovered workspaces")).toBeTruthy();
+      expect(screen.getByText("64.0 KB")).toBeTruthy();
+      expect(screen.getByText(/Storage totals exclude database backups/)).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Delete Archived Sessions/i }));

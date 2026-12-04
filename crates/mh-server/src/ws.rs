@@ -88,8 +88,7 @@ async fn handle_socket(
                                         }
                                     }
                                     ClientWsCmd::SubscribeTrajectory { turn_id, turn_ids, request_id } => {
-                                        subscribed_turns = turn_ids.unwrap_or_else(|| turn_id.into_iter().collect())
-                                            .into_iter().take(MAX_TRAJECTORY_SUBSCRIPTIONS).collect();
+                                        subscribed_turns = trajectory_subscriptions(turn_id, turn_ids);
                                         if let Some(request_id) = request_id {
                                             let ack = json!({"type":"trajectory.subscription", "request_id":request_id});
                                             if socket.send(Message::Text(ack.to_string().into())).await.is_err() {
@@ -123,6 +122,20 @@ async fn handle_socket(
     if expired {
         close_expired_socket(&mut socket).await;
     }
+}
+
+fn trajectory_subscriptions(
+    turn_id: Option<String>,
+    turn_ids: Option<Vec<String>>,
+) -> HashSet<String> {
+    let mut turns = HashSet::new();
+    for id in turn_ids.unwrap_or_else(|| turn_id.into_iter().collect()) {
+        if turns.len() == MAX_TRAJECTORY_SUBSCRIPTIONS {
+            break;
+        }
+        turns.insert(id);
+    }
+    turns
 }
 
 fn should_forward(
@@ -218,5 +231,16 @@ mod tests {
         assert!(
             matches!(multi, ClientWsCmd::SubscribeTrajectory { turn_id: None, turn_ids: Some(ids), request_id: Some(7) } if ids == ["a", "b"])
         );
+    }
+
+    #[test]
+    fn subscription_limit_counts_unique_turns() {
+        let mut ids = vec![String::from("duplicate"); MAX_TRAJECTORY_SUBSCRIPTIONS];
+        ids.extend((0..MAX_TRAJECTORY_SUBSCRIPTIONS).map(|index| index.to_string()));
+        let selected = trajectory_subscriptions(None, Some(ids));
+        assert_eq!(selected.len(), MAX_TRAJECTORY_SUBSCRIPTIONS);
+        assert!(selected.contains("duplicate"));
+        assert!(selected.contains("0"));
+        assert!(!selected.contains(&(MAX_TRAJECTORY_SUBSCRIPTIONS - 1).to_string()));
     }
 }

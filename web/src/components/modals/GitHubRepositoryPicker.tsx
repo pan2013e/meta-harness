@@ -115,7 +115,10 @@ export function GitHubRepositoryPicker({ selected, onSelect }: {
       {filtered.length > visibleCount && <button type="button" className="settings-button" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>
         {filter ? "Show more matches" : "Show more repositories"}
       </button>}
-      {pageFailed ? <button type="button" className="settings-button" onClick={() => setPageFailed(false)}>Retry loading repositories</button>
+      {pageFailed ? <button type="button" className="settings-button" onClick={() => {
+        setRequested((count) => Math.max(count, loaded + 1));
+        setPageFailed(false);
+      }}>Retry loading repositories</button>
         : next !== null && !filter && !fetching && filtered.length <= visibleCount && <button type="button" className="settings-button"
           onClick={() => setRequested((count) => Math.max(count, loaded) + 1)}>Load more repositories</button>}
     </div>

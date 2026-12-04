@@ -144,7 +144,8 @@ export function GitHubSettings() {
     if (activeJob.current === current) activeJob.current = null;
     setJob(null);
     setDevice(null);
-    setNotice("GitHub sign-in cancelled.");
+    setNotice("GitHub sign-in attempt closed.");
+    refresh((value) => value + 1);
   });
 
   const apply = () => {

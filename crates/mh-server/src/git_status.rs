@@ -6,12 +6,29 @@ use tokio::{io::AsyncReadExt, process::Command, sync::Mutex, time::Instant};
 
 const CACHE_TTL: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
-static CACHE: Mutex<Option<(Instant, GitStatus)>> = Mutex::const_new(None);
+static CACHE: Mutex<Option<ProbeResult>> = Mutex::const_new(None);
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub(crate) struct GitStatus {
     pub git_available: bool,
+    pub git_inconclusive: bool,
     pub git_version: Option<String>,
+}
+
+struct ProbeResult {
+    started_at: Instant,
+    completed_at: Instant,
+    status: GitStatus,
+}
+
+impl ProbeResult {
+    fn reusable(&self, requested_at: Instant, force: bool) -> bool {
+        if force {
+            self.started_at >= requested_at
+        } else {
+            self.completed_at.elapsed() < CACHE_TTL
+        }
+    }
 }
 
 pub(crate) async fn status() -> GitStatus {
@@ -25,29 +42,43 @@ pub(crate) async fn refresh() -> GitStatus {
 async fn cached_status(force: bool) -> GitStatus {
     let requested_at = Instant::now();
     let mut cache = CACHE.lock().await;
-    if let Some((checked_at, status)) = cache.as_ref()
-        && ((!force && checked_at.elapsed() < CACHE_TTL) || *checked_at >= requested_at)
+    if let Some(previous) = cache.as_ref()
+        && previous.reusable(requested_at, force)
     {
-        return status.clone();
+        return previous.status.clone();
     }
+    let started_at = Instant::now();
     let status = tokio::time::timeout(PROBE_TIMEOUT, probe())
         .await
         .ok()
         .flatten()
-        .unwrap_or_default();
-    *cache = Some((Instant::now(), status.clone()));
+        .unwrap_or(GitStatus {
+            git_inconclusive: true,
+            ..GitStatus::default()
+        });
+    *cache = (!status.git_inconclusive).then(|| ProbeResult {
+        started_at,
+        completed_at: Instant::now(),
+        status: status.clone(),
+    });
     status
 }
 
 async fn probe() -> Option<GitStatus> {
-    let program = tokio::task::spawn_blocking(|| which::which("git"))
-        .await
-        .ok()?
-        .ok()?;
+    let (program, args) = match tokio::task::spawn_blocking(|| {
+        mh_acp::platform::resolve_command("git", &["--version".to_owned()])
+    })
+    .await
+    .ok()?
+    {
+        Ok(invocation) => invocation,
+        Err(mh_acp::AcpError::CommandNotFound(_)) => return Some(GitStatus::default()),
+        Err(_) => return None,
+    };
     let mut command = Command::new(program);
     prepare_isolated_command(&mut command);
     let mut child = command
-        .arg("--version")
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -61,6 +92,7 @@ async fn probe() -> Option<GitStatus> {
     drop(stdout);
     child.wait().await.ok()?.success().then(|| GitStatus {
         git_available: true,
+        git_inconclusive: false,
         git_version: numeric_version(std::str::from_utf8(&version).unwrap_or_default()),
     })
 }
@@ -81,6 +113,20 @@ fn numeric_version(output: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forced_refresh_needs_a_probe_started_after_the_request() {
+        let t = Instant::now();
+        let probe = ProbeResult {
+            started_at: t - Duration::from_secs(2),
+            completed_at: t,
+            status: GitStatus::default(),
+        };
+        let requested_at = t - Duration::from_secs(1);
+        assert!(probe.reusable(requested_at, false));
+        assert!(!probe.reusable(requested_at, true));
+        assert!(probe.reusable(probe.started_at, true));
+    }
 
     #[test]
     fn exposes_only_the_numeric_git_version() {

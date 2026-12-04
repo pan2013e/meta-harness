@@ -286,6 +286,19 @@ impl SwitchEngine {
         session_id: &str,
         commit_sha: &str,
     ) -> Result<mh_core::ChatMessage, SwitchError> {
+        let engine = Arc::clone(self);
+        let session_id = session_id.to_owned();
+        let commit_sha = commit_sha.to_owned();
+        tokio::spawn(async move { engine.submit_check_fix(&session_id, &commit_sha).await })
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    async fn submit_check_fix(
+        self: &Arc<Self>,
+        session_id: &str,
+        commit_sha: &str,
+    ) -> Result<mh_core::ChatMessage, SwitchError> {
         let session = self.store.get_session(session_id)?;
         let check = session
             .last_check_status

@@ -1,7 +1,8 @@
 use std::{
     collections::VecDeque,
-    sync::{Mutex, OnceLock},
-    time::Instant,
+    future::Future,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -21,6 +22,8 @@ use crate::{AppState, auth::Deployment};
 pub(crate) const PATH: &str = "/api/diagnostics";
 pub const TARGET: &str = "mh_diagnostics";
 const EVENT_LIMIT: usize = 500;
+const STORAGE_TIMEOUT: Duration = Duration::from_secs(2);
+static STORAGE_SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 // Both capture and emission are derived from this allowlist. The layer never visits fields,
 // spans, or messages, even on events with an allowlisted name.
@@ -159,6 +162,7 @@ struct Diagnostics {
 #[derive(Serialize)]
 struct Git {
     available: bool,
+    inconclusive: bool,
     version: Option<[u16; 3]>,
 }
 
@@ -273,6 +277,8 @@ struct Storage {
     active_worktrees_bytes: u64,
     active_worktrees_count: u32,
     standalone_workspaces_bytes: u64,
+    recovered_workspace_bytes: u64,
+    accounting_incomplete: bool,
     standalone_count: u32,
     archived_sessions_count: u32,
     archived_bytes: u64,
@@ -289,6 +295,8 @@ impl From<StorageSummary> for Storage {
             active_worktrees_bytes: summary.active_worktrees_bytes,
             active_worktrees_count: summary.active_worktrees_count,
             standalone_workspaces_bytes: summary.standalone_workspaces_bytes,
+            recovered_workspace_bytes: summary.recovered_workspace_bytes,
+            accounting_incomplete: summary.accounting_incomplete,
             standalone_count: summary.standalone_count,
             archived_sessions_count: summary.archived_sessions_count,
             archived_bytes: summary.archived_bytes,
@@ -341,15 +349,22 @@ impl Sqlite {
 }
 
 pub(crate) async fn export(State(state): State<AppState>) -> Response {
+    let switch = Arc::clone(&state.switch);
     let (git, storage, sqlite, probes) = tokio::join!(
         crate::git_status::status(),
-        crate::routes::storage_summary(&state.switch),
+        limited_scan(&STORAGE_SCAN, STORAGE_TIMEOUT, async move {
+            crate::routes::storage_summary(&switch)
+                .await
+                .ok()
+                .map(Storage::from)
+        }),
         Sqlite::read(state.switch.store.clone()),
         LocalProbes::read(&state),
     );
     // Git's build suffixes can contain arbitrary text. Export only numeric components.
     let git = Git {
         available: git.git_available,
+        inconclusive: git.git_inconclusive,
         version: git.git_version.as_deref().and_then(git_version_components),
     };
     let diagnostics = Diagnostics {
@@ -370,7 +385,7 @@ pub(crate) async fn export(State(state): State<AppState>) -> Response {
         adapters: probes.adapters,
         vfs: probes.vfs,
         proxy: mh_core::outbound_proxy::status().into(),
-        storage: storage.ok().map(Storage::from),
+        storage: storage.flatten(),
         sqlite,
         recent_events: ring().snapshot(),
     };
@@ -385,6 +400,21 @@ pub(crate) async fn export(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
+async fn limited_scan<T: Send + 'static>(
+    limit: &'static tokio::sync::Semaphore,
+    deadline: Duration,
+    scan: impl Future<Output = T> + Send + 'static,
+) -> Option<T> {
+    let permit = limit.try_acquire().ok()?;
+    let task = tokio::spawn(async move {
+        // The storage scan drives blocking work. Keep its permit even if
+        // the report times out or the requesting browser disconnects.
+        let _permit = permit;
+        scan.await
+    });
+    tokio::time::timeout(deadline, task).await.ok()?.ok()
+}
+
 #[cfg(test)]
 mod tests {
     use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -394,6 +424,30 @@ mod tests {
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_timed_out_diagnostics_scan_retains_its_permit_until_done() {
+        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (release, blocked) = tokio::sync::oneshot::channel::<()>();
+        let first = limited_scan(&LIMIT, Duration::ZERO, async {
+            let _ = blocked.await;
+            1
+        })
+        .await;
+        assert_eq!(first, None);
+        let duplicate = limited_scan(&LIMIT, Duration::from_secs(1), async { 2 }).await;
+        assert_eq!(duplicate, None);
+        release.send(()).unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(1), LIMIT.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(permit);
+        assert_eq!(
+            limited_scan(&LIMIT, Duration::from_secs(1), async { 3 }).await,
+            Some(3)
+        );
+    }
 
     #[test]
     fn events_are_bounded_and_do_not_capture_any_fields() {

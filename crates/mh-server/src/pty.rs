@@ -103,6 +103,7 @@ pub(crate) enum PtyCloseError {
 #[derive(Clone)]
 struct PtySession {
     scope: TerminalScope,
+    child_live: bool,
     auth_binding: String,
     attach: Option<mpsc::Sender<Attachment>>,
     stop: CancellationToken,
@@ -122,6 +123,14 @@ struct ShellRegistration {
 }
 
 impl ShellRegistration {
+    fn set_child_live(&self, live: bool) {
+        if let Ok(mut registry) = self.registry.registry.lock()
+            && let Some(terminal) = registry.terminals.get_mut(&self.terminal)
+        {
+            terminal.child_live = live;
+        }
+    }
+
     fn complete(mut self, result: Result<(), CleanupFailure>) {
         let status = match result {
             Ok(()) => match self.registry.registry.lock() {
@@ -177,10 +186,13 @@ impl Default for PtySessions {
 
 impl PtySessions {
     pub(crate) fn active_count(&self) -> Option<usize> {
-        self.registry
-            .lock()
-            .ok()
-            .map(|registry| registry.terminals.len())
+        self.registry.lock().ok().map(|registry| {
+            registry
+                .terminals
+                .values()
+                .filter(|terminal| terminal.child_live)
+                .count()
+        })
     }
 
     pub(crate) fn has_session_pty(&self, session_id: &str) -> bool {
@@ -232,6 +244,7 @@ impl PtySessions {
             terminal,
             PtySession {
                 scope,
+                child_live: false,
                 auth_binding: auth_binding.into(),
                 attach,
                 stop,
@@ -769,6 +782,9 @@ async fn finish_shell(
     } else {
         Ok(())
     };
+    if local.is_ok() {
+        registration.set_child_live(false);
+    }
     let remote = if let Some(remote) = remote {
         let retry = remote.interactive_cleanup();
         remote.finish(true).await.map_err(|error| CleanupFailure {
@@ -836,10 +852,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     };
 
     let remote_command = if let Some(remote) = mh_acp::ssh_worktrees::lookup(&cwd) {
-        let prepared = tokio::time::timeout(
-            Duration::from_secs(15),
-            remote.prepare_interactive(std::path::Path::new(""), "exec sh +m -i"),
-        );
+        let prepared = remote.prepare_interactive(std::path::Path::new(""), "exec sh +m -i");
         tokio::pin!(prepared);
         let result = tokio::select! {
             biased;
@@ -855,17 +868,19 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
             drop(pair);
             // The browser is gone. Finish any synchronization already in progress
             // before the registry lets a lifecycle operation remove the checkout.
-            let remote = prepared.await.ok().and_then(Result::ok);
-            finish_shell(registration, None, remote).await;
+            match prepared.await {
+                Ok(command) => finish_shell(registration, None, Some(command)).await,
+                Err(error) => registration.complete(Err(CleanupFailure {
+                    message: format!("{error}. Retry to finish preparing the SSH Web Shell."),
+                    retry: Some(remote.retry_interactive_preparation()),
+                })),
+            }
             return;
         };
         match result {
-            Ok(Ok(command)) => Some(command),
-            result => {
-                let message = match result {
-                    Ok(Err(error)) => error.to_string(),
-                    _ => "The SSH worktree is busy. Try opening the shell again.".into(),
-                };
+            Ok(command) => Some(command),
+            Err(error) => {
+                let message = format!("{error}. Retry to finish preparing the SSH Web Shell.");
                 send_json(
                     &mut initial.socket,
                     json!({ "type": "error", "message": message }),
@@ -873,7 +888,10 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
                 .await;
                 drop(initial);
                 drop(pair);
-                registration.complete(Ok(()));
+                registration.complete(Err(CleanupFailure {
+                    message,
+                    retry: Some(remote.retry_interactive_preparation()),
+                }));
                 return;
             }
         }
@@ -922,6 +940,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         finish_shell(registration, None, remote_command).await;
         return;
     };
+    registration.set_child_live(true);
     #[cfg(windows)]
     let process_tree = ProcessTreeGuard::attach_windows(child.as_raw_handle());
     #[cfg(unix)]
@@ -1229,6 +1248,36 @@ pub fn decode_utf8_stream_chunk(pending: &mut Vec<u8>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn registry_counts_spawned_children_and_retains_unconfirmed_cleanup() {
+        let registry = Arc::new(PtySessions::default());
+        let launch = registry
+            .register(
+                TerminalScope {
+                    session: "fixture".into(),
+                    member: None,
+                },
+                "owner",
+                None,
+                CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(registry.active_count(), Some(0));
+        launch.set_child_live(true);
+        assert_eq!(registry.active_count(), Some(1));
+        launch.set_child_live(false);
+        launch.complete(Err(CleanupFailure {
+            message: "fixture sync is unconfirmed".into(),
+            retry: None,
+        }));
+        assert_eq!(registry.active_count(), Some(0));
+        assert!(registry.has_session_pty("fixture"));
+        assert!(
+            matches!(registry.close_session("fixture", Duration::from_secs(1)).await,
+            Err(PtyCloseError::Unconfirmed(message)) if message.contains("fixture sync is unconfirmed"))
+        );
+    }
 
     #[tokio::test]
     async fn terminal_lifecycle_timeout_keeps_shell_until_its_owner_finishes() {

@@ -340,6 +340,7 @@ pub struct SessionRuntime {
     shared_cwd_lock: Mutex<()>,
     read_only_scope: Mutex<std::sync::Weak<ScopedWorkspaceBaseline>>,
     retained_private_baselines: Mutex<HashMap<String, Arc<ScopedWorkspaceBaseline>>>,
+    private_baseline_revision: AtomicU64,
     client_message_locks: Mutex<HashMap<uuid::Uuid, std::sync::Weak<Mutex<()>>>>,
     pub member_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub wait_for_graph: Mutex<WaitForGraph>,
@@ -398,6 +399,7 @@ impl Default for SessionRuntime {
             shared_cwd_lock: Mutex::new(()),
             read_only_scope: Mutex::default(),
             retained_private_baselines: Mutex::default(),
+            private_baseline_revision: AtomicU64::default(),
             client_message_locks: Mutex::default(),
             member_locks: Mutex::new(HashMap::new()),
             wait_for_graph: Mutex::new(WaitForGraph::new()),
@@ -485,10 +487,6 @@ impl SessionRuntime {
                 .git_check
                 .try_lock()
                 .is_ok_and(|check| check.pending_chain().is_none())
-            && self
-                .retained_private_baselines
-                .try_lock()
-                .is_ok_and(|baselines| baselines.is_empty())
             && self
                 .active_turn_tokens
                 .try_read()
@@ -628,6 +626,26 @@ impl SessionRuntime {
                 .await
                 .get(&turn.chain_id)
                 .is_some_and(|chain| chain.cancelled)
+    }
+
+    /// Decide whether publication may start under the same fences as Stop and
+    /// direct guidance. The accepted operation performs its I/O after return.
+    async fn accept_turn_publication<T>(
+        &self,
+        turn: &ActiveMemberTurn,
+        supervisor: &AcpSupervisor,
+        accept: impl FnOnce() -> T,
+    ) -> Result<T, AcpError> {
+        let epoch = self.cancel_epoch.read().await;
+        let _guidance = self.active_turn_cancellations.lock().await;
+        if *epoch != turn.cancel_epoch
+            || turn.cancellation.has_changed().unwrap_or(true)
+            || (turn.github_generation.is_some()
+                && turn.github_generation != supervisor.agent_github_generation())
+        {
+            return Err(AcpError::Cancelled);
+        }
+        Ok(accept())
     }
 }
 
@@ -1016,12 +1034,72 @@ impl SwitchEngine {
     }
 
     pub async fn reap_idle_runtimes(&self) -> usize {
+        let candidates = {
+            let runtimes = self.runtimes.lock().await;
+            runtimes
+                .iter()
+                .filter_map(|(id, runtime)| {
+                    runtime.reap_completed_chains();
+                    (Arc::strong_count(runtime) == 1
+                        && runtime.idle_for_reclamation()
+                        && runtime
+                            .retained_private_baselines
+                            .try_lock()
+                            .is_ok_and(|baselines| !baselines.is_empty()))
+                    .then(|| {
+                        (
+                            id.clone(),
+                            Arc::clone(runtime),
+                            runtime.private_baseline_revision.load(Ordering::Acquire),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut retired = Vec::new();
+        if !candidates.is_empty() {
+            let ids: Vec<_> = candidates.iter().map(|(id, _, _)| id.clone()).collect();
+            let store = self.store.clone();
+            let results = tokio::task::spawn_blocking(move || {
+                ids.iter()
+                    .map(|id| store.resumable_private_baselines(id))
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            if let Ok(results) = results {
+                let runtimes = self.runtimes.lock().await;
+                for ((id, runtime, revision), result) in candidates.into_iter().zip(results) {
+                    let Ok(live) = result.inspect_err(|error| warn!(%error, session_id = id, "Could not reconcile private resume baselines")) else { continue; };
+                    // The registry and this candidate are the only owners. Check
+                    // for a successor which retained the same baseline while the
+                    // database was being read off-thread.
+                    if runtimes
+                        .get(&id)
+                        .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+                        && Arc::strong_count(&runtime) == 2
+                        && runtime.idle_for_reclamation()
+                        && runtime.private_baseline_revision.load(Ordering::Acquire) == revision
+                        && let Ok(mut baselines) = runtime.retained_private_baselines.try_lock()
+                    {
+                        let live: HashSet<_> = live.into_iter().collect();
+                        retired.extend(baselines.extract_if(|id, _| !live.contains(id)));
+                    }
+                }
+            }
+        }
+        if !retired.is_empty() {
+            tokio::task::spawn_blocking(move || drop(retired));
+        }
         let mut runtimes = self.runtimes.lock().await;
         let before = runtimes.len();
         runtimes.retain(|id, runtime| {
             runtime.reap_completed_chains();
             Arc::strong_count(runtime) != 1
                 || !runtime.idle_for_reclamation()
+                || !runtime
+                    .retained_private_baselines
+                    .try_lock()
+                    .is_ok_and(|baselines| baselines.is_empty())
                 || self.supervisor.session_has_acp_clients(id)
                 || self.has_open_workspace_shell(id)
         });
@@ -1553,7 +1631,10 @@ impl SwitchEngine {
             ));
         }
         let check_current = || {
-            if self.store.has_newer_user_message(session_id, source.seq)? {
+            let resume_seq = source.metadata["resume_anchor_seq"]
+                .as_i64()
+                .unwrap_or(source.seq);
+            if self.store.has_newer_user_message(session_id, resume_seq)? {
                 return Err(SwitchError::Validation(
                     "A newer message superseded this turn.".into(),
                 ));
@@ -2826,7 +2907,6 @@ impl SwitchEngine {
             };
             Arc::clone(rt)
         };
-        rt.git_check.lock().await.cancel();
         {
             let mut epoch = rt.cancel_epoch.write().await;
             *epoch += 1;
@@ -2835,6 +2915,7 @@ impl SwitchEngine {
                 signal.send_replace(*epoch);
             }
         }
+        rt.git_check.lock().await.cancel();
         {
             let mut chains = rt.chains.lock().await;
             rt.orchestrator_dispatched_turn.lock().await.clear();
@@ -3293,6 +3374,7 @@ impl SwitchEngine {
                             .lock()
                             .await
                             .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
+                        rt.private_baseline_revision.fetch_add(1, Ordering::Release);
                     }
                     Some(stage)
                 } else {
@@ -3969,16 +4051,9 @@ impl SwitchEngine {
                         }
                         let prepared = sealed.prepare_publication(current).await?;
                         let current = verify_turn_checkout(&project_root, &work_cwd).await?;
-                        // Validation and packing take place outside the fence.
-                        let epoch = rt.cancel_epoch.read().await;
-                        let _guidance = rt.active_turn_cancellations.lock().await;
-                        if *epoch != turn.cancel_epoch || turn.cancellation.has_changed().unwrap_or(true)
-                            || (turn.github_generation.is_some() && turn.github_generation != self.supervisor.agent_github_generation())
-                        {
-                            return Err(AcpError::Cancelled);
-                        }
                         let candidate = prepared.candidate().to_owned();
-                        prepared.publish(&current).await?;
+                        let accepted = rt.accept_turn_publication(&turn, &self.supervisor, || prepared.accept()).await?;
+                        accepted.publish(&current).await?;
                         Ok(candidate)
                     }.await;
                     match publish {
@@ -5790,6 +5865,62 @@ mod reclamation_tests {
     }
 
     #[tokio::test]
+    async fn stop_signals_other_turns_while_an_accepted_publication_finishes() {
+        let (_temp, engine, session) = fixture();
+        let runtime = engine.runtime(&session.id).await.unwrap();
+        let (cancel, cancellation) = watch::channel(0);
+        let (_finished, finished) = watch::channel(());
+        let turn = ActiveMemberTurn {
+            turn_id: "publisher".into(),
+            chain_id: "publishing".into(),
+            cancel_epoch: 0,
+            github_generation: None,
+            cancellation,
+            _cancellation_signal: cancel.clone(),
+            finished,
+            checkout: None,
+            workspace: PathBuf::new(),
+            activity: Arc::new(TurnActivity::default()),
+        };
+        let (other_signal, mut unrelated) = watch::channel(0);
+        runtime.active_turn_cancellations.lock().await.extend([
+            ("publisher".into(), cancel),
+            ("unrelated".into(), other_signal),
+        ]);
+        let (entered, entering) = oneshot::channel();
+        let (release, release_waiter) = oneshot::channel();
+        let accepted = runtime
+            .accept_turn_publication(&turn, &engine.supervisor, || async move {
+                entered.send(()).unwrap();
+                release_waiter.await.unwrap();
+            })
+            .await
+            .unwrap();
+        let publishing = tokio::spawn(accepted);
+        entering.await.unwrap();
+        let check = runtime.git_check.lock().await;
+        let stop_engine = Arc::clone(&engine);
+        let stop =
+            tokio::spawn(async move { stop_engine.cancel_all_in_session(&session.id).await });
+        tokio::time::timeout(Duration::from_secs(1), unrelated.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*unrelated.borrow(), 1);
+        drop(check);
+        stop.await.unwrap();
+        assert!(matches!(
+            runtime
+                .accept_turn_publication(&turn, &engine.supervisor, || ())
+                .await,
+            Err(AcpError::Cancelled)
+        ));
+        assert!(!publishing.is_finished());
+        release.send(()).unwrap();
+        publishing.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn idle_runtime_is_pinned_by_its_owner_and_open_shells() {
         let (_temp, engine, session) = fixture();
         let shell_open = Arc::new(AtomicBool::new(true));
@@ -5859,12 +5990,82 @@ mod reclamation_tests {
             .lock()
             .await
             .release_edge("mock", "peer");
+        let append = |sender_kind, turn_id, metadata| {
+            engine
+                .store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.id.clone(),
+                    chain_id: "baseline-test".into(),
+                    parent_msg_id: None,
+                    sender_kind,
+                    sender_id: "mock".into(),
+                    recipients: Vec::new(),
+                    kind: MessageKind::Text,
+                    content: "fixture".into(),
+                    turn_id,
+                    metadata,
+                })
+                .unwrap()
+        };
+        let failed = |turn_id: &str| {
+            engine
+                .store
+                .start_trajectory(StartTrajectoryParams {
+                    turn_id: Some(turn_id.into()),
+                    session_id: session.id.clone(),
+                    member_handle: "mock".into(),
+                    adapter_id: "mock".into(),
+                    model: None,
+                    effort: None,
+                    worktree_branch: None,
+                })
+                .unwrap();
+            engine
+                .store
+                .finish_trajectory(
+                    turn_id,
+                    TurnStatus::Failed,
+                    "failure",
+                    &[],
+                    &DiffStat::default(),
+                    None,
+                )
+                .unwrap();
+            append(
+                SenderKind::Member,
+                Some(turn_id.into()),
+                json!({"error": true, "resume_private_git":{"baseline_id":"interrupted","stage_id":turn_id}}),
+            )
+        };
+        failed("earlier");
+        append(SenderKind::User, None, json!({}));
+        let latest = failed("latest");
         drop(runtime);
         assert_eq!(engine.reap_idle_runtimes().await, 0);
         let runtime = engine.get_runtime(&session.id).await.unwrap();
-        runtime.retained_private_baselines.lock().await.clear();
+        let chain = ChainState::new("pending", 6);
+        let queued = chain.reserve();
+        runtime.chains.lock().await.insert("pending".into(), chain);
+        let weak = Arc::downgrade(&runtime);
+        append(SenderKind::User, None, json!({}));
         drop(runtime);
+        assert_eq!(engine.reap_idle_runtimes().await, 0);
+        assert!(
+            !weak
+                .upgrade()
+                .unwrap()
+                .retained_private_baselines
+                .lock()
+                .await
+                .is_empty()
+        );
+        drop(queued);
         assert_eq!(engine.reap_idle_runtimes().await, 1);
+        assert_eq!(
+            engine.store.get_message(&latest.id).unwrap().metadata["resume_private_git"],
+            latest.metadata["resume_private_git"]
+        );
     }
 
     #[tokio::test]
@@ -6105,7 +6306,7 @@ mod prompt_and_tool_scope_tests {
             })
             .unwrap()
             .turn_id;
-        let listener = SwitchStreamListener {
+        let mut listener = SwitchStreamListener {
             engine: Arc::downgrade(&engine),
             session_id: session.id.clone(),
             member_handle: "reviewer".into(),
@@ -6136,8 +6337,52 @@ mod prompt_and_tool_scope_tests {
                 counters: Mutex::default(),
             }),
         };
+        listener.start_recovery_segment().await.unwrap();
+        let anchor = engine
+            .store
+            .list_messages(&session.id, None, 10)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(anchor.content.is_empty());
+        let later = engine
+            .store
+            .append_message(NewMessageParams {
+                sender_id: "peer".into(),
+                content: "Later chat message".into(),
+                turn_id: None,
+                metadata: json!({}),
+                ..listener.chat.clone().unwrap()
+            })
+            .unwrap();
+        let unseen_before = engine.store.list_unseen_deltas(&session.id, 0, 10).unwrap();
+        assert_eq!(unseen_before.last().unwrap().seq, later.seq);
+        let chat = listener.chat.as_mut().unwrap();
+        chat.metadata["model"] = json!("applied-model");
+        chat.metadata["effort"] = json!("applied-effort");
         listener
             .on_text_delta(&turn, "Before completion".into(), false)
+            .await;
+        let unseen = engine
+            .store
+            .list_unseen_deltas(&session.id, later.seq, 10)
+            .unwrap();
+        assert_eq!(unseen.len(), 1);
+        assert_eq!(unseen[0].id, anchor.id);
+        assert_eq!(unseen[0].content, "Before completion");
+        assert_eq!(unseen[0].metadata["model"], "applied-model");
+        assert_eq!(unseen[0].metadata["effort"], "applied-effort");
+        assert_eq!(unseen[0].metadata["resume_anchor_seq"], anchor.seq);
+        assert!(unseen[0].metadata.get("stream_revision").is_none());
+        listener
+            .on_text_delta(&turn, " plus one".into(), false)
+            .await;
+        assert_eq!(
+            engine.store.get_message(&anchor.id).unwrap().metadata["stream_revision"],
+            1
+        );
+        listener
+            .on_text_delta(&turn, " plus two".into(), false)
             .await;
         listener
             .on_thought_delta(&turn, "Visible thought".into())
@@ -6158,10 +6403,39 @@ mod prompt_and_tool_scope_tests {
             .await;
         listener.finish_chat(None).await.unwrap();
         let messages = engine.store.list_messages(&session.id, None, 10).unwrap();
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].content, "Before completion");
-        assert_eq!(messages[0].metadata["streaming"], false);
-        assert_eq!(messages[0].metadata["turn_complete"], true);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].content, "Before completion plus one plus two");
+        assert_eq!(messages[1].seq, unseen[0].seq);
+        assert_eq!(messages[1].metadata["stream_revision"], 2);
+        assert_eq!(messages[1].metadata["streaming"], false);
+        assert_eq!(messages[1].metadata["turn_complete"], true);
+
+        let with_image = listener.chat.clone().unwrap();
+        let image = ChatImage {
+            mime_type: "image/png".into(),
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        };
+        let image_anchor = engine
+            .store
+            .append_message_with_images(with_image.clone(), &[image])
+            .unwrap();
+        assert!(
+            engine
+                .store
+                .materialize_recovery_anchor(&image_anchor.id, with_image)
+                .is_err()
+        );
+        assert_eq!(
+            engine.store.get_message(&image_anchor.id).unwrap().seq,
+            image_anchor.seq
+        );
+        assert!(
+            engine
+                .store
+                .get_message_image(&session.id, &image_anchor.id, 0)
+                .unwrap()
+                .is_some()
+        );
 
         let hidden = SwitchStreamListener {
             chat: None,
@@ -6573,6 +6847,7 @@ struct ChatSegment {
     message_id: Option<String>,
     finalized: bool,
     recovery_anchor: bool,
+    resume_anchor_seq: Option<i64>,
 }
 
 impl SwitchStreamListener {
@@ -6584,6 +6859,7 @@ impl SwitchStreamListener {
         let message = engine.store.append_message(chat.clone())?;
         segment.message_id = Some(message.id.clone());
         segment.recovery_anchor = true;
+        segment.resume_anchor_seq = Some(message.seq);
         let _ = engine
             .events_tx
             .send(WsEvent::ChatMessageCreated { message });
@@ -6684,6 +6960,9 @@ impl SwitchStreamListener {
         };
         let previous = segment.message_id.take();
         let mut params = chat.clone();
+        if let Some(seq) = segment.resume_anchor_seq {
+            params.metadata["resume_anchor_seq"] = json!(seq);
+        }
         params.metadata["streaming"] = json!(false);
         params.metadata["turn_complete"] = json!(true);
         if let Some((error, stage)) = notice {
@@ -6743,10 +7022,7 @@ impl SwitchStreamListener {
         }
         if let Some(id) = previous.as_deref() {
             if segment.recovery_anchor {
-                let message =
-                    engine
-                        .store
-                        .update_message(id, &params.content, Some(params.metadata))?;
+                let message = engine.store.materialize_recovery_anchor(id, params)?;
                 let _ = engine
                     .events_tx
                     .send(WsEvent::ChatMessageCompleted { message });
@@ -6792,10 +7068,31 @@ impl TurnStreamListener for SwitchStreamListener {
         if self.closed.load(Ordering::Acquire) {
             return;
         }
-        if (new_segment && !segment.recovery_anchor) || segment.message_id.is_none() {
+        if segment.recovery_anchor
+            && let Some(id) = segment.message_id.as_deref()
+        {
+            if delta.is_empty() {
+                return;
+            }
+            let mut params = chat.clone();
+            params.content = delta;
+            params.metadata["resume_anchor_seq"] = json!(segment.resume_anchor_seq);
+            match engine.store.materialize_recovery_anchor(id, params) {
+                Ok(message) => {
+                    segment.recovery_anchor = false;
+                    let _ = engine
+                        .events_tx
+                        .send(WsEvent::ChatMessageCreated { message });
+                }
+                Err(error) => warn!(%error, %turn_id, "could not publish the first chat segment"),
+            }
+        } else if new_segment || segment.message_id.is_none() {
             let mut params = chat.clone();
             params.content = delta;
             params.metadata["continuation"] = json!(segment.message_id.is_some());
+            if let Some(seq) = segment.resume_anchor_seq {
+                params.metadata["resume_anchor_seq"] = json!(seq);
+            }
             match engine.store.append_message(params) {
                 Ok(message) => {
                     if let Some(previous) = segment.message_id.replace(message.id.clone())
@@ -6813,7 +7110,6 @@ impl TurnStreamListener for SwitchStreamListener {
             && let Ok(revision) = engine.store.append_message_delta(msg_id, &delta, false)
         {
             let message_id = msg_id.clone();
-            segment.recovery_anchor = false;
             let _ = engine.events_tx.send(WsEvent::ChatMessageDelta {
                 session_id: self.session_id.clone(),
                 message_id,

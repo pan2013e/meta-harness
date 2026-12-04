@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
 use mh_acp::worktree::{
-    CleanupIntent, cleanup_member_checkout, cleanup_session_checkouts, has_session_recovery_refs,
-    remove_session_git_refs,
+    CleanupIntent, cleanup_member_checkout, cleanup_session_checkouts,
+    quick_workspace_needs_preservation, remove_session_git_refs,
 };
 use mh_acp::{
     commit_worktree_if_dirty, get_session_diff, init_git_repo, inspect_repo,
@@ -87,6 +87,7 @@ pub async fn health(
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "git_available": git.git_available,
+        "git_inconclusive": git.git_inconclusive,
         "git_version": git.git_version,
     }))
 }
@@ -679,7 +680,7 @@ pub(crate) async fn workspace_bootstrap(
     );
     Ok(
         json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes,
-            "git_available": git.git_available, "git_version": git.git_version}),
+            "git_available": git.git_available, "git_inconclusive": git.git_inconclusive, "git_version": git.git_version}),
     )
 }
 
@@ -2086,22 +2087,13 @@ async fn remove_session(
         .await
         .map_err(SwitchError::from)?;
         if session.project_id.is_none() {
-            let status = inspect_repo(&root).await;
             let retain = !warnings.is_empty()
-                || if status.is_git_repo {
-                    status.is_dirty
-                        || status.head_branch.as_deref() != session.base_branch.as_deref()
-                        || status.head_branch.is_none()
-                        || has_session_recovery_refs(&root, session_id)
-                            .await
-                            .map_err(SwitchError::from)?
-                } else {
-                    match tokio::fs::read_dir(&root).await {
-                        Ok(mut entries) => entries.next_entry().await?.is_some(),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-                        Err(error) => return Err(error.into()),
-                    }
-                };
+                || quick_workspace_needs_preservation(
+                    &root,
+                    session_id,
+                    session.base_branch.as_deref(),
+                )
+                .await?;
             if let Some(path) = finish_quick_workspace(
                 &root,
                 &state.switch.app_paths.workspaces_dir,
@@ -2138,7 +2130,7 @@ async fn remove_session(
     );
     if let Err(error) = state.switch.delete_session_state(session_id).await {
         state.switch.supervisor.reopen_session(session_id).await;
-        return Err(map_switch_err(error));
+        return Err(with_prior_recovery(map_switch_err(error), &warnings));
     }
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
@@ -3350,6 +3342,8 @@ pub struct TrajectoryPageQuery {
     pub before_id: Option<i64>,
     pub after_id: Option<i64>,
     pub limit: Option<u32>,
+    #[serde(default)]
+    pub omit_total: bool,
 }
 
 pub async fn get_trajectory(
@@ -3376,7 +3370,7 @@ pub async fn get_trajectory(
     let page = state
         .switch
         .store
-        .list_trajectory_page(&turn_id, cursor, q.limit.unwrap_or(150))
+        .list_trajectory_page(&turn_id, cursor, q.limit.unwrap_or(150), q.omit_total)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let resolved_questions = state
         .switch
@@ -3599,17 +3593,22 @@ impl StorageScan {
 async fn compute_storage_summary(
     switch: &Arc<mh_switch::SwitchEngine>,
     scan: StorageScan,
-) -> Result<StorageSummary, mh_store::StoreError> {
+) -> Result<StorageReport, mh_store::StoreError> {
     let switch = Arc::clone(switch);
     tokio::task::spawn_blocking(move || scan_storage(&switch, scan))
         .await
         .map_err(std::io::Error::other)?
 }
 
+struct StorageReport {
+    storage: StorageSummary,
+    backup_bytes: u64,
+}
+
 fn scan_storage(
     switch: &mh_switch::SwitchEngine,
     scan: StorageScan,
-) -> Result<StorageSummary, mh_store::StoreError> {
+) -> Result<StorageReport, mh_store::StoreError> {
     let db_path = switch.app_paths.db_path();
     let mut database_bytes = 0u64;
     for candidate in [
@@ -3621,7 +3620,9 @@ fn scan_storage(
             database_bytes = database_bytes.saturating_add(meta.len());
         }
     }
-    database_bytes = database_bytes.saturating_add(switch.store.backup_inventory()?.bytes);
+    let backups = switch.store.backup_inventory();
+    let backup_bytes = backups.as_ref().map_or(0, |backup| backup.bytes);
+    database_bytes = database_bytes.saturating_add(backup_bytes);
     let projects = switch.store.list_projects()?;
     let sessions = switch.store.session_archive_states()?;
     let mut active_worktrees_bytes = 0u64;
@@ -3691,18 +3692,20 @@ fn scan_storage(
             cache_and_orphans_bytes.saturating_add(switch.agent_tool_cache_bytes()?);
     }
 
+    let recovered_quick_bytes = dir_size_bytes(ws_root.join(".mh-recovered"));
     let total_bytes = database_bytes
         .saturating_add(active_worktrees_bytes)
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
-        .saturating_add(cache_and_orphans_bytes);
+        .saturating_add(cache_and_orphans_bytes)
+        .saturating_add(recovered_quick_bytes);
     let blob_cache_bytes = if scan == StorageScan::Archived {
         0
     } else {
         dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs"))
     };
 
-    Ok(StorageSummary {
+    let storage = StorageSummary {
         total_bytes,
         database_bytes,
         active_worktrees_bytes,
@@ -3713,6 +3716,8 @@ fn scan_storage(
         archived_bytes,
         cache_and_orphans_bytes,
         blob_cache_bytes,
+        recovered_workspace_bytes: recovered_quick_bytes,
+        accounting_incomplete: backups.is_err(),
         orphan_dirs_count,
         data_dir: dunce::simplified(&switch.app_paths.data_dir)
             .to_string_lossy()
@@ -3720,20 +3725,28 @@ fn scan_storage(
         workspaces_dir: dunce::simplified(&switch.app_paths.workspaces_dir)
             .to_string_lossy()
             .into_owned(),
+    };
+    Ok(StorageReport {
+        storage,
+        backup_bytes,
     })
 }
 
 pub(crate) async fn storage_summary(
     switch: &Arc<mh_switch::SwitchEngine>,
 ) -> Result<StorageSummary, mh_store::StoreError> {
-    compute_storage_summary(switch, StorageScan::All).await
+    Ok(compute_storage_summary(switch, StorageScan::All)
+        .await?
+        .storage)
 }
 
 pub async fn get_storage_handler(State(state): State<AppState>) -> ApiResult<Value> {
-    let storage = storage_summary(&state.switch)
+    let report = compute_storage_summary(&state.switch, StorageScan::All)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "storage": storage })))
+    Ok(Json(
+        json!({ "storage": report.storage, "accounting_incomplete": report.storage.accounting_incomplete }),
+    ))
 }
 
 fn is_managed_workspace_name(name: &str, standalone: bool) -> bool {
@@ -3857,15 +3870,8 @@ pub async fn cleanup_storage_handler(
                         .await?;
                         let has_preserved_checkout = !warnings.is_empty();
                         harness_warnings.extend(warnings);
-                        let status = inspect_repo(&p).await;
                         let retain = has_preserved_checkout
-                            || if status.is_git_repo {
-                                status.is_dirty
-                                    || status.head_branch.as_deref() != Some("main")
-                                    || has_session_recovery_refs(&p, &name).await?
-                            } else {
-                                tokio::fs::read_dir(&p).await?.next_entry().await?.is_some()
-                            };
+                            || quick_workspace_needs_preservation(&p, &name, Some("main")).await?;
                         finish_quick_workspace(&p, ws_root, &name, retain).await
                     }
                     .await;
@@ -3940,7 +3946,24 @@ pub async fn cleanup_storage_handler(
     let after = compute_storage_summary(&state.switch, StorageScan::All)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let freed_bytes = scan.bytes(&before).saturating_sub(scan.bytes(&after));
+    let freed_bytes = scan
+        .bytes(&before.storage)
+        .saturating_sub(before.backup_bytes)
+        .saturating_sub(
+            scan.bytes(&after.storage)
+                .saturating_sub(after.backup_bytes),
+        )
+        .saturating_sub(
+            after
+                .storage
+                .recovered_workspace_bytes
+                .saturating_sub(before.storage.recovered_workspace_bytes),
+        );
+    let accounting_incomplete =
+        before.storage.accounting_incomplete || after.storage.accounting_incomplete;
+    if accounting_incomplete {
+        harness_warnings.insert("Storage accounting is incomplete because the database backup inventory could not be read.".into());
+    }
     Ok(Json(json!({
         "result": {
             "action": action,
@@ -3948,8 +3971,9 @@ pub async fn cleanup_storage_handler(
             "removed_dirs": removed_dirs,
             "freed_bytes": freed_bytes,
             "harness_warnings": harness_warnings,
+            "accounting_incomplete": accounting_incomplete,
         },
-        "storage": after,
+        "storage": after.storage,
     })))
 }
 

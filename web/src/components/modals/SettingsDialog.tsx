@@ -452,6 +452,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       </div>
                     </div>
 
+                    {storageSummary.accounting_incomplete && (
+                      <p className="text-ink-muted text-xs">Storage totals exclude database backups because their inventory is unavailable.</p>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="rounded-xl border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">SQLite Database &amp; WAL</div>
@@ -483,6 +486,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           {formatBytes(storageSummary.archived_bytes)}
                         </div>
                       </div>
+                      {(storageSummary.recovered_workspace_bytes ?? 0) > 0 && (
+                        <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2">
+                          <div className="text-ink-muted text-[11px]">Recovered workspaces</div>
+                          <div className="font-mono text-sm font-semibold text-ink mt-0.5">
+                            {formatBytes(storageSummary.recovered_workspace_bytes ?? 0)}
+                          </div>
+                          <p className="text-ink-muted text-xs mt-1">Cleanup retains these files and excludes them from reclaimed space.</p>
+                        </div>
+                      )}
                       <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
                         <div>
                           <div className="text-ink-muted text-[11px]">

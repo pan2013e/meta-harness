@@ -24,7 +24,7 @@ pub struct AgentGitHubAccessState {
 }
 
 pub(crate) struct AgentGitHubAccess {
-    mutation: Mutex<()>,
+    mutation: Arc<Mutex<()>>,
     next_generation: AtomicU64,
     cache_epoch: uuid::Uuid,
     cache_lease: Arc<SyncMutex<Option<File>>>,
@@ -33,7 +33,7 @@ pub(crate) struct AgentGitHubAccess {
 impl AgentGitHubAccess {
     pub(crate) fn new() -> Self {
         Self {
-            mutation: Mutex::new(()),
+            mutation: Arc::new(Mutex::new(())),
             next_generation: AtomicU64::new(2),
             cache_epoch: uuid::Uuid::new_v4(),
             cache_lease: Arc::new(SyncMutex::new(None)),
@@ -194,19 +194,31 @@ impl SwitchEngine {
         if !cfg!(target_os = "linux") || self.remote_project_root.is_none() {
             return Ok(());
         }
-        let _mutation = self.agent_github.mutation.lock().await;
+        let mutation = Arc::clone(&self.agent_github.mutation).lock_owned().await;
         let namespaces = self.app_paths.data_dir.clone();
         let current = self.agent_github.cache_epoch;
         let pending = self.supervisor.agent_github_revocation_pending().await;
         let active = self.supervisor.agent_github_generation();
-        tokio::task::spawn_blocking(move || {
+        run_cache_prune(mutation, move || {
             let root = mh_core::normalize_for_create(&namespaces)?.join("worker-caches");
             prune_tool_caches(&root, current, pending, active)
         })
         .await
-        .map_err(io::Error::other)??;
-        Ok(())
     }
+}
+
+async fn run_cache_prune(
+    mutation: tokio::sync::OwnedMutexGuard<()>,
+    prune: impl FnOnce() -> io::Result<()> + Send + 'static,
+) -> Result<(), SwitchError> {
+    tokio::task::spawn_blocking(move || {
+        // The blocking operation owns the gate even if its HTTP waiter exits.
+        let _mutation = mutation;
+        prune()
+    })
+    .await
+    .map_err(io::Error::other)??;
+    Ok(())
 }
 
 fn cache_entries(root: &Path) -> io::Result<Vec<PathBuf>> {
@@ -320,6 +332,27 @@ fn read_enabled(path: &Path) -> io::Result<bool> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_cache_cleanup_wait_keeps_the_mutation_lock() {
+        let mutation = Arc::new(Mutex::new(()));
+        let guard = Arc::clone(&mutation).lock_owned().await;
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let waiter = tokio::spawn(run_cache_prune(guard, move || {
+            started.send(()).unwrap();
+            blocked.recv().unwrap();
+            Ok(())
+        }));
+        ready.await.unwrap();
+        waiter.abort();
+        assert!(waiter.await.unwrap_err().is_cancelled());
+        assert!(mutation.try_lock().is_err());
+        release.send(()).unwrap();
+        let _guard = tokio::time::timeout(std::time::Duration::from_secs(1), mutation.lock())
+            .await
+            .unwrap();
+    }
     use mh_core::{AppConfig, AppPaths};
 
     #[tokio::test]

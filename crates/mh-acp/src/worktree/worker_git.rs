@@ -2,9 +2,9 @@
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Output, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Output, Stdio},
 };
 
 use mh_core::scoped_file;
@@ -115,6 +115,7 @@ pub struct WorkerGitStage {
     root: PathBuf,
     identity: Identity,
     original_index: Option<Vec<u8>>,
+    original_exclude: Option<Vec<u8>>,
     previous_stages: Vec<PathBuf>,
 }
 
@@ -128,10 +129,12 @@ pub struct PreparedWorkerGitPublication {
     sealed: SealedWorkerGit,
     candidate: String,
     index: Option<Vec<u8>>,
-    pack: PathBuf,
-    validation: PathBuf,
+    pack: Option<PathBuf>,
+    validation: Option<PathBuf>,
     unaccepted_pin: UnacceptedPackPin,
 }
+
+pub struct AcceptedWorkerGitPublication(PreparedWorkerGitPublication);
 
 struct UnacceptedPackPin(Option<PathBuf>);
 
@@ -184,7 +187,7 @@ impl WorkerGitStage {
             .map(|id| parent.join(id));
         let stage_identity = identity.clone();
         let stage_root = root.clone();
-        let (original_index, resume, previous_stages) = blocking(move || {
+        let (original_index, original_exclude, resume, previous_stages) = blocking(move || {
             scoped_file::create_dir_all(&parent)?;
             let mut previous_stages = Vec::new();
             let previous = if let Some(path) = resume {
@@ -223,6 +226,7 @@ impl WorkerGitStage {
             };
             scoped_file::create_dir(&stage_root)?;
             let original = optional_metadata(&stage_identity.git_dir.join("index"))?;
+            let exclude = optional_metadata(&stage_identity.common.join("info/exclude"))?;
             scoped_file::replace(
                 &stage_root.join("identity.json"),
                 &serde_json::to_vec(&stage_identity)?,
@@ -242,18 +246,20 @@ impl WorkerGitStage {
                 &stage_root.join("lineage.json"),
                 &serde_json::to_vec(&names)?,
             )?;
-            Ok((original, previous, previous_stages))
+            Ok((original, exclude, previous, previous_stages))
         })
         .await?;
         let stage = Self {
             root,
             identity,
             original_index,
+            original_exclude,
             previous_stages,
         };
         let directory = stage.root.join("private");
         init_repository(&stage.identity, &directory).await?;
         seed_refs(&stage.identity, &directory).await?;
+        install_exclude(&directory, stage.original_exclude.clone()).await?;
         if let Some(resume) = resume {
             materialize_snapshot(&stage.identity, &resume, &directory).await?;
         } else {
@@ -326,12 +332,23 @@ impl WorkerGitStage {
         init_repository(&self.identity, &git_dir).await?;
         seed_refs(&self.identity, &git_dir).await?;
         materialize_snapshot(&self.identity, &self.root.join("private"), &git_dir).await?;
+        // Keep the repository's original ignore policy when checkpointing the
+        // sealed view. The live private area's metadata may have been edited.
+        let common_exclude = self.identity.common.join("info/exclude");
+        let actual = blocking(move || Ok(optional_metadata(&common_exclude)?)).await?;
+        if actual != self.original_exclude {
+            return Err(git_error(
+                "The repository's local ignore rules changed during the worker turn. Retry after reviewing the checkout.",
+            ));
+        }
+        install_exclude(&git_dir, self.original_exclude.clone()).await?;
         let environment = self.identity.git_environment(&git_dir);
         Ok(SealedWorkerGit {
             stage: Self {
                 root: self.root.clone(),
                 identity: self.identity.clone(),
                 original_index: self.original_index.clone(),
+                original_exclude: self.original_exclude.clone(),
                 previous_stages: self.previous_stages.clone(),
             },
             git_dir,
@@ -419,13 +436,24 @@ impl SealedWorkerGit {
             &["rev-parse", "--verify", "HEAD^{commit}"],
         ))
         .await?;
+        let index = self.git_dir.join("index");
+        let index = blocking(move || Ok(optional_metadata(&index)?)).await?;
+        if candidate == identity.base && index == self.stage.original_index {
+            self.record_publication(&candidate, None).await?;
+            return Ok(PreparedWorkerGitPublication {
+                sealed: self,
+                candidate,
+                index: None,
+                pack: None,
+                validation: None,
+                unaccepted_pin: UnacceptedPackPin(None),
+            });
+        }
         if !self.contains_commit(&identity.base).await? {
             return Err(git_error(
                 "The worker commit does not descend from the public checkout tip.",
             ));
         }
-        let index = self.git_dir.join("index");
-        let index = blocking(move || Ok(optional_metadata(&index)?)).await?;
         let staged = checked_output(
             view_command(identity, &self.git_dir, &["ls-files", "--stage", "-z"])
                 .output()
@@ -493,20 +521,7 @@ impl SealedWorkerGit {
             .output()
             .await?,
         )?;
-        self.retain_for_resume().await?;
-        let sealed = self
-            .git_dir
-            .file_name()
-            .and_then(OsStr::to_str)
-            .ok_or_else(|| git_error("Invalid sealed Git stage name."))?
-            .to_owned();
-        let journal = PublicationJournal {
-            candidate: candidate.clone(),
-            sealed,
-            pack_id: pack_id.clone(),
-        };
-        let path = self.stage.root.join("publication.json");
-        blocking(move || Ok(scoped_file::replace(&path, &serde_json::to_vec(&journal)?)?)).await?;
+        self.record_publication(&candidate, pack_id.clone()).await?;
         let unaccepted_pin = UnacceptedPackPin(pack_id.as_ref().map(|_| self.stage.root.clone()));
         if let Some(pack_id) = pack_id {
             let marker = format!("--keep={}", keep_marker(&self.stage.root)?);
@@ -523,10 +538,31 @@ impl SealedWorkerGit {
             sealed: self,
             candidate,
             index,
-            pack,
-            validation: validated,
+            pack: Some(pack),
+            validation: Some(validated),
             unaccepted_pin,
         })
+    }
+
+    async fn record_publication(
+        &self,
+        candidate: &str,
+        pack_id: Option<String>,
+    ) -> Result<(), AcpError> {
+        self.retain_for_resume().await?;
+        let sealed = self
+            .git_dir
+            .file_name()
+            .and_then(OsStr::to_str)
+            .ok_or_else(|| git_error("Invalid sealed Git stage name."))?
+            .to_owned();
+        let journal = PublicationJournal {
+            candidate: candidate.to_owned(),
+            sealed,
+            pack_id,
+        };
+        let path = self.stage.root.join("publication.json");
+        blocking(move || Ok(scoped_file::replace(&path, &serde_json::to_vec(&journal)?)?)).await
     }
 }
 
@@ -535,90 +571,172 @@ impl PreparedWorkerGitPublication {
         &self.candidate
     }
 
-    pub async fn publish(mut self, verified: &VerifiedCheckout) -> Result<(), AcpError> {
+    /// Accept the prepared result while holding the caller's cancellation fence.
+    /// No repository I/O runs until the accepted result is published.
+    pub fn accept(self) -> AcceptedWorkerGitPublication {
+        AcceptedWorkerGitPublication(self)
+    }
+
+    pub async fn publish(self, verified: &VerifiedCheckout) -> Result<(), AcpError> {
+        self.accept().publish(verified).await
+    }
+
+    fn publish_blocking(mut self) -> Result<(), AcpError> {
         let identity = &self.sealed.stage.identity;
-        check_public_base(identity, verified)?;
         let index_path = identity.git_dir.join("index");
-        let git_dir = identity.git_dir.clone();
-        let stage = self.sealed.stage.root.clone();
-        let lock = blocking(move || IndexLock::acquire(&git_dir, &stage)).await?;
-        let expected = self.sealed.stage.original_index.clone();
-        let current_index = index_path.clone();
-        blocking(move || {
-            if optional_metadata(&current_index)? != expected {
-                return Err(git_error(
-                    "The public Git index changed during the worker turn.",
-                ));
-            }
-            Ok(())
-        })
-        .await?;
-        let transaction = format!(
-            "start\noption no-deref\nupdate {} {} {}\ncommit\n",
-            identity.managed_ref, self.candidate, identity.base
-        );
-        let command = common_command(identity, &["update-ref", "--stdin"]);
-        // From this point the ref transaction could have run even if the
-        // async caller is interrupted. Leave the pin under the durable journal.
-        self.unaccepted_pin.0 = None;
-        let outcome = git_command_with_stdin(command, transaction.as_bytes()).await?;
-        if !outcome.status.success() {
-            self.unaccepted_pin.0 = Some(self.sealed.stage.root.clone());
-            checked_output(outcome)?;
+        let stage = &self.sealed.stage.root;
+        let index_lock = IndexLock::acquire(&identity.git_dir, stage)?;
+        if optional_metadata(&index_path)? != self.sealed.stage.original_index {
+            return Err(git_error(
+                "The public Git index changed during the worker turn.",
+            ));
         }
-        let index_publication = self.sealed.stage.root.join("index-publication");
-        let candidate = self.candidate;
-        let index_candidate = candidate.clone();
-        let installed = blocking(move || {
-            // A staged-only result has no ref transition. Record that it passed
-            // the publication gate before installing its public index.
-            scoped_file::replace(&index_publication, index_candidate.as_bytes())?;
-            if let Some(index) = self.index {
-                scoped_file::replace(&index_path, &index)?;
-            }
-            Ok(lock)
-        })
-        .await;
-        let _lock = match installed {
-            Ok(lock) => lock,
-            Err(error) => {
-                if candidate != identity.base {
-                    let rollback = format!(
-                        "start\noption no-deref\nupdate {} {} {}\ncommit\n",
-                        identity.managed_ref, identity.base, candidate
-                    );
-                    if let Err(rollback_error) = git_command_with_stdin(
-                        common_command(identity, &["update-ref", "--stdin"]),
-                        rollback.as_bytes(),
-                    )
-                    .await
-                    .and_then(checked_output)
-                    {
-                        return Err(git_error(format!(
-                            "{error}. The publication journal retains index recovery after ref rollback failed: {rollback_error}"
-                        )));
-                    }
-                    self.unaccepted_pin.0 = Some(self.sealed.stage.root.clone());
-                }
-                return Err(error);
-            }
-        };
-        if let Err(error) = blocking(move || {
-            mark_lineage_published(
-                &self.sealed.stage.root,
-                &self.sealed.stage.identity,
-                &candidate,
+
+        if self.candidate != identity.base {
+            let update = RefTransaction::prepare(
+                identity,
+                &format!(
+                    "update {} {} {}\n",
+                    identity.managed_ref, self.candidate, identity.base
+                ),
             )?;
-            remove_file_if_present(&self.pack)?;
-            remove_stage_dir(&self.validation)?;
+            // A failed acknowledgement can leave the commit outcome unknown.
+            // The journal owns the pin from here through recovery.
+            self.unaccepted_pin.0 = None;
+            update.commit()?;
+        }
+        // The update transaction releases its ref lock at commit. Verify the
+        // candidate again and hold a prepared Git transaction across the index
+        // and markers. An intervening ref update leaves the journal for recovery.
+        let reference = RefTransaction::verify(identity, &self.candidate)?;
+        self.unaccepted_pin.0 = None;
+        scoped_file::replace(&stage.join("index-publication"), self.candidate.as_bytes())?;
+        if let Some(index) = self.index {
+            scoped_file::replace(&index_path, &index)?;
+        }
+        let finished = mark_lineage_published(stage, identity, &self.candidate)?;
+        drop(reference);
+        drop(index_lock);
+        release_lineage_pins(&finished);
+        let cleanup = || -> Result<(), AcpError> {
+            if let Some(pack) = self.pack {
+                remove_file_if_present(&pack)?;
+            }
+            if let Some(validation) = self.validation {
+                remove_stage_dir(&validation)?;
+            }
             remove_stage_dir(&self.sealed.git_dir)?;
             Ok(())
-        })
-        .await
-        {
+        };
+        if let Err(error) = cleanup() {
             tracing::warn!(%error, "Published worker Git state, but staging cleanup is pending");
         }
         Ok(())
+    }
+}
+
+impl AcceptedWorkerGitPublication {
+    pub async fn publish(self, verified: &VerifiedCheckout) -> Result<(), AcpError> {
+        check_public_base(&self.0.sealed.stage.identity, verified)?;
+        // Keep the ref and index locks paired even if the async caller goes away.
+        blocking(move || self.0.publish_blocking()).await
+    }
+}
+
+struct RefTransaction {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl RefTransaction {
+    fn verify(identity: &Identity, expected: &str) -> Result<Self, AcpError> {
+        Self::prepare(
+            identity,
+            &format!("verify {} {}\n", identity.managed_ref, expected),
+        )
+    }
+
+    fn prepare(identity: &Identity, operation: &str) -> Result<Self, AcpError> {
+        let mut child = common_command(identity, &["update-ref", "--stdin"])
+            .into_std()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| git_error("Git did not open its ref transaction output."))?;
+        let mut transaction = Self {
+            stdin: child.stdin.take(),
+            child,
+            stdout: BufReader::new(stdout),
+        };
+        transaction.send(&format!("start\noption no-deref\n{operation}prepare\n"))?;
+        transaction.ack(b"start: ok\n")?;
+        transaction.ack(b"prepare: ok\n")?;
+        // On Git versions that resolve a symbolic ref for OID comparison even
+        // with no-deref, reject it explicitly while the direct ref is locked.
+        let direct = common_command(
+            identity,
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--no-recurse",
+                &identity.managed_ref,
+            ],
+        )
+        .into_std()
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+        if direct.code() != Some(1) {
+            return Err(git_error(
+                "The checkout's managed ref must remain direct during publication.",
+            ));
+        }
+        Ok(transaction)
+    }
+
+    fn send(&mut self, input: &str) -> Result<(), AcpError> {
+        self.stdin
+            .as_mut()
+            .ok_or_else(|| git_error("Git did not open its ref transaction input."))?
+            .write_all(input.as_bytes())?;
+        Ok(())
+    }
+
+    fn ack(&mut self, expected: &[u8]) -> Result<(), AcpError> {
+        let mut line = Vec::new();
+        (&mut self.stdout)
+            .take(expected.len() as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if line != expected {
+            return Err(git_error(
+                "The managed Git ref changed or could not be locked. Retry after reviewing the checkout.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn commit(mut self) -> Result<(), AcpError> {
+        self.send("commit\n")?;
+        self.ack(b"commit: ok\n")?;
+        drop(self.stdin.take());
+        if !self.child.wait()?.success() {
+            return Err(git_error("Git did not confirm the managed ref update."));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RefTransaction {
+    fn drop(&mut self) {
+        // EOF aborts a prepared transaction without committing it. Wait on
+        // this blocking thread for Git to remove its own lock files.
+        drop(self.stdin.take());
+        let _ = self.child.wait();
     }
 }
 
@@ -738,17 +856,21 @@ fn mark_lineage_published(
     root: &Path,
     current: &Identity,
     candidate: &str,
-) -> Result<(), AcpError> {
-    for path in prior_stage_paths(root, current)?
-        .into_iter()
-        .chain(std::iter::once(root.to_owned()))
-    {
+) -> Result<Vec<PathBuf>, AcpError> {
+    let mut paths = prior_stage_paths(root, current)?;
+    paths.push(root.to_owned());
+    for path in &paths {
         scoped_file::replace(&path.join("published"), candidate.as_bytes())?;
-        if let Err(error) = release_journal_keep(&path) {
+    }
+    Ok(paths)
+}
+
+fn release_lineage_pins(paths: &[PathBuf]) {
+    for path in paths {
+        if let Err(error) = release_journal_keep(path) {
             tracing::warn!(%error, "Could not release a Git pack pin after publication");
         }
     }
-    Ok(())
 }
 
 fn reconcile_partial_publication(
@@ -762,6 +884,7 @@ fn reconcile_partial_publication(
     let journal: PublicationJournal = serde_json::from_slice(&bytes)?;
     IndexLock::release_interrupted(&current.git_dir, root)?;
     if journal.candidate != current.base {
+        let _reference = RefTransaction::verify(current, &current.base)?;
         release_journal_keep(root)?;
         return Ok(false);
     }
@@ -769,11 +892,17 @@ fn reconcile_partial_publication(
         && optional_metadata(&root.join("index-publication"))?.as_deref()
             != Some(current.base.as_bytes())
     {
+        let _reference = RefTransaction::verify(current, &current.base)?;
         release_journal_keep(root)?;
         return Ok(false);
     }
+    let index_lock = IndexLock::acquire(&current.git_dir, root)?;
+    let reference = RefTransaction::verify(current, &journal.candidate)?;
     if optional_metadata(&root.join("published"))?.is_some() {
-        mark_lineage_published(root, current, &current.base)?;
+        let finished = mark_lineage_published(root, current, &journal.candidate)?;
+        drop(reference);
+        drop(index_lock);
+        release_lineage_pins(&finished);
         return Ok(true);
     }
     let name = valid_id(&journal.sealed)?;
@@ -781,7 +910,6 @@ fn reconcile_partial_publication(
         return Err(git_error("Invalid publication recovery view."));
     }
     let index = current.git_dir.join("index");
-    let _lock = IndexLock::acquire(&current.git_dir, root)?;
     let expected = optional_metadata(&root.join("original-index"))?;
     let installed = optional_metadata(&index)?;
     let accepted = optional_metadata(&root.join(name).join("index"))?;
@@ -795,7 +923,10 @@ fn reconcile_partial_publication(
             scoped_file::replace(&index, &index_bytes)?;
         }
     }
-    mark_lineage_published(root, current, &current.base)?;
+    let finished = mark_lineage_published(root, current, &journal.candidate)?;
+    drop(reference);
+    drop(index_lock);
+    release_lineage_pins(&finished);
     Ok(true)
 }
 
@@ -1091,6 +1222,14 @@ async fn init_repository(identity: &Identity, directory: &Path) -> Result<(), Ac
     Ok(())
 }
 
+async fn install_exclude(directory: &Path, exclude: Option<Vec<u8>>) -> Result<(), AcpError> {
+    if let Some(exclude) = exclude {
+        let path = directory.join("info/exclude");
+        blocking(move || Ok(scoped_file::replace(&path, &exclude)?)).await?;
+    }
+    Ok(())
+}
+
 fn valid_github_origin(url: &str) -> bool {
     let Some((owner, repository)) = url
         .strip_prefix("https://github.com/")
@@ -1134,35 +1273,21 @@ async fn seed_github_origin(identity: &Identity, directory: &Path) -> Result<(),
     let Some(url) = url.filter(|url| fetch.status.success() && valid_github_origin(url)) else {
         return Ok(());
     };
-    let push = common_command(
-        identity,
-        &[
-            "config",
-            "--local",
-            "--no-includes",
-            "--null",
-            "--get-all",
-            "remote.origin.pushurl",
-        ],
-    )
-    .output()
-    .await?;
-    let rewrite = common_command(
-        identity,
-        &[
-            "config",
-            "--local",
-            "--no-includes",
-            "--name-only",
-            "--get-regexp",
-            r"^(include\.path|includeif\..*\.path|url\..*\.pushinsteadof)$",
-        ],
-    )
-    .output()
-    .await?;
-    let direct_push = rewrite.status.code() == Some(1)
-        && (push.status.code() == Some(1)
-            || (push.status.success() && push.stdout.strip_suffix(&[0]) == Some(url.as_bytes())));
+    let matches = |out: &Output| {
+        out.status.success()
+            && out
+                .stdout
+                .strip_suffix(b"\r\n")
+                .or_else(|| out.stdout.strip_suffix(b"\n"))
+                == Some(url.as_bytes())
+    };
+    // Ask Git about the effective destinations in the host checkout, where
+    // includes and URL rewrites apply. Never import the rewritten value or
+    // any configuration from those files into the private view.
+    if !matches(&effective_origin(identity, false).await?) {
+        return Ok(());
+    }
+    let direct_push = matches(&effective_origin(identity, true).await?);
     for (key, value) in [
         ("remote.origin.url", url),
         ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
@@ -1191,6 +1316,21 @@ async fn seed_github_origin(identity: &Identity, directory: &Path) -> Result<(),
         .await?;
     }
     Ok(())
+}
+
+async fn effective_origin(identity: &Identity, push: bool) -> Result<Output, AcpError> {
+    let mut command = trusted_git();
+    command
+        .env_remove("GIT_CONFIG_GLOBAL")
+        .env_remove("GIT_CONFIG_NOSYSTEM")
+        .arg("--git-dir")
+        .arg(&identity.git_dir)
+        .current_dir(&identity.checkout)
+        .args(["remote", "get-url", "--all"]);
+    if push {
+        command.arg("--push");
+    }
+    Ok(command.arg("origin").output().await?)
 }
 
 async fn seed_refs(identity: &Identity, directory: &Path) -> Result<(), AcpError> {
@@ -1463,25 +1603,69 @@ async fn index_pack(mut command: Command, pack: &Path) -> Result<String, AcpErro
 mod tests {
     use super::*;
 
+    fn fixture_git(command: &mut std::process::Command) -> String {
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    fn point_ref(identity: &Identity, oid: &str) {
+        fixture_git(
+            &mut common_command(identity, &["update-ref", &identity.managed_ref, oid]).into_std(),
+        );
+    }
+
     fn interrupted_publication(root: &Path) -> (PathBuf, Identity, Identity) {
         let git_dir = root.join("git");
         let stage = root.join("turn-interrupted");
         let sealed = stage.join("sealed-copy");
-        let previous = Identity {
+        let mut previous = Identity {
             checkout: root.join("checkout"),
             git_dir: git_dir.clone(),
             common: root.join("common"),
             managed_ref: "refs/heads/mh/session/worktrees/integration/head".into(),
-            base: "a".repeat(40),
+            base: String::new(),
             object_format: "sha1".into(),
         };
-        let current = Identity {
-            base: "b".repeat(40),
-            ..previous.clone()
-        };
-        for directory in [&git_dir, &stage, &sealed] {
+        for directory in [&git_dir, &stage, &sealed, &previous.checkout] {
             scoped_file::create_dir(directory).unwrap();
         }
+        fixture_git(
+            trusted_git()
+                .args(["init", "--bare", "--quiet", "--object-format=sha1"])
+                .arg(&previous.common)
+                .as_std_mut(),
+        );
+        let tree = fixture_git(&mut common_command(&previous, &["write-tree"]).into_std());
+        let commit = |message: &str| {
+            fixture_git(
+                &mut common_command(
+                    &previous,
+                    &[
+                        "-c",
+                        "user.name=Fixture",
+                        "-c",
+                        "user.email=fixture@example.invalid",
+                        "commit-tree",
+                        &tree,
+                        "-m",
+                        message,
+                    ],
+                )
+                .into_std(),
+            )
+        };
+        let current_base = commit("candidate");
+        previous.base = commit("previous");
+        let current = Identity {
+            base: current_base,
+            ..previous.clone()
+        };
+        point_ref(&current, &current.base);
         scoped_file::replace(&git_dir.join("index"), b"user index").unwrap();
         scoped_file::replace(&stage.join("original-index"), b"user index").unwrap();
         scoped_file::replace(&sealed.join("index"), b"accepted index").unwrap();
@@ -1519,6 +1703,40 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_publication_rejects_a_stale_ref_observation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let (stage, previous, current) = interrupted_publication(&root);
+        point_ref(&previous, &previous.base);
+        assert!(reconcile_partial_publication(&stage, &previous, &current).is_err());
+        assert_eq!(
+            required_metadata(&current.git_dir.join("index")).unwrap(),
+            b"user index"
+        );
+        assert!(!stage.join("published").exists());
+        assert!(!current.git_dir.join("index.lock").exists());
+    }
+
+    #[test]
+    fn prepared_ref_verification_blocks_a_concurrent_git_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let (_, previous, current) = interrupted_publication(&root);
+        let guard = RefTransaction::verify(&current, &current.base).unwrap();
+        let output = common_command(
+            &current,
+            &["update-ref", &current.managed_ref, &previous.base],
+        )
+        .into_std()
+        .output()
+        .unwrap();
+        assert!(!output.status.success());
+        drop(guard);
+        point_ref(&previous, &previous.base);
+        assert!(RefTransaction::verify(&current, &current.base).is_err());
+    }
+
+    #[test]
     fn interrupted_publication_preserves_an_unrelated_or_active_index_lock() {
         let temp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(temp.path()).unwrap();
@@ -1546,6 +1764,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(temp.path()).unwrap();
         let (stage, previous, _) = interrupted_publication(&root);
+        point_ref(&previous, &previous.base);
         let journal = PublicationJournal {
             candidate: previous.base.clone(),
             sealed: "sealed-copy".into(),
@@ -1622,6 +1841,7 @@ mod tests {
         assert_eq!(required_metadata(&keep).unwrap(), b"another publisher");
 
         scoped_file::replace(&keep, owner.as_bytes()).unwrap();
+        point_ref(&previous, &previous.base);
         assert!(!reconcile_partial_publication(&stage, &previous, &previous).unwrap());
         assert!(!keep.exists());
         assert_eq!(
@@ -1681,6 +1901,33 @@ mod github_tests {
         create_session_integration_worktree, init_git_repo, verify_managed_checkout,
     };
 
+    #[tokio::test]
+    async fn reftable_is_refused_before_managed_checkout_creation() {
+        let fixture = tempfile::tempdir().unwrap();
+        let init = trusted_git()
+            .args(["init", "--ref-format=reftable", "--quiet"])
+            .arg(fixture.path())
+            .output()
+            .await
+            .unwrap();
+        // Older Git versions cannot create this format at all.
+        if !init.status.success()
+            && String::from_utf8_lossy(&init.stderr).contains("unknown option")
+        {
+            return;
+        }
+        assert!(
+            init.status.success(),
+            "{}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+        let result = create_session_integration_worktree(fixture.path(), "unsupported").await;
+        assert!(
+            matches!(result, Err(error) if error.to_string().contains("require Git's files ref backend"))
+        );
+        assert!(!fixture.path().join(".meta-harness").exists());
+    }
+
     #[test]
     fn github_origin_accepts_only_standard_https_repository_urls() {
         assert!(valid_github_origin("https://github.com/Team/a.repo.git"));
@@ -1698,6 +1945,81 @@ mod github_tests {
         ] {
             assert!(!valid_github_origin(url), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn private_and_sealed_views_preserve_repository_excludes() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("project");
+        let data = fixture.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("tracked"), "before").unwrap();
+        init_git_repo(&root).await.unwrap();
+        let checkout = create_session_integration_worktree(&root, "exclude")
+            .await
+            .unwrap();
+        let verified = verify_managed_checkout(&root, &checkout.path)
+            .await
+            .unwrap();
+        let idle = WorkerGitStage::prepare(&verified, &data, "unchanged-exclude", None)
+            .await
+            .unwrap()
+            .seal()
+            .await
+            .unwrap()
+            .prepare_publication(&verified)
+            .await
+            .unwrap();
+        assert!(idle.pack.is_none() && idle.validation.is_none());
+        idle.publish(&verified).await.unwrap();
+        scoped_file::replace(
+            &verified.common_dir().join("info/exclude"),
+            b"private.txt\n",
+        )
+        .unwrap();
+        let stage = WorkerGitStage::prepare(&verified, &data, "exclude-test", None)
+            .await
+            .unwrap();
+        std::fs::write(checkout.path.join("tracked"), "after").unwrap();
+        std::fs::write(checkout.path.join("private.txt"), "ignored fixture").unwrap();
+        let private = stage.launch_policy().git_dir;
+        assert_eq!(
+            text(view_command(
+                &stage.identity,
+                &private,
+                &["check-ignore", "private.txt"]
+            ))
+            .await
+            .unwrap(),
+            "private.txt"
+        );
+        // Changing the private copy cannot change the sealed checkpoint's rules.
+        scoped_file::replace(&private.join("info/exclude"), b"").unwrap();
+        let sealed = stage.seal().await.unwrap();
+        assert_eq!(
+            text(view_command(
+                &stage.identity,
+                &sealed.git_dir,
+                &["check-ignore", "private.txt"]
+            ))
+            .await
+            .unwrap(),
+            "private.txt"
+        );
+        sealed
+            .checkpoint_if_dirty("fixture", "checkpoint")
+            .await
+            .unwrap();
+        assert_eq!(
+            text(view_command(
+                &stage.identity,
+                &sealed.git_dir,
+                &["ls-tree", "HEAD", "--", "private.txt"]
+            ))
+            .await
+            .unwrap(),
+            ""
+        );
     }
 
     #[tokio::test]
@@ -1830,5 +2152,124 @@ mod github_tests {
                 .await
                 .unwrap();
         assert!(!sealed_remote.status.success());
+
+        let include = verified.common_dir().join("fixture-remote-rewrite.inc");
+        text(common_command(
+            &identity,
+            &["config", "--local", "--unset-all", "remote.origin.pushurl"],
+        ))
+        .await
+        .unwrap();
+        scoped_file::replace(
+            &include,
+            b"[url \"https://example.invalid/\"]\n\tpushInsteadOf = https://github.com/team/\n",
+        )
+        .unwrap();
+        text(common_command(
+            &identity,
+            &[
+                "config",
+                "--local",
+                "include.path",
+                "fixture-remote-rewrite.inc",
+            ],
+        ))
+        .await
+        .unwrap();
+        let push_rewrite = WorkerGitStage::prepare_with_github_origin(
+            &verified,
+            &data,
+            "github-push-rewrite",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        let private = push_rewrite.launch_policy().git_dir;
+        assert_eq!(
+            text(view_command(
+                &identity,
+                &private,
+                &["remote", "get-url", "origin"]
+            ))
+            .await
+            .unwrap(),
+            origin
+        );
+        assert_eq!(
+            text(view_command(
+                &identity,
+                &private,
+                &["remote", "get-url", "--push", "origin"]
+            ))
+            .await
+            .unwrap(),
+            "file:///dev/null"
+        );
+        scoped_file::replace(
+            &include,
+            b"[url \"https://example.invalid/\"]\n\tinsteadOf = https://github.com/team/\n",
+        )
+        .unwrap();
+        let rewritten = WorkerGitStage::prepare_with_github_origin(
+            &verified,
+            &data,
+            "github-rewritten",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !view_command(
+                &identity,
+                &rewritten.launch_policy().git_dir,
+                &["remote", "get-url", "origin"]
+            )
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+        );
+        text(common_command(
+            &identity,
+            &["config", "--local", "--unset", "include.path"],
+        ))
+        .await
+        .unwrap();
+        text(common_command(
+            &identity,
+            &[
+                "config",
+                "--local",
+                "--add",
+                "remote.origin.url",
+                "https://github.com/team/second.git",
+            ],
+        ))
+        .await
+        .unwrap();
+        let multiple = WorkerGitStage::prepare_with_github_origin(
+            &verified,
+            &data,
+            "github-multiple",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(
+            !view_command(
+                &identity,
+                &multiple.launch_policy().git_dir,
+                &["remote", "get-url", "origin"]
+            )
+            .output()
+            .await
+            .unwrap()
+            .status
+            .success()
+        );
     }
 }

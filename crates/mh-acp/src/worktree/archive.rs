@@ -152,12 +152,28 @@ async fn cleanup_local(
         }
         Ok(locations)
     }.await;
-    for path in temporary_mounts {
+    finish_temporary_mounts(result, temporary_mounts, async |path| {
         if virtual_worktrees::workspace(&path).is_some() {
             virtual_worktrees::unmount(&path).await?;
         }
+        Ok(())
+    })
+    .await
+}
+
+async fn finish_temporary_mounts<T>(
+    result: Result<T, AcpError>,
+    paths: Vec<PathBuf>,
+    mut unmount: impl AsyncFnMut(PathBuf) -> Result<(), AcpError>,
+) -> Result<T, AcpError> {
+    let mut cleanup_error = None;
+    for path in paths {
+        if let Err(error) = unmount(path).await {
+            tracing::warn!(%error, "Could not unmount temporary recovery checkout");
+            cleanup_error.get_or_insert(error);
+        }
     }
-    result
+    result.and_then(|value| cleanup_error.map_or(Ok(value), Err))
 }
 
 pub async fn pending_worker_stage(
@@ -595,6 +611,23 @@ pub(crate) async fn preserve_upper(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn temporary_mount_failures_still_try_each_mount_and_return_the_original_error() {
+        let mounts = vec![PathBuf::from("first"), PathBuf::from("second")];
+        let mut attempted = Vec::new();
+        let result: Result<(), AcpError> = finish_temporary_mounts(
+            Err(AcpError::Git("original".into())),
+            mounts.clone(),
+            async |path| {
+                attempted.push(path);
+                Err(AcpError::Git("unmount".into()))
+            },
+        )
+        .await;
+        assert_eq!(attempted, mounts);
+        assert!(matches!(result, Err(AcpError::Git(message)) if message == "original"));
+    }
     use crate::worktree::{
         WorkspaceBackend, create_integration_with_backend, ensure_member_worktree, git_value,
         init_git_repo, remove_session_git_refs,

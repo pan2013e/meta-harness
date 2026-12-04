@@ -122,9 +122,6 @@ impl WorkerScope {
         let (exit, completed) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
             if let Ok(status) = child.wait().await {
-                if status.success() {
-                    exit.send_replace(true);
-                }
                 let stages = {
                     let mut stages = cleanup.lock().unwrap_or_else(PoisonError::into_inner);
                     std::mem::take(&mut *stages)
@@ -136,6 +133,9 @@ impl WorkerScope {
                         }
                     }
                 }).await;
+                if status.success() {
+                    exit.send_replace(true);
+                }
             }
         });
         Ok(Self(backend, stages, completed))

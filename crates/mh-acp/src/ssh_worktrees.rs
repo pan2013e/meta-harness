@@ -474,6 +474,10 @@ async fn mount_checkout(
         r#"set -e
 cd {}
 {}
+if [ -e {sync_lock} ] || [ -L {sync_lock} ]; then
+  printf 'The SSH checkout has unconfirmed synchronization. Retry after it finishes.\n' >&2
+  exit 125
+fi
 exclude=$({git} rev-parse --path-format=absolute --git-path info/exclude)
 info=${{exclude%/*}}
 if [ ! -e "$info" ] && [ ! -L "$info" ]; then
@@ -487,7 +491,8 @@ if [ ! -f "$exclude" ] || ! grep -Fqx '.meta-harness/' "$exclude"; then
   printf '\n.meta-harness/\n' >> "$exclude"
 fi
 if [ ! -L {path} ] && [ -f {dot_git} ]; then
-  test "$({git} -C {path} symbolic-ref --quiet HEAD)" = {reference}
+  attached=$({direct_head})
+  test "$attached" = {reference}
 else
   if {git} show-ref --verify --quiet {reference}; then
     {git} worktree add --quiet {path} {branch}
@@ -506,6 +511,8 @@ fi
         ),
         path = quote(&path),
         dot_git = quote(&format!("{path}/.git")),
+        sync_lock = quote(&format!("{path}.mh-sync-lock")),
+        direct_head = direct_head(&path),
         reference = quote(&format!("refs/heads/{branch}")),
         branch = quote(branch),
         base = quote(base),
@@ -572,14 +579,147 @@ fn safe_delta(path: &RelPath) -> bool {
         })
 }
 
+// Read the direct HEAD rather than following a chain of symbolic branches.
+// Linked checkouts on older Git also store it in a regular files-backend file.
+fn direct_head(path: &str) -> String {
+    let git = git(path);
+    format!(
+        r#"
+admin=$({git} rev-parse --absolute-git-dir) || exit 125
+head="$admin/HEAD"
+if [ -L "$head" ] || [ ! -f "$head" ]; then
+  printf 'The SSH checkout needs a regular HEAD file and Git files ref storage.\n' >&2
+  exit 125
+fi
+value=$(cat "$head") || exit 125
+case "$value" in
+  'ref: refs/'*) printf '%s\n' "${{value#ref: }}" ;;
+  *)
+    case "$value" in ''|*[!0-9a-fA-F]*) exit 125 ;; esac
+    [ "${{#value}}" -eq 40 ] || [ "${{#value}}" -eq 64 ] || exit 125
+    ;;
+esac"#
+    )
+}
+
+fn reject_nested_untracked(git: &str) -> String {
+    format!(
+        r#"
+(
+  set -e
+  admin=$({git} rev-parse --absolute-git-dir)
+  nested=$(mktemp "$admin/mh-untracked-XXXXXXXX")
+  trap 'rm -f -- "$nested"' EXIT
+  {git} -c core.quotePath=true ls-files --others --exclude-standard > "$nested"
+  {git} -c core.quotePath=true ls-files --others --ignored --exclude-standard >> "$nested"
+  if grep -E '/"?$' "$nested" >/dev/null; then
+    printf 'Move the untracked nested Git checkout out of this SSH worktree before archiving or deleting it.\n' >&2
+    exit 125
+  else
+    test "$?" -eq 1
+  fi
+)"#
+    )
+}
+
+// Keep an in-flight mutation visible on the SSH host even if the control
+// channel closes before it can acknowledge completion.
+fn sync_fence(path: &str, script: &str) -> String {
+    sync_fence_for_shell_path(&quote(path), script)
+}
+
+fn sync_fence_for_shell_path(path: &str, script: &str) -> String {
+    format!(
+        r#"
+(
+checkout={path}
+lock="$checkout.mh-sync-lock"
+(umask 077; mkdir "$lock") 2>/dev/null || {{
+  printf 'The SSH checkout has unconfirmed synchronization. Wait for the remote command to finish, then retry.\n' >&2
+  exit 125
+}}
+trap 'rmdir -- "$lock"' EXIT
+trap 'exit 125' HUP INT TERM
+test -f "$checkout/.git" || exit 125
+(
+{script}
+)
+)"#
+    )
+}
+
+// Compare staged state, tracked edits, and the bytes of untracked and ignored
+// entries without storing a second copy of their contents on the SSH host.
+fn checkout_fingerprint(path: &str) -> String {
+    let git = git(path);
+    format!(
+        r#"
+(
+  set -e
+  export GIT_OPTIONAL_LOCKS=0
+  cd {path}
+  admin=$({git} rev-parse --absolute-git-dir)
+  scratch=$(mktemp -d "$admin/mh-fingerprint-XXXXXXXX")
+  trap 'rm -f -- "$scratch/stream" "$scratch/digest" "$scratch/paths"; rmdir -- "$scratch"' EXIT
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash_stream() {{ sha256sum; }}
+  elif command -v shasum >/dev/null 2>&1; then
+    hash_stream() {{ shasum -a 256; }}
+  elif command -v sha256 >/dev/null 2>&1; then
+    hash_stream() {{ sha256 -q; }}
+  else
+    printf 'A SHA-256 utility is required to verify the SSH checkout before removal.\n' >&2
+    exit 125
+  fi
+  digest() {{
+    mkfifo "$scratch/stream"
+    hash_stream < "$scratch/stream" > "$scratch/digest" &
+    reader=$!
+    status=0
+    "$@" > "$scratch/stream" || status=$?
+    wait "$reader"
+    test "$status" -eq 0 || exit "$status"
+    read -r hash rest < "$scratch/digest"
+    printf '%s\n' "$hash"
+    rm -f -- "$scratch/stream" "$scratch/digest"
+  }}
+  staged=$(digest {git} ls-files --stage -z)
+  unstaged=$(digest {git} diff --no-ext-diff --no-textconv --no-renames --binary --full-index --ignore-submodules=none --)
+  {git} ls-files --others --exclude-standard -z > "$scratch/paths"
+  {git} ls-files --others --ignored --exclude-standard -z >> "$scratch/paths"
+  other=empty
+  if [ -s "$scratch/paths" ]; then
+    other=$(digest tar -cf - --no-recursion --null -T "$scratch/paths")
+  fi
+  printf '%s %s %s' "$staged" "$unstaged" "$other"
+)"#,
+        path = quote(path)
+    )
+}
+
+fn require_checkout_fingerprint(path: &str, expected: &str) -> String {
+    format!(
+        r#"
+fingerprint=$({command})
+if [ "$fingerprint" != {expected} ]; then
+  printf 'The SSH checkout files changed after preservation. Retry to preserve the current files before removal.\n' >&2
+  exit 125
+fi"#,
+        command = checkout_fingerprint(path),
+        expected = quote(expected),
+    )
+}
+
 impl RemoteWorktree {
     pub(crate) async fn verify_managed_head(&self) -> Result<(), AcpError> {
         let head = self
             .remote
-            .git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], false)
-            .await?;
+            .run(&direct_head(&self.remote.path))
+            .await?
+            .checked()
+            .map_err(vfs_error)?;
         let expected = format!("refs/heads/{}", self.branch);
-        if head.code == 0 && String::from_utf8_lossy(&head.bytes).trim() == expected {
+        if String::from_utf8_lossy(&head).trim() == expected {
             Ok(())
         } else {
             Err(AcpError::Git(format!(
@@ -664,6 +804,10 @@ impl RemoteWorktree {
             .map_err(vfs_error)
     }
 
+    async fn sync_checked(&self, script: &str) -> Result<Vec<u8>, AcpError> {
+        self.checked(&sync_fence(&self.remote.path, script)).await
+    }
+
     fn local_entry(&self, path: &RelPath) -> Result<Option<Entry>, AcpError> {
         match self.workspace.lookup(path) {
             Ok(entry) => Ok(Some(entry)),
@@ -699,6 +843,7 @@ impl RemoteWorktree {
     }
 
     pub(crate) async fn sync_dirty(&self) -> Result<Vec<RelPath>, AcpError> {
+        self.sync_checked(":").await?;
         let mut paths = self
             .workspace
             .dirty_paths()
@@ -714,7 +859,7 @@ impl RemoteWorktree {
             let parent = path.parent().unwrap_or_else(RelPath::root);
             let name = quote(&format!("./{}", path.as_str()));
             let guards = safe_directories(parent.as_str(), false);
-            self.checked(&format!("(\n{guards}\nif [ -d {name} ] && [ ! -L {name} ]; then rmdir {name}; else rm -f {name}; fi\n)\nstatus=$?; [ \"$status\" -eq 125 ] || exit \"$status\"")).await?;
+            self.sync_checked(&format!("(\n{guards}\nif [ -d {name} ] && [ ! -L {name} ]; then rmdir {name}; else rm -f {name}; fi\n)\nstatus=$?; [ \"$status\" -eq 125 ] || exit \"$status\"")).await?;
             self.mark_remote_absent(path).await?;
         }
         paths.reverse();
@@ -726,7 +871,7 @@ impl RemoteWorktree {
             let name = quote(&format!("./{}", path.as_str()));
             let guards = safe_directories(parent.as_str(), true);
             if entry.kind == EntryKind::Directory {
-                self.checked(&format!("{guards}\nif [ -L {name} ] || [ ! -d {name} ]; then rm -f {name} && mkdir {name}; fi")).await?;
+                self.sync_checked(&format!("{guards}\nif [ -L {name} ] || [ ! -d {name} ]; then rm -f {name} && mkdir {name}; fi")).await?;
                 self.workspace
                     .mark_synced(path, true)
                     .await
@@ -743,15 +888,17 @@ impl RemoteWorktree {
                 let data = self.workspace.readlink(path).await.map_err(vfs_error)?;
                 let link = std::str::from_utf8(&data)
                     .map_err(|_| AcpError::Git("SSH symlink targets must be UTF-8.".into()))?;
-                self.checked(&format!("{guards}\ntrap {cleanup} EXIT\nln -s -- {} {temporary} && {{ [ ! -d {name} ] || [ -L {name} ] || rmdir {name}; }} && rm -f {name} && mv {temporary} {name}", quote(link))).await?;
+                self.sync_checked(&format!("{guards}\ntrap {cleanup} EXIT\nln -s -- {} {temporary} && {{ [ ! -d {name} ] || [ -L {name} ] || rmdir {name}; }} && rm -f {name} && mv {temporary} {name}", quote(link))).await?;
             } else {
-                self.checked(&format!("{guards}\n(umask 077; set -C; : > {temporary})"))
+                self.sync_checked(&format!("{guards}\n(umask 077; set -C; : > {temporary})"))
                     .await?;
                 let result = self
                     .write_file(path, &temporary, &name, &guards, entry.mode)
                     .await;
                 if result.is_err() {
-                    let _ = self.checked(&format!("{guards}\nrm -f {temporary}")).await;
+                    let _ = self
+                        .sync_checked(&format!("{guards}\nrm -f {temporary}"))
+                        .await;
                 }
                 result?;
             }
@@ -786,12 +933,12 @@ impl RemoteWorktree {
             for byte in data {
                 let _ = write!(octal, "\\0{byte:03o}");
             }
-            self.checked(&format!(
+            self.sync_checked(&format!(
                 "{guards}\ntest ! -L {temporary} && printf '%b' '{octal}' >> {temporary}"
             ))
             .await?;
         }
-        self.checked(&format!("{guards}\ntest ! -L {temporary} && chmod {:o} {temporary} && {{ [ ! -d {name} ] || [ -L {name} ] || rmdir {name}; }} && rm -f {name} && mv {temporary} {name}", mode & 0o777)).await?;
+        self.sync_checked(&format!("{guards}\ntest ! -L {temporary} && chmod {:o} {temporary} && {{ [ ! -d {name} ] || [ -L {name} ] || rmdir {name}; }} && rm -f {name} && mv {temporary} {name}", mode & 0o777)).await?;
         Ok(())
     }
 
@@ -1093,6 +1240,13 @@ impl RemoteWorktree {
     ) -> Result<RemoteCommand, AcpError> {
         self.prepare_command(relative, script, true).await
     }
+
+    pub fn retry_interactive_preparation(self: &Arc<Self>) -> InteractiveCleanup {
+        InteractiveCleanup {
+            checkout: Arc::clone(self),
+            command: None,
+        }
+    }
 }
 
 fn discrete_command_script(script: &str) -> String {
@@ -1138,6 +1292,15 @@ pub(crate) async fn prune_checkouts(project: &Path, session: &str) -> Result<(),
         .filter(|path| path.parent() == Some(parent))
         .cloned()
         .collect::<Vec<_>>();
+    let mut reservations = Vec::new();
+    for path in &active {
+        if let Some(worktree) = lookup(path) {
+            reservations.push(worktree.try_lock()?);
+            worktree
+                .sync_checked(&reject_nested_untracked(&git(&worktree.remote.path)))
+                .await?;
+        }
+    }
     for path in active {
         virtual_worktrees::unmount(&path).await?;
         worktrees()
@@ -1161,7 +1324,7 @@ for directory in .meta-harness .meta-harness/worktrees "$managed"; do
 done
 for path in "$managed"/_integration "$managed"/_exec_*; do
   if [ ! -L "$path" ] && [ -f "$path/.git" ]; then
-    {git} worktree remove --force "$path"
+    {remove_checkout}
   fi
 done
 for path in "$managed"/.command-* "$managed"/.review-*; do
@@ -1182,6 +1345,7 @@ rmdir "$managed"
 "#,
         root = quote(&repo.path),
         managed = quote(&managed),
+        remove_checkout = sync_fence_for_shell_path("\"$path\"", &format!("set -e\n{}\n{git} worktree remove --force \"$path\"", reject_nested_untracked("git -C \"$path\""))),
     )).await?;
     if cleanup.code == 0 && !cleanup.stderr.is_empty() {
         tracing::warn!(detail = %String::from_utf8_lossy(&cleanup.stderr).trim(), "SSH checkout cleanup");
@@ -1228,6 +1392,7 @@ pub(crate) async fn preserve_and_prune_checkouts(
     let mut fields = list.split(|byte| *byte == 0);
     let mut locations = Vec::new();
     let mut saved = Vec::new();
+    let mut reservations = Vec::new();
     loop {
         let row = fields
             .by_ref()
@@ -1272,11 +1437,14 @@ pub(crate) async fn preserve_and_prune_checkouts(
         );
         let archive =
             matches!(intent, crate::worktree::CleanupIntent::Archive(_)) && attached == expected;
-        if archive && let Some(active) = lookup(&checkout) {
-            let _guard = active.try_lock()?;
-            active.sync_dirty().await?;
+        if let Some(active) = lookup(&checkout) {
+            reservations.push(active.try_lock()?);
+            active.checked(&reject_nested_untracked(&git(path))).await?;
+            if archive {
+                active.sync_dirty().await?;
+            }
         }
-        let result = repo.run(&format!(r#"set -e
+        let result = repo.run(&sync_fence(path, &format!(r#"set -e
 cwd={path}
 test ! -L "$cwd" && test ! -L "$cwd/.git" && test -f "$cwd/.git"
 common=$({root_git} rev-parse --path-format=absolute --git-common-dir)
@@ -1288,13 +1456,15 @@ done
 test "$(cat "$admin/gitdir")" = "$cwd/.git"
 case "$(cat "$admin/commondir")" in ../..|"$common") ;; *) exit 125;; esac
 test "$({git} rev-parse HEAD)" = {head}
-test "$({git} symbolic-ref --quiet --no-recurse HEAD || :)" = {attached}
+attached=$({direct_head})
+test "$attached" = {attached}
 for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge sequencer; do
   if [ -e "$admin/$marker" ] || [ -L "$admin/$marker" ]; then
     printf 'Finish the Git operation before removing the SSH checkout.\n' >&2
     exit 125
   fi
 done
+{reject_nested}
 if [ {archive} = yes ]; then
   {git} add -A
   if ! {git} diff --cached --quiet; then
@@ -1306,10 +1476,6 @@ else
   trap 'rm -f -- "$scratch/index" "$scratch/paths" "$scratch/ignored"; rmdir -- "$scratch"' EXIT
   {git} ls-files --others --ignored --exclude-standard -z -- . ':(exclude,top,icase).meta-harness' > "$scratch/ignored"
   if [ -s "$scratch/ignored" ]; then
-    if grep -z '/$' "$scratch/ignored" >/dev/null; then
-      printf 'Move the ignored nested checkout before removing this SSH worktree.\n' >&2
-      exit 125
-    fi
     umask 077
     owner=$(cd "$HOME" && pwd -P)
     root=$(cd {root} && pwd -P)
@@ -1344,11 +1510,37 @@ else
     {git} update-ref --no-deref {reference} "${{stash:-HEAD}}" ''
     if [ -n "$stash" ]; then printf 'stash\n'; else printf 'commit\n'; fi
   fi
-fi"#,
+fi
+verified_head=$({git} rev-parse --verify HEAD)
+fingerprint=$({fingerprint})
+printf 'head %s\nfingerprint %s\n' "$verified_head" "$fingerprint""#,
             git = git(path), root_git = git(&repo.path), root = quote(root), path = quote(path), head = quote(head), attached = quote(attached),
+            direct_head = direct_head(path), reject_nested = reject_nested_untracked(&git(path)),
+            fingerprint = checkout_fingerprint(path),
             expected = quote(&expected), archive = if archive { "yes" } else { "no" }, reference = quote(&reference),
-        )).await?.checked().map_err(vfs_error)?;
-        for line in String::from_utf8_lossy(&result).lines() {
+        ))).await?.checked().map_err(vfs_error)?;
+        let result = String::from_utf8_lossy(&result);
+        let preserved_head = result
+            .lines()
+            .find_map(|line| line.strip_prefix("head "))
+            .filter(|head| {
+                matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .ok_or_else(|| {
+                AcpError::Git(
+                    "Could not confirm the SSH checkout HEAD after preserving work.".into(),
+                )
+            })?;
+        let fingerprint = result
+            .lines()
+            .find_map(|line| line.strip_prefix("fingerprint "))
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                AcpError::Git(
+                    "Could not confirm the SSH checkout files after preserving work.".into(),
+                )
+            })?;
+        for line in result.lines() {
             match line {
                 "stash" => locations.push(format!("Preserved SSH checkout {name} in {reference}; at {head}, run git stash apply --index {reference} on the SSH host.")),
                 "commit" => locations.push(format!("Preserved SSH checkout {name} in {reference} on the SSH host.")),
@@ -1363,18 +1555,50 @@ fi"#,
             locations
                 .push(crate::worktree::preserve_upper(&checkout, data_dir, session, head).await?);
         }
-        saved.push((checkout, path.to_owned()));
+        saved.push((
+            checkout,
+            path.to_owned(),
+            attached.to_owned(),
+            preserved_head.to_owned(),
+            fingerprint.to_owned(),
+        ));
     }
-    for (checkout, remote) in &saved {
+    for (checkout, remote, attached, preserved_head, fingerprint) in &saved {
+        let checkout_git = git(remote);
+        let root_git = git(&repo.path);
+        let remove = format!(
+            r#"set -e
+direct=$({direct})
+head=$({checkout_git} rev-parse --verify HEAD)
+if [ "$direct" != {attached} ] || [ "$head" != {head} ]; then
+  printf 'The SSH checkout changed after it was preserved. Retry to inspect its current work.\n' >&2
+  exit 125
+fi
+{reject_nested}
+{require_fingerprint}
+{root_git} 'worktree' 'remove' '--force' {remote}"#,
+            direct = direct_head(remote),
+            attached = quote(attached),
+            head = quote(preserved_head),
+            reject_nested = reject_nested_untracked(&checkout_git),
+            require_fingerprint = require_checkout_fingerprint(remote, fingerprint),
+            remote = quote(remote),
+        );
         virtual_worktrees::unmount(checkout).await?;
         worktrees()
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(checkout);
-        repo.git(&["worktree", "remove", "--force", remote], false)
-            .await?
-            .checked()
-            .map_err(vfs_error)?;
+        let result = match repo.run(&sync_fence(remote, &remove)).await {
+            Ok(output) => output.checked().map_err(vfs_error),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = result {
+            return Err(AcpError::Git(format!(
+                "Could not remove the preserved SSH checkout: {error}\n{}",
+                locations.join("\n")
+            )));
+        }
         virtual_worktrees::discard_new_backing(checkout).await?;
     }
     if only.is_none() {
@@ -1500,6 +1724,7 @@ async fn finish_remote_command(
     pid: &str,
     cancel: bool,
 ) -> Result<(), AcpError> {
+    checkout.sync_checked(":").await?;
     let pid = quote(pid);
     let stop = if cancel {
         "kill -TERM -\"$number\" 2>/dev/null || :; sleep 0.2; kill -KILL -\"$number\" 2>/dev/null || :"
@@ -1513,14 +1738,16 @@ async fn finish_remote_command(
 /// The remote operations needed to finish a stopped interactive shell.
 pub struct InteractiveCleanup {
     checkout: Arc<RemoteWorktree>,
-    cursor: String,
-    pid: String,
+    command: Option<(String, String)>,
 }
 
 impl InteractiveCleanup {
     pub async fn finish(&self) -> Result<(), AcpError> {
         let _guard = self.checkout.lock().await;
-        finish_remote_command(&self.checkout, Some(&self.cursor), &self.pid, true).await
+        if let Some((cursor, pid)) = &self.command {
+            return finish_remote_command(&self.checkout, Some(cursor), pid, true).await;
+        }
+        self.checkout.sync_dirty().await.map(|_| ())
     }
 }
 
@@ -1535,8 +1762,7 @@ impl RemoteCommand {
         let cleanup = self.cleanup.as_ref()?;
         Some(InteractiveCleanup {
             checkout: Arc::clone(&cleanup.checkout),
-            cursor: cleanup.interactive_cursor.clone()?,
-            pid: cleanup.pid.clone(),
+            command: Some((cleanup.interactive_cursor.clone()?, cleanup.pid.clone())),
         })
     }
 
@@ -1611,6 +1837,156 @@ impl Drop for RemoteCommand {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn shell(cwd: &Path, script: &str) -> std::process::Output {
+        std::process::Command::new("sh")
+            .current_dir(cwd)
+            .args(["-ec", script])
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn direct_ssh_head_preserves_an_alias_without_new_symbolic_ref_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let output = shell(
+            root,
+            "git init -q -b main; git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial --allow-empty; git symbolic-ref refs/heads/alias refs/heads/main; git symbolic-ref HEAD refs/heads/alias",
+        );
+        assert!(output.status.success());
+        let command = direct_head(root.to_str().unwrap());
+        assert!(!command.contains("--no-recurse"));
+        assert_eq!(shell(root, &command).stdout, b"refs/heads/alias\n");
+        assert!(shell(root, "git checkout --detach -q").status.success());
+        let detached = shell(root, &command);
+        assert!(detached.status.success());
+        assert!(detached.stdout.is_empty());
+    }
+
+    #[test]
+    fn ssh_cleanup_guard_rejects_ignored_and_unignored_nested_repositories() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        assert!(
+            shell(
+                root,
+                "git init -q; mkdir 'ordinary folder'; echo draft >'ordinary folder/file'"
+            )
+            .status
+            .success()
+        );
+        let guard = reject_nested_untracked(&git(root.to_str().unwrap()));
+        assert!(shell(root, &guard).status.success());
+        assert!(shell(root, "git init -q 'nested workspace'; git -C 'nested workspace' -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm unpushed --allow-empty").status.success());
+        let rejected = shell(root, &guard);
+        assert_eq!(rejected.status.code(), Some(125));
+        assert!(
+            String::from_utf8_lossy(&rejected.stderr).contains("untracked nested Git checkout")
+        );
+        assert!(
+            shell(root, "printf 'nested workspace/\n' >> .git/info/exclude")
+                .status
+                .success()
+        );
+        assert_eq!(shell(root, &guard).status.code(), Some(125));
+        assert_eq!(
+            shell(root, "git -C 'nested workspace' log -1 --format=%s").stdout,
+            b"unpushed\n"
+        );
+        assert!(shell(root, "git ls-files").stdout.is_empty());
+    }
+
+    #[test]
+    fn ssh_cleanup_rechecks_files_even_when_branch_and_git_status_are_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let setup = shell(
+            root,
+            "git init -q; printf draft >draft; printf ignored >ignored; printf 'ignored\n' >.git/info/exclude; printf tracked >tracked; git add tracked; git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial",
+        );
+        assert!(setup.status.success());
+        let path = root.to_str().unwrap();
+        let capture = || {
+            let output = shell(root, &checkout_fingerprint(path));
+            assert!(output.status.success(), "{:?}", output.stderr);
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let original = capture();
+        let removal = format!(
+            "{}\ntouch would-remove",
+            require_checkout_fingerprint(path, &original)
+        );
+        assert!(
+            shell(root, &require_checkout_fingerprint(path, &original))
+                .status
+                .success()
+        );
+        std::fs::write(root.join("draft"), "newer").unwrap();
+        assert_eq!(shell(root, &removal).status.code(), Some(125));
+        assert!(!root.join("would-remove").exists());
+        let before_ignored = capture();
+        std::fs::write(root.join("ignored"), "changed").unwrap();
+        assert_eq!(
+            shell(root, &require_checkout_fingerprint(path, &before_ignored))
+                .status
+                .code(),
+            Some(125)
+        );
+        let before_track = capture();
+        std::fs::write(root.join("tracked"), "changed").unwrap();
+        assert_eq!(
+            shell(root, &require_checkout_fingerprint(path, &before_track))
+                .status
+                .code(),
+            Some(125)
+        );
+        let before_stage = capture();
+        assert!(shell(root, "git add tracked").status.success());
+        assert_eq!(
+            shell(root, &require_checkout_fingerprint(path, &before_stage))
+                .status
+                .code(),
+            Some(125)
+        );
+    }
+
+    #[tokio::test]
+    async fn ssh_sync_fence_refuses_removal_until_remote_mutation_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let checkout = temp.path().join("checkout path");
+        std::fs::create_dir(&checkout).unwrap();
+        std::fs::write(checkout.join(".git"), "fixture").unwrap();
+        let path = checkout.to_str().unwrap();
+        let busy = sync_fence(
+            path,
+            "touch started; while [ ! -f release ]; do sleep 0.01; done; touch finished",
+        );
+        let mut child = tokio::process::Command::new("sh")
+            .current_dir(temp.path())
+            .args(["-ec", &busy])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !temp.path().join("started").is_file() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let attempt = shell(temp.path(), &sync_fence(path, "touch cleanup"));
+        assert_eq!(attempt.status.code(), Some(125));
+        assert!(!temp.path().join("cleanup").exists());
+        std::fs::write(temp.path().join("release"), "").unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert!(temp.path().join("finished").is_file());
+        assert!(
+            shell(temp.path(), &sync_fence(path, "touch cleanup"))
+                .status
+                .success()
+        );
+    }
 
     #[test]
     fn discrete_command_preserves_exact_output_and_status_with_or_without_setsid() {

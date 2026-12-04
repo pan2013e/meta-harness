@@ -653,6 +653,10 @@ pub struct StorageSummary {
     pub cache_and_orphans_bytes: u64,
     #[serde(default)]
     pub blob_cache_bytes: u64,
+    #[serde(default)]
+    pub recovered_workspace_bytes: u64,
+    #[serde(default)]
+    pub accounting_incomplete: bool,
     pub orphan_dirs_count: u32,
     pub data_dir: String,
     pub workspaces_dir: String,

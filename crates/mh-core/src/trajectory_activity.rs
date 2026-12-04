@@ -1,4 +1,7 @@
-use std::io::{self, Write};
+use std::{
+    borrow::Cow,
+    io::{self, Write},
+};
 
 use serde_json::{Value, json};
 
@@ -69,8 +72,10 @@ impl TrajectoryActivityTracker {
         let field = |name: &str| payload[name].as_str();
         let id = field("toolCallId")
             .or_else(|| field("tool_call_id"))
-            .or_else(|| field("terminal_id"));
+            .or_else(|| field("terminal_id"))
+            .map(workspace_tool_id);
         let previous = id
+            .as_deref()
             .and_then(|id| self.running.iter().position(|(running, _)| running == id))
             .map(|index| self.running.remove(index));
         let status = field("status");
@@ -86,11 +91,11 @@ impl TrajectoryActivityTracker {
                 .map(|(_, activity)| activity.text.as_str())
         });
         if let Some(next) = text.and_then(|text| activity(kind, label, text, false)) {
-            if active && let Some(id) = id.filter(|id| id.len() <= 512) {
+            if active && let Some(id) = id {
                 if self.running.len() >= MAX_RUNNING_TOOLS {
                     self.running.remove(0);
                 }
-                self.running.push((id.to_owned(), next.clone()));
+                self.running.push((id.into_owned(), next.clone()));
             }
             if title.is_some()
                 || self.latest.as_ref().is_none_or(|latest| {
@@ -139,9 +144,39 @@ fn activity(
     })
 }
 
+fn workspace_tool_id(id: &str) -> Cow<'_, str> {
+    if id.len() <= 160 {
+        return Cow::Borrowed(id);
+    }
+    // Use a consistent compact ID across projections without consuming the page budget.
+    let hash = id.as_bytes().iter().fold(
+        0x6c62_272e_07bb_0142_62b8_2175_6295_c58du128,
+        |hash, byte| {
+            (hash ^ u128::from(*byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+        },
+    );
+    Cow::Owned(format!("mh-tool-id-{hash:032x}"))
+}
+
 impl TrajectoryEvent {
     /// Bound detailed live events while leaving their persisted copy intact.
     pub fn bound_workspace_payload(mut self) -> Self {
+        if let Some(fields) = self.payload.as_object_mut() {
+            for key in ["toolCallId", "tool_call_id", "terminal_id"] {
+                if let Some(Cow::Owned(id)) = fields
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .map(workspace_tool_id)
+                {
+                    fields.insert(key.into(), Value::String(id));
+                }
+            }
+            if fields.get("truncated").and_then(Value::as_bool) == Some(true)
+                && fields.get("rawInput").is_some_and(Value::is_null)
+            {
+                fields.remove("rawInput");
+            }
+        }
         if serde_json::to_writer(ByteLimit(MAX_TRAJECTORY_EVENT_BYTES), &self.payload).is_ok() {
             return self;
         }
@@ -151,6 +186,7 @@ impl TrajectoryEvent {
                 .map(|text| text.chars().take(max).collect::<String>())
         };
         let input = &self.payload["rawInput"];
+        let has_input = input.is_object();
         let input_path = input["path"]
             .as_str()
             .map(|path| path.chars().take(512).collect::<String>());
@@ -183,6 +219,9 @@ impl TrajectoryEvent {
             "exit_code": self.payload["exit_code"].as_i64(),
             "rawInput": { "path": input_path, "question": question },
         });
+        if !has_input && let Some(fields) = self.payload.as_object_mut() {
+            fields.remove("rawInput");
+        }
         self
     }
 }

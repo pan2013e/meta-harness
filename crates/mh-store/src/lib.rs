@@ -11,8 +11,8 @@ pub mod settings;
 pub mod skills;
 pub mod trajectories;
 
-use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::{collections::HashMap, path::Path};
 
 use rusqlite::Connection;
 
@@ -31,6 +31,8 @@ pub use trajectories::{
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
     database_path: Option<Arc<Path>>,
+    // Always access with the connection lock held, in SQLite event order.
+    active_trajectory_activity: Arc<Mutex<HashMap<String, trajectories::LiveActivity>>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -70,8 +72,8 @@ impl Store {
         let latest = migrations::LATEST_SCHEMA_VERSION;
         let migrating = current > 0 && current < latest;
         let backups = backups::Backups::for_database(&path)?;
-        if migrating {
-            backups.save(&conn, current, latest).map_err(|error| {
+        let current_backup = if migrating {
+            let published = backups.save(&conn, current, latest).map_err(|error| {
                 StoreError::Conflict(format!("Could not save the SQLite backup before migration from schema {current} to {latest}. {error}"))
             })?;
             if migrations::schema_version(&conn)? != current {
@@ -79,14 +81,18 @@ impl Store {
                     "SQLite schema changed during backup. Retry opening the database.".into(),
                 ));
             }
-        }
+            Some(published)
+        } else {
+            None
+        };
         migrations::apply_migrations(&conn)?;
-        if migrating {
-            backups.rotate()?;
+        if let Some(published) = &current_backup {
+            backups.rotate(published)?;
         }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             database_path: Some(path.into()),
+            active_trajectory_activity: Arc::default(),
         })
     }
 
@@ -96,6 +102,7 @@ impl Store {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             database_path: None,
+            active_trajectory_activity: Arc::default(),
         })
     }
 
@@ -124,6 +131,7 @@ impl Store {
         let (interrupted_messages, failed_dispatches) =
             messages::reconcile_interrupted_messages(&tx)?;
         tx.commit()?;
+        self.trajectory_activity().clear();
         Ok(StartupReconciliation {
             failed_turns,
             interrupted_messages,

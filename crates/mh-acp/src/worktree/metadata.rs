@@ -224,6 +224,7 @@ pub async fn verify_managed_checkout(
             "checkout is outside the expected managed directory",
         ));
     }
+    super::require_files_ref_backend(&repo).await?;
     let role = role(&checkout).ok_or_else(|| invalid("unknown checkout role"))?;
     let sid = checkout
         .parent()

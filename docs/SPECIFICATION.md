@@ -109,6 +109,8 @@ sequenceDiagram
 
 ### Virtual mounts (Beta)
 
+Local managed worktrees and SSH checkouts require Git's `files` ref backend. Checkout verification reads direct references and cannot interpret a `reftable` repository. Check the repository format before choosing the workspace.
+
 The virtual backend requires WinFsp on Windows, FUSE-T on macOS, or an accessible `/dev/fuse` and mount helper on Linux. Linux containers also need permission to mount FUSE. SSH workspaces use the same local driver and require OpenSSH, a remote POSIX shell and Git, and explicit `MH_ALLOW_REMOTE_SSH=1` in containers. Web Shell also requires SSH terminal allocation.
 
 The standard Docker deployment uses native Git worktrees. The image bundles `fusermount3` and the opt-in `compose.fuse.yaml` override for virtual and SSH worktrees. Preserve the deployment's transport and other local overrides when enabling FUSE. The Docker host must expose `/dev/fuse` and allow the mount under its security policy. Apply any required confined AppArmor profile in the final override. [Enable virtual worktrees in Docker](REMOTE.md#enable-virtual-worktrees-in-docker)
@@ -259,7 +261,7 @@ To keep memory high-signal without low-level clutter:
 
 [The migrations](../crates/mh-store/src/migrations.rs) define the exact SQLite schema. The store uses WAL, normal synchronization, and foreign keys.
 
-Before migrating a file-backed database from a known older schema, the store uses SQLite `VACUUM INTO` to save a consistent snapshot, including committed WAL changes. A backup failure stops the upgrade. New databases, in-memory stores, and ordinary restarts at the current version need no snapshot. The store retains five verified migration backups per database under the adjacent `backups/` directory. Storage totals include managed snapshots in `database_bytes`. Cache cleanup preserves them. See [recovery guidance](USAGE.md#database-upgrade-backups).
+Before migrating a file-backed database from a known older schema, the store uses SQLite `VACUUM INTO` to save a consistent snapshot, including committed WAL changes. A backup failure stops the upgrade. New databases, in-memory stores, and ordinary restarts at the current version need no snapshot. The store retains the current upgrade snapshot and up to four previous verified snapshots per database under the adjacent `backups/` directory, even if the system clock moves backward. Storage totals include managed snapshots in `database_bytes`. Cache cleanup preserves them. See [recovery guidance](USAGE.md#database-upgrade-backups).
 
 | Tables | Stored data |
 | :--- | :--- |
@@ -298,7 +300,7 @@ The web client opens `GET /api/sessions/{id}?view=chat` for session metadata and
 - The standalone binary defaults to `127.0.0.1:4410` and opens the browser when bound to loopback. `--no-open` or `server.open_browser_on_start = false` suppresses the browser. Windows and macOS releases use a native tray unless started with `--no-tray`.
 - The native listener accepts local authorities. Public deployments run the backend, ACP agents and PTYs inside the remote container. Its HTTPS listener requires authentication and the project picker resolves paths within the selected workspace. Pairing and a verified WebAuthn assertion both issue a random, authority-bound browser session. Ordinary sessions expire within 24 hours. Remote HTTPS clients can opt into a 30-day session whose token hash and device metadata persist in SQLite. Device revocation closes authenticated sockets. Five failed sign-ins within ten minutes trigger a ten-minute device or source-IP cooldown. The cookie is HttpOnly and SameSite=Strict, with Secure on HTTPS. Logout revokes that session and signals its open WebSockets. Passkey registration requires recent owner verification and is bound to the requesting browser login. Public keys persist in SQLite, scoped to the HTTPS origin. The internal MCP endpoint listens separately on loopback with credentials scoped to a session member. [Remote deployment](REMOTE.md) · [Web security audit](SECURITY-AUDIT.md)
 - Electron launches an owned backend on a dynamically allocated loopback port with its own token. The backend signals its listening URL to Electron, which opens the UI in an isolated renderer. Electron closes the child on quit.
-- `GET /api/health` reports liveness publicly. Authorized clients also receive version, build, platform, process, and Git details. `GET /api/auth/status?view=workspace` exposes `git_available` and nullable `git_version` in the authenticated workspace snapshot. **Re-check** refreshes harness discovery and requests `/api/health?refresh_git=true` to refresh the Git probe.
+- `GET /api/health` reports liveness publicly. Authorized clients also receive version, build, platform, process, and Git details. `GET /api/auth/status?view=workspace` exposes `git_available`, `git_inconclusive`, and nullable `git_version` in the authenticated workspace snapshot. **Re-check** refreshes harness discovery and requests `/api/health?refresh_git=true` to refresh the Git probe.
 - `GET /api/diagnostics` uses the normal owner access rules and returns a JSON attachment with `Cache-Control: no-store`. It exports selected build, platform, process, Git, adapter, driver, proxy, storage, and database status fields. A tracing layer keeps the last 500 predefined operational events in memory. Each entry has only an event code and elapsed milliseconds. No arbitrary log fields, paths, hostnames, conversation data, or credentials are exported.
 - `--max-backend-memory-mib` (overriding `MH_MAX_BACKEND_MEMORY_MIB`) enables an optional resident-memory guard for the backend process, sampling before readiness and every second afterward and exiting with an error if a sample exceeds the limit.
 
@@ -308,7 +310,7 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 
 `PATCH /api/projects/{id}` saves `check_command` and `cow_seed_dirs`. `PATCH /api/sessions/{id}` saves `check_command_override`, where `null` inherits the project command and an empty string disables it. The session exposes `last_check_status` and sends updates as `git.check_updated`. `POST /api/sessions/{id}/check-fix` accepts the current failed `commit_sha`.
 
-`GET /api/vfs/status` reports the local filesystem driver and setup information. `PATCH /api/projects/{id}` accepts `workspace_backend` with `native` or `vfs`. `PATCH /api/sessions/{id}` accepts those values for `workspace_backend_override` and uses `null` to clear the override. `GET /api/storage` includes `blob_cache_bytes`. Clearing caches keeps blobs pinned by a mounted workspace.
+`GET /api/vfs/status` reports the local filesystem driver and setup information. `PATCH /api/projects/{id}` accepts `workspace_backend` with `native` or `vfs`. `PATCH /api/sessions/{id}` accepts those values for `workspace_backend_override` and uses `null` to clear the override. `GET /api/storage` includes `blob_cache_bytes` and `recovered_workspace_bytes`. Recovered Quick Sessions remain in the storage total and are excluded from reclaimed space. Clearing caches keeps blobs pinned by a mounted workspace.
 
 `POST /api/projects/ssh-check` accepts `ssh_target` and `ssh_remote_path` and returns the normalized repository path and local driver status. Send the same fields with `kind: "ssh"` to `POST /api/projects` to attach the project. SSH sessions always use isolated virtual worktrees.
 
@@ -350,15 +352,23 @@ These endpoints use the workspace's owner access rules. GitHub CLI runs on the b
 
 For a picker clone, `POST /api/projects/clone` accepts `github_repository` alongside the matching GitHub HTTPS `source` and local `destination`. The clone uses GitHub CLI for that operation. Manual URLs keep the ordinary clone behavior. GitHub CLI owns its credentials. The app keeps sign-in progress in memory and excludes it from chat, settings backups, and diagnostics.
 
+Closing a sign-in attempt stops waiting for that attempt. GitHub CLI may already have saved the login. Refresh account status after cancellation. Use GitHub's account settings to revoke authorization.
+
 #### Reading long turns
 
 Collapsed turn cards use `trajectory.counters` and its short `latest_activity` summary. To receive `trajectory.event` rows, send `subscribe_trajectory` with the full set of expanded `turn_ids` (up to 128 per connection). Each command replaces the prior set. Send an empty list when all cards close. The legacy `turn_id` form selects a single turn when `turn_ids` is absent. Include a numeric `request_id` to match the server's `trajectory.subscription` acknowledgement. Restore subscriptions after reconnecting and fetch missed rows by event ID.
 
 The trajectory detail endpoint returns the most recent 150 events by default. Set `limit` up to 500. Use either a positive `before_id` for older rows or a nonnegative `after_id` for catch-up. Both cursors are exclusive. Each page returns `trajectory`, chronological `events`, `resolved_questions`, `has_more`, `oldest_id` (null for an empty page), and `total_events`. Merge event pages by ID before grouping tool activity. Session export still includes the complete trajectory history.
 
+By default, `total_events` is the exact count. Clients that need only the next page can request `omit_total=true`. This skips counting the full turn and returns `total_events: null`. The browser uses this option when catching up after reconnecting.
+
 The interactive event list also has a 512 KiB page budget. An oversized event payload (over 16 KiB) is represented by a marked summary. A short page can therefore have more results. Follow `has_more` in the requested direction. The workspace keeps a bounded window of up to 300 events per expanded turn.
 
 #### Workspace lifetime
+
+The first text of a streamed reply can replace an empty recovery placeholder. In that case `chat.message_created` arrives again with the same message ID, a higher sequence, and the first text. Replace the placeholder by ID and reorder it by the new sequence. Ignore stale or duplicate creation events. The first text starts at revision zero. Subsequent `chat.message_delta` events append revisioned text. Resume checks use the original boundary retained in `metadata.resume_anchor_seq`.
+
+Stop All signals active turns without waiting for already accepted Git publication to finish. The acceptance decision is fenced by the turn's cancellation state. Once accepted, the broker finishes the transaction or retains its recovery journal. Later work still requires an active turn.
 
 The `/api/sessions/{id}/pty` WebSocket opens a shell and accepts an optional member `target`. With `resumable=true`, clients can reconnect as the same login with `terminal` and an `after` output cursor. `DELETE /api/sessions/{id}/pty?terminal=<uuid>` closes a matching resumable shell. The server tracks both resumable and nonresumable shells. Archive and deletion close the session's shells. Removing a member closes its shells. Cleanup waits for process exit and remote synchronization before removing affected worktrees. A timeout leaves the checkout available for a retry.
 

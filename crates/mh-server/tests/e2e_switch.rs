@@ -5141,12 +5141,29 @@ async fn private_worker_git_cancel_and_restart_resume_only_the_retained_turn() {
             }
         });
         let original_turn = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+            let mut anchor: Option<mh_core::ChatMessage> = None;
             loop {
-                if let WsEvent::ChatMessageDelta { delta, turn_id, .. } =
-                    events.recv().await.unwrap()
-                    && delta == "Private worker waiting"
+                let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap() else {
+                    continue;
+                };
+                if message.chain_id != "first-private" || message.sender_id != "codex" {
+                    continue;
+                }
+                if message.content.is_empty() && message.metadata["resume_private_git"].is_object()
                 {
-                    break turn_id;
+                    anchor = Some(message);
+                } else if message.content == "Private worker waiting" {
+                    let anchor =
+                        anchor.expect("the private recovery anchor precedes the worker reply");
+                    assert_eq!(message.id, anchor.id);
+                    assert!(message.seq > anchor.seq);
+                    assert_eq!(message.metadata["resume_anchor_seq"], anchor.seq);
+                    assert_eq!(
+                        message.metadata["resume_private_git"],
+                        anchor.metadata["resume_private_git"]
+                    );
+                    assert_eq!(message.metadata["streaming"], true);
+                    break message.turn_id.unwrap();
                 }
             }
         })
@@ -6713,22 +6730,36 @@ async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() 
         .unwrap();
     engine.config.write().await.adapters = adapters;
     assert_eq!(unavailable.status(), reqwest::StatusCode::BAD_REQUEST);
-    let fix: Value = client
-        .post(format!("{session_url}/check-fix"))
-        .json(&json!({"commit_sha":failed_sha}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(fix["message"]["recipients"], json!(["codex"]));
+    // Hold a lookup needed by the fix submission, then drop the caller's
+    // future after its initial poll, as a disconnected HTTP caller would.
+    let config = engine.config.write().await;
+    let mut abandoned = Box::pin(engine.request_check_fix(sid, failed_sha));
+    let initial_poll = std::future::poll_fn(|context| {
+        use std::future::Future;
+        std::task::Poll::Ready(abandoned.as_mut().poll(context))
+    })
+    .await;
+    assert!(initial_poll.is_pending());
+    drop(abandoned);
+    drop(config);
+    let fix_chain = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.content.contains(&format!(
+                    "Fix the failed post-merge check for commit {failed_sha}"
+                ))
+            {
+                assert_eq!(message.recipients, ["codex"]);
+                break message.chain_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
     tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
-                && Some(message.chain_id.as_str()) == fix["message"]["chain_id"].as_str()
+                && message.chain_id == fix_chain
                 && message.metadata["turn_complete"] == true
             {
                 break;
@@ -6792,6 +6823,62 @@ async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() 
         std::fs::read_to_string(peer.join("check.txt")).unwrap(),
         "fixed"
     );
+    client
+        .patch(&session_url)
+        .json(&json!({"check_command_override":"exit 8"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    engine
+        .execute_member_turn(
+            sid,
+            "http-fix-change",
+            task_for(
+                "codex",
+                r#"[MOCK:WRITE path="check.txt" content="recheck"]"#,
+            ),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let later_failure = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.metadata["kind"] == "post_merge_check_failed"
+                && message.metadata["command"] == "exit 8"
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let fix: Value = client
+        .post(format!("{session_url}/check-fix"))
+        .json(&json!({"commit_sha":later_failure.metadata["commit_sha"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fix["message"]["recipients"], json!(["codex"]));
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && fix["message"]["chain_id"].as_str() == Some(message.chain_id.as_str())
+                && message.metadata["turn_complete"] == true
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
     engine.supervisor.shutdown_all().await;
     server.abort();
 }
@@ -7173,6 +7260,130 @@ async fn quick_workspace_deletion_keeps_prior_recovery_and_removes_clean_workspa
         }
     }
     engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn quick_cleanup_preserves_hidden_root_drafts_and_reports_retained_bytes() {
+    use std::io::Write;
+
+    let (base, engine, server, _temp, paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let draft_bytes = vec![b'x'; 2 * 1024 * 1024];
+    for archived in [false, true] {
+        let created = successful_ssh_json(
+            http.post(format!("{base}/api/sessions"))
+                .json(&json!({"title":"Quick hidden draft", "orchestrator_member":"codex"}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let sid = created["session"]["id"].as_str().unwrap();
+        let root = paths.standalone_session_root(sid);
+        let url = format!("{base}/api/sessions/{sid}");
+        recovery_fixture_git(&root, &["config", "status.showUntrackedFiles", "no"]).await;
+        if archived {
+            successful_ssh_json(
+                http.patch(&url)
+                    .json(&json!({"archived":true}))
+                    .send()
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            let mut excludes = std::fs::OpenOptions::new()
+                .append(true)
+                .open(root.join(".git/info/exclude"))
+                .unwrap();
+            writeln!(excludes, "draft.txt").unwrap();
+        }
+        std::fs::write(root.join("draft.txt"), &draft_bytes).unwrap();
+        if archived {
+            // A broken backup inventory cannot prevent independent storage cleanup.
+            std::fs::write(paths.data_dir.join("backups"), "fixture is not a directory").unwrap();
+            let result = successful_ssh_json(
+                http.post(format!("{base}/api/storage/cleanup"))
+                    .json(&json!({"action":"delete_archived"}))
+                    .send()
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(result["result"]["removed_sessions"], 1);
+            assert_eq!(result["result"]["accounting_incomplete"], true);
+            assert!(result["result"]["freed_bytes"].as_u64().unwrap() < draft_bytes.len() as u64);
+            assert!(
+                result["storage"]["recovered_workspace_bytes"]
+                    .as_u64()
+                    .unwrap()
+                    >= (draft_bytes.len() * 2) as u64
+            );
+        } else {
+            successful_ssh_json(http.delete(&url).send().await.unwrap()).await;
+        }
+        assert!(!root.exists());
+        let recovered = std::fs::read_dir(paths.workspaces_dir.join(".mh-recovered"))
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|entry| entry.file_name().to_string_lossy().starts_with(sid))
+            .unwrap();
+        assert_eq!(
+            std::fs::read(recovered.path().join("draft.txt")).unwrap(),
+            draft_bytes
+        );
+        assert!(engine.store.get_session(sid).is_err());
+    }
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn quick_delete_returns_recovery_location_if_database_removal_fails() {
+    let (base, engine, server, _temp, paths) = start_test_server_with_paths().await;
+    let client = reqwest::Client::new();
+    let created = successful_ssh_json(
+        client
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"Recovery after database error", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let root = paths.standalone_session_root(sid);
+    std::fs::write(root.join("draft.txt"), "recoverable").unwrap();
+    let database = rusqlite::Connection::open(paths.db_path()).unwrap();
+    database.execute_batch("CREATE TRIGGER fixture_deny_session_delete BEFORE DELETE ON sessions BEGIN SELECT RAISE(ABORT, 'fixture'); END;").unwrap();
+    let response = client
+        .delete(format!("{base}/api/sessions/{sid}"))
+        .send()
+        .await
+        .unwrap();
+    assert!(!response.status().is_success());
+    let body: Value = response.json().await.unwrap();
+    let recovered = std::fs::read_dir(paths.workspaces_dir.join(".mh-recovered"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_name().to_string_lossy().starts_with(sid))
+        .unwrap();
+    assert!(
+        body["harness_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| {
+                warning.as_str().is_some_and(|warning| {
+                    warning.contains(&recovered.file_name().to_string_lossy().into_owned())
+                })
+            })
+    );
+    assert_eq!(
+        std::fs::read_to_string(recovered.path().join("draft.txt")).unwrap(),
+        "recoverable"
+    );
+    assert!(engine.store.get_session(sid).is_ok());
     server.abort();
 }
 
@@ -8806,6 +9017,14 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
     let after = read_json(format!("{detail_url}?after_id={oldest}&limit=2")).await;
     assert_eq!(after["events"][0]["id"], persisted[351].id);
     assert_eq!(after["events"].as_array().unwrap().len(), 2);
+    assert_eq!(after["total_events"], 500);
+    let catch_up = read_json(format!(
+        "{detail_url}?after_id={oldest}&limit=2&omit_total=true"
+    ))
+    .await;
+    assert!(catch_up["total_events"].is_null());
+    assert_eq!(after["events"], catch_up["events"]);
+    assert_eq!(after["has_more"], catch_up["has_more"]);
     let invalid = http
         .get(format!("{detail_url}?before_id={oldest}&after_id={oldest}"))
         .send()

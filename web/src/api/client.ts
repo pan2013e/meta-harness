@@ -81,7 +81,7 @@ export interface TrajectoryPage {
   resolved_questions?: ChatMessage[];
   has_more?: boolean;
   oldest_id?: number | null;
-  total_events?: number;
+  total_events?: number | null;
 }
 
 export interface WorkspaceBootstrap extends Partial<GitStatus> {
@@ -750,7 +750,7 @@ export const api = {
     apiFetch<{ trajectories: TurnTrajectory[] }>(
       `/api/trajectories?session_id=${encodeURIComponent(sessionId)}`, { signal }
     ),
-  getTrajectory: (turnId: string, cursor?: { before_id?: number; after_id?: number; limit?: number }, signal?: AbortSignal) => {
+  getTrajectory: (turnId: string, cursor?: { before_id?: number; after_id?: number; limit?: number; omit_total?: boolean }, signal?: AbortSignal) => {
     const params = new URLSearchParams();
     if (cursor) for (const [key, value] of Object.entries(cursor)) {
       if (value !== undefined) params.set(key, String(value));

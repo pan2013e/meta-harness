@@ -19,6 +19,8 @@ Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expa
 
 Native Git worktrees are the default. For virtual worktrees or SSH workspaces on Docker, apply the [FUSE Compose override](REMOTE.md#enable-virtual-worktrees-in-docker) while keeping your existing transport and local overrides.
 
+Managed Git worktrees require Git's `files` reference storage. If your repository uses `reftable`, use a separate checkout with `files` references for isolated sessions. Keep a copy of any local-only branches and uncommitted work when moving between repositories.
+
 To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
@@ -31,6 +33,8 @@ SSH projects use the harness profiles on the machine running Meta-Harness. Confi
 2. Choose **Connect to GitHub**. Follow the link to GitHub, enter the code for the sign-in you just started, and review the requested access. Finish authorization on GitHub. Keep the one-time code private.
 3. Open **Clone repository**, choose GitHub, and search by owner or repository name. Select a repository and a new or empty destination, then clone it. You can also enter a URL manually. Organization policies, SSO, and your account's repository permissions still apply.
 4. The picker uses GitHub CLI for the selected HTTPS clone. For subsequent pushes, pulls, and ordinary HTTPS Git operations, choose **Configure Git HTTPS** and confirm. This runs [`gh auth setup-git`](https://cli.github.com/manual/gh_auth_setup-git) for GitHub.com. It changes the Git credential helper for GitHub and Gist across that backend OS account. Existing SSH remotes keep their SSH authentication.
+
+On Windows, install the native `gh.exe` for repository picker clones. Settings can also detect a PowerShell launcher, but the Git credential helper needs the native executable.
 
 GitHub CLI manages the sign-in. It uses the system credential store when available and can fall back to a plaintext file in its configuration directory. Protect the Docker runtime volume and its backups. You can use `gh auth status` in the backend's local shell to check the active account and `gh auth logout` to remove a saved login. To revoke GitHub authorization, review **Settings → Applications** on GitHub. Signing out of a Meta-Harness browser session does not sign the backend out of GitHub.
 
@@ -52,9 +56,14 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 
 If you detached a checkout or switched it to another branch, read the recovery notice before continuing. Meta-Harness keeps recovered work separate from the session branch. It stops cleanup when it cannot verify that the work is safe to remove. Finish any interrupted merge or resolve the reported problem, then retry.
 
+If an SSH checkout contains a separate untracked Git repository, move that repository and its working files to a safe location before retrying cleanup. A parent repository's commit cannot preserve the nested repository's local history or uncommitted edits.
+
 For Git recovery, keep the reference and original revision shown in the notice. You can list saved refs with `git branch --list 'mh-recovered/*'`. Inspect a recovered commit in a separate checkout. If the notice gives a stash recovery command, start from its indicated revision in a clean checkout and use that command to restore staged and unstaged edits. For SSH projects, run the Git recovery commands on the SSH host.
 
 File recovery copies can contain private or ignored files. Keep them private and inspect them before copying anything back. Local copies live under `workspace-recovery` in the app data directory. If deleting a Quick Session requires keeping its repository, look under `.mh-recovered` in the Quick Session workspace directory. The recovery notice identifies the saved location.
+
+Storage totals include those recovered Quick Session files. Moving a repository there does not free its space. If the app reports incomplete accounting, check access to the database backup directory before relying on the displayed total.
+
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
 - **Antigravity CLI** keeps the native conversation available across archive and restore. Deleting the chat asks `agy conversations clean` to remove its linked conversation IDs in the profile that created them. Antigravity applies its own rules for subagent conversations and skips active trees. If another app still has a conversation open, Meta-Harness reports the incomplete cleanup. [Antigravity conversation management](https://antigravity.google/docs/cli/conversations/)
 
@@ -225,11 +234,13 @@ Choose **Workspace → Settings → About → Export diagnostics** to save `meta
 
 Review the file before attaching it to an issue. The app does not upload it. The report excludes conversation text, raw logs, paths, hostnames, and credentials. A settings export or a database backup can contain sensitive records. Keep those files private.
 
+If a storage scan takes too long, the report can omit storage figures so you can still download the other diagnostics. An inconclusive Git check can mean the executable was slow to respond. Use **Re-check** to run the probe again.
+
 ### Database upgrade backups
 
 Before upgrading an existing database schema, Meta-Harness creates a self-contained SQLite snapshot in the `backups` directory beside the database. It includes committed changes that are still in SQLite's write-ahead log. Creating a fresh database or restarting at the current schema does not trigger a backup.
 
-Keep these files private. They can contain conversations, project paths, and authentication records. The app retains the five most recent migration backups for that database. **Storage & Data** counts them with the database, and clearing caches leaves them alone. Allow enough free space for a snapshot before upgrading.
+Keep these files private. They can contain conversations, project paths, and authentication records. The app keeps the current upgrade snapshot and up to four earlier verified snapshots for that database. **Storage & Data** counts them with the database, and clearing caches leaves them alone. Allow enough free space for a snapshot before upgrading.
 
 Each snapshot name includes the original and target schema versions and a UTC timestamp. Leave the matching hidden receipt in place so the app can recognize and rotate its own snapshots. You only need the `.sqlite` file for recovery. Copies made elsewhere remain yours to manage.
 

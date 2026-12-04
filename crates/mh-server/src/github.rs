@@ -15,7 +15,7 @@ use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     process::Command,
-    sync::{Mutex, OwnedMutexGuard},
+    sync::{Mutex, OwnedMutexGuard, watch},
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -69,6 +69,7 @@ struct LoginJob {
     owner: String,
     ticket_hash: Digest,
     cancel: CancellationToken,
+    finished: watch::Receiver<bool>,
     snapshot: LoginStatus,
 }
 
@@ -135,8 +136,12 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 impl GithubIntegration {
-    pub async fn shutdown(&self) {
+    pub fn signal_shutdown(&self) {
         self.0.shutdown.cancel();
+    }
+
+    pub async fn shutdown(&self) {
+        self.signal_shutdown();
         let _ = tokio::time::timeout(Duration::from_secs(3), self.0.change.lock()).await;
     }
 
@@ -159,20 +164,30 @@ impl GithubIntegration {
         cancel: CancellationToken,
         _change: OwnedMutexGuard<()>,
     ) {
-        let final_status = self.login_process(cli, id, access, cancel).await;
+        let final_status = self
+            .login_process(&cli, id, access.clone(), cancel.clone())
+            .await;
+        let final_status = if final_status == DeviceStatus::Cancelled && cancel.is_cancelled() {
+            // GitHub CLI can save the account immediately before we signal its process.
+            match active_login(&cli, access, &self.0.shutdown).await {
+                Ok(_) => DeviceStatus::Connected,
+                Err(GhError::SignedOut) => DeviceStatus::Cancelled,
+                Err(GhError::Unavailable) => DeviceStatus::Failed,
+            }
+        } else {
+            final_status
+        };
         if let Some(job) = self.0.job.lock().await.as_mut().filter(|job| job.id == id) {
-            let status = if job.cancel.is_cancelled() {
-                DeviceStatus::Cancelled
-            } else {
-                final_status
+            job.snapshot = LoginStatus {
+                status: final_status,
+                code: None,
             };
-            job.snapshot = LoginStatus { status, code: None };
         }
     }
 
     async fn login_process(
         &self,
-        cli: PathBuf,
+        cli: &std::path::Path,
         id: Uuid,
         access: SessionAccess,
         cancel: CancellationToken,
@@ -180,7 +195,10 @@ impl GithubIntegration {
         if cancel.is_cancelled() || self.0.shutdown.is_cancelled() || access.is_expired() {
             return DeviceStatus::Cancelled;
         }
-        let Ok(mut child) = gh_command(&cli)
+        let Ok(mut command) = gh_command(cli) else {
+            return DeviceStatus::Failed;
+        };
+        let Ok(mut child) = command
             .args(["auth", "login", "--hostname", "github.com", "--web"])
             .stderr(Stdio::piped())
             .spawn()
@@ -250,7 +268,13 @@ struct Challenge {
 impl Challenge {
     fn update(&mut self, line: &str) -> io::Result<Option<String>> {
         let line = line.trim().strip_prefix("! ").unwrap_or(line.trim());
-        if let Some(code) = line.strip_prefix("First copy your one-time code: ") {
+        let code = line
+            .strip_prefix("First copy your one-time code: ")
+            .or_else(|| {
+                line.strip_prefix("One-time code (")?
+                    .strip_suffix(") copied to clipboard")
+            });
+        if let Some(code) = code {
             let valid = code.len() == 9
                 && code.bytes().enumerate().all(|(index, byte)| {
                     if index == 4 {
@@ -281,8 +305,12 @@ impl Challenge {
     }
 }
 
-fn gh_command(cli: &std::path::Path) -> Command {
-    let mut command = Command::new(cli);
+fn gh_command(cli: &std::path::Path) -> Result<Command, GhError> {
+    let cli = cli.to_str().ok_or(GhError::Unavailable)?;
+    let (program, launcher_args) =
+        mh_acp::platform::resolve_command(cli, &[]).map_err(|_| GhError::Unavailable)?;
+    let mut command = Command::new(program);
+    command.args(launcher_args);
     prepare_isolated_command(&mut command);
     isolate_github_cli_environment(&mut command);
     command
@@ -290,7 +318,7 @@ fn gh_command(cli: &std::path::Path) -> Command {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    command
+    Ok(command)
 }
 
 #[derive(Debug)]
@@ -308,7 +336,7 @@ async fn run_gh(
     if access.is_expired() || shutdown.is_cancelled() {
         return Err(GhError::Unavailable);
     }
-    let mut child = gh_command(cli)
+    let mut child = gh_command(cli)?
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -386,26 +414,9 @@ async fn status(
     State(state): State<AppState>,
     Extension(access): Extension<SessionAccess>,
 ) -> Json<GithubStatus> {
-    #[derive(Deserialize)]
-    struct User {
-        login: String,
-    }
-
     let (status, login) = if let Some(cli) = state.github.executable().await {
-        match run_gh(
-            &cli,
-            &["api", "--hostname", "github.com", "user", "--jq", "{login}"],
-            access,
-            &state.github.0.shutdown,
-        )
-        .await
-        {
-            Ok(bytes) => match serde_json::from_slice::<User>(&bytes) {
-                Ok(user) if valid_login(&user.login) => {
-                    (AccountStatus::Connected, Some(user.login))
-                }
-                _ => (AccountStatus::Unavailable, None),
-            },
+        match active_login(&cli, access, &state.github.0.shutdown).await {
+            Ok(login) => (AccountStatus::Connected, Some(login)),
             Err(GhError::SignedOut) => (AccountStatus::SignedOut, None),
             Err(GhError::Unavailable) => (AccountStatus::Unavailable, None),
         }
@@ -417,6 +428,28 @@ async fn status(
         login,
         agents: state.switch.agent_github_access().await,
     })
+}
+
+async fn active_login(
+    cli: &std::path::Path,
+    access: SessionAccess,
+    shutdown: &CancellationToken,
+) -> Result<String, GhError> {
+    #[derive(Deserialize)]
+    struct User {
+        login: String,
+    }
+    let bytes = run_gh(
+        cli,
+        &["api", "--hostname", "github.com", "user", "--jq", "{login}"],
+        access,
+        shutdown,
+    )
+    .await?;
+    let user = serde_json::from_slice::<User>(&bytes).map_err(|_| GhError::Unavailable)?;
+    valid_login(&user.login)
+        .then_some(user.login)
+        .ok_or(GhError::Unavailable)
 }
 
 async fn set_agent_access(
@@ -466,11 +499,13 @@ async fn start_login(
     let id = Uuid::new_v4();
     let ticket = generate_random_hex_token();
     let cancel = CancellationToken::new();
+    let (done, finished) = watch::channel(false);
     *state.github.0.job.lock().await = Some(LoginJob {
         id,
         owner: access.binding().to_owned(),
         ticket_hash: digest(&SHA256, ticket.as_bytes()),
         cancel: cancel.clone(),
+        finished,
         snapshot: LoginStatus {
             status: DeviceStatus::Starting,
             code: None,
@@ -480,7 +515,8 @@ async fn start_login(
         state
             .github
             .run_login(cli, id, access, cancel, change)
-            .await
+            .await;
+        done.send_replace(true);
     });
     Ok(Json(LoginCreated { id, ticket }))
 }
@@ -530,21 +566,27 @@ async fn cancel_login(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<StatusCode, (StatusCode, Json<Value>)> {
-    let mut active = state.github.0.job.lock().await;
-    let job = active
-        .as_mut()
-        .filter(|job| owns_job(job, id, &access, &headers))
-        .ok_or_else(login_not_found)?;
-    if matches!(
-        job.snapshot.status,
-        DeviceStatus::Starting | DeviceStatus::Pending
-    ) {
-        job.snapshot = LoginStatus {
-            status: DeviceStatus::Cancelled,
-            code: None,
-        };
-        job.cancel.cancel();
-    }
+    let mut finished = {
+        let mut active = state.github.0.job.lock().await;
+        let job = active
+            .as_mut()
+            .filter(|job| owns_job(job, id, &access, &headers))
+            .ok_or_else(login_not_found)?;
+        if matches!(
+            job.snapshot.status,
+            DeviceStatus::Starting | DeviceStatus::Pending
+        ) {
+            job.snapshot.code = None;
+            job.cancel.cancel();
+        }
+        job.finished.clone()
+    };
+    finished.wait_for(|done| *done).await.map_err(|_| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "Could not confirm GitHub login stopped. Refresh the account status.",
+        )
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -696,6 +738,50 @@ mod tests {
                 .update("! First copy your one-time code: secret-token-fixture")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn accepts_the_official_clipboard_device_code_without_relaxing_validation() {
+        let mut challenge = Challenge::default();
+        assert_eq!(
+            challenge
+                .update("! One-time code (ABCD-1234) copied to clipboard")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            challenge
+                .update(
+                    "Open this URL to continue in your web browser: https://github.com/login/device"
+                )
+                .unwrap(),
+            Some("ABCD-1234".into())
+        );
+        assert!(
+            Challenge::default()
+                .update("! One-time code (ABCD-1234-extra) copied to clipboard")
+                .is_err()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn github_command_uses_the_platform_powershell_launcher() {
+        let temp = tempfile::tempdir().unwrap();
+        let shim = temp.path().join("gh.ps1");
+        std::fs::write(&shim, "Write-Output fixture").unwrap();
+        let command = gh_command(&shim).unwrap();
+        assert!(
+            command
+                .as_std()
+                .get_program()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with("powershell.exe")
+        );
+        let args = command.as_std().get_args().collect::<Vec<_>>();
+        assert_eq!(args[3], "-File");
+        assert_eq!(args[4], dunce::simplified(&shim).as_os_str());
     }
 
     #[cfg(unix)]
@@ -956,8 +1042,8 @@ exit /b 0
                 .status(),
             StatusCode::NO_CONTENT
         );
-        let cancelled: Value = poll().send().await.unwrap().json().await.unwrap();
-        assert_eq!(cancelled, json!({"status":"cancelled","code":null}));
+        let after_cancel: Value = poll().send().await.unwrap().json().await.unwrap();
+        assert_eq!(after_cancel, json!({"status":"connected","code":null}));
         let unlocked = tokio::time::timeout(Duration::from_secs(5), github.0.change.lock())
             .await
             .unwrap();

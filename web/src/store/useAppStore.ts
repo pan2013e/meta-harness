@@ -528,7 +528,7 @@ export const useAppStore = create<AppState>((set, get) => {
         if (!get().turnEventSnapshots[turnId]) await loadTurnWindow(turnId, false);
         let cursor = get().turnEventWindows[turnId]?.cursor;
         while (cursor !== undefined && turnStillExpanded(turnId, key, sessionId)) {
-          const page = await api.getTrajectory(turnId, { after_id: cursor }, catchup.controller.signal);
+          const page = await api.getTrajectory(turnId, { after_id: cursor, omit_total: true }, catchup.controller.signal);
           if (page.trajectory.session_id !== sessionId || !turnStillExpanded(turnId, key, sessionId)) break;
           const next = page.events.at(-1)?.id;
           set((state) => {
@@ -934,7 +934,7 @@ export const useAppStore = create<AppState>((set, get) => {
           authenticated: true,
           bootstrapping: false,
           gitStatus: typeof workspace?.git_available === "boolean"
-            ? { git_available: workspace.git_available, git_version: workspace.git_version ?? null }
+            ? { git_available: workspace.git_available, git_version: workspace.git_version ?? null, ...(workspace.git_inconclusive && { git_inconclusive: true }) }
             : null,
           startupTasks: probeRes.probes.some((probe) => probe.installed)
             ? ["workspace", "models", "quota"]
@@ -1597,9 +1597,9 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     refreshGitStatus: async () => {
-      const { git_available, git_version } = await api.refreshGitStatus();
+      const { git_available, git_version, git_inconclusive } = await api.refreshGitStatus();
       if (typeof git_available !== "boolean") throw new Error("Git status is unavailable.");
-      set({ gitStatus: { git_available, git_version: git_version ?? null } });
+      set({ gitStatus: { git_available, git_version: git_version ?? null, ...(git_inconclusive && { git_inconclusive: true }) } });
     },
 
     refreshQuotasLive: async () => {
@@ -1677,9 +1677,10 @@ export const useAppStore = create<AppState>((set, get) => {
         case "chat.message_created": {
           if (ev.message.session_id !== activeSid) return;
           set((s) => {
-            if (s.messages.some((m) => m.id === ev.message.id)) return s;
+            const previous = s.messages.find((m) => m.id === ev.message.id);
+            if (previous && previous.seq >= ev.message.seq) return s;
             return {
-              messages: appendInOrder(s.messages, ev.message, messageSequence),
+              messages: appendInOrder(previous ? s.messages.filter((m) => m.id !== previous.id) : s.messages, ev.message, messageSequence),
             };
           });
           break;
@@ -1717,9 +1718,9 @@ export const useAppStore = create<AppState>((set, get) => {
             ? ev.message.turn_id : null;
           set((s) => ({
             questionDrafts,
-            messages: s.messages.some((m) => m.id === ev.message.id)
+            messages: s.messages.some((m) => m.id === ev.message.id && m.seq === ev.message.seq)
               ? s.messages.map((m) => (m.id === ev.message.id ? ev.message : m))
-              : appendInOrder(s.messages, ev.message, messageSequence),
+              : appendInOrder(s.messages.filter((m) => m.id !== ev.message.id), ev.message, messageSequence),
             ...(questionTurn && !s.turnQuestions[questionTurn]?.some((message) => message.id === ev.message.id) && {
               turnQuestions: {
                 ...s.turnQuestions,

@@ -15,6 +15,27 @@ The deployment and permission descriptions here reflect the current implementati
 
 The disposable loopback SSH fixture and native FUSE jobs exercise integration behavior in Linux CI. Live vendor sign-ins, packaged desktop builds, and an operator's proxy and network configuration require their own verification. [Verification scope](RELEASE-CHECKLIST.md)
 
+## 1.0 release review scope
+
+The release review checks the documented behavior of owner access, worker permissions, checkout recovery, and cancellation. The automated suite uses disposable repositories, synthetic sign-in responses, and temporary profiles. Linux CI exercises a real FUSE mount and a loopback OpenSSH server. The Docker release jobs also build and test the tracked source as the image's ordinary user, then report the package inventory for each architecture.
+
+The GitHub integration tests cover login ownership, cancellation, repository selection, and the default-off agent permission. A Windows check also cloned a public repository through the picker API. Live private-repository authorization depends on the signed-in account and organization policies. Review the requested scopes when connecting.
+
+Treat this work as a review of specific controls and regressions. It does not establish that all deployments or third-party packages are free of security issues. The owner waived the manual soak for the first stable release. The [release checklist](RELEASE-CHECKLIST.md) records the remaining manual coverage.
+
+### Container dependency inventory
+
+The [0.32.1 packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/47378821767) built both images and ran the application and development checks. Its inventory reported the following package records matching published advisories.
+
+| Architecture | Image records with matches | Bundled npm records with matches |
+| --- | ---: | ---: |
+| AMD64 | 155 of 1,320 | 3 of 268 |
+| ARM64 | 154 of 1,319 | 3 of 268 |
+
+The inventories overlap. A package can match several advisories, and a match alone does not establish whether the affected code runs in this deployment. The separate web application install reported zero findings after the Monaco sanitizer update. The owner accepted the documented residual package matches for publication subject to release verification.
+
+These numbers describe the rehearsal. Base images, provider tools, and advisory data can change between builds. For the published version, open its [Release build run](https://github.com/pan2013e/meta-harness/actions/workflows/release-build.yml) and consult the per-architecture job summaries and `image-audit-*` artifacts while available.
+
 ## GitHub account access
 
 The GitHub sign-in belongs to the backend OS account. A paired owner can use that account through the local Web Shell. GitHub CLI manages authorization and can fall back to a plaintext configuration file, particularly in Docker. Treat the runtime volume and its backups as sensitive. GitHub authorization survives a Meta-Harness browser logout.

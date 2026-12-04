@@ -9,6 +9,7 @@ export const DOCTOR_DISMISSAL_KEY = "mh_first_run_doctor_dismissed";
 function harnessStatus(probe: AdapterProbeStatus, remote: boolean) {
   if (!probe.installed) return "CLI not found";
   if (probe.auth_detected) return "Signed in";
+  if (probe.auth_required) return "Require sign-in";
   return remote ? "Sign in to use" : "Sign-in unverified";
 }
 
@@ -47,12 +48,12 @@ export function FirstRunDoctor({ probes, remote, onDismiss }: {
           <GitBranch className={iconClasses} aria-hidden="true" />
           <div className="min-w-0 space-y-1">
             <h4 className="font-semibold text-ink">Git</h4>
-            {git?.git_available ? (
-              <p className="text-ink-muted">{git.git_version ? `Git ${git.git_version} detected` : "Git detected"}</p>
-            ) : git ? (
-              <p className="text-warn">Git is unavailable. New local sessions use Shared Working Directory mode without isolated worktrees.</p>
-            ) : (
+            {!git || git.git_inconclusive ? (
               <p className="text-ink-muted">Git status is unavailable. Re-check to try again.</p>
+            ) : git.git_available ? (
+              <p className="text-ink-muted">{git.git_version ? `Git ${git.git_version} detected` : "Git detected"}</p>
+            ) : (
+              <p className="text-warn">Git is unavailable. New local sessions use Shared Working Directory mode without isolated worktrees.</p>
             )}
           </div>
         </li>

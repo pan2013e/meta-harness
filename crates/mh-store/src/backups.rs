@@ -64,7 +64,12 @@ impl<'a> Backups<'a> {
         })
     }
 
-    pub(crate) fn save(&self, conn: &Connection, from: i64, to: i64) -> Result<(), StoreError> {
+    pub(crate) fn save(
+        &self,
+        conn: &Connection,
+        from: i64,
+        to: i64,
+    ) -> Result<PublishedBackup, StoreError> {
         let timestamp = chrono::Utc::now().format(TIMESTAMP_FORMAT).to_string();
         self.save_at(conn, from, to, &timestamp)
     }
@@ -75,7 +80,7 @@ impl<'a> Backups<'a> {
         from: i64,
         to: i64,
         timestamp: &str,
-    ) -> Result<(), StoreError> {
+    ) -> Result<PublishedBackup, StoreError> {
         let parent = match scoped_file::create_private_directory(&self.directory) {
             Ok(()) => {
                 #[cfg(unix)]
@@ -144,7 +149,11 @@ impl<'a> Backups<'a> {
         ensure_identity(&scoped_file::open_read(&final_receipt)?, receipt_id)?;
         #[cfg(unix)]
         scoped_file::sync_directory(&parent)?;
-        Ok(())
+        Ok(PublishedBackup {
+            path: final_path,
+            file_id: snapshot_id,
+            receipt_id,
+        })
     }
 
     pub(crate) fn inventory(&self) -> Result<BackupInventory, StoreError> {
@@ -159,10 +168,20 @@ impl<'a> Backups<'a> {
         Ok(inventory)
     }
 
-    pub(crate) fn rotate(&self) -> Result<(), StoreError> {
+    pub(crate) fn rotate(&self, current: &PublishedBackup) -> Result<(), StoreError> {
         let mut backups = self.owned()?;
+        let index = backups
+            .iter()
+            .position(|backup| {
+                backup.path == current.path
+                    && backup.receipt.file_id == current.file_id
+                    && backup.receipt_id == current.receipt_id
+            })
+            .ok_or_else(|| io::Error::other("The current SQLite backup changed before rotation"))?;
+        let published = backups.swap_remove(index);
+        verify_snapshot(&published.path, current.file_id, published.receipt.from)?;
         backups.sort_by(|a, b| b.receipt.timestamp.cmp(&a.receipt.timestamp));
-        let mut retained = 0;
+        let mut retained = 1;
         for backup in backups {
             let receipt = &backup.receipt;
             if verify_snapshot(&backup.path, receipt.file_id, receipt.from).is_err() {
@@ -265,6 +284,12 @@ struct OwnedBackup {
     receipt: Receipt,
     receipt_id: (u64, u64),
     receipt_bytes: u64,
+}
+
+pub(crate) struct PublishedBackup {
+    path: PathBuf,
+    file_id: (u64, u64),
+    receipt_id: (u64, u64),
 }
 
 fn receipt_path(path: &Path) -> io::Result<PathBuf> {
@@ -593,6 +618,43 @@ mod tests {
     }
 
     #[test]
+    fn rotation_retains_the_current_snapshot_when_the_clock_moves_backward() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = mh_core::normalize_path(tmp.path())
+            .unwrap()
+            .join("state.db");
+        let old = legacy_database(&path);
+        let to = migrations::LATEST_SCHEMA_VERSION;
+        let backups = Backups::for_database(&path).unwrap();
+        for day in 1..=5 {
+            backups
+                .save_at(
+                    &old,
+                    to - 1,
+                    to,
+                    &format!("203001{day:02}T000000.000000000Z"),
+                )
+                .unwrap();
+        }
+        let current = backups
+            .save_at(&old, to - 1, to, "20290101T000000.000000000Z")
+            .unwrap();
+        backups.rotate(&current).unwrap();
+        let retained = backups.owned().unwrap();
+        assert_eq!(retained.len(), RETAINED_BACKUPS);
+        assert!(
+            retained
+                .iter()
+                .any(|backup| backup.receipt.file_id == current.file_id)
+        );
+        assert!(
+            retained
+                .iter()
+                .all(|backup| backup.receipt.timestamp != "20300101T000000.000000000Z")
+        );
+    }
+
+    #[test]
     fn backup_publication_refuses_to_overwrite_an_existing_target() {
         let tmp = tempfile::tempdir().unwrap();
         let path = mh_core::normalize_path(tmp.path())
@@ -652,7 +714,12 @@ mod tests {
         std::fs::rename(&backup.path, &moved).unwrap();
         symlink(&moved, &backup.path).unwrap();
         assert_eq!(store.backup_inventory().unwrap().count, 0);
-        backups.rotate().unwrap();
+        let published = PublishedBackup {
+            path: backup.path.clone(),
+            file_id: backup.receipt.file_id,
+            receipt_id: backup.receipt_id,
+        };
+        assert!(backups.rotate(&published).is_err());
         assert!(
             std::fs::symlink_metadata(&backup.path)
                 .unwrap()

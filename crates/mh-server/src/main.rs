@@ -473,7 +473,11 @@ async fn run(
     }
 
     let app = build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();
-    let shutdown = shutdown_signal(tray_shutdown, cli.desktop_child);
+    let stop_github = github.clone();
+    let shutdown = async move {
+        shutdown_signal(tray_shutdown, cli.desktop_child).await;
+        stop_github.signal_shutdown();
+    };
     let serving = async {
         if let Some(tls) = tls {
             let handle = axum_server::Handle::new();

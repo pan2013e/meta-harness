@@ -143,4 +143,20 @@ describe("GitHub settings", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/failed or expired/);
     expect(screen.getByRole("button", { name: "Connect to GitHub" })).toBeTruthy();
   });
+
+  it("refreshes the account when cancelling a sign-in that may already have succeeded", async () => {
+    vi.spyOn(api, "githubSettings").mockResolvedValueOnce(signedOut).mockResolvedValue(connected);
+    const ticket = { id: "completed-while-cancelling", ticket: "fixture-ticket" };
+    vi.spyOn(api, "startGithubLogin").mockResolvedValue(ticket);
+    vi.spyOn(api, "githubLogin").mockResolvedValue({ status: "pending", code: "EXAM-PLE1" });
+    const cancel = vi.spyOn(api, "cancelGithubLogin").mockResolvedValue(undefined);
+    render(<GitHubSettings />);
+    const connect = await screen.findByRole("button", { name: "Connect to GitHub" });
+    await act(async () => { fireEvent.click(connect); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" })); });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(screen.getByText("Signed in as fixture")).toBeTruthy();
+    expect(screen.getByText("GitHub sign-in attempt closed.")).toBeTruthy();
+    expect(screen.queryByText("EXAM-PLE1")).toBeNull();
+  });
 });

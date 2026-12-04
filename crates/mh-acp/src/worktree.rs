@@ -414,6 +414,52 @@ pub async fn inspect_repo(project_root: &Path) -> RepoStatus {
     }
 }
 
+/// Decide whether deleting a Quick Session's root would discard user work.
+pub async fn quick_workspace_needs_preservation(
+    root: &Path,
+    session: &str,
+    baseline_branch: Option<&str>,
+) -> Result<bool, AcpError> {
+    match tokio::fs::symlink_metadata(root.join(".git")).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return match tokio::fs::read_dir(root).await {
+                Ok(mut entries) => Ok(entries.next_entry().await?.is_some()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error.into()),
+            };
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let status = git_value(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=traditional",
+            "--ignore-submodules=none",
+        ],
+    )
+    .await?;
+    if !status.is_empty() {
+        return Ok(true);
+    }
+    let head = git_output(root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
+    if head.status.code() == Some(1) {
+        return Ok(true);
+    }
+    if !head.status.success() {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&head.stderr).trim().into(),
+        ));
+    }
+    if baseline_branch.is_none_or(|branch| branch.as_bytes() != head.stdout.trim_ascii_end()) {
+        return Ok(true);
+    }
+    has_session_recovery_refs(root, session).await
+}
+
 /// Resolves the worktree containing a directory, including linked worktrees.
 pub async fn repository_root(dir: &Path) -> Result<PathBuf, AcpError> {
     if crate::ssh_worktrees::is_remote(dir) {
@@ -625,12 +671,36 @@ pub async fn create_integration_with_backend(
     create_reserved_integration(project_root, session_id, None, backend).await
 }
 
+/// Managed checkouts verify direct refs and require Git's files ref backend.
+pub async fn require_files_ref_backend(project_root: &Path) -> Result<(), AcpError> {
+    let config = workspace_git(
+        project_root,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--get-all",
+            "extensions.refStorage",
+        ],
+    )
+    .output()
+    .await?;
+    if config.status.code() == Some(1)
+        || (config.status.success()
+            && matches!(config.stdout.as_slice(), b"files\n" | b"files\r\n"))
+    {
+        return Ok(());
+    }
+    Err(AcpError::Git("Meta-Harness managed worktrees require Git's files ref backend. Use a repository with files refs (git init --ref-format=files) or Shared Folder mode.".into()))
+}
+
 async fn create_reserved_integration(
     project_root: &Path,
     session_id: &str,
     base: Option<(Option<String>, String)>,
     backend: WorkspaceBackend<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
+    require_files_ref_backend(project_root).await?;
     let dir = session_worktree_dir(project_root, session_id);
     tokio::fs::create_dir_all(project_root.join(".meta-harness/worktrees")).await?;
     // Reserve this session ID without adopting another session's files or archived branch.
@@ -649,6 +719,9 @@ async fn setup_integration_worktree(
     base: Option<(Option<String>, String)>,
     backend: WorkspaceBackend<'_>,
 ) -> Result<IntegrationWorktree, AcpError> {
+    if !fresh {
+        require_files_ref_backend(project_root).await?;
+    }
     let (base_branch, base_sha) = if let Some(base) = base {
         base
     } else {
@@ -865,6 +938,7 @@ pub async fn ensure_member_with_backend(
     handle: &str,
     backend: WorkspaceBackend<'_>,
 ) -> Result<MemberWorktree, AcpError> {
+    require_files_ref_backend(project_root).await?;
     let sid = sanitize_ref_component(session_id);
     let h = sanitize_ref_component(handle);
     let branch = format!("mh/{sid}/exec-{h}");
@@ -2512,6 +2586,42 @@ pub async fn has_session_recovery_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn quick_preservation_checks_untracked_ignored_and_failed_status() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        init_git_repo(&root).await.unwrap();
+        git_change(&root, &["config", "status.showUntrackedFiles", "no"])
+            .await
+            .unwrap();
+        std::fs::create_dir_all(root.join(".meta-harness/worktrees")).unwrap();
+        assert!(
+            !quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .unwrap()
+        );
+        let draft = root.join("draft.txt");
+        std::fs::write(&draft, "keep the draft").unwrap();
+        assert!(
+            quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .unwrap()
+        );
+        std::fs::write(root.join(".git/info/exclude"), "draft.txt\n").unwrap();
+        assert!(
+            quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .unwrap()
+        );
+        std::fs::write(root.join(".git/HEAD"), "invalid HEAD").unwrap();
+        assert!(
+            quick_workspace_needs_preservation(&root, "s_fixture", Some("main"))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(draft).unwrap(), "keep the draft");
+    }
 
     #[test]
     fn github_clone_helper_quotes_the_resolved_executable_for_git_shell() {

@@ -295,7 +295,13 @@ async fn reaped_switch_runtime_reuses_the_live_detached_worker_scope() {
 
 #[tokio::test]
 async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
-    use mh_acp::{AgentGitHubGrant, FsIsolationPolicy};
+    use mh_acp::{
+        AgentGitHubGrant, FsIsolationPolicy,
+        worktree::{
+            create_session_integration_worktree, init_git_repo, verify_managed_checkout,
+            worker_git::WorkerGitStage,
+        },
+    };
     if !linux_scope_available() {
         return;
     }
@@ -332,6 +338,18 @@ async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
         .worker_scope_for_member("b", "mock", "mock", executable, None)
         .await
         .unwrap();
+    std::fs::write(workspace.join("tracked"), "fixture").unwrap();
+    init_git_repo(&workspace).await.unwrap();
+    let checkout = create_session_integration_worktree(&workspace, "retire-scope")
+        .await
+        .unwrap();
+    let verified = verify_managed_checkout(&workspace, &checkout.path)
+        .await
+        .unwrap();
+    let stage = WorkerGitStage::prepare(&verified, &data, "check-revoked", None)
+        .await
+        .unwrap();
+    let retired_stage = WorkerGitStage::retained_location(&data, "check-revoked").unwrap();
     let policy = FsIsolationPolicy {
         read_only_workspace: false,
         workspace_root: workspace.clone(),
@@ -342,7 +360,7 @@ async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
         ssh_config_dir: None,
         data_dir: data.clone(),
         worktree_git_dir: None,
-        worker_git: None,
+        worker_git: Some(stage.launch_policy()),
         github: Some(AgentGitHubGrant {
             generation: 1,
             config: github.clone(),
@@ -396,6 +414,10 @@ async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
     );
     supervisor.wait_for_agent_github_revocation().await;
     assert!(!supervisor.agent_github_revocation_pending().await);
+    assert!(
+        !retired_stage.exists(),
+        "revocation finished before completed Git stages were removed"
+    );
     wait_for_exit(pid).await;
     assert!(alive(unrelated_pid));
     assert!(

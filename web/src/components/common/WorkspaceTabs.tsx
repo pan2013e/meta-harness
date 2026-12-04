@@ -18,7 +18,7 @@ function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
     : state.selectProject(tab.projectId, tab.sessionId);
 }
 
-type PortPreviewState = PortPreviewOpenResult | { status: "opening" | "auth" | "error" };
+type PortPreviewState = (PortPreviewOpenResult & { checkFailure?: "stopped" | "error" }) | { status: "opening" | "auth" | "error" };
 
 function PortPreview({ sessionId, port, path, title, visible, refreshRequest }: Extract<WorkspaceTab, { kind: "port" }> & {
   visible: boolean;
@@ -47,12 +47,15 @@ function PortPreview({ sessionId, port, path, title, visible, refreshRequest }: 
         if (abort.signal.aborted) return;
         // Recheck availability on return. A loaded demo retains its state
         // until the user chooses to refresh it.
-        setPreview((current) => !refreshing && response.status === "ready" && current.status === "ready"
-          ? current : response);
+        setPreview((current) => !refreshing && current.status === "ready" && (response.status === "ready" || response.status === "stopped")
+          ? { ...current, checkFailure: response.status === "stopped" ? "stopped" : undefined } : response);
       },
       (error: unknown) => {
         if (!abort.signal.aborted) {
-          setPreview({ status: error instanceof ApiError && error.status === 401 ? "auth" : "error" });
+          const denied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+          setPreview((current) => denied ? { status: "auth" }
+            : !refreshing && current.status === "ready" ? { ...current, checkFailure: "error" }
+              : { status: "error" });
         }
       },
     );
@@ -73,6 +76,14 @@ function PortPreview({ sessionId, port, path, title, visible, refreshRequest }: 
         <p role="status" className="shrink-0 border-b border-line px-3 py-1 text-xs text-ink-muted">
           This preview link expired. Refresh to reconnect.
         </p>
+      )}
+      {preview.checkFailure && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5 text-xs text-ink-muted">
+          <p role="status">{preview.checkFailure === "stopped"
+            ? `No demo is responding on port ${port}. Start the server and retry.`
+            : "Could not check the demo connection. Try again."}</p>
+          <button type="button" className="settings-button" onClick={() => setAttempt((current) => current + 1)}>Retry</button>
+        </div>
       )}
       <iframe title={title} src={preview.src} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"
         className="min-h-0 w-full flex-1 border-0 bg-white" />

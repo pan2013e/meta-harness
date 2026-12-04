@@ -320,6 +320,8 @@ export interface StorageSummary {
   archived_bytes: number;
   cache_and_orphans_bytes: number;
   blob_cache_bytes?: number;
+  recovered_workspace_bytes?: number;
+  accounting_incomplete?: boolean;
   orphan_dirs_count: number;
   data_dir: string;
   workspaces_dir: string;
@@ -417,6 +419,7 @@ export interface ShellHistoryEntry {
 export interface GitStatus {
   git_available: boolean;
   git_version: string | null;
+  git_inconclusive?: boolean;
 }
 
 export interface GitHubAgentAccess {

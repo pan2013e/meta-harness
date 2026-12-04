@@ -34,12 +34,24 @@ pub async fn clone_project(
 ) -> ApiResult<Value> {
     let github_cli = if let Some(full_name) = &request.github_repository {
         require_picker_source(&request.source, full_name)?;
-        Some(state.github.executable().await.ok_or_else(|| {
+        let cli = state.github.executable().await.ok_or_else(|| {
             err_resp(
                 StatusCode::CONFLICT,
                 "Install GitHub CLI on the machine running Meta-Harness.",
             )
-        })?)
+        })?;
+        if cfg!(windows)
+            && cli
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ps1"))
+        {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "GitHub picker cloning needs gh.exe on PATH. Install the native GitHub CLI or enter a repository URL manually.",
+            ));
+        }
+        Some(cli)
     } else {
         None
     };

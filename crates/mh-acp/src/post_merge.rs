@@ -49,6 +49,12 @@ async fn run(
         }
         None => None,
     };
+    #[cfg(target_os = "linux")]
+    let policy = isolation.map(|(_, policy)| policy);
+    #[cfg(target_os = "linux")]
+    let transport_policy = policy
+        .filter(|_| remote_command.is_some())
+        .map(FsIsolationPolicy::for_ssh_transport);
     #[cfg(not(target_os = "linux"))]
     if isolation.is_some() {
         return Err(AcpError::PermissionDenied(
@@ -64,11 +70,7 @@ async fn run(
         #[cfg(target_os = "linux")]
         scope.as_ref(),
         #[cfg(target_os = "linux")]
-        // SSH executes the check on the registered host. The OpenSSH transport
-        // needs its local configuration and sign-in to reach that host.
-        isolation
-            .filter(|_| remote_command.is_none())
-            .map(|(_, policy)| policy),
+        transport_policy.as_ref().or(policy),
     )
     .await?;
     let (status, out, err) =

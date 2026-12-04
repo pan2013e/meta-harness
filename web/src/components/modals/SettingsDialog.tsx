@@ -472,6 +472,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                             {formatBytes(storageSummary.cache_and_orphans_bytes)}
                           </div>
                         </div>
+                        {storageSummary.blob_cache_bytes != null && <div className="text-right">
+                          <div className="text-ink-muted text-[11px]">Git Blob Cache</div>
+                          <div className="font-mono text-sm font-semibold text-ink mt-0.5">
+                            {formatBytes(storageSummary.blob_cache_bytes)}
+                          </div>
+                        </div>}
                       </div>
                     </div>
 

@@ -148,7 +148,11 @@ Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, 
 
 The **Remote SSH** project option opens Git repositories through OpenSSH from the machine running the backend. In a container, the operator must set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch mode, so provision a working identity or agent before testing the connection. Only the target and repository path are stored in project records.
 
+For brokered SSH terminals and remote post-merge checks, the local OpenSSH process receives read access to the container user's `$HOME/.ssh`. This grant applies only to the transport. Keep the files OpenSSH needs under that directory.
+
 Expose `/dev/fuse` to the backend and grant the container permission to mount FUSE before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
+
+An open SSH Web Shell shares its remote checkout with session commands and Git operations. Avoid editing the same file in both places at once. Sync includes newly created files unless Git ignores them. Add build outputs to the remote repository's ignore rules if you want them to stay on the SSH host.
 
 ## Preview a demo running in the container
 

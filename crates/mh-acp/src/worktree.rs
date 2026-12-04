@@ -658,8 +658,41 @@ pub async fn discard_new_integration_worktree(
     project_root: &Path,
     checkout: &IntegrationWorktree,
 ) -> Result<(), AcpError> {
+    let virtual_backing = crate::virtual_worktrees::has_virtual_backing(&checkout.path);
+    let changed = match crate::virtual_worktrees::workspace(&checkout.path) {
+        Some(workspace) => {
+            !workspace.dirty_paths().is_empty()
+                || clean_worktree_head(&checkout.path).await? != checkout.base_commit_sha
+        }
+        None if virtual_backing => {
+            crate::virtual_worktrees::has_dirty_backing(&checkout.path)?
+                || git_value(&checkout.path, &["rev-parse", "--verify", "HEAD"]).await?
+                    != checkout.base_commit_sha
+        }
+        _ => false,
+    };
+    if changed {
+        return Err(AcpError::Git(
+            "The virtual checkout has changes. Preserve or save them before removing it.".into(),
+        ));
+    }
+    let unmounted = crate::virtual_worktrees::unmount(&checkout.path).await?;
     let path = dunce::simplified(&checkout.path).to_string_lossy();
-    git_change(project_root, &["worktree", "remove", &path]).await?;
+    let mut args = vec!["worktree", "remove"];
+    if virtual_backing || unmounted {
+        let mut backing = tokio::fs::read_dir(&checkout.path).await?;
+        if let Some(entry) = backing.next_entry().await?
+            && entry.file_name() == ".git"
+            && entry.file_type().await?.is_file()
+            && backing.next_entry().await?.is_none()
+        {
+            // The tracked files were visible through the mount. Git sees their
+            // absence after unmount as deletions in this empty backing directory.
+            args.push("--force");
+        }
+    }
+    args.push(&path);
+    git_change(project_root, &args).await?;
     // Compare-and-delete leaves any concurrent commit on the branch recoverable.
     let branch_ref = format!("refs/heads/{}", checkout.branch);
     git_change(
@@ -667,6 +700,9 @@ pub async fn discard_new_integration_worktree(
         &["update-ref", "-d", &branch_ref, &checkout.base_commit_sha],
     )
     .await?;
+    if virtual_backing || unmounted {
+        crate::virtual_worktrees::discard_new_backing(&checkout.path).await?;
+    }
     if let Some(parent) = checkout.path.parent() {
         tokio::fs::remove_dir(parent).await?;
     }
@@ -827,7 +863,9 @@ async fn add_worktree(
             if let Err(error) =
                 crate::virtual_worktrees::mount_existing(root, path, branch, options).await
             {
+                crate::virtual_worktrees::unmount(path).await?;
                 git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
+                crate::virtual_worktrees::discard_new_backing(path).await?;
                 return Err(error);
             }
             return Ok(());
@@ -1335,10 +1373,7 @@ pub async fn commit_worktree_if_dirty(
     if let Some(workspace) = &virtual_workspace
         && !new_sha.is_empty()
     {
-        workspace
-            .advance(&new_sha, &staged)
-            .await
-            .map_err(crate::virtual_worktrees::vfs_error)?;
+        crate::virtual_worktrees::advance_workspace(wt_path, workspace, &new_sha, &staged).await?;
     }
     let (stat, files) = if let Some(prev) = prev_sha.as_deref()
         && !new_sha.is_empty()
@@ -1465,11 +1500,12 @@ pub async fn checkpoint_session_worktrees(
             Err(error) => return Err(error.into()),
         };
     while let Some(entry) = entries.next_entry().await? {
-        if entry.file_type().await?.is_dir()
-            && (entry.path().join(".git").is_file()
-                || crate::ssh_worktrees::lookup(&entry.path()).is_some())
+        let path = entry.path();
+        if crate::virtual_worktrees::workspace(&path).is_some()
+            || (entry.file_type().await?.is_dir()
+                && (path.join(".git").is_file() || crate::ssh_worktrees::lookup(&path).is_some()))
         {
-            commit_worktree_if_dirty(&entry.path(), "archive", title).await?;
+            commit_worktree_if_dirty(&path, "archive", title).await?;
         }
     }
     Ok(())
@@ -2041,7 +2077,9 @@ pub async fn prune_session_worktree_checkouts(
                 while let Ok(Some(entry)) = rd.next_entry().await {
                     let p = entry.path();
                     let kind = entry.file_type().await?;
-                    if kind.is_dir() && p.join(".git").is_file() {
+                    if crate::virtual_worktrees::workspace(&p).is_some()
+                        || (kind.is_dir() && p.join(".git").is_file())
+                    {
                         crate::virtual_worktrees::unmount(&p).await?;
                         let p_str = dunce::simplified(&p).to_string_lossy().into_owned();
                         let _ =
@@ -3131,4 +3169,56 @@ mod tests {
         assert_eq!(after.diff_stat.files_changed, 0);
         assert!(after.unified_diff.trim().is_empty());
     }
+}
+#[tokio::test]
+async fn reverting_new_integration_also_removes_its_managed_upper() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    std::fs::write(root.join("tracked.txt"), "project content").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let checkout = create_session_integration_worktree(&root, "failed-registration")
+        .await
+        .unwrap();
+    let parent = checkout.path.parent().unwrap().to_owned();
+    let marker = crate::virtual_worktrees::marker(&checkout.path).unwrap();
+    std::fs::create_dir_all(marker.parent().unwrap().join("files")).unwrap();
+    std::fs::write(&marker, b"meta-harness-vfs-v1").unwrap();
+    std::fs::write(
+        marker.parent().unwrap().join("files/fixture"),
+        b"managed data",
+    )
+    .unwrap();
+
+    let state = marker.parent().unwrap().join("state.json");
+    std::fs::write(&state, br#"{"records":{},"dirty":["fixture"]}"#).unwrap();
+    assert!(
+        discard_new_integration_worktree(&root, &checkout)
+            .await
+            .is_err()
+    );
+    assert!(marker.is_file());
+    assert!(checkout.path.is_dir());
+    std::fs::write(&state, br#"{"records":{},"dirty":[]}"#).unwrap();
+    discard_new_integration_worktree(&root, &checkout)
+        .await
+        .unwrap();
+    assert!(!checkout.path.exists());
+    assert!(!parent.exists());
+    assert!(
+        !run_git(
+            &root,
+            &[
+                "show-ref",
+                "--verify",
+                &format!("refs/heads/{}", checkout.branch)
+            ]
+        )
+        .await
+        .unwrap()
+        .0
+    );
+    assert_eq!(
+        std::fs::read(root.join("tracked.txt")).unwrap(),
+        b"project content"
+    );
 }

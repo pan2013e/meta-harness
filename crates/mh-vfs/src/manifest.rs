@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::VfsError;
@@ -128,18 +129,103 @@ pub struct Entry {
     pub seed_file: Option<PathBuf>,
     #[serde(default)]
     pub seed_link: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "FileTimes::is_epoch")]
+    pub(crate) times: FileTimes,
 }
 
 impl Entry {
-    pub fn directory(mode: u32) -> Self {
+    pub fn new(kind: EntryKind, mode: u32, size: u64, blob: Option<BlobId>) -> Self {
         Self {
-            kind: EntryKind::Directory,
+            kind,
             mode,
-            size: 0,
-            blob: None,
+            size,
+            blob,
             seed_file: None,
             seed_link: None,
+            times: FileTimes::default(),
         }
+    }
+
+    pub fn directory(mode: u32) -> Self {
+        Self::new(EntryKind::Directory, mode, 0, None)
+    }
+
+    pub fn accessed(&self) -> SystemTime {
+        self.times.accessed.as_system_time()
+    }
+
+    pub fn modified(&self) -> SystemTime {
+        self.times.modified.as_system_time()
+    }
+
+    pub fn changed(&self) -> SystemTime {
+        self.times.changed.as_system_time()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct Timestamp {
+    pub seconds: i64,
+    pub nanos: u32,
+}
+
+impl Timestamp {
+    pub(crate) fn as_system_time(self) -> SystemTime {
+        let base = if self.seconds >= 0 {
+            UNIX_EPOCH.checked_add(Duration::from_secs(self.seconds as u64))
+        } else {
+            UNIX_EPOCH.checked_sub(Duration::from_secs(self.seconds.unsigned_abs()))
+        };
+        base.and_then(|time| time.checked_add(Duration::from_nanos(u64::from(self.nanos))))
+            .unwrap_or(UNIX_EPOCH)
+    }
+}
+
+impl From<SystemTime> for Timestamp {
+    fn from(time: SystemTime) -> Self {
+        match time.duration_since(UNIX_EPOCH) {
+            Ok(duration) => Self {
+                seconds: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
+                nanos: duration.subsec_nanos(),
+            },
+            Err(error) => {
+                let duration = error.duration();
+                let seconds = i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+                let nanos = duration.subsec_nanos();
+                if nanos == 0 {
+                    Self {
+                        seconds: -seconds,
+                        nanos: 0,
+                    }
+                } else {
+                    Self {
+                        seconds: -seconds - 1,
+                        nanos: 1_000_000_000 - nanos,
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct FileTimes {
+    pub accessed: Timestamp,
+    pub modified: Timestamp,
+    pub changed: Timestamp,
+}
+
+impl FileTimes {
+    pub(crate) fn at(time: Timestamp) -> Self {
+        Self {
+            accessed: time,
+            modified: time,
+            changed: time,
+        }
+    }
+
+    fn is_epoch(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -189,6 +275,24 @@ impl RamTreeManifest {
 
     pub fn children(&self, path: &RelPath) -> &[RelPath] {
         self.children.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn set_workspace_times(&mut self, previous: Option<&Self>) {
+        let mount_time = FileTimes::at(SystemTime::now().into());
+        for (path, entry) in &mut self.entries {
+            if !entry.times.is_epoch() {
+                continue;
+            }
+            entry.times = previous
+                .and_then(|previous| previous.lookup(path))
+                .filter(|old| {
+                    old.kind == entry.kind
+                        && old.mode == entry.mode
+                        && old.size == entry.size
+                        && old.blob == entry.blob
+                })
+                .map_or(mount_time, |old| old.times);
+        }
     }
 
     pub(crate) fn with_seeds(mut self, seeds: &BTreeMap<RelPath, Entry>) -> Result<Self, VfsError> {

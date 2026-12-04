@@ -80,6 +80,8 @@ export function FolderPickerModal({
   const remote = mode === "ssh";
   const pickerTitle = pickingSkill ? "Select Skill Folder" : remote ? "Open SSH Repository" : cloning ? "Clone Repository" : "Open Project Folder";
   const cloneFormId = useId();
+  const sshFormId = useId();
+  const [browseLocal, setBrowseLocal] = useState(!remote);
   const [sshTarget, setSshTarget] = useState("");
   const [sshPath, setSshPath] = useState("");
   const [sshDriver, setSshDriver] = useState<VfsDriverStatus | null>(null);
@@ -146,13 +148,16 @@ export function FolderPickerModal({
   }, []);
 
   useEffect(() => {
-    void load();
+    if (browseLocal) void load();
+  }, [browseLocal, load]);
+
+  useEffect(() => {
     return () => {
       browseRequest.current?.abort();
       openRequest.current?.abort();
       folderRequest.current?.abort();
     };
-  }, [load]);
+  }, []);
 
   const submit = async (action: (signal: AbortSignal) => Promise<void>, onError = reportInAppError) => {
     if (openRequest.current || folderRequest.current) return;
@@ -196,6 +201,10 @@ export function FolderPickerModal({
       setSshPath(result.ssh_remote_path);
       setSshDriver(result.driver);
     }, showSshError);
+  };
+  const submitSsh = () => {
+    if (!onOpenSsh || !sshReady || sshDriver?.available === false) return;
+    void submit((signal) => onOpenSsh(location, signal), showSshError);
   };
 
   const selectCloneDestination = (path: string) => {
@@ -270,13 +279,17 @@ export function FolderPickerModal({
         {!pickingSkill && onOpenSsh && (
           <div role="tablist" aria-label="Project location" className="flex gap-1 border-b border-line px-4 pt-2">
             <button type="button" role="tab" aria-selected={!remote} disabled={submitting || creating}
-              className={`settings-button ${!remote ? "text-brand-ink" : ""}`} onClick={() => setMode("open")}>Local Folder</button>
+              className={`settings-button ${!remote ? "text-brand-ink" : ""}`} onClick={() => {
+                setMode("open");
+                setBrowseLocal(true);
+              }}>Local Folder</button>
             <button type="button" role="tab" aria-selected={remote} disabled={submitting || creating}
               className={`settings-button ${remote ? "text-brand-ink" : ""}`} onClick={() => setMode("ssh")}>Remote SSH</button>
           </div>
         )}
         {remote ? (
-          <div role="tabpanel" aria-label="Remote SSH" className="grid gap-3 p-4 text-xs">
+          <form id={sshFormId} aria-label="Remote SSH" className="grid gap-3 p-4 text-xs"
+            onSubmit={(event) => { event.preventDefault(); submitSsh(); }}>
             <label className="grid gap-1.5">
               <span className="font-medium">SSH target</span>
               <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
@@ -292,7 +305,7 @@ export function FolderPickerModal({
             {sshDriver && <p role={sshDriver.available ? "status" : "alert"} className={sshDriver.available ? "text-pos" : "text-neg"}>
               SSH connection verified. {sshDriver.detail}
             </p>}
-          </div>
+          </form>
         ) : <div className="p-4 space-y-3 overflow-y-auto">
           {/* Path Input + Go */}
           <div className="flex gap-2">
@@ -540,10 +553,10 @@ export function FolderPickerModal({
               {cloning && submitting ? "Close" : "Cancel"}
             </button>
             <button
-              type={cloning ? "submit" : "button"}
-              form={cloning ? cloneFormId : undefined}
+              type={cloning || remote ? "submit" : "button"}
+              form={remote ? sshFormId : cloning ? cloneFormId : undefined}
               disabled={(remote ? !sshReady || sshDriver?.available === false : cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
-              onClick={remote ? () => { if (onOpenSsh) void submit((signal) => onOpenSsh(location, signal), showSshError); } : cloning ? undefined : () => void submitPath(effectiveTarget)}
+              onClick={remote || cloning ? undefined : () => void submitPath(effectiveTarget)}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

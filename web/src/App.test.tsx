@@ -588,6 +588,24 @@ describe("Opening project folders", () => {
     expect(onOpenSsh).toHaveBeenCalledExactlyOnceWith({ ssh_target: "dev@host", ssh_remote_path: "/repo" }, expect.any(AbortSignal));
   });
 
+  it("opens directly in SSH mode without listing local folders and submits the SSH form", async () => {
+    const list = vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: "/", entries: [] });
+    const onOpenSsh = vi.fn().mockResolvedValue(undefined);
+    render(<FolderPickerModal initialMode="ssh" onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
+    const target = screen.getByRole<HTMLInputElement>("textbox", { name: "SSH target" });
+    const path = screen.getByRole<HTMLInputElement>("textbox", { name: "Remote repository path" });
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open Project" });
+    expect(list).not.toHaveBeenCalled();
+    expect(open.form).toBe(target.form);
+    expect(open.type).toBe("submit");
+    fireEvent.change(target, { target: { value: " dev@host " } });
+    fireEvent.change(path, { target: { value: " /repo " } });
+    await act(async () => { fireEvent.submit(screen.getByRole("form", { name: "Remote SSH" })); });
+    expect(onOpenSsh).toHaveBeenCalledExactlyOnceWith({ ssh_target: "dev@host", ssh_remote_path: "/repo" }, expect.any(AbortSignal));
+    fireEvent.click(screen.getByRole("tab", { name: "Local Folder" }));
+    await waitFor(() => expect(list).toHaveBeenCalledOnce());
+  });
+
   it("shows SSH badges and the remote repository address in the sidebar", () => {
     const project = { id: "ssh-project", kind: "ssh" as const, name: "Remote work", root_path: "/local/mount", ssh_target: "dev@host", ssh_remote_path: "/repo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
@@ -2718,6 +2736,7 @@ describe("UI primitives", () => {
         archived_sessions_count: 2,
         archived_bytes: 1024 * 1024,
         cache_and_orphans_bytes: 512 * 1024,
+        blob_cache_bytes: 128 * 1024,
         orphan_dirs_count: 1,
         data_dir: "/home/user/.local/share/meta-harness",
         workspaces_dir: "/home/user/.meta-harness/workspaces",
@@ -2753,6 +2772,8 @@ describe("UI primitives", () => {
     await waitFor(() => {
       expect(screen.getByText("5.00 MB")).toBeTruthy();
       expect(screen.getByText("Archived Sessions (2)")).toBeTruthy();
+      expect(screen.getByText("Git Blob Cache")).toBeTruthy();
+      expect(screen.getByText("128.0 KB")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Delete Archived Sessions/i }));

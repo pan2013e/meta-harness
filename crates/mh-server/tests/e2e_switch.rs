@@ -16,6 +16,16 @@ use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 // watchdog latency set their own deadlines.
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
 
+async fn successful_ssh_json(response: reqwest::Response) -> Value {
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        status.is_success(),
+        "SSH fixture request failed with {status}: {body}"
+    );
+    body
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
     use mh_core::{Project, WsEvent};
@@ -76,26 +86,9 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         server.abort();
         return;
     }
-    let probe: Value = http
-        .post(check)
-        .json(&location)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let probe = successful_ssh_json(http.post(check).json(&location).send().await.unwrap()).await;
     assert_eq!(probe["driver"]["available"], true);
-    let attached: Value = attach()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let attached = successful_ssh_json(attach().await.unwrap()).await;
     let project: Project = serde_json::from_value(attached["project"].clone()).unwrap();
     assert_eq!(project.kind, mh_core::ProjectKind::Ssh);
     let root_url = format!("{base}/api/projects/{}", project.id);
@@ -187,7 +180,13 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
     .unwrap();
     assert_eq!(
         std::fs::read_to_string(right.path.join("conflict.txt")).unwrap(),
-        "claude edit"
+        "claude edit",
+        "ACP write to the mount failed. Canonical target: {:?}. Turn activity: {:?}",
+        dunce::canonicalize(right.path.join("conflict.txt")),
+        engine
+            .store
+            .list_trajectory_events(question.turn_id.as_deref().unwrap())
+            .unwrap(),
     );
     assert_eq!(
         std::fs::read_to_string(left.path.join("conflict.txt")).unwrap(),
@@ -208,7 +207,7 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         "codex",
         r#"[MOCK:WRITE path="conflict.txt" content="codex edit"] [MOCK:SH cmd="test -f .git && test $(cat conflict.txt | cut -c1-5) = codex && printf returned > tracked.txt"]"#,
     );
-    tokio::time::timeout(
+    let (clean_turn, _) = tokio::time::timeout(
         FIXTURE_TIMEOUT,
         engine.execute_member_turn(&session.id, "clean", codex, TurnPurpose::Normal),
     )
@@ -221,8 +220,22 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         .join("_integration");
     assert_eq!(
         std::fs::read_to_string(checkout.join("tracked.txt")).unwrap(),
-        "returned"
+        "returned",
+        "The SSH broker command did not return its file change. Turn activity: {:?}",
+        engine.store.list_trajectory_events(&clean_turn).unwrap(),
     );
+    let fetched = http
+        .get(format!("{session_url}/files/tracked.txt"))
+        .send()
+        .await
+        .unwrap();
+    let status = fetched.status();
+    let body = fetched.text().await.unwrap();
+    assert!(
+        status.is_success(),
+        "SSH mounted-file request failed with {status}: {body}"
+    );
+    assert_eq!(body, "returned");
     assert_eq!(
         std::fs::read_to_string(remote_integration.join("conflict.txt")).unwrap(),
         "codex edit"
@@ -262,17 +275,40 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         .unwrap()
         .unwrap()
         .unwrap();
-    tokio::time::timeout(FIXTURE_TIMEOUT, async {
-        while std::fs::read_to_string(remote_integration.join("conflict.txt"))
-            .ok()
-            .as_deref()
-            != Some("executor resolved")
-        {
-            tokio::time::sleep(Duration::from_millis(25)).await;
+    let resolved_check = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        let resolved_commit = loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.session_id == session.id
+                && message.chain_id == "parallel"
+                && message.kind == MessageKind::MergeNotice
+                && let Some(commit) = message.metadata["merged_sha"].as_str()
+            {
+                break commit.to_owned();
+            }
+        };
+        loop {
+            if let WsEvent::GitCheckUpdated { session_id, check } = events.recv().await.unwrap()
+                && session_id == session.id
+                && check.commit_sha == resolved_commit
+                && check.status != mh_core::GitCheckOutcome::Running
+            {
+                break check;
+            }
         }
     })
     .await
-    .unwrap();
+    .expect("the resolved integration commit should finish its post-merge check");
+    assert_ne!(resolved_check.commit_sha, check.commit_sha);
+    assert_eq!(
+        resolved_check.status,
+        mh_core::GitCheckOutcome::Passed,
+        "{}",
+        resolved_check.output_excerpt
+    );
+    assert_eq!(
+        std::fs::read_to_string(remote_integration.join("conflict.txt")).unwrap(),
+        "executor resolved"
+    );
     assert!(
         engine
             .store
@@ -320,6 +356,105 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         mh_acp::get_head_sha(&root).await.as_deref(),
         promoted["result"]["new_head_sha"].as_str()
     );
+    // The interactive SSH connection must not hold the checkout's command lock.
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+    let ws_url = session_url.replacen("http://", "ws://", 1);
+    let (mut shell, _) = connect_async(format!("{ws_url}/pty")).await.unwrap();
+    let mut output = String::new();
+    let ready = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        let mut cursor_replies = 0;
+        while let Some(frame) = shell.next().await {
+            if let Message::Text(frame) = frame.unwrap() {
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                assert_ne!(frame["type"], "error", "{frame}");
+                assert_ne!(frame["type"], "exit", "{output:?}");
+                if let Some(data) = frame["data"].as_str() {
+                    output.push_str(data);
+                    if output.contains("SSH_FIXTURE_READY") {
+                        return;
+                    }
+                }
+                let queries = output.matches("\x1b[6n").count();
+                if queries > cursor_replies {
+                    shell
+                        .send(Message::Text(
+                            json!({"type":"input","data":"\x1b[1;1R"})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    cursor_replies = queries;
+                }
+            }
+        }
+        panic!("SSH shell closed before it was ready");
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "SSH shell did not send a readiness marker: {output:?}"
+    );
+    let primary_tracked = std::fs::read(root.join("tracked.txt")).unwrap();
+    let run: Value = tokio::time::timeout(Duration::from_secs(15), async {
+        http
+            .post(format!("{session_url}/run-command"))
+            .json(&json!({"command":"printf via-http > tracked.txt; printf remote-stdout; printf remote-stderr >&2"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }).await.unwrap();
+    assert_eq!(run["exit_code"], 0);
+    assert_eq!(run["stdout"], "remote-stdout");
+    assert_eq!(run["stderr"], "remote-stderr");
+    assert_eq!(
+        std::fs::read(checkout.join("tracked.txt")).unwrap(),
+        b"via-http"
+    );
+    assert_eq!(
+        std::fs::read(remote_integration.join("tracked.txt")).unwrap(),
+        b"via-http"
+    );
+    assert_eq!(
+        std::fs::read(root.join("tracked.txt")).unwrap(),
+        primary_tracked
+    );
+    let probe = b"ssh-shell-remained-open";
+    shell
+        .send(Message::Ping(probe.as_slice().into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while let Some(frame) = shell.next().await {
+            match frame.unwrap() {
+                Message::Pong(data) if data.as_ref() == probe => return,
+                Message::Text(frame) => {
+                    let frame: Value = serde_json::from_str(&frame).unwrap();
+                    assert_ne!(frame["type"], "exit");
+                    assert_ne!(frame["type"], "error", "{frame}");
+                }
+                _ => {}
+            }
+        }
+        panic!("SSH shell did not remain open through the discrete command");
+    })
+    .await
+    .unwrap();
+    shell
+        .send(Message::Text(r#"{"type":"terminate"}"#.into()))
+        .await
+        .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while shell.next().await.is_some() {}
+    })
+    .await
+    .unwrap();
     http.patch(&session_url)
         .json(&json!({"archived":true}))
         .send()
@@ -328,6 +463,265 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         .error_for_status()
         .unwrap();
     assert!(!remote_integration.exists());
+    let managed = std::path::Path::new(&project.root_path);
+    assert!(managed.exists());
+    http.delete(format!("{base}/api/projects/{}", project.id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(!managed.exists());
+    assert!(root.join(".git").is_dir());
+    assert_eq!(
+        std::fs::read(root.join("tracked.txt")).unwrap(),
+        primary_tracked
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn storage_cleanup_keeps_live_ssh_manifests_and_clears_them_when_unused() {
+    let (base, _, server, temp, paths) = start_test_server_with_paths().await;
+    let registered = temp.path().join("registered-ssh");
+    std::fs::create_dir(&registered).unwrap();
+    mh_acp::ssh_worktrees::register(
+        &registered,
+        "offline",
+        "/remote/repo",
+        std::path::Path::new(env!("CARGO_BIN_EXE_mh-test-fixture")),
+        &paths.data_dir,
+    )
+    .unwrap();
+    let manifest = paths.data_dir.join("cache/ssh-manifests/fixture");
+    let unrelated = paths.data_dir.join("cache/temporary");
+    std::fs::write(&manifest, "live manifest").unwrap();
+    std::fs::write(&unrelated, "disposable cache").unwrap();
+    let http = reqwest::Client::new();
+    let cleanup = || async {
+        http.post(format!("{base}/api/storage/cleanup"))
+            .json(&json!({"action":"clear_caches"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+    };
+    cleanup().await;
+    assert_eq!(std::fs::read(&manifest).unwrap(), b"live manifest");
+    assert!(!unrelated.exists());
+    mh_acp::ssh_worktrees::unregister(&registered);
+    cleanup().await;
+    assert!(!manifest.exists());
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ssh_checkout_round_trips_large_files_and_reconciles_interleaved_changes() {
+    use mh_acp::ssh_worktrees::RemoteWorktree;
+    use mh_core::Session;
+    use std::path::Path;
+
+    if !mh_acp::virtual_worktrees::probe_vfs_driver().available {
+        return;
+    }
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("round trip");
+    std::fs::create_dir_all(root.join("shape/child")).unwrap();
+    std::fs::write(root.join("shape/child/original.txt"), "old").unwrap();
+    std::fs::write(root.join("local-wins.txt"), "base").unwrap();
+    std::fs::write(root.join("file-to-dir"), "old file").unwrap();
+    std::fs::write(root.join(".gitignore"), "*.ignored\n").unwrap();
+    init_git_repo(&root).await.unwrap();
+    std::fs::write(temp.path().join(".ssh-fixture"), "").unwrap();
+    let target = format!(
+        "fixture-{}",
+        hex::encode(temp.path().to_string_lossy().as_bytes())
+    );
+    let remote_path = dunce::simplified(&root)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let remote_path = if cfg!(windows) {
+        format!("/{}{}", &remote_path[..1], &remote_path[2..])
+    } else {
+        remote_path
+    };
+    let client = reqwest::Client::new();
+    let attached = successful_ssh_json(
+        client
+            .post(format!("{base}/api/projects"))
+            .json(&json!({"kind":"ssh", "ssh_target": target, "ssh_remote_path":remote_path}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let project = attached["project"]["id"].as_str().unwrap();
+    let response = successful_ssh_json(
+        client
+            .post(format!("{base}/api/projects/{project}/sessions"))
+            .json(&json!({"title":"SSH transfer regression", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let session: Session = serde_json::from_value(response["session"].clone()).unwrap();
+    let local = Path::new(session.integration_wt_path.as_ref().unwrap());
+    let remote = root
+        .join(".meta-harness/worktrees")
+        .join(&session.id)
+        .join("_integration");
+    let checkout = mh_acp::ssh_worktrees::lookup(local).unwrap();
+
+    async fn run(checkout: &Arc<RemoteWorktree>, script: &str) -> Vec<u8> {
+        let command = tokio::time::timeout(
+            FIXTURE_TIMEOUT,
+            checkout.prepare_command(Path::new(""), script, false),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(command.args.iter().any(|arg| arg == "-T"));
+        assert!(!command.args.iter().any(|arg| arg == "-tt"));
+        let result = tokio::process::Command::new(&command.program)
+            .args(&command.args)
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        command.finish(false).await.unwrap();
+        result.stdout
+    }
+
+    let binary: Vec<u8> = (0..=255).cycle().take(197_621).collect();
+    let text = "large UTF-8 file — line\n".repeat(9_000);
+    std::fs::write(local.join("binary.bin"), &binary).unwrap();
+    std::fs::write(local.join("text.txt"), &text).unwrap();
+    std::fs::write(local.join("empty.txt"), "").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("-target", local.join("link")).unwrap();
+    run(&checkout, ":").await;
+    assert_eq!(std::fs::read(remote.join("binary.bin")).unwrap(), binary);
+    assert_eq!(
+        std::fs::read_to_string(remote.join("text.txt")).unwrap(),
+        text
+    );
+    assert_eq!(std::fs::read(remote.join("empty.txt")).unwrap(), b"");
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_link(remote.join("link")).unwrap(),
+        Path::new("-target")
+    );
+    std::fs::write(local.join("binary.bin"), b"truncated").unwrap();
+    std::fs::write(local.join("text.txt"), "").unwrap();
+    std::fs::remove_file(local.join("empty.txt")).unwrap();
+    run(&checkout, ":").await;
+    assert_eq!(
+        std::fs::read(remote.join("binary.bin")).unwrap(),
+        b"truncated"
+    );
+    assert_eq!(std::fs::read(remote.join("text.txt")).unwrap(), b"");
+    assert!(!remote.join("empty.txt").exists());
+
+    run(
+        &checkout,
+        r#"mkdir made; printf new > made/file; printf ignored > remote.ignored
+        rm binary.bin shape/child/original.txt file-to-dir
+        rmdir shape/child shape; printf replacement > shape
+        mkdir file-to-dir; printf nested > file-to-dir/after"#,
+    )
+    .await;
+    assert_eq!(std::fs::read(local.join("made/file")).unwrap(), b"new");
+    assert!(!local.join("remote.ignored").exists());
+    assert!(!local.join("binary.bin").exists());
+    assert_eq!(std::fs::read(local.join("shape")).unwrap(), b"replacement");
+    assert_eq!(
+        std::fs::read(local.join("file-to-dir/after")).unwrap(),
+        b"nested"
+    );
+
+    let shell = checkout
+        .prepare_interactive(Path::new(""), ":")
+        .await
+        .unwrap();
+    // A discrete command syncs and commits while the interactive reservation remains alive.
+    run(
+        &checkout,
+        r#"printf committed > other.txt
+        git add -- other.txt && git -c user.name=Test -c user.email=test@local commit -qm synced"#,
+    )
+    .await;
+    let advanced = mh_acp::get_head_sha(local).await.unwrap();
+    std::fs::write(local.join("local-wins.txt"), "local after shell launch").unwrap();
+    std::fs::write(remote.join("local-wins.txt"), "remote shell edit").unwrap();
+    std::fs::write(remote.join("shell-only.txt"), "shell edit").unwrap();
+    let control = temp.path().join("ssh-control.log");
+    let log_len = std::fs::metadata(&control).unwrap().len() as usize;
+    shell.finish(false).await.unwrap();
+    assert_eq!(
+        std::fs::read(local.join("local-wins.txt")).unwrap(),
+        b"local after shell launch"
+    );
+    assert_eq!(
+        std::fs::read(local.join("other.txt")).unwrap(),
+        b"committed"
+    );
+    assert_eq!(
+        std::fs::read(local.join("shell-only.txt")).unwrap(),
+        b"shell edit"
+    );
+    let log = std::fs::read_to_string(control).unwrap();
+    assert!(
+        log[log_len..]
+            .lines()
+            .any(|line| line.contains("'diff'") && line.contains(&advanced))
+    );
+    let write_chunks: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once("printf '%b' '"))
+        .filter_map(|(_, tail)| tail.split_once("' >>").map(|(octal, _)| octal))
+        .collect();
+    assert!(write_chunks.len() > 16);
+    assert!(write_chunks.iter().all(|chunk| chunk.len() <= 8 * 1024 * 5));
+
+    let remote_parent = remote.parent().unwrap();
+    let local_parent = local.parent().unwrap();
+    let suffix = "11111111111111111111111111111111";
+    for scratch in [
+        format!(".command-{suffix}"),
+        format!(".review-{suffix}"),
+        format!(".review-{suffix}.lock"),
+    ] {
+        std::fs::write(remote_parent.join(scratch), "abandoned managed scratch").unwrap();
+    }
+    std::fs::write(remote_parent.join(".review-user-file"), "preserve remote").unwrap();
+    std::fs::write(local_parent.join("user-file"), "preserve local").unwrap();
+    drop(checkout);
+    mh_acp::prune_session_worktree_checkouts(
+        Path::new(attached["project"]["root_path"].as_str().unwrap()),
+        &session.id,
+    )
+    .await
+    .unwrap();
+    assert!(!remote.exists());
+    assert!(!local.exists());
+    assert!(!local_parent.join(".vfs-upper").exists());
+    assert_eq!(
+        std::fs::read(local_parent.join("user-file")).unwrap(),
+        b"preserve local"
+    );
+    assert_eq!(
+        std::fs::read(remote_parent.join(".review-user-file")).unwrap(),
+        b"preserve remote"
+    );
+    assert_eq!(std::fs::read_dir(remote_parent).unwrap().count(), 1);
     engine.supervisor.shutdown_all().await;
     server.abort();
 }
@@ -4586,17 +4980,19 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
         .unwrap()
         .error_for_status()
         .unwrap();
-    let created: Value = http
+    let created = http
         .post(format!("{project_url}/sessions"))
         .json(&json!({"title":"Virtual worktree", "orchestrator_member":"codex"}))
         .send()
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
         .unwrap();
+    let status = created.status();
+    let body = created.text().await.unwrap();
+    assert!(
+        status.is_success(),
+        "virtual session creation returned {status}: {body}"
+    );
+    let created: Value = serde_json::from_str(&body).unwrap();
     let sid = created["session"]["id"].as_str().unwrap();
     let checkout =
         std::path::PathBuf::from(created["session"]["integration_wt_path"].as_str().unwrap());
@@ -4644,6 +5040,63 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
     assert!(trace.contains("vfs-fsmonitor"), "{trace}");
     assert!(!trace.contains("failed to run"), "{trace}");
 
+    {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+        let ws_base = base.replacen("http://", "ws://", 1);
+        let (mut shell, _) = connect_async(format!("{ws_base}/api/sessions/{sid}/pty"))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut output = String::new();
+            while let Some(frame) = shell.next().await {
+                let Message::Text(frame) = frame.unwrap() else {
+                    continue;
+                };
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                assert_ne!(frame["type"], "error");
+                if frame["type"] == "cwd" {
+                    let cmd = if cfg!(windows) {
+                        "Write-Output $env:MH_VFS_MONITOR_TOKEN; Write-Output ('MONITOR_'+'DONE')\r"
+                    } else {
+                        "printf '%s\\n' \"$MH_VFS_MONITOR_TOKEN\" 'MONITOR_''DONE'\n"
+                    };
+                    shell
+                        .send(Message::Text(
+                            json!({"type":"input", "data":cmd}).to_string().into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+                if let Some(data) = frame["data"].as_str() {
+                    if data.contains("\x1b[6n") {
+                        shell
+                            .send(Message::Text(
+                                json!({"type":"input", "data":"\x1b[1;1R"})
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .unwrap();
+                    }
+                    output.push_str(data);
+                    if output.contains("MONITOR_DONE") {
+                        assert!(
+                            output.contains(&capability),
+                            "the local shell did not receive its mount's capability"
+                        );
+                        return;
+                    }
+                }
+            }
+            panic!("the local shell did not complete the capability check");
+        })
+        .await
+        .unwrap();
+        shell.close(None).await.unwrap();
+    }
+
     engine
         .execute_member_turn(
             sid,
@@ -4668,11 +5121,20 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
             .unwrap(),
         "primary"
     );
+    let view = mh_acp::virtual_worktrees::workspace(&checkout).unwrap();
+    let dirty_paths = view.dirty_paths();
     assert!(
-        mh_acp::virtual_worktrees::workspace(&checkout)
+        dirty_paths.is_empty(),
+        "dirty paths {dirty_paths:?}, mounted revision {}, Git HEAD {:?}, messages {:?}",
+        view.revision(),
+        mh_acp::get_head_sha(&checkout).await,
+        engine
+            .store
+            .list_messages(sid, None, 100)
             .unwrap()
-            .dirty_paths()
-            .is_empty()
+            .into_iter()
+            .map(|message| message.content)
+            .collect::<Vec<_>>()
     );
     let delta = http
         .post(&monitor)
@@ -4692,13 +5154,18 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
             .skip(1)
             .any(|path| path == b"tracked.txt")
     );
-    http.patch(format!("{base}/api/sessions/{sid}"))
+    let archived = http
+        .patch(format!("{base}/api/sessions/{sid}"))
         .json(&json!({"archived":true}))
         .send()
         .await
-        .unwrap()
-        .error_for_status()
         .unwrap();
+    let status = archived.status();
+    assert!(
+        status.is_success(),
+        "virtual session archive returned {status}: {}",
+        archived.text().await.unwrap()
+    );
     assert!(!checkout.exists());
     assert!(mh_acp::virtual_worktrees::workspace(&checkout).is_none());
     let registered = root.join(".git/worktrees");

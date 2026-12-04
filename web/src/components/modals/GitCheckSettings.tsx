@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
@@ -48,7 +48,7 @@ export function SessionGitSettings({ session }: { session: Session }) {
       {session.last_check_status && <p className="text-xs text-ink-soft" role="status">{session.last_check_status.summary}</p>}
       {!ssh && <WorkspaceBackendPicker label="Session workspace backend" value={session.workspace_backend_override ?? null}
         onChange={(value) => void changeBackend(value)}
-        inherit disabled={saving} />}
+        inherit={session.project_id != null} disabled={saving} />}
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={action} disabled={saving}>Save session check</button>
         {session.project_id && <button type="button" className={action} disabled={saving}
@@ -64,6 +64,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const [directories, setDirectories] = useState(project.cow_seed_dirs?.join("\n") ?? "");
   const [saving, setSaving] = useState(false);
   const [backend, setBackend] = useState<WorkspaceBackend>(project.workspace_backend ?? "native");
+  useEffect(() => setBackend(project.workspace_backend ?? "native"), [project.id, project.workspace_backend]);
   const save = async () => {
     setSaving(true);
     try {
@@ -74,6 +75,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
       });
       setCommand(result.project.check_command ?? "");
       setDirectories(result.project.cow_seed_dirs?.join("\n") ?? "");
+      setBackend(result.project.workspace_backend ?? "native");
       useAppStore.getState().handleWsEvent({ type: "projects.changed" });
     } catch (error) {
       reportInAppError(error);

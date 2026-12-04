@@ -18,7 +18,7 @@ export function WorkspaceBackendPicker({ label, value, onChange, inherit, disabl
   return <div className="space-y-1">
     <label className="block space-y-1 text-xs font-medium text-ink-soft">
       <span>{label}</span>
-      <select value={value ?? "inherit"} disabled={disabled}
+      <select value={value ?? (inherit ? "inherit" : "native")} disabled={disabled}
         className="block w-full rounded-lg border border-line bg-elevated px-3 py-2 text-xs text-ink"
         onChange={(event) => onChange(event.currentTarget.value === "inherit" ? null
           : event.currentTarget.value === "vfs" ? "vfs" : "native")}>

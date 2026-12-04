@@ -85,7 +85,18 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         .allowed_profile_dir
         .as_deref()
         .and_then(|path| mh_core::normalize_path(path).ok());
-    let mut protected = vec![data.clone(), workspace.clone()];
+    let mut private = vec![data.clone()];
+    if let Some(ssh) = dirs::home_dir()
+        .and_then(|home| mh_core::normalize_path(&home.join(".ssh")).ok())
+        .filter(|ssh| ssh.is_dir())
+    {
+        private.push(ssh);
+    }
+    if let Some(ssh) = &policy.ssh_config_dir {
+        private.push(mh_core::normalize_for_create(ssh)?);
+    }
+    let mut protected = private.clone();
+    protected.push(workspace.clone());
     for boundary in &policy.workspace_boundaries {
         protected.push(mh_core::normalize_for_create(boundary)?);
     }
@@ -107,15 +118,23 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         grant_if_present(&ruleset, path, READ | WRITE, &protected)?;
     }
     grant_if_present(&ruleset, Path::new("/dev/null"), READ | WRITE, &protected)?;
-    grant_if_present(&ruleset, &workspace, READ, std::slice::from_ref(&data))?;
+    grant_if_present(&ruleset, &workspace, READ, &private)?;
+    if let Some(ssh) = &policy.ssh_config_dir {
+        grant_if_present(
+            &ruleset,
+            ssh,
+            LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR,
+            std::slice::from_ref(&data),
+        )?;
+    }
     if let Some(profile) = &profile {
         // A profile under the data directory is the one explicitly allowed exception.
-        let exclude = if data.starts_with(profile) {
-            std::slice::from_ref(&data)
-        } else {
-            &[]
-        };
-        grant_if_present(&ruleset, profile, READ | WRITE, exclude)?;
+        let exclude = private
+            .iter()
+            .filter(|path| path.starts_with(profile))
+            .cloned()
+            .collect::<Vec<_>>();
+        grant_if_present(&ruleset, profile, READ | WRITE, &exclude)?;
     }
     if !policy.read_only_workspace {
         let candidates = [
@@ -128,24 +147,19 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
                 .map(|dir| dir.join("objects")),
         ];
         for candidate in candidates.into_iter().flatten() {
-            grant_if_present(
-                &ruleset,
-                &candidate,
-                READ | WRITE,
-                std::slice::from_ref(&data),
-            )?;
+            grant_if_present(&ruleset, &candidate, READ | WRITE, &private)?;
         }
         if let Some(reflog) = &policy.branch_log_file {
             grant_if_present(
                 &ruleset,
                 reflog,
                 READ | LANDLOCK_ACCESS_FS_WRITE_FILE,
-                std::slice::from_ref(&data),
+                &private,
             )?;
         }
     }
     if let Some(common) = &policy.git_common_dir {
-        grant_if_present(&ruleset, common, READ, std::slice::from_ref(&data))?;
+        grant_if_present(&ruleset, common, READ, &private)?;
     }
     Ok(ruleset)
 }

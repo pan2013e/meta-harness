@@ -34,6 +34,21 @@ pub(crate) fn collect(
             continue;
         };
         let mut entry = Entry::directory(0o755);
+        if let Ok(modified) = metadata.modified() {
+            entry.times = crate::manifest::FileTimes::at(modified.into());
+            if let Ok(accessed) = metadata.accessed() {
+                entry.times.accessed = accessed.into();
+            }
+            #[cfg(unix)]
+            {
+                use crate::manifest::Timestamp;
+                use std::os::unix::fs::MetadataExt;
+                entry.times.changed = Timestamp {
+                    seconds: metadata.ctime(),
+                    nanos: u32::try_from(metadata.ctime_nsec()).unwrap_or_default(),
+                };
+            }
+        }
         if metadata.is_symlink() {
             let Ok(target) = dunce::canonicalize(&path) else {
                 continue;

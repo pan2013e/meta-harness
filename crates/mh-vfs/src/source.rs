@@ -128,20 +128,17 @@ pub(crate) fn parse_tree(bytes: &[u8]) -> Result<RamTreeManifest, VfsError> {
         let entry = if kind == EntryKind::Directory {
             Entry::directory(0o755)
         } else {
-            Entry {
+            Entry::new(
                 kind,
-                mode: if kind == EntryKind::Symlink {
+                if kind == EntryKind::Symlink {
                     0o777
                 } else {
                     parsed_mode & 0o777
                 },
-                size: size
-                    .parse::<u64>()
+                size.parse::<u64>()
                     .map_err(|error| VfsError::Git(error.to_string()))?,
-                blob: Some(BlobId::try_from(oid.to_string())?),
-                seed_file: None,
-                seed_link: None,
-            }
+                Some(BlobId::try_from(oid.to_string())?),
+            )
         };
         entries.push((RelPath::try_from(path.to_owned())?, entry));
     }

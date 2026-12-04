@@ -4,18 +4,20 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
+    time::SystemTime,
 };
 
 use tokio::sync::Mutex;
 
 use crate::{
     BlobCache, Entry, EntryKind, RamTreeManifest, RelPath, TreeSource, VfsError,
+    manifest::{FileTimes, Timestamp},
     upper::{Record, SparseUpperDir, UpperState, is_git},
 };
 
 pub struct VirtualWorkspace {
     source: Arc<dyn TreeSource>,
-    manifest: RwLock<Arc<RamTreeManifest>>,
+    manifest: RwLock<(String, Arc<RamTreeManifest>)>,
     cache: BlobCache,
     seeds: BTreeMap<RelPath, Entry>,
     allowed_seed_files: HashSet<PathBuf>,
@@ -49,14 +51,15 @@ impl VirtualWorkspace {
         } else {
             BTreeMap::new()
         };
-        let manifest = source.load_manifest(revision).await?.with_seeds(&seeds)?;
+        let mut manifest = source.load_manifest(revision).await?.with_seeds(&seeds)?;
+        manifest.set_workspace_times(None);
         let allowed_seed_files = seeds
             .values()
             .filter_map(|entry| entry.seed_file.clone())
             .collect();
         Ok(Self {
             source,
-            manifest: RwLock::new(Arc::new(manifest)),
+            manifest: RwLock::new((revision.to_owned(), Arc::new(manifest))),
             cache: BlobCache::open(data_dir)?,
             upper: SparseUpperDir::open(upper_dir)?,
             seeds,
@@ -66,7 +69,29 @@ impl VirtualWorkspace {
     }
 
     fn manifest(&self) -> Arc<RamTreeManifest> {
-        Arc::clone(&self.manifest.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(
+            &self
+                .manifest
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .1,
+        )
+    }
+
+    pub fn revision(&self) -> String {
+        self.manifest
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .clone()
+    }
+
+    pub fn change_cursor(&self) -> String {
+        self.upper.change_cursor()
+    }
+
+    pub fn changes_since(&self, cursor: &str) -> Option<Vec<RelPath>> {
+        self.upper.changes_since(cursor).1
     }
 
     pub fn lookup(&self, path: &RelPath) -> Result<Entry, VfsError> {
@@ -88,18 +113,35 @@ impl VirtualWorkspace {
         offset: u64,
         amount: usize,
     ) -> Result<Vec<u8>, VfsError> {
-        let manifest = self.manifest();
-        let record = self
-            .upper
-            .read_state(|state| entry(&manifest, state, path))?;
-        if record.meta.kind != EntryKind::File {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
-        let mut file = self.open_file(&record).await?;
+        let mut file = self.open_regular_file(path).await?;
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
         file.take(amount as u64).read_to_end(&mut data)?;
         Ok(data)
+    }
+
+    /// Open a regular file from the workspace without following links.
+    pub async fn open_regular_file(&self, path: &RelPath) -> Result<File, VfsError> {
+        let manifest = self.manifest();
+        let (record, data) = self.upper.read_state(|state| {
+            let record = entry(&manifest, state, path)?;
+            if record.meta.kind != EntryKind::File {
+                return Err(VfsError::from(io::ErrorKind::InvalidInput));
+            }
+            // Pin an existing upper file before replace can retire its name.
+            let data = record
+                .data
+                .as_deref()
+                .map(|id| {
+                    Ok::<_, VfsError>(mh_core::scoped_file::open_read(&self.upper.data_path(id)?)?)
+                })
+                .transpose()?;
+            Ok::<_, VfsError>((record, data))
+        })?;
+        match data {
+            Some(file) => Ok(file),
+            None => self.open_file(&record).await,
+        }
     }
 
     pub async fn readlink(&self, path: &RelPath) -> Result<Vec<u8>, VfsError> {
@@ -159,9 +201,50 @@ impl VirtualWorkspace {
         file.seek(SeekFrom::Start(offset))?;
         file.write_all(bytes)?;
         current.meta.size = file.metadata()?.len();
+        let now = SystemTime::now().into();
+        current.meta.times.modified = now;
+        current.meta.times.changed = now;
+        state.times.remove(path);
         state.records.insert(path.clone(), current.into());
         self.persist(state, std::slice::from_ref(path))?;
         Ok(bytes.len())
+    }
+
+    /// Replace or create a regular file in a single overlay mutation.
+    pub async fn replace_file(&self, path: &RelPath, bytes: &[u8]) -> Result<(), VfsError> {
+        let _guard = self.mutate.lock().await;
+        let manifest = self.manifest();
+        let mut state = self.upper.snapshot();
+        let now = SystemTime::now().into();
+        let (mut meta, created) = match entry(&manifest, &state, path) {
+            Ok(visible) if visible.meta.kind == EntryKind::File => (visible.meta, false),
+            Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
+            Err(VfsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                check_parent(&manifest, &state, path)?;
+                let mut meta = Entry::new(EntryKind::File, 0o644, 0, None);
+                meta.times = FileTimes::at(now);
+                (meta, true)
+            }
+            Err(error) => return Err(error),
+        };
+        meta.size = bytes.len() as u64;
+        meta.blob = None;
+        meta.seed_file = None;
+        meta.times.modified = now;
+        meta.times.changed = now;
+        state.records.insert(
+            path.clone(),
+            Record::Entry {
+                meta,
+                data: Some(self.upper.allocate(bytes)?),
+                symlink: None,
+            },
+        );
+        state.times.remove(path);
+        if created {
+            update_parent_times(&manifest, &mut state, path, now)?;
+        }
+        self.persist(state, std::slice::from_ref(path))
     }
 
     async fn copy_up(&self, mut current: Visible) -> Result<Visible, VfsError> {
@@ -179,19 +262,68 @@ impl VirtualWorkspace {
         mode: Option<u32>,
         size: Option<u64>,
     ) -> Result<Entry, VfsError> {
+        self.setattr_with_times(path, mode, size, None, None).await
+    }
+
+    pub async fn set_times(
+        &self,
+        path: &RelPath,
+        accessed: Option<SystemTime>,
+        modified: Option<SystemTime>,
+    ) -> Result<Entry, VfsError> {
+        self.setattr_with_times(path, None, None, accessed, modified)
+            .await
+    }
+
+    pub(crate) async fn setattr_with_times(
+        &self,
+        path: &RelPath,
+        mode: Option<u32>,
+        size: Option<u64>,
+        accessed: Option<SystemTime>,
+        modified: Option<SystemTime>,
+    ) -> Result<Entry, VfsError> {
         let _guard = self.mutate.lock().await;
         let manifest = self.manifest();
         let mut state = self.upper.snapshot();
-        let mut visible = self.copy_up(entry(&manifest, &state, path)?).await?;
+        let mut visible = entry(&manifest, &state, path)?;
+        let now = SystemTime::now().into();
         if let Some(mode) = mode {
             visible.meta.mode = mode & 0o777;
         }
         if let Some(size) = size {
+            if visible.meta.kind != EntryKind::File {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            if size == 0 && visible.data.is_none() {
+                visible.data = Some(self.upper.allocate(&[])?);
+                visible.meta.blob = None;
+                visible.meta.seed_file = None;
+            } else {
+                visible = self.copy_up(visible).await?;
+            }
             let id = visible.data.as_deref().ok_or(io::ErrorKind::InvalidInput)?;
             mh_core::scoped_file::open_write(&self.upper.data_path(id)?)?.set_len(size)?;
             visible.meta.size = size;
+            visible.meta.times.modified = now;
         }
+        if let Some(accessed) = accessed {
+            visible.meta.times.accessed = accessed.into();
+        }
+        if let Some(modified) = modified {
+            visible.meta.times.modified = modified.into();
+        }
+        if mode.is_none() && size.is_none() {
+            if accessed.is_some() || modified.is_some() {
+                visible.meta.times.changed = now;
+                state.times.insert(path.clone(), visible.meta.times);
+                self.upper.replace(state, std::slice::from_ref(path))?;
+            }
+            return Ok(visible.meta);
+        }
+        visible.meta.times.changed = now;
         let meta = visible.meta.clone();
+        state.times.remove(path);
         state.records.insert(path.clone(), visible.into());
         self.persist(state, std::slice::from_ref(path))?;
         Ok(meta)
@@ -211,14 +343,9 @@ impl VirtualWorkspace {
         if entry(&manifest, &state, path).is_ok() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let meta = Entry {
-            kind,
-            mode: mode & 0o777,
-            size: bytes.len() as u64,
-            blob: None,
-            seed_file: None,
-            seed_link: None,
-        };
+        let now = SystemTime::now().into();
+        let mut meta = Entry::new(kind, mode & 0o777, bytes.len() as u64, None);
+        meta.times = FileTimes::at(now);
         let data = if kind == EntryKind::File {
             Some(self.upper.allocate(bytes)?)
         } else {
@@ -233,6 +360,8 @@ impl VirtualWorkspace {
                 symlink,
             },
         );
+        state.times.remove(path);
+        update_parent_times(&manifest, &mut state, path, now)?;
         self.persist(state, std::slice::from_ref(path))?;
         Ok(meta)
     }
@@ -256,8 +385,9 @@ impl VirtualWorkspace {
         if directory && !children(&manifest, &state, path)?.is_empty() {
             return Err(io::ErrorKind::DirectoryNotEmpty.into());
         }
-        state.records.insert(path.clone(), Record::Whiteout);
-        self.persist(state, std::slice::from_ref(path))
+        whiteout_or_forget(&manifest, &mut state, path);
+        update_parent_times(&manifest, &mut state, path, SystemTime::now().into())?;
+        self.upper.replace(state, std::slice::from_ref(path))
     }
 
     pub async fn rename(
@@ -308,44 +438,76 @@ impl VirtualWorkspace {
             changes.push((old, new, current));
         }
         let mut dirty = Vec::with_capacity(changes.len() * 2);
-        for (old, new, current) in changes {
-            state.records.insert(old.clone(), Record::Whiteout);
+        let now = SystemTime::now().into();
+        for (old, new, mut current) in changes {
+            whiteout_or_forget(&manifest, &mut state, &old);
+            current.meta.times.changed = now;
+            state.times.remove(&new);
             state.records.insert(new.clone(), current.into());
+            if !is_git(&new) {
+                state.dirty.insert(new.clone());
+            }
             dirty.extend([old, new]);
         }
-        self.persist(state, &dirty)
+        update_parent_times(&manifest, &mut state, from, now)?;
+        update_parent_times(&manifest, &mut state, to, now)?;
+        self.upper.replace(state, &dirty)
     }
 
     pub fn dirty_paths(&self) -> Vec<RelPath> {
         self.upper.dirty_paths()
     }
 
+    pub fn synced_paths(&self) -> Vec<RelPath> {
+        self.upper
+            .read_state(|state| state.synced.iter().cloned().collect())
+    }
+
+    /// Tracks which overlay-only paths have been written to an SSH checkout.
+    /// A removal must stay queued until it has reached that checkout.
+    pub async fn mark_synced(&self, path: &RelPath, present: bool) -> Result<(), VfsError> {
+        if is_git(path) || path.is_root() {
+            return Ok(());
+        }
+        let _guard = self.mutate.lock().await;
+        let manifest = self.manifest();
+        if manifest.lookup(path).is_some() {
+            return Ok(());
+        }
+        let mut state = self.upper.snapshot();
+        if present {
+            if !state.synced.insert(path.clone()) {
+                return Ok(());
+            }
+            if entry(&manifest, &state, path).is_err() {
+                state.records.insert(path.clone(), Record::Whiteout);
+                state.dirty.insert(path.clone());
+            }
+        } else {
+            if !state.synced.remove(path) {
+                return Ok(());
+            }
+            if matches!(state.records.get(path), Some(Record::Whiteout)) {
+                state.records.remove(path);
+                state.dirty.remove(path);
+            }
+        }
+        self.upper.replace(state, &[])
+    }
+
     pub async fn discard_changes(&self, paths: &[RelPath]) -> Result<(), VfsError> {
         let _guard = self.mutate.lock().await;
         let mut state = self.upper.snapshot();
         let mut removed = Vec::new();
-        let mut retired = Vec::new();
         for path in paths {
-            if let Some(Record::Entry {
-                data: Some(file), ..
-            }) = state.records.remove(path)
-            {
-                retired.push(file);
-            }
+            state.records.remove(path);
+            state.times.remove(path);
+            state.synced.remove(path);
             if state.dirty.remove(path) {
                 removed.push(path.clone());
             }
         }
-        retired.retain(|file| {
-            !state.records.values().any(|record| {
-            matches!(record, Record::Entry { data: Some(existing), .. } if existing == file)
-        })
-        });
-        self.upper.replace(state, &removed)?;
-        for id in retired {
-            let _ = mh_core::scoped_file::remove_file(&self.upper.data_path(&id)?);
-        }
-        Ok(())
+        self.upper.replace(state, &removed)
     }
 
     pub fn fsmonitor_v2(&self, token: &str) -> Vec<u8> {
@@ -353,20 +515,30 @@ impl VirtualWorkspace {
     }
 
     pub async fn advance(&self, revision: &str, committed: &[RelPath]) -> Result<(), VfsError> {
-        let fresh = self
+        self.advance_with_filemode(revision, committed, true).await
+    }
+
+    pub async fn advance_with_filemode(
+        &self,
+        revision: &str,
+        committed: &[RelPath],
+        filemode: bool,
+    ) -> Result<(), VfsError> {
+        let mut fresh = self
             .source
             .load_manifest(revision)
             .await?
             .with_seeds(&self.seeds)?;
         let _guard = self.mutate.lock().await;
         let previous = self.manifest();
+        fresh.set_workspace_times(Some(&previous));
         let mut state = self.upper.snapshot();
-        let mut retired = Vec::new();
         for path in committed {
             if is_git(path) {
                 continue;
             }
-            let absorbed = match (entry(&previous, &state, path), fresh.lookup(path)) {
+            let current = entry(&previous, &state, path);
+            let absorbed = match (&current, fresh.lookup(path)) {
                 (Err(VfsError::Io(error)), None) if error.kind() == io::ErrorKind::NotFound => true,
                 (Ok(current), Some(meta)) if current.meta.kind == meta.kind => match &meta.blob {
                     Some(blob) => {
@@ -375,40 +547,31 @@ impl VirtualWorkspace {
                             .blob(self.source.as_ref(), blob)
                             .await?
                             .read_to_end(&mut lower)?;
-                        current.meta.mode & 0o100 == meta.mode & 0o100
-                            && self.contents(&current).await? == lower
+                        (!filemode || current.meta.mode & 0o100 == meta.mode & 0o100)
+                            && self.contents(current).await? == lower
                     }
                     None => current.meta.kind == EntryKind::Directory,
                 },
                 _ => false,
             };
             if absorbed {
-                if let Some(Record::Entry {
-                    data: Some(file), ..
-                }) = state.records.remove(path)
-                {
-                    retired.push(file);
+                state.records.remove(path);
+                if let Ok(current) = current {
+                    state.times.insert(path.clone(), current.meta.times);
                 }
                 state.dirty.remove(path);
+                state.synced.remove(path);
             }
         }
-        let remaining = state
-            .records
-            .values()
-            .filter_map(|record| match record {
-                Record::Entry { data, .. } => data.as_deref(),
-                Record::Whiteout => None,
-            })
-            .collect::<std::collections::HashSet<_>>();
-        retired.retain(|id| !remaining.contains(id.as_str()));
+        state.times.retain(|path, _| {
+            fresh.lookup(path).is_some()
+                || matches!(state.records.get(path), Some(Record::Entry { .. }))
+        });
         self.upper.replace(state, committed)?;
         *self
             .manifest
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(fresh);
-        for id in retired {
-            let _ = mh_core::scoped_file::remove_file(&self.upper.data_path(&id)?);
-        }
+            .unwrap_or_else(PoisonError::into_inner) = (revision.to_owned(), Arc::new(fresh));
         Ok(())
     }
 
@@ -458,8 +621,8 @@ fn entry(
         }
         parent = ancestor.parent();
     }
-    match state.records.get(path) {
-        Some(Record::Whiteout) => Err(io::ErrorKind::NotFound.into()),
+    let mut visible = match state.records.get(path) {
+        Some(Record::Whiteout) => Err(VfsError::from(io::ErrorKind::NotFound)),
         Some(Record::Entry {
             meta,
             data,
@@ -478,7 +641,44 @@ fn entry(
                 symlink: None,
             })
             .ok_or_else(|| io::ErrorKind::NotFound.into()),
+    }?;
+    if let Some(times) = state.times.get(path) {
+        visible.meta.times = *times;
+    } else if visible.meta.times == FileTimes::default()
+        && let Some(lower) = manifest
+            .lookup(path)
+            .or_else(|| manifest.lookup(&RelPath::root()))
+    {
+        visible.meta.times = lower.times;
     }
+    Ok(visible)
+}
+
+fn whiteout_or_forget(manifest: &RamTreeManifest, state: &mut UpperState, path: &RelPath) {
+    state.times.remove(path);
+    if manifest.lookup(path).is_some() || state.synced.contains(path) {
+        state.records.insert(path.clone(), Record::Whiteout);
+        if !is_git(path) {
+            state.dirty.insert(path.clone());
+        }
+    } else {
+        state.records.remove(path);
+        state.dirty.remove(path);
+    }
+}
+
+fn update_parent_times(
+    manifest: &RamTreeManifest,
+    state: &mut UpperState,
+    path: &RelPath,
+    now: Timestamp,
+) -> Result<(), VfsError> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut times = entry(manifest, state, &parent)?.meta.times;
+    times.modified = now;
+    times.changed = now;
+    state.times.insert(parent, times);
+    Ok(())
 }
 
 fn children(

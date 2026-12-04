@@ -438,7 +438,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     let remote_command = if let Some(remote) = mh_acp::ssh_worktrees::lookup(&cwd) {
         let prepared = tokio::select! {
             () = access.clone().expires() => { close_expired_socket(&mut initial.socket).await; return; }
-            result = tokio::time::timeout(Duration::from_secs(15), remote.prepare_command(std::path::Path::new(""), "exec sh +m -i", true)) => result,
+            result = tokio::time::timeout(Duration::from_secs(15), remote.prepare_interactive(std::path::Path::new(""), "exec sh +m -i")) => result,
         };
         match prepared {
             Ok(Ok(command)) => Some(command),
@@ -458,7 +458,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     } else {
         None
     };
-    let cmd = if let Some(remote) = &remote_command {
+    let mut cmd = if let Some(remote) = &remote_command {
         let mut cmd = CommandBuilder::new(&remote.program);
         cmd.args(&remote.args);
         cmd.cwd(dunce::simplified(&cwd));
@@ -467,6 +467,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     } else {
         build_utf8_shell_command(&cwd, container)
     };
+    configure_shell_monitor(&mut cmd, &cwd, remote_command.is_some());
     #[cfg(target_os = "linux")]
     let cmd = {
         let mut cmd = cmd;
@@ -706,6 +707,13 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     }
 }
 
+fn configure_shell_monitor(cmd: &mut CommandBuilder, cwd: &std::path::Path, remote: bool) {
+    cmd.env_remove("MH_VFS_MONITOR_TOKEN");
+    if !remote && let Some((_, token)) = mh_acp::virtual_worktrees::monitor_hook(cwd) {
+        cmd.env("MH_VFS_MONITOR_TOKEN", token);
+    }
+}
+
 #[derive(Default)]
 struct TerminalOutput {
     seq: u64,
@@ -790,6 +798,17 @@ pub fn decode_utf8_stream_chunk(pending: &mut Vec<u8>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_shell_does_not_inherit_an_unrelated_fsmonitor_capability() {
+        let tmp = tempfile::tempdir().unwrap();
+        for remote in [false, true] {
+            let mut cmd = CommandBuilder::new("fixture");
+            cmd.env("MH_VFS_MONITOR_TOKEN", "unrelated");
+            configure_shell_monitor(&mut cmd, tmp.path(), remote);
+            assert!(cmd.get_env("MH_VFS_MONITOR_TOKEN").is_none());
+        }
+    }
 
     fn strip_ansi_sequences(s: &str) -> String {
         let mut out = String::with_capacity(s.len());

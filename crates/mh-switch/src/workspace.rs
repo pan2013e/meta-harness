@@ -140,6 +140,7 @@ impl SwitchEngine {
             branch_log_file: None,
             git_common_dir: None,
             allowed_profile_dir: None,
+            ssh_config_dir: None,
             data_dir: self.app_paths.data_dir.clone(),
             worktree_git_dir: None,
         };

@@ -882,6 +882,7 @@ pub async fn delete_project(
             _ => err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
         })?;
         let mut warnings = Vec::new();
+        let mut pruned = true;
         loop {
             let sessions = store.list_sessions(Some(&project_id), true)
                 .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -901,6 +902,7 @@ pub async fn delete_project(
                 let (removed, session_warnings) = remove_session(&state, &session).await?;
                 warnings.extend(session_warnings.into_iter().map(|warning| format!("Session {}. {warning}", session.id)));
                 if !removed {
+                    pruned = false;
                     warnings.push(format!(
                         "Git cleanup was incomplete for session {}. Inspect the worktrees and branches in {}.",
                         session.id, project.root_path
@@ -911,11 +913,64 @@ pub async fn delete_project(
         store.delete_project(&project_id)
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         if project.kind == mh_core::ProjectKind::Ssh {
-            mh_acp::ssh_worktrees::unregister(Path::new(&project.root_path));
+            let root = Path::new(&project.root_path);
+            mh_acp::ssh_worktrees::unregister(root);
+            if pruned
+                && let Err(error) = remove_managed_ssh_project(&state.switch.app_paths.workspaces_dir, root).await
+            {
+                warnings.push(format!("Kept local SSH workspace files in {}. {error}", root.display()));
+            }
         }
         let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
         Ok(Json(json!({ "deleted": true, "harness_warnings": warnings })))
     }).await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
+async fn remove_managed_ssh_project(workspaces: &Path, root: &Path) -> std::io::Result<()> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "The directory is outside managed SSH project storage or is a link.",
+        )
+    };
+    let parent = normalize_path(workspaces)?.join("ssh-projects");
+    let name = root
+        .file_name()
+        .filter(|name| {
+            name.to_str()
+                .and_then(|name| name.strip_prefix("project-"))
+                .is_some_and(|suffix| !suffix.is_empty())
+        })
+        .ok_or_else(invalid)?;
+    let path = match normalize_path(root) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if path != parent.join(name)
+        || storage_link(&tokio::fs::symlink_metadata(root).await?)
+        || storage_link(&tokio::fs::symlink_metadata(&parent).await?)
+        || mh_acp::ssh_worktrees::has_checkout_under(&path)
+    {
+        return Err(invalid());
+    }
+    let metadata = path.join(".meta-harness");
+    for directory in [&metadata, &metadata.join("worktrees")] {
+        match tokio::fs::symlink_metadata(directory).await {
+            Ok(info) if info.is_dir() && !storage_link(&info) => {}
+            Ok(_) => return Err(invalid()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for directory in [metadata.join("worktrees"), metadata, path] {
+        match tokio::fs::remove_dir(directory).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2508,28 +2563,39 @@ pub(crate) async fn read_session_worktree_file(
         Ok(root) => root,
         Err(error) => return error.into_response(),
     };
-    let Ok(root) = dunce::canonicalize(root) else {
-        return (StatusCode::NOT_FOUND, "session workspace not found").into_response();
+    let uses_direct_vfs = cfg!(windows) && mh_acp::virtual_worktrees::workspace(&root).is_some();
+    let canonical_root = if uses_direct_vfs {
+        root.clone()
+    } else {
+        let Ok(root) = dunce::canonicalize(&root) else {
+            return (StatusCode::NOT_FOUND, "session workspace not found").into_response();
+        };
+        root
     };
     let cleaned = rel_path.trim_start_matches(['/', '\\']);
     if cleaned.is_empty() {
         return (StatusCode::BAD_REQUEST, "empty path").into_response();
     }
-    let Ok(candidate) = dunce::canonicalize(root.join(cleaned)) else {
+    let resolve_file = |path: PathBuf| {
+        if uses_direct_vfs {
+            Some(path)
+        } else {
+            dunce::canonicalize(path).ok()
+        }
+    };
+    let Some(candidate) = resolve_file(canonical_root.join(cleaned))
+        .filter(|path| path.starts_with(&canonical_root) && (uses_direct_vfs || path.is_file()))
+    else {
         return (StatusCode::NOT_FOUND, "file not found").into_response();
     };
-    if !candidate.starts_with(&root) || !candidate.is_file() {
-        return (StatusCode::NOT_FOUND, "file not found").into_response();
-    }
     let mime = guess_mime(&candidate.to_string_lossy());
     if let FileAccess::SharedPreview { entry } = access {
-        let entry = root.join(entry.trim_start_matches(['/', '\\']));
-        let scoped = dunce::canonicalize(entry)
-            .ok()
+        let entry = canonical_root.join(entry.trim_start_matches(['/', '\\']));
+        let scoped = resolve_file(entry)
             .and_then(|entry| {
                 Some((
-                    entry.strip_prefix(&root).ok()?.to_path_buf(),
-                    candidate.strip_prefix(&root).ok()?,
+                    entry.strip_prefix(&canonical_root).ok()?.to_path_buf(),
+                    candidate.strip_prefix(&canonical_root).ok()?,
                 ))
             })
             .is_some_and(|(entry, file)| crate::web_preview::permits_file(&entry, file, mime));
@@ -2537,10 +2603,23 @@ pub(crate) async fn read_session_worktree_file(
             return (StatusCode::NOT_FOUND, "file is outside the preview scope").into_response();
         }
     }
-    let Ok(Ok(file)) =
-        tokio::task::spawn_blocking(move || mh_core::scoped_file::open_read(&candidate)).await
-    else {
-        return (StatusCode::FORBIDDEN, "cannot read file").into_response();
+    let file = match mh_acp::virtual_worktrees::open_file_in_registered_checkout(&root, &candidate)
+        .await
+    {
+        Ok(Some(file)) => file,
+        Ok(None) if !uses_direct_vfs => {
+            let Ok(Ok(file)) =
+                tokio::task::spawn_blocking(move || mh_core::scoped_file::open_read(&candidate))
+                    .await
+            else {
+                return (StatusCode::FORBIDDEN, "cannot read file").into_response();
+            };
+            file
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (StatusCode::NOT_FOUND, "file not found").into_response();
+        }
+        _ => return (StatusCode::FORBIDDEN, "cannot read file").into_response(),
     };
     let file = tokio::fs::File::from_std(file);
     let Ok(metadata) = file.metadata().await else {
@@ -2654,14 +2733,33 @@ pub(crate) async fn run_session_preview_command(
     let base_root_owned = active_session_workspace(&state, &sess)
         .await
         .map_err(|(status, error)| err_resp(status, error))?;
-    let base_root = base_root_owned.as_path();
-    let mut cwd = base_root.to_path_buf();
-    if let Some(req_cwd) = body.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let cand = PathBuf::from(req_cwd);
-        if is_path_within(&cand, base_root) && cand.is_dir() {
-            cwd = dunce::canonicalize(&cand).unwrap_or(cand);
+    let uses_direct_vfs =
+        cfg!(windows) && mh_acp::virtual_worktrees::workspace(&base_root_owned).is_some();
+    let base_root = if uses_direct_vfs {
+        base_root_owned
+    } else {
+        normalize_path(&base_root_owned)
+            .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?
+    };
+    let base_root = base_root.as_path();
+    let resolve_directory = |path: &Path| {
+        if uses_direct_vfs {
+            mh_acp::virtual_worktrees::directory_in_registered_checkout(base_root, path)
+                .ok()
+                .flatten()
+        } else {
+            dunce::canonicalize(path)
+                .ok()
+                .filter(|path| path.starts_with(base_root) && path.is_dir())
         }
-    }
+    };
+    let cwd = body
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .and_then(|path| resolve_directory(Path::new(path)))
+        .unwrap_or_else(|| base_root.to_path_buf());
 
     let trimmed = body.command.trim();
     if trimmed == "cd" || trimmed.starts_with("cd ") {
@@ -2676,15 +2774,14 @@ pub(crate) async fn run_session_preview_command(
             let p = PathBuf::from(arg);
             if p.is_absolute() { p } else { cwd.join(p) }
         };
-        if !target.is_dir() || !is_path_within(&target, base_root) {
+        let Some(clean) = resolve_directory(&target) else {
             return Ok(Json(json!({
                 "cwd": dunce::simplified(&cwd).to_string_lossy(),
                 "exit_code": 1,
                 "stdout": "",
                 "stderr": format!("cd: cannot access directory inside session workspace: {}", arg),
             })));
-        }
-        let clean = dunce::canonicalize(&target).unwrap_or(target);
+        };
         return Ok(Json(json!({
             "cwd": dunce::simplified(&clean).to_string_lossy(),
             "exit_code": 0,
@@ -2693,8 +2790,47 @@ pub(crate) async fn run_session_preview_command(
         })));
     }
 
-    let (prog, args) = mh_acp::platform::shell_command_invocation(&body.command);
-    let mut command = tokio::process::Command::new(prog);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let remote_command = if let Some(remote) = mh_acp::ssh_worktrees::lookup(base_root) {
+        let relative = cwd.strip_prefix(base_root).map_err(|_| {
+            err_resp(
+                StatusCode::FORBIDDEN,
+                "Command directory is outside the SSH worktree.",
+            )
+        })?;
+        let script = mh_acp::ssh_worktrees::terminal_script(&body.command, &[], [])
+            .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+        Some(tokio::select! {
+            () = access.clone().expires() => return Err(err_resp(StatusCode::UNAUTHORIZED, "Authentication expired.")),
+            result = tokio::time::timeout_at(deadline, remote.prepare_command(relative, &script, false)) => result
+                .map_err(|_| err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out."))?
+                .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?,
+        })
+    } else {
+        if let Some(project_id) = &sess.project_id
+            && state
+                .switch
+                .store
+                .get_project(project_id)
+                .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?
+                .kind
+                == mh_core::ProjectKind::Ssh
+        {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "The SSH worktree is unavailable.",
+            ));
+        }
+        None
+    };
+    let (program, args) = match &remote_command {
+        Some(remote) => (remote.program.clone(), remote.args.clone()),
+        None => {
+            let (program, args) = mh_acp::platform::shell_command_invocation(&body.command);
+            (PathBuf::from(program), args)
+        }
+    };
+    let mut command = tokio::process::Command::new(program);
     command
         .args(args)
         .current_dir(&cwd)
@@ -2703,9 +2839,39 @@ pub(crate) async fn run_session_preview_command(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     mh_acp::platform::prepare_isolated_command(&mut command);
+    let outcome = tokio::select! {
+        () = access.clone().expires() => Err(err_resp(StatusCode::UNAUTHORIZED, "Authentication expired.")),
+        result = tokio::time::timeout_at(deadline, collect_preview_command(command)) => {
+            result.unwrap_or_else(|_| Err(err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out.")))
+        },
+    };
+    let (status, (stdout, stdout_truncated), (stderr, stderr_truncated)) = outcome?;
+    if let Some(remote) = remote_command {
+        tokio::select! {
+            () = access.expires() => return Err(err_resp(StatusCode::UNAUTHORIZED, "Authentication expired.")),
+            result = tokio::time::timeout_at(deadline, remote.finish(false)) => result
+                .map_err(|_| err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out."))?
+                .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?,
+        }
+    }
+    Ok(Json(json!({
+        "cwd": dunce::simplified(&cwd).to_string_lossy(),
+        "exit_code": status.code().unwrap_or(-1),
+        "stdout": stdout,
+        "stderr": stderr,
+        "stdout_truncated": stdout_truncated,
+        "stderr_truncated": stderr_truncated,
+    })))
+}
+
+type PreviewCommandOutput = (std::process::ExitStatus, (String, bool), (String, bool));
+
+async fn collect_preview_command(
+    mut command: tokio::process::Command,
+) -> Result<PreviewCommandOutput, (StatusCode, Json<Value>)> {
     let mut child = command
         .spawn()
-        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
     let _tree = mh_acp::platform::ProcessTreeGuard::attach(&child);
     let stdout = child
         .stdout
@@ -2715,22 +2881,8 @@ pub(crate) async fn run_session_preview_command(
         .stderr
         .take()
         .ok_or_else(|| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Missing stderr"))?;
-    let collect =
-        async { tokio::try_join!(child.wait(), bounded_output(stdout), bounded_output(stderr)) };
-    let (status, (stdout, stdout_truncated), (stderr, stderr_truncated)) = tokio::select! {
-        () = access.expires() => return Err(err_resp(StatusCode::UNAUTHORIZED, "Authentication expired.")),
-        result = tokio::time::timeout(Duration::from_secs(30), collect) => result
-            .map_err(|_| err_resp(StatusCode::REQUEST_TIMEOUT, "The shell command timed out."))?
-            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?,
-    };
-    Ok(Json(json!({
-        "cwd": dunce::simplified(&cwd).to_string_lossy(),
-        "exit_code": status.code().unwrap_or(-1),
-        "stdout": stdout,
-        "stderr": stderr,
-        "stdout_truncated": stdout_truncated,
-        "stderr_truncated": stderr_truncated,
-    })))
+    tokio::try_join!(child.wait(), bounded_output(stdout), bounded_output(stderr))
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))
 }
 
 async fn bounded_output(
@@ -3392,21 +3544,9 @@ pub async fn cleanup_storage_handler(
                 }
             }
         }
-        for sub in ["cache", "logs"] {
-            if sub == "cache"
-                && state.switch.app_paths.data_dir.join("cache/blobs").is_dir()
-                && !mh_acp::virtual_worktrees::clear_blob_cache(&state.switch.app_paths.data_dir)
-                    .map_err(|error| {
-                        err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-                    })?
-            {
-                continue;
-            }
-            let dir = state.switch.app_paths.data_dir.join(sub);
-            if dir.exists() {
-                let _ = tokio::fs::remove_dir_all(&dir).await;
-            }
-        }
+        clear_storage_caches(&state.switch.app_paths.data_dir)
+            .await
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
     } else {
         let archived = state
             .switch
@@ -3455,6 +3595,41 @@ pub async fn cleanup_storage_handler(
         },
         "storage": after,
     })))
+}
+
+async fn clear_storage_caches(data: &Path) -> Result<(), mh_acp::AcpError> {
+    let data = mh_core::normalize_for_create(data)?;
+    let cache = data.join("cache");
+    if tokio::fs::symlink_metadata(&cache)
+        .await
+        .is_ok_and(|info| info.is_dir() && !storage_link(&info))
+    {
+        mh_acp::virtual_worktrees::clear_blob_cache(&data)?;
+        mh_acp::ssh_worktrees::clear_manifest_cache(&data)?;
+        let mut entries = tokio::fs::read_dir(&cache).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            if matches!(entry.file_name().to_str(), Some("blobs" | "ssh-manifests")) {
+                continue;
+            }
+            let path = entry.path();
+            let info = tokio::fs::symlink_metadata(&path).await?;
+            if !storage_link(&info) && is_path_within(&path, &cache) {
+                if info.is_dir() {
+                    let _ = tokio::fs::remove_dir_all(&path).await;
+                } else if info.is_file() {
+                    let _ = tokio::fs::remove_file(&path).await;
+                }
+            }
+        }
+    }
+    let logs = data.join("logs");
+    if tokio::fs::symlink_metadata(&logs)
+        .await
+        .is_ok_and(|info| info.is_dir() && !storage_link(&info))
+    {
+        let _ = tokio::fs::remove_dir_all(logs).await;
+    }
+    Ok(())
 }
 
 pub async fn internal_mcp_handler(
@@ -3688,6 +3863,52 @@ mod output_limit_tests {
         assert_eq!(
             bounded_output(&b"done"[..]).await.unwrap(),
             ("done".into(), false)
+        );
+    }
+}
+
+#[cfg(test)]
+mod ssh_storage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn deleting_ssh_storage_removes_only_the_exact_managed_empty_tree() {
+        let fixture = tempfile::tempdir().unwrap();
+        let workspaces = fixture.path().join("workspaces");
+        let managed = workspaces.join("ssh-projects/project-registered");
+        let sibling = workspaces.join("ssh-projects/project-other");
+        let outside = fixture.path().join("project-unmanaged");
+        let occupied = workspaces.join("ssh-projects/project-occupied");
+        for root in [&managed, &sibling, &outside, &occupied] {
+            tokio::fs::create_dir_all(root.join(".meta-harness/worktrees"))
+                .await
+                .unwrap();
+        }
+        tokio::fs::write(occupied.join("notes"), "user content")
+            .await
+            .unwrap();
+
+        remove_managed_ssh_project(&workspaces, &managed)
+            .await
+            .unwrap();
+        assert!(!managed.exists());
+        assert!(sibling.is_dir());
+        assert!(
+            remove_managed_ssh_project(&workspaces, &outside)
+                .await
+                .is_err()
+        );
+        assert!(outside.join(".meta-harness/worktrees").is_dir());
+        assert!(
+            remove_managed_ssh_project(&workspaces, &occupied)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            tokio::fs::read_to_string(occupied.join("notes"))
+                .await
+                .unwrap(),
+            "user content"
         );
     }
 }

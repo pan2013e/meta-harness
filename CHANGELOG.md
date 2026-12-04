@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Restore virtual mountpoints on teardown, track file timestamps for incremental builds, and reclaim displaced overlay files. Local virtual Web Shells can use Git's filesystem monitor.
+- Keep SSH Web Shells open while agents work. Run session commands on the SSH host, sync large files and new non-ignored files, and separate SSH diagnostics from file contents.
+- Open the SSH picker without browsing local folders. Submit it with Enter, show the applicable workspace backend choices, and report shared blob cache usage in Storage & Data.
 - Let read-only reviewers work concurrently and keep their executor assignments. Cancel interrupted peer consultations, close finished chat streams to late replies, and reconcile paused dispatches after restart.
 - Keep task permissions on resume and quota failover. Preserve existing local edits and merge ancestry when enforcing write scopes. Use read-only prompts for routing and session titles.
 - Pause the inactivity timer while an ACP terminal waits for exit. Restrict container post-merge checks and worker file access, filter additional provider credentials, and confine dependency seeds to their own directories.

@@ -51,9 +51,9 @@ pub fn probe_vfs_driver() -> DriverStatus {
             driver: "WinFsp",
             available: found,
             detail: if found {
-                "The x64 WinFsp runtime is available."
+                "The WinFsp runtime is available."
             } else {
-                "Install the x64 WinFsp runtime to use virtual worktrees."
+                "Install the WinFsp runtime for this architecture to use virtual worktrees."
             },
         }
     }
@@ -77,11 +77,23 @@ fn native_library_candidate() -> Option<std::path::PathBuf> {
     .into_iter()
     .map(std::path::PathBuf::from);
     #[cfg(windows)]
+    let dll = winfsp_library(std::env::consts::ARCH)?;
+    #[cfg(windows)]
     let mut candidates = ["ProgramFiles(x86)", "ProgramFiles"]
         .into_iter()
         .filter_map(std::env::var_os)
-        .map(|base| std::path::PathBuf::from(base).join("WinFsp/bin/winfsp-x64.dll"));
+        .map(|base| std::path::PathBuf::from(base).join("WinFsp/bin").join(dll));
     candidates.find(|path| path.is_absolute() && path.is_file())
+}
+
+#[cfg(windows)]
+fn winfsp_library(arch: &str) -> Option<&'static str> {
+    match arch {
+        "x86" => Some("winfsp-x86.dll"),
+        "x86_64" => Some("winfsp-x64.dll"),
+        "aarch64" => Some("winfsp-a64.dll"),
+        _ => None,
+    }
 }
 
 pub struct MountedWorkspace {
@@ -94,6 +106,24 @@ pub struct MountedWorkspace {
 
 impl MountedWorkspace {
     pub async fn mount(workspace: Arc<VirtualWorkspace>, target: &Path) -> Result<Self, VfsError> {
+        Self::mount_at(workspace, target, false).await
+    }
+
+    /// Mount a checkout whose .git pointer is already stored in the overlay.
+    pub async fn mount_git_worktree(
+        workspace: Arc<VirtualWorkspace>,
+        target: &Path,
+    ) -> Result<Self, VfsError> {
+        Self::mount_at(workspace, target, true).await
+    }
+
+    async fn mount_at(
+        workspace: Arc<VirtualWorkspace>,
+        target: &Path,
+        git_worktree: bool,
+    ) -> Result<Self, VfsError> {
+        #[cfg(not(windows))]
+        let _ = git_worktree;
         let status = probe_vfs_driver();
         if !status.available {
             return Err(VfsError::Unavailable(status.detail.into()));
@@ -127,7 +157,13 @@ impl MountedWorkspace {
             let for_mount = Arc::clone(&workspace);
             let runtime = tokio::runtime::Handle::current();
             let native = tokio::task::spawn_blocking(move || {
-                crate::native_fuse::NativeMount::start(&library, &path, for_mount, runtime)
+                crate::native_fuse::NativeMount::start(
+                    &library,
+                    &path,
+                    for_mount,
+                    runtime,
+                    git_worktree,
+                )
             })
             .await
             .map_err(std::io::Error::other)??;
@@ -155,5 +191,18 @@ impl MountedWorkspace {
             native.unmount().await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winfsp_library_follows_the_process_architecture() {
+        assert_eq!(winfsp_library("x86"), Some("winfsp-x86.dll"));
+        assert_eq!(winfsp_library("x86_64"), Some("winfsp-x64.dll"));
+        assert_eq!(winfsp_library("aarch64"), Some("winfsp-a64.dll"));
+        assert_eq!(winfsp_library("arm"), None);
     }
 }

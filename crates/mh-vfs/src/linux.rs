@@ -83,9 +83,9 @@ impl LinuxFs {
             ino: self.inode(path),
             size: entry.size,
             blocks: entry.size.div_ceil(512),
-            atime: UNIX_EPOCH,
-            mtime: UNIX_EPOCH,
-            ctime: UNIX_EPOCH,
+            atime: entry.accessed(),
+            mtime: entry.modified(),
+            ctime: entry.changed(),
             crtime: UNIX_EPOCH,
             kind: kind(entry.kind),
             perm: entry.mode as u16,
@@ -174,6 +174,13 @@ fn errno(error: VfsError) -> Errno {
     }
 }
 
+fn requested_time(value: TimeOrNow, now: SystemTime) -> SystemTime {
+    match value {
+        TimeOrNow::SpecificTime(time) => time,
+        TimeOrNow::Now => now,
+    }
+}
+
 impl Filesystem for LinuxFs {
     fn lookup(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let result = self.child(parent, name).and_then(|path| {
@@ -207,8 +214,8 @@ impl Filesystem for LinuxFs {
         uid: Option<u32>,
         gid: Option<u32>,
         size: Option<u64>,
-        _: Option<TimeOrNow>,
-        _: Option<TimeOrNow>,
+        atime: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
         _: Option<SystemTime>,
         _: Option<FileHandle>,
         _: Option<SystemTime>,
@@ -222,11 +229,17 @@ impl Filesystem for LinuxFs {
             return;
         }
         let result = self.path(ino).and_then(|path| {
-            let meta = if mode.is_none() && size.is_none() {
+            let meta = if mode.is_none() && size.is_none() && atime.is_none() && mtime.is_none() {
                 self.workspace.lookup(&path)?
             } else {
-                self.runtime
-                    .block_on(self.workspace.setattr(&path, mode, size))?
+                let now = SystemTime::now();
+                self.runtime.block_on(self.workspace.setattr_with_times(
+                    &path,
+                    mode,
+                    size,
+                    atime.map(|value| requested_time(value, now)),
+                    mtime.map(|value| requested_time(value, now)),
+                ))?
             };
             Ok(self.attr(&path, meta))
         });
@@ -416,8 +429,16 @@ impl Filesystem for LinuxFs {
         }
     }
 
-    fn open(&self, _: &Request, ino: INodeNo, _: OpenFlags, reply: ReplyOpen) {
-        match self.path(ino).and_then(|path| self.workspace.lookup(&path)) {
+    fn open(&self, _: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+        match self.path(ino).and_then(|path| {
+            let meta = self.workspace.lookup(&path)?;
+            if meta.kind == EntryKind::File && flags.0 & libc::O_TRUNC != 0 {
+                return self
+                    .runtime
+                    .block_on(self.workspace.setattr(&path, None, Some(0)));
+            }
+            Ok(meta)
+        }) {
             Ok(meta) if meta.kind == EntryKind::File => {
                 reply.opened(FileHandle(ino.0), FopenFlags::empty())
             }

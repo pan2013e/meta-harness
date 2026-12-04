@@ -68,6 +68,7 @@ impl BlobCache {
         }
         let fetch_lock = {
             let mut pending = self.0.pending.lock().await;
+            pending.retain(|_, lock| lock.strong_count() > 0);
             let entry = pending.entry(id.clone()).or_default();
             if let Some(lock) = entry.upgrade() {
                 lock
@@ -95,5 +96,41 @@ impl BlobCache {
             Err(error) => return Err(error.error.into()),
         }
         Ok(mh_core::scoped_file::open_read(&path)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RamTreeManifest;
+
+    struct Fixture;
+
+    #[async_trait::async_trait]
+    impl TreeSource for Fixture {
+        async fn head_revision(&self) -> Result<String, VfsError> {
+            Ok("fixture".into())
+        }
+
+        async fn load_manifest(&self, _: &str) -> Result<RamTreeManifest, VfsError> {
+            RamTreeManifest::new([])
+        }
+
+        async fn fetch_blob(&self, _: &BlobId) -> Result<Vec<u8>, VfsError> {
+            Ok(vec![5])
+        }
+    }
+
+    #[tokio::test]
+    async fn old_download_keys_are_reclaimed_as_new_blobs_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = BlobCache::open(dir.path()).unwrap();
+        for n in 0..8 {
+            let id = BlobId::try_from(format!("{n:040x}")).unwrap();
+            cache.blob(&Fixture, &id).await.unwrap();
+            let pending = cache.0.pending.lock().await;
+            assert_eq!(pending.len(), 1);
+            assert!(pending.contains_key(&id));
+        }
     }
 }

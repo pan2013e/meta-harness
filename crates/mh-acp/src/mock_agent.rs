@@ -466,7 +466,7 @@ async fn handle_prompt(
         extract_tag_attr(directive_text, "[MOCK:WRITE", "path"),
         extract_tag_attr(directive_text, "[MOCK:WRITE", "content"),
     ) {
-        let _ = call_client(
+        let result = call_client(
             &stdout,
             &req_seq,
             &pending_calls,
@@ -478,6 +478,15 @@ async fn handle_prompt(
             }),
         )
         .await;
+        if let Some(error) = result.get("error") {
+            emit_update(
+                &stdout,
+                &sid,
+                "agent_thought_chunk",
+                json!({"type":"text","text":format!("Mock filesystem write failed: {error}")}),
+            )
+            .await;
+        }
     }
 
     if let Some(cmd_str) = extract_tag_attr(directive_text, "[MOCK:SH", "cmd") {
@@ -508,6 +517,14 @@ async fn handle_prompt(
                 &pending_calls,
                 "terminal/release",
                 json!({ "sessionId": sid, "terminalId": tid }),
+            )
+            .await;
+        } else if let Some(error) = create_resp.get("error") {
+            emit_update(
+                &stdout,
+                &sid,
+                "agent_thought_chunk",
+                json!({"type":"text","text":format!("Mock terminal launch failed: {error}")}),
             )
             .await;
         }

@@ -46,6 +46,31 @@ describe("worktree settings", () => {
     await waitFor(() => expect(patch).toHaveBeenCalledWith("s", { check_command_override: null }));
   });
 
+  it("offers an explicit native backend in standalone sessions without a project default", () => {
+    render(<SessionGitSettings session={{ ...session, project_id: null }} />);
+    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Session workspace backend" });
+    expect(screen.queryByRole("option", { name: "Use project default" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use project default" })).toBeNull();
+    expect(picker.value).toBe("native");
+  });
+
+  it("updates the backend when receiving refreshed settings for the same project", async () => {
+    vi.spyOn(api, "vfsStatus").mockResolvedValue({
+      status: { driver: "fuse3", available: true, detail: "" },
+    });
+    const patch = vi.spyOn(api, "patchProject").mockResolvedValue({
+      project: { ...project, workspace_backend: "vfs" },
+    });
+    vi.spyOn(api, "listProjects").mockResolvedValue({ projects: [] });
+    const view = render(<ProjectGitSettings project={{ ...project, workspace_backend: "native" }} />);
+    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Project workspace backend" });
+    expect(picker.value).toBe("native");
+    view.rerender(<ProjectGitSettings project={{ ...project, workspace_backend: "vfs" }} />);
+    await waitFor(() => expect(picker.value).toBe("vfs"));
+    fireEvent.click(screen.getByRole("button", { name: "Save project worktree settings" }));
+    expect(patch).toHaveBeenCalledExactlyOnceWith("p", { check_command: null, cow_seed_dirs: [] });
+  });
+
   it("can request a fix once for the current failed commit", async () => {
     const card: ChatMessage = {
       seq: 1, id: "m", session_id: "s", chain_id: "c", parent_msg_id: null,

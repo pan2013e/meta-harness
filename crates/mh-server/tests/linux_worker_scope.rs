@@ -123,6 +123,7 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
         writable_worktree: None,
         git_common_dir: None,
         allowed_profile_dir: Some(mine.clone()),
+        ssh_config_dir: None,
         data_dir: data.clone(),
         worktree_git_dir: None,
         branch_refs_dir: None,
@@ -191,6 +192,7 @@ async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() 
         writable_worktree: None,
         git_common_dir: None,
         allowed_profile_dir: Some(profile.path().into()),
+        ssh_config_dir: None,
         data_dir: data.clone(),
         worktree_git_dir: None,
         branch_refs_dir: None,
@@ -229,6 +231,70 @@ async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() 
 }
 
 #[tokio::test]
+async fn ssh_transport_reads_its_config_without_granting_it_to_other_workers() {
+    use mh_acp::FsIsolationPolicy;
+
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = fixture.path();
+    let workspace = root.join("workspace");
+    let ssh = root.join(".ssh");
+    let known_hosts = ssh.join("known_hosts");
+    for dir in [&workspace, &ssh] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(&known_hosts, "test host").unwrap();
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    let scope = WorkerScope::start(executable).unwrap();
+    for transport in [false, true] {
+        let policy = FsIsolationPolicy {
+            read_only_workspace: true,
+            workspace_root: workspace.clone(),
+            workspace_boundaries: vec![root.to_path_buf()],
+            writable_worktree: None,
+            git_common_dir: None,
+            allowed_profile_dir: None,
+            ssh_config_dir: transport.then(|| ssh.clone()),
+            data_dir: root.join("data"),
+            worktree_git_dir: None,
+            branch_refs_dir: None,
+            branch_log_file: None,
+        };
+        let script = if transport {
+            "set -e; cat \"$1\"; if printf forbidden >> \"$1\"; then exit 1; fi"
+        } else {
+            "if cat \"$1\"; then exit 1; fi"
+        };
+        let mut worker = scope
+            .spawn_with_policy(
+                "/bin/sh".as_ref(),
+                vec![
+                    "-c".into(),
+                    script.into(),
+                    "fixture".into(),
+                    known_hosts.to_string_lossy().into_owned(),
+                ],
+                workspace.clone(),
+                &[("LC_ALL".into(), "C".into())],
+                Some(&policy),
+            )
+            .await
+            .unwrap();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        let (_, _, status) = tokio::try_join!(
+            worker.stdout.read_to_string(&mut stdout),
+            worker.stderr.read_to_string(&mut stderr),
+            worker.child.wait(),
+        )
+        .unwrap();
+        assert_eq!(status, 0, "{stderr}");
+        assert_eq!(stdout, if transport { "test host" } else { "" });
+        assert!(stderr.contains("Permission denied"), "{stderr}");
+    }
+    assert_eq!(std::fs::read(&known_hosts).unwrap(), b"test host");
+}
+
+#[tokio::test]
 async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state() {
     use mh_acp::{FsIsolationPolicy, run_post_merge_check, worktree::*};
 
@@ -260,6 +326,7 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
         writable_worktree: Some(integration.path.clone()),
         git_common_dir: Some(common.clone()),
         allowed_profile_dir: None,
+        ssh_config_dir: None,
         data_dir: data.clone(),
         worktree_git_dir: Some(git_dir),
         branch_refs_dir: ref_path.parent().map(|path| common.join(path)),

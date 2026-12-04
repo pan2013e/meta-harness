@@ -10,11 +10,14 @@ use std::{
 
 type IndexEntries = BTreeMap<PathBuf, Vec<Vec<u8>>>;
 
+mod overlay;
+
 enum DiskFile {
     Missing,
     Directory,
     Regular(PathBuf, fs::Permissions),
     Link(PathBuf, bool),
+    Mounted(overlay::FileSnapshot),
 }
 
 impl DiskFile {
@@ -53,26 +56,15 @@ impl DiskFile {
                 Ok(*directory == is_link_dir(&info) && *expected == scoped_file::read_link(path)?)
             }
             Self::Regular(saved, permissions) if info.is_file() => {
-                let mut current = scoped_file::open_read(path)?;
+                let current = scoped_file::open_read(path)?;
                 let metadata = current.metadata()?;
-                let mut expected = fs::File::open(saved)?;
+                let expected = fs::File::open(saved)?;
                 if permissions != &metadata.permissions()
                     || metadata.len() != expected.metadata()?.len()
                 {
                     return Ok(false);
                 }
-                let mut remaining = metadata.len();
-                let (mut left, mut right) = ([0; 8192], [0; 8192]);
-                while remaining > 0 {
-                    let length = remaining.min(left.len() as u64) as usize;
-                    expected.read_exact(&mut left[..length])?;
-                    current.read_exact(&mut right[..length])?;
-                    if left[..length] != right[..length] {
-                        return Ok(false);
-                    }
-                    remaining -= length as u64;
-                }
-                Ok(true)
+                same_file_bytes(current, expected, metadata.len())
             }
             _ => Ok(false),
         }
@@ -99,8 +91,27 @@ impl DiskFile {
                 io::copy(&mut fs::File::open(saved)?, &mut dest)?;
                 dest.set_permissions(permissions.clone())
             }
+            Self::Mounted(_) => Err(io::ErrorKind::InvalidInput.into()),
         }
     }
+}
+
+fn same_file_bytes(
+    mut current: fs::File,
+    mut expected: fs::File,
+    mut remaining: u64,
+) -> io::Result<bool> {
+    let (mut left, mut right) = ([0; 8192], [0; 8192]);
+    while remaining > 0 {
+        let length = remaining.min(left.len() as u64) as usize;
+        expected.read_exact(&mut left[..length])?;
+        current.read_exact(&mut right[..length])?;
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        remaining -= length as u64;
+    }
+    Ok(true)
 }
 
 fn is_link_dir(info: &fs::Metadata) -> bool {
@@ -295,6 +306,8 @@ pub async fn capture_scoped_workspace(
         None
     };
     let cwd = cwd.to_path_buf();
+    let mounted = crate::virtual_worktrees::workspace(&cwd);
+    let runtime = tokio::runtime::Handle::current();
     let scope = scope.clone();
     let folder = git.is_none();
     let (backup, disk) = tokio::task::spawn_blocking(move || {
@@ -303,17 +316,25 @@ pub async fn capture_scoped_workspace(
             paths.retain(|path| scope.allows_write(path).is_err());
         }
         if paths.is_empty() {
-            return Ok::<_, io::Error>((None, BTreeMap::new()));
+            return Ok::<_, AcpError>((None, BTreeMap::new()));
         }
         let backup = tempfile::tempdir()?;
         let files = paths
             .into_iter()
             .enumerate()
             .map(|(i, path)| {
-                let file = DiskFile::capture(&cwd.join(&path), backup.path().join(i.to_string()))?;
+                let stored = backup.path().join(i.to_string());
+                let file = if let Some(mounted) = &mounted {
+                    let relative = overlay::relative(&path)?;
+                    runtime
+                        .block_on(overlay::FileSnapshot::capture(mounted, &relative, stored))?
+                        .map_or(DiskFile::Missing, DiskFile::Mounted)
+                } else {
+                    DiskFile::capture(&cwd.join(&path), stored)?
+                };
                 Ok((path, file))
             })
-            .collect::<io::Result<BTreeMap<_, _>>>()?;
+            .collect::<Result<BTreeMap<_, _>, AcpError>>()?;
         Ok((Some(backup), files))
     })
     .await
@@ -507,6 +528,49 @@ fn restore_saved(
     Ok(())
 }
 
+async fn differing_mounted_files(
+    workspace: &mh_vfs::VirtualWorkspace,
+    paths: &BTreeSet<PathBuf>,
+    saved: &BTreeMap<PathBuf, DiskFile>,
+) -> Result<BTreeSet<PathBuf>, AcpError> {
+    let mut changed = BTreeSet::new();
+    for path in paths {
+        let expected = match saved.get(path) {
+            Some(DiskFile::Mounted(file)) => Some(file),
+            Some(DiskFile::Missing) | None => None,
+            _ => {
+                return Err(AcpError::Git(
+                    "A scoped virtual checkout changed its backing type.".into(),
+                ));
+            }
+        };
+        if !overlay::FileSnapshot::matches(expected, workspace, &overlay::relative(path)?).await? {
+            changed.insert(path.clone());
+        }
+    }
+    Ok(changed)
+}
+
+async fn restore_mounted_files(
+    workspace: &mh_vfs::VirtualWorkspace,
+    paths: &BTreeSet<PathBuf>,
+    saved: &BTreeMap<PathBuf, DiskFile>,
+) -> Result<(), AcpError> {
+    for path in paths {
+        let path_in_mount = overlay::relative(path)?;
+        match saved.get(path) {
+            Some(DiskFile::Mounted(file)) => file.restore(workspace, &path_in_mount).await?,
+            Some(DiskFile::Missing) | None => overlay::remove(workspace, &path_in_mount).await?,
+            _ => {
+                return Err(AcpError::Git(
+                    "A scoped virtual checkout changed its backing type.".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn revert_out_of_scope(
     cwd: &Path,
     baseline: &ScopedWorkspaceBaseline,
@@ -543,11 +607,9 @@ pub async fn revert_out_of_scope(
 
     let head = current_head(cwd).await?;
     let head_tree = head.as_deref().unwrap_or(&git.tree);
-    let status = git_status(cwd)
-        .await?
-        .into_iter()
-        .filter(denied)
-        .collect::<BTreeSet<_>>();
+    let mut status = git_status(cwd).await?;
+    status.extend(overlay_paths(cwd));
+    status.retain(denied);
     let mut committed = if head == git.head {
         BTreeSet::new()
     } else {
@@ -603,7 +665,12 @@ pub async fn revert_out_of_scope(
         .cloned()
         .collect::<BTreeSet<_>>();
     let dirty_before = disk.keys().cloned().collect::<BTreeSet<_>>();
-    let restore_disk = differing_disk(cwd, &dirty_before, disk)?;
+    let mounted = crate::virtual_worktrees::workspace(cwd);
+    let restore_disk = if let Some(workspace) = &mounted {
+        differing_mounted_files(workspace, &dirty_before, disk).await?
+    } else {
+        differing_disk(cwd, &dirty_before, disk)?
+    };
     let mut blocked = &(&committed | &index_changed) | &restore_disk;
     blocked.extend(status.difference(&dirty_before).cloned());
     if blocked.is_empty() {
@@ -643,7 +710,11 @@ pub async fn revert_out_of_scope(
         .filter(|path| !dirty_before.contains(*path))
     {
         if !expected.contains_key(path) {
-            remove_leaf(&cwd.join(path))?;
+            if let Some(workspace) = &mounted {
+                overlay::remove(workspace, &overlay::relative(path)?).await?;
+            } else {
+                remove_leaf(&cwd.join(path))?;
+            }
         }
     }
     for path in blocked
@@ -670,7 +741,11 @@ pub async fn revert_out_of_scope(
         .await?;
         checked(output)?;
     }
-    restore_saved(cwd, &restore_disk, disk)?;
+    if let Some(workspace) = &mounted {
+        restore_mounted_files(workspace, &restore_disk, disk).await?;
+    } else {
+        restore_saved(cwd, &restore_disk, disk)?;
+    }
     Ok(blocked.into_iter().collect())
 }
 
@@ -688,17 +763,14 @@ async fn revert_overlay(
     let new = paths.difference(&initial).cloned().collect::<BTreeSet<_>>();
     let discard = new
         .iter()
-        .map(|path| {
-            let name = path.to_str().ok_or_else(invalid_record)?;
-            mh_vfs::RelPath::try_from(name.to_owned()).map_err(crate::virtual_worktrees::vfs_error)
-        })
+        .map(|path| overlay::relative(path))
         .collect::<Result<Vec<_>, _>>()?;
     workspace
         .discard_changes(&discard)
         .await
         .map_err(crate::virtual_worktrees::vfs_error)?;
-    let restored = differing_disk(cwd, &initial, disk)?;
-    restore_saved(cwd, &restored, disk)?;
+    let restored = differing_mounted_files(&workspace, &initial, disk).await?;
+    restore_mounted_files(&workspace, &restored, disk).await?;
     Ok(new.union(&restored).cloned().collect())
 }
 
@@ -723,6 +795,102 @@ mod tests {
             .await
             .unwrap();
         assert!(ok, "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn real_mount_preserves_staged_unstaged_and_untracked_work_then_discards_clean_backing() {
+        use super::super::{
+            WorkspaceBackend, create_integration_with_backend, discard_new_integration_worktree,
+        };
+        use crate::virtual_worktrees::{VfsWorktreeOptions, probe_vfs_driver, workspace};
+        if !probe_vfs_driver().available {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let temp_root = dunce::canonicalize(temp.path()).unwrap();
+        let root = temp_root.join("repo");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("tracked.txt"), "original").unwrap();
+        super::super::init_git_repo(&root).await.unwrap();
+        let options = VfsWorktreeOptions {
+            data_dir: temp_root.join("data"),
+            self_exe: which::which("git").unwrap(),
+            monitor_url: "http://127.0.0.1:1".into(),
+            secret: "fixture".into(),
+            seed_dirs: Vec::new(),
+        };
+        let checkout = create_integration_with_backend(
+            &root,
+            "mounted-scope",
+            WorkspaceBackend::Vfs(&options),
+        )
+        .await
+        .unwrap();
+        let cwd = &checkout.path;
+        let view = workspace(cwd).unwrap();
+        let tracked = overlay::relative(Path::new("tracked.txt")).unwrap();
+        let untracked = overlay::relative(Path::new("untracked.txt")).unwrap();
+        let added = overlay::relative(Path::new("added.txt")).unwrap();
+        assert_eq!(
+            tokio::fs::read(cwd.join("tracked.txt")).await.unwrap(),
+            b"original"
+        );
+        view.replace_file(&tracked, b"staged").await.unwrap();
+        git_change(cwd, &["add", "tracked.txt"]).await.unwrap();
+        view.replace_file(&tracked, b"unstaged").await.unwrap();
+        view.create(&untracked, mh_vfs::EntryKind::File, 0o644, b"user")
+            .await
+            .unwrap();
+        let scope = scope();
+        let snapshot = capture_scoped_workspace(cwd, &scope).await.unwrap();
+
+        view.replace_file(&tracked, b"turn change").await.unwrap();
+        git_change(cwd, &["add", "tracked.txt"]).await.unwrap();
+        view.remove(&untracked, false).await.unwrap();
+        view.create(&added, mh_vfs::EntryKind::File, 0o644, b"new blocked file")
+            .await
+            .unwrap();
+        let blocked = revert_out_of_scope(cwd, &snapshot, &scope, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            blocked,
+            ["added.txt", "tracked.txt", "untracked.txt"].map(PathBuf::from)
+        );
+        assert_eq!(
+            git_value(cwd, &["show", ":tracked.txt", "--"])
+                .await
+                .unwrap(),
+            "staged"
+        );
+        assert_eq!(
+            tokio::fs::read(cwd.join("tracked.txt")).await.unwrap(),
+            b"unstaged"
+        );
+        assert_eq!(
+            tokio::fs::read(cwd.join("untracked.txt")).await.unwrap(),
+            b"user"
+        );
+        assert!(
+            discard_new_integration_worktree(&root, &checkout)
+                .await
+                .is_err()
+        );
+        assert!(workspace(cwd).is_some());
+
+        view.discard_changes(&[tracked, untracked]).await.unwrap();
+        git_change(cwd, &["reset", "--quiet", "HEAD"])
+            .await
+            .unwrap();
+        discard_new_integration_worktree(&root, &checkout)
+            .await
+            .unwrap();
+        assert!(!cwd.exists());
+        assert!(!cwd.parent().unwrap().exists());
+        assert_eq!(
+            tokio::fs::read(root.join("tracked.txt")).await.unwrap(),
+            b"original"
+        );
     }
 
     #[tokio::test]

@@ -171,7 +171,9 @@ impl WorkspaceBroker {
         if let Ok(path) = dunce::canonicalize(&ctx.project_root) {
             ctx.project_root = path;
         }
-        if let Ok(path) = dunce::canonicalize(&ctx.member_worktree) {
+        if crate::virtual_worktrees::workspace(&ctx.member_worktree).is_none()
+            && let Ok(path) = dunce::canonicalize(&ctx.member_worktree)
+        {
             ctx.member_worktree = path;
         }
         Self {
@@ -215,9 +217,10 @@ impl WorkspaceBroker {
         &self,
         params: FsReadTextFileParams,
     ) -> Result<Value, AcpError> {
-        let target =
-            dunce::canonicalize(resolve_member_path(&self.ctx.member_worktree, &params.path))?;
+        let target = self.file_target(&params.path, false)?;
         let inside_project = target.starts_with(&self.ctx.member_worktree)
+            || crate::virtual_worktrees::registered_relative(&self.ctx.member_worktree, &target)?
+                .is_some()
             || target.starts_with(&self.ctx.project_root);
         let in_skill_root = self
             .ctx
@@ -252,7 +255,13 @@ impl WorkspaceBroker {
             .await?;
         }
 
-        let content = read_authorized_text(target.clone(), params.line, params.limit).await?;
+        let content = read_authorized_text(
+            &self.ctx.member_worktree,
+            target.clone(),
+            params.line,
+            params.limit,
+        )
+        .await?;
         if in_skill_root && let Some(turn_id) = self.ctx.active_turn_id.read().await.clone() {
             self.callbacks()
                 .await
@@ -269,12 +278,11 @@ impl WorkspaceBroker {
         if params.content.len() > MAX_BROKER_TEXT {
             return Err(text_too_large().into());
         }
-        let target = mh_core::paths::normalize_for_create(&resolve_member_path(
-            &self.ctx.member_worktree,
-            &params.path,
-        ))?;
+        let target = self.file_target(&params.path, true)?;
         self.check_file_write(&target).await?;
-        let inside_member_wt = target.starts_with(&self.ctx.member_worktree);
+        let mounted =
+            crate::virtual_worktrees::registered_relative(&self.ctx.member_worktree, &target)?;
+        let inside_member_wt = mounted.is_some() || target.starts_with(&self.ctx.member_worktree);
 
         if self.ctx.permission_policy != PermissionPolicy::FullAccess && !inside_member_wt {
             self.prompt_or_allow(
@@ -298,22 +306,35 @@ impl WorkspaceBroker {
             .await?;
         }
 
-        let old_content = match read_authorized_text(target.clone(), None, None).await {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
-                return Err(error.into());
-            }
-            Err(_) => String::new(),
+        let old_content =
+            match read_authorized_text(&self.ctx.member_worktree, target.clone(), None, None).await
+            {
+                Ok(content) => content,
+                Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => {
+                    return Err(error.into());
+                }
+                Err(_) => String::new(),
+            };
+        let (rel_path, content) = if cfg!(windows)
+            && let Some((workspace, path)) = mounted
+        {
+            crate::virtual_worktrees::write_file_in_registered_checkout(
+                &workspace,
+                &path,
+                params.content.as_bytes(),
+            )
+            .await?;
+            (path.as_str().to_owned(), params.content)
+        } else {
+            let rel_path = make_rel_path(&target, &self.ctx.member_worktree);
+            let content = tokio::task::spawn_blocking(move || {
+                mh_core::scoped_file::write(&target, params.content.as_bytes())?;
+                Ok::<_, std::io::Error>(params.content)
+            })
+            .await
+            .map_err(std::io::Error::other)??;
+            (rel_path, content)
         };
-        let destination = target.clone();
-        let content = tokio::task::spawn_blocking(move || {
-            mh_core::scoped_file::write(&destination, params.content.as_bytes())?;
-            Ok::<_, std::io::Error>(params.content)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
-
-        let rel_path = make_rel_path(&target, &self.ctx.member_worktree);
         let unified = TextDiff::from_lines(&old_content, &content)
             .unified_diff()
             .header(&rel_path, &rel_path)
@@ -340,10 +361,40 @@ impl WorkspaceBroker {
         Ok(json!({}))
     }
 
+    fn file_target(&self, raw: &str, create: bool) -> std::io::Result<PathBuf> {
+        let path = Path::new(raw);
+        let target = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.ctx.member_worktree.join(path)
+        };
+        // WinFsp mount points are registered by their host path. Resolve the
+        // file inside that VFS, whose lookup rejects links, before touching the
+        // native path APIs that cannot canonicalize a WinFsp reparse entry.
+        if cfg!(windows)
+            && crate::virtual_worktrees::registered_relative(&self.ctx.member_worktree, &target)?
+                .is_some()
+        {
+            return Ok(target);
+        }
+        if create {
+            normalize_for_create(&target)
+        } else {
+            dunce::canonicalize(target)
+        }
+    }
+
     async fn check_file_write(&self, target: &Path) -> Result<(), AcpError> {
         let scope = self.ctx.effective_scope.read().await;
         if !scope.has_restrictions() {
             return Ok(());
+        }
+        if let Some((_, relative)) =
+            crate::virtual_worktrees::registered_relative(&self.ctx.member_worktree, target)?
+        {
+            return scope
+                .allows_write(relative.as_path())
+                .map_err(|error| AcpError::PermissionDenied(error.to_string()));
         }
         let root = mh_core::normalize_path(&self.ctx.member_worktree)?;
         let relative = target.strip_prefix(&root).map_err(|_| AcpError::PermissionDenied(
@@ -369,7 +420,21 @@ impl WorkspaceBroker {
             .map(|c| resolve_member_path(&self.ctx.member_worktree, c))
             .unwrap_or_else(|| self.ctx.member_worktree.clone());
 
-        let cwd_inside = is_path_within(&cwd, &self.ctx.member_worktree);
+        let windows_mount = cfg!(windows)
+            && crate::virtual_worktrees::workspace(&self.ctx.member_worktree).is_some();
+        let mounted_cwd = if windows_mount {
+            crate::virtual_worktrees::directory_in_registered_checkout(
+                &self.ctx.member_worktree,
+                &cwd,
+            )?
+        } else {
+            None
+        };
+        let cwd_inside = if windows_mount {
+            mounted_cwd.is_some()
+        } else {
+            is_path_within(&cwd, &self.ctx.member_worktree)
+        };
         let remote = crate::ssh_worktrees::lookup(&self.ctx.member_worktree);
         if remote.is_some()
             && (!cwd_inside || self.ctx.effective_scope.read().await.has_restrictions())
@@ -427,9 +492,14 @@ impl WorkspaceBroker {
             .map(|entry| (entry.name, entry.value))
             .collect();
         let remote_command = if let Some(remote) = remote {
-            let relative = dunce::canonicalize(&cwd)?;
-            let root = dunce::canonicalize(&self.ctx.member_worktree)?;
-            let relative = relative.strip_prefix(&root).map_err(|_| {
+            let (directory, root) = match mounted_cwd {
+                Some(directory) => (directory, self.ctx.member_worktree.clone()),
+                None => (
+                    dunce::canonicalize(&cwd)?,
+                    dunce::canonicalize(&self.ctx.member_worktree)?,
+                ),
+            };
+            let relative = directory.strip_prefix(&root).map_err(|_| {
                 AcpError::PermissionDenied("SSH command directory is outside its worktree.".into())
             })?;
             let script = crate::ssh_worktrees::terminal_script(
@@ -456,6 +526,13 @@ impl WorkspaceBroker {
             .as_ref()
             .map(|scope| scope.upgrade().ok_or(AcpError::Cancelled))
             .transpose()?;
+        #[cfg(target_os = "linux")]
+        let transport_policy = self
+            .ctx
+            .fs_isolation
+            .as_ref()
+            .filter(|_| remote_command.is_some())
+            .map(crate::FsIsolationPolicy::for_ssh_transport);
         let WorkerIo {
             mut process,
             mut stdout,
@@ -470,7 +547,7 @@ impl WorkspaceBroker {
             #[cfg(target_os = "linux")]
             scope.as_deref(),
             #[cfg(target_os = "linux")]
-            self.ctx.fs_isolation.as_ref(),
+            transport_policy.as_ref().or(self.ctx.fs_isolation.as_ref()),
         )
         .await?;
         let output_buf = Arc::new(Mutex::new(TerminalOutput {
@@ -659,10 +736,7 @@ impl WorkspaceBroker {
             let paths = tool_call_paths(&params.tool_call);
             let mut affected = std::collections::HashSet::with_capacity(paths.len());
             for path in paths {
-                let target = mh_core::normalize_for_create(&resolve_member_path(
-                    &self.ctx.member_worktree,
-                    path,
-                ))?;
+                let target = self.file_target(path, true)?;
                 self.check_file_write(&target).await?;
                 affected.insert(target);
             }
@@ -692,6 +766,17 @@ impl WorkspaceBroker {
                 let skill_roots = self.ctx.skill_read_roots.read().await;
                 !paths.is_empty()
                     && paths.into_iter().all(|path| {
+                        if cfg!(windows)
+                            && self.file_target(path, kind != "read").is_ok_and(|target| {
+                                crate::virtual_worktrees::registered_relative(
+                                    &self.ctx.member_worktree,
+                                    &target,
+                                )
+                                .is_ok_and(|target| target.is_some())
+                            })
+                        {
+                            return true;
+                        }
                         let target = resolve_member_path(&self.ctx.member_worktree, path);
                         if kind == "read"
                             && skill_roots.iter().any(|root| is_path_within(&target, root))
@@ -892,13 +977,19 @@ fn text_too_large() -> std::io::Error {
 }
 
 async fn read_authorized_text(
+    root: &Path,
     target: PathBuf,
     line: Option<u32>,
     limit: Option<u32>,
 ) -> std::io::Result<String> {
+    let virtual_file =
+        crate::virtual_worktrees::open_file_in_registered_checkout(root, &target).await?;
     tokio::task::spawn_blocking(move || {
         use std::io::{BufRead, BufReader, Read};
-        let file = mh_core::scoped_file::open_read(&target)?;
+        let file = match virtual_file {
+            Some(file) => file,
+            None => mh_core::scoped_file::open_read(&target)?,
+        };
         if line.is_none() && limit.is_none() && file.metadata()?.len() > MAX_BROKER_TEXT as u64 {
             return Err(text_too_large());
         }

@@ -176,6 +176,28 @@ async fn run_mock_ssh(args: &[std::ffi::OsString]) -> FixtureResult {
         }
         script.to_owned()
     };
+    let tty = args[..boundary].iter().any(|arg| arg == "-tt");
+    let script = if tty && let Some(setup) = script.strip_suffix("exec sh +m -i") {
+        format!("{setup}printf 'SSH_FIXTURE_READY\\n'\nexec sh +m -i")
+    } else {
+        script
+    };
+    #[cfg(windows)]
+    let script = if script.contains("rev-parse --show-toplevel") {
+        // The fake SSH host runs Git for Windows, but the remote repository
+        // protocol returns a POSIX path.
+        format!(
+            r#"root=$(
+{script}
+) || exit "$?"
+case "$root" in
+  [A-Za-z]:/*) printf '/%s%s\n' "${{root%%:*}}" "${{root#*:}}";;
+  *) printf '%s\n' "$root";;
+esac"#
+        )
+    } else {
+        script
+    };
     #[cfg(windows)]
     let shell = {
         let git = which::which("git")?;
@@ -202,7 +224,12 @@ async fn run_mock_ssh(args: &[std::ffi::OsString]) -> FixtureResult {
     {
         let mut command = tokio::process::Command::new(shell);
         command.arg("-c").arg(script);
-        mh_acp::prepare_isolated_command(&mut command);
+        // The SSH fixture already runs inside the Web Shell's ConPTY when
+        // OpenSSH would request a remote terminal. Let the child inherit
+        // that console instead of spawning it with CREATE_NO_WINDOW.
+        if !tty {
+            mh_acp::prepare_isolated_command(&mut command);
+        }
         let mut child = command.spawn()?;
         let _guard = mh_acp::ProcessTreeGuard::attach(&child);
         let status = child.wait().await?;

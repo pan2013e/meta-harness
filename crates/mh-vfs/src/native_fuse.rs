@@ -1,13 +1,15 @@
 //! Thin FUSE 2 runtime ABI bindings. No driver import library is linked.
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::{CStr, CString, c_char, c_int, c_void},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
+    time::{Duration, Instant, SystemTime},
 };
 
-use crate::{EntryKind, RelPath, VfsError, VirtualWorkspace};
+use crate::{EntryKind, RelPath, VfsError, VirtualWorkspace, manifest::Timestamp};
 
 type Opaque = *mut c_void;
 type FillDir = unsafe extern "C" fn(Opaque, *const c_char, *const Stat, i64) -> c_int;
@@ -17,6 +19,27 @@ type Mode = u32;
 type Mode = libc::mode_t;
 #[cfg(target_os = "macos")]
 type Stat = libc::stat;
+#[cfg(target_os = "macos")]
+type NativeTime = libc::time_t;
+#[cfg(all(windows, target_pointer_width = "64"))]
+type NativeTime = i64;
+#[cfg(all(windows, target_pointer_width = "32"))]
+type NativeTime = i32;
+#[cfg(target_os = "macos")]
+type Timespec = libc::timespec;
+
+#[cfg(windows)]
+#[repr(C)]
+struct Timespec {
+    tv_sec: NativeTime,
+    tv_nsec: NativeTime,
+}
+
+#[repr(C)]
+struct Utime {
+    accessed: NativeTime,
+    modified: NativeTime,
+}
 
 // WinFsp's FUSE2 stat ABI uses fixed-width fields and is independent of CRT stat.
 #[cfg(windows)]
@@ -30,12 +53,12 @@ struct Stat {
     gid: u32,
     rdev: u32,
     size: i64,
-    atime: [i64; 2],
-    mtime: [i64; 2],
-    ctime: [i64; 2],
+    atime: Timespec,
+    mtime: Timespec,
+    ctime: Timespec,
     block_size: i32,
     blocks: i64,
-    birth: [i64; 2],
+    birth: Timespec,
 }
 
 #[cfg(windows)]
@@ -183,13 +206,163 @@ fn load(path: &Path) -> Result<&'static Api, VfsError> {
 struct CallbackContext {
     runtime: tokio::runtime::Handle,
     workspace: Arc<VirtualWorkspace>,
+    inodes: Mutex<NativeInodes>,
+}
+
+struct NativeInodes {
+    paths: BTreeMap<RelPath, u64>,
+    assigned: BTreeSet<u64>,
+}
+
+impl Default for NativeInodes {
+    fn default() -> Self {
+        Self {
+            paths: BTreeMap::from([(RelPath::root(), 1)]),
+            assigned: BTreeSet::from([1]),
+        }
+    }
+}
+
+impl NativeInodes {
+    fn get(&mut self, path: &RelPath) -> u64 {
+        *self.paths.entry(path.clone()).or_insert_with(|| {
+            // FNV-1a gives each path the same initial inode regardless of
+            // lookup order. Keep the sign bit clear and reserve 0 and 1.
+            let hash = path
+                .as_str()
+                .bytes()
+                .fold(0xcbf29ce484222325_u64, |state, byte| {
+                    (state ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+                });
+            let mut inode = (hash & i64::MAX as u64).max(2);
+            while !self.assigned.insert(inode) {
+                inode = ((inode + 1) & i64::MAX as u64).max(2);
+            }
+            inode
+        })
+    }
+
+    fn remove(&mut self, path: &RelPath) {
+        self.paths.retain(|known, inode| {
+            if known.is_at_or_under(path) {
+                self.assigned.remove(inode);
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    fn rename(&mut self, from: &RelPath, to: &RelPath) -> Result<(), VfsError> {
+        if from == to {
+            return Ok(());
+        }
+        self.remove(to);
+        let moved = self
+            .paths
+            .iter()
+            .filter_map(|(path, inode)| {
+                path.relative_to(from)
+                    .map(|suffix| (suffix.to_owned(), *inode))
+            })
+            .collect::<Vec<_>>();
+        self.paths.retain(|path, _| !path.is_at_or_under(from));
+        for (suffix, inode) in moved {
+            let target = if suffix.is_empty() {
+                to.clone()
+            } else {
+                to.join(&suffix)?
+            };
+            self.paths.insert(target, inode);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct NativeMount {
     context: Arc<Mutex<usize>>,
     #[cfg(target_os = "macos")]
-    path: std::path::PathBuf,
-    runner: Option<std::thread::JoinHandle<i32>>,
+    path: PathBuf,
+    runner: Option<std::thread::JoinHandle<io::Result<c_int>>>,
+}
+
+#[cfg(windows)]
+struct WindowsMountpoint {
+    path: PathBuf,
+    backup: Option<tempfile::TempDir>,
+    removed: bool,
+}
+
+#[cfg(windows)]
+impl WindowsMountpoint {
+    fn take(path: PathBuf, git_worktree: bool) -> io::Result<Self> {
+        let mut mount = Self {
+            path,
+            backup: None,
+            removed: false,
+        };
+        if git_worktree {
+            let pointer = mount.path.join(".git");
+            // The caller copied this regular Git pointer into the virtual view.
+            drop(mh_core::scoped_file::open_read(&pointer)?);
+            let parent = mount.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let backup = tempfile::Builder::new()
+                .prefix(".mh-vfs-checkout-")
+                .tempdir_in(parent)?;
+            std::fs::rename(&pointer, backup.path().join("git-pointer"))?;
+            mount.backup = Some(backup);
+        }
+        // WinFsp only accepts an unused directory name. A nonempty placeholder
+        // means someone wrote files into the backing checkout; retain those.
+        mh_core::scoped_file::remove_empty_dir(&mount.path)?;
+        mount.removed = true;
+        Ok(mount)
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        if self.removed {
+            match mh_core::scoped_file::create_dir(&self.path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let file_type = self.path.symlink_metadata()?.file_type();
+                    if !file_type.is_dir()
+                        || file_type.is_symlink()
+                        || dunce::canonicalize(&self.path)? != self.path
+                        || std::fs::read_dir(&self.path)?.next().transpose()?.is_some()
+                    {
+                        return Err(error);
+                    }
+                }
+                result => result?,
+            }
+            self.removed = false;
+        }
+        if let Some(backup) = &self.backup {
+            let source = backup.path().join("git-pointer");
+            let pointer = self.path.join(".git");
+            // Publish without replacing anything that appeared at the backing path.
+            let mut input = mh_core::scoped_file::open_read(&source)?;
+            let mut output = mh_core::scoped_file::create_new(&pointer)?;
+            let restored = io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+            drop(output);
+            if let Err(error) = restored {
+                let _ = mh_core::scoped_file::remove_file(&pointer);
+                return Err(error);
+            }
+            self.backup.take();
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsMountpoint {
+    fn drop(&mut self) {
+        if self.restore().is_err()
+            && let Some(backup) = self.backup.take()
+        {
+            let _ = backup.keep();
+        }
+    }
 }
 
 impl NativeMount {
@@ -198,32 +371,61 @@ impl NativeMount {
         path: &Path,
         workspace: Arc<VirtualWorkspace>,
         runtime: tokio::runtime::Handle,
+        git_worktree: bool,
     ) -> Result<Self, VfsError> {
+        #[cfg(target_os = "macos")]
+        let _ = git_worktree;
         let api = load(library)?;
         let mount = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|error| VfsError::InvalidPath(error.to_string()))?;
         let context = Arc::new(Mutex::new(0));
         let thread_context = Arc::clone(&context);
-        let (ready, starting) = mpsc::sync_channel(1);
+        // A late mount may finish preflight after the caller has timed out.
+        // Only a caller still waiting for it can let it enter the driver loop.
+        let (ready, starting) = startup_gate();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        #[cfg(windows)]
+        let mount_path = path.to_owned();
         let runner = std::thread::Builder::new()
             .name("meta-harness-fuse".into())
             .spawn(move || {
-                let callback = Box::new(CallbackContext { runtime, workspace });
+                let callback = Box::new(CallbackContext {
+                    runtime,
+                    workspace,
+                    inodes: Mutex::default(),
+                });
                 let operations = operations();
-                let mut args_array = [c"meta-harness".as_ptr().cast_mut(), ptr::null_mut()];
+                #[cfg(windows)]
+                let mut args_array = [
+                    c"meta-harness".as_ptr().cast_mut(),
+                    c"-o".as_ptr().cast_mut(),
+                    // WinFsp resolves -1 to the process token's user and group.
+                    c"uid=-1,gid=-1".as_ptr().cast_mut(),
+                    ptr::null_mut(),
+                ];
+                #[cfg(target_os = "macos")]
+                let mut args_array = [
+                    c"meta-harness".as_ptr().cast_mut(),
+                    c"-o".as_ptr().cast_mut(),
+                    c"use_ino".as_ptr().cast_mut(),
+                    ptr::null_mut(),
+                ];
                 let mut args = Args {
-                    argc: 1,
+                    argc: (args_array.len() - 1) as c_int,
                     argv: args_array.as_mut_ptr(),
                     allocated: 0,
                 };
+                #[cfg(windows)]
+                let mut backing = WindowsMountpoint::take(mount_path, git_worktree)?;
                 // SAFETY: Mount path, argv, callbacks, and private data remain live
                 // until after the native event loop and explicit teardown finish.
                 unsafe {
                     let channel = invoke!(api.mount, mount.as_ptr(), &mut args);
                     if channel.is_null() {
                         invoke!(api.free_args, &mut args);
-                        let _ = ready.send(false);
-                        return -1;
+                        return Err(io::Error::other(
+                            "The native FUSE driver refused the mount.",
+                        ));
                     }
                     let private = (&raw const *callback).cast_mut().cast();
                     let fuse = invoke!(
@@ -237,13 +439,14 @@ impl NativeMount {
                     invoke!(api.free_args, &mut args);
                     if fuse.is_null() {
                         invoke!(api.unmount, mount.as_ptr(), channel);
-                        let _ = ready.send(false);
-                        return -1;
+                        return Err(io::Error::other(
+                            "The native FUSE driver refused the filesystem.",
+                        ));
                     }
                     *thread_context
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = fuse as usize;
-                    let code = if ready.send(true).is_ok() {
+                    let code = if ready.send(()).is_ok() {
                         invoke!(api.run, fuse)
                     } else {
                         -1
@@ -253,29 +456,62 @@ impl NativeMount {
                         .unwrap_or_else(PoisonError::into_inner) = 0;
                     invoke!(api.unmount, mount.as_ptr(), channel);
                     invoke!(api.destroy, fuse);
-                    code
+                    #[cfg(windows)]
+                    backing.restore()?;
+                    Ok(code)
                 }
             })?;
-        match starting.recv_timeout(std::time::Duration::from_secs(10)) {
-            Ok(true) => {}
-            Ok(false) => {
-                let _ = runner.join();
-                return Err(VfsError::Unavailable(
-                    "The native FUSE driver refused the mount.".into(),
-                ));
+        match starting.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let error = join_driver(runner).err().map_or_else(
+                    || "The native FUSE driver exited while mounting.".into(),
+                    |error| error.to_string(),
+                );
+                return Err(VfsError::Unavailable(error));
             }
-            Err(_) => {
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                drop(starting);
                 return Err(VfsError::Unavailable(
                     "The native FUSE driver did not finish mounting.".into(),
                 ));
             }
         }
-        Ok(Self {
+        let mounted = Self {
             context,
             #[cfg(target_os = "macos")]
             path: path.to_owned(),
             runner: Some(runner),
-        })
+        };
+        #[cfg(windows)]
+        {
+            // WinFsp publishes the directory when fsp_fuse_loop starts, after
+            // the FUSE2 mount/new preflight has finished.
+            loop {
+                if mounted
+                    .runner
+                    .as_ref()
+                    .is_some_and(std::thread::JoinHandle::is_finished)
+                {
+                    return Err(VfsError::Unavailable(
+                        "WinFsp exited before publishing the checkout.".into(),
+                    ));
+                }
+                if path
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.is_dir() || metadata.is_symlink())
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(VfsError::Unavailable(
+                        "WinFsp did not publish the checkout in time.".into(),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(mounted)
     }
 
     fn request_exit(&self) {
@@ -292,36 +528,65 @@ impl NativeMount {
     pub(crate) async fn unmount(mut self) -> io::Result<()> {
         self.request_exit();
         #[cfg(target_os = "macos")]
-        {
-            use mh_core::process::{ProcessTreeGuard, prepare_isolated_command};
-            let mut command = tokio::process::Command::new("/sbin/umount");
-            prepare_isolated_command(&mut command);
-            let child = command
-                .arg(&self.path)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()?;
-            let _tree = ProcessTreeGuard::attach(&child);
-            let _ = child.wait_with_output().await?;
+        if self.runner.is_some() {
+            let path = self.path.clone();
+            // Leave the runner in self if waking it fails so Drop can retry.
+            tokio::task::spawn_blocking(move || wake_macos_driver(&path))
+                .await
+                .map_err(io::Error::other)??;
         }
         if let Some(runner) = self.runner.take() {
-            tokio::task::spawn_blocking(move || {
-                runner
-                    .join()
-                    .map_err(|_| io::Error::other("FUSE loop panicked."))
-            })
-            .await
-            .map_err(io::Error::other)??;
+            tokio::task::spawn_blocking(move || join_driver(runner))
+                .await
+                .map_err(io::Error::other)??;
         }
         Ok(())
     }
 }
 
+fn startup_gate() -> (mpsc::SyncSender<()>, mpsc::Receiver<()>) {
+    mpsc::sync_channel(0)
+}
+
 impl Drop for NativeMount {
     fn drop(&mut self) {
         self.request_exit();
+        if let Some(runner) = self.runner.take() {
+            #[cfg(target_os = "macos")]
+            let path = self.path.clone();
+            // The Mac event loop can be blocked in a receive call. Unmounting
+            // wakes it; a detached join avoids blocking an async executor thread.
+            let _ = std::thread::Builder::new()
+                .name("meta-harness-fuse-unmount".into())
+                .spawn(move || {
+                    #[cfg(target_os = "macos")]
+                    let _ = wake_macos_driver(&path);
+                    let _ = join_driver(runner);
+                });
+        }
     }
+}
+
+fn join_driver(runner: std::thread::JoinHandle<io::Result<c_int>>) -> io::Result<c_int> {
+    runner
+        .join()
+        .map_err(|_| io::Error::other("FUSE loop panicked."))?
+}
+
+#[cfg(target_os = "macos")]
+fn wake_macos_driver(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: path is the NUL-terminated mountpoint owned by this driver.
+    // Force unmount wakes a FUSE-T receive call even if clients hold files open.
+    if unsafe { libc::unmount(path.as_ptr(), libc::MNT_FORCE) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::ENOENT)) {
+        return Ok(());
+    }
+    Err(error)
 }
 
 fn operations() -> Operations {
@@ -335,6 +600,7 @@ fn operations() -> Operations {
     slots[8] = rename as *const c_void;
     slots[10] = chmod as *const c_void;
     slots[12] = truncate as *const c_void;
+    slots[13] = utime as *const c_void;
     slots[14] = open as *const c_void;
     slots[15] = read as *const c_void;
     slots[16] = write as *const c_void;
@@ -342,6 +608,7 @@ fn operations() -> Operations {
     slots[32] = create as *const c_void;
     slots[33] = ftruncate as *const c_void;
     slots[34] = fgetattr as *const c_void;
+    slots[36] = utimens as *const c_void;
     Operations(slots)
 }
 
@@ -407,6 +674,14 @@ extern "C" fn getattr(path: *const c_char, stat: *mut Stat) -> c_int {
             1
         };
         let mode = kind | meta.mode;
+        let inode = ctx
+            .inodes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&path);
+        let atime = native_time(meta.times.accessed)?;
+        let mtime = native_time(meta.times.modified)?;
+        let ctime = native_time(meta.times.changed)?;
         let api = API.get().ok_or(io::ErrorKind::NotConnected)?;
         // SAFETY: The driver's thread-local context is valid during this callback.
         let caller =
@@ -414,22 +689,33 @@ extern "C" fn getattr(path: *const c_char, stat: *mut Stat) -> c_int {
         #[cfg(windows)]
         {
             value.mode = mode;
+            value.inode = inode;
             value.size = size;
             value.nlink = links;
             value.uid = caller.uid;
             value.gid = caller.gid;
             value.block_size = 4096;
             value.blocks = size.saturating_add(511) / 512;
+            value.atime = atime;
+            value.mtime = mtime;
+            value.ctime = ctime;
         }
         #[cfg(target_os = "macos")]
         {
             value.st_mode = mode as libc::mode_t;
+            value.st_ino = inode;
             value.st_size = size;
             value.st_nlink = links;
             value.st_uid = caller.uid;
             value.st_gid = caller.gid;
             value.st_blksize = 4096;
             value.st_blocks = size.saturating_add(511) / 512;
+            value.st_atime = atime.tv_sec;
+            value.st_atime_nsec = atime.tv_nsec;
+            value.st_mtime = mtime.tv_sec;
+            value.st_mtime_nsec = mtime.tv_nsec;
+            value.st_ctime = ctime.tv_sec;
+            value.st_ctime_nsec = ctime.tv_nsec;
         }
         // SAFETY: The destination is the same FUSE stat output checked above.
         unsafe { stat.write(value) };
@@ -446,6 +732,71 @@ fn convert_mode(mode: Mode) -> u32 {
     {
         u32::from(mode)
     }
+}
+
+fn native_time(time: Timestamp) -> Result<Timespec, VfsError> {
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    let seconds = i32::try_from(time.seconds).map_err(|_| io::ErrorKind::InvalidInput)?;
+    #[cfg(not(all(windows, target_pointer_width = "32")))]
+    let seconds = time.seconds;
+    Ok(Timespec {
+        tv_sec: seconds,
+        tv_nsec: time.nanos as _,
+    })
+}
+
+fn requested_time(time: &Timespec, now: SystemTime) -> Result<Option<SystemTime>, VfsError> {
+    #[cfg(target_os = "macos")]
+    match time.tv_nsec {
+        libc::UTIME_NOW => return Ok(Some(now)),
+        libc::UTIME_OMIT => return Ok(None),
+        _ => {}
+    }
+    #[cfg(windows)]
+    let _ = now;
+    let nanos = u32::try_from(time.tv_nsec).map_err(|_| io::ErrorKind::InvalidInput)?;
+    if nanos >= 1_000_000_000 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(all(windows, target_pointer_width = "32"))]
+    let seconds = i64::from(time.tv_sec);
+    #[cfg(not(all(windows, target_pointer_width = "32")))]
+    let seconds = time.tv_sec;
+    Ok(Some(Timestamp { seconds, nanos }.as_system_time()))
+}
+
+extern "C" fn utime(path: *const c_char, times: *const Utime) -> c_int {
+    call(path, |ctx, path| {
+        let now = SystemTime::now();
+        // SAFETY: A non-null FUSE utimbuf points to one initialized structure.
+        let (accessed, modified) = match unsafe { times.as_ref() } {
+            Some(times) => {
+                let to_time = |tv_sec| requested_time(&Timespec { tv_sec, tv_nsec: 0 }, now);
+                (to_time(times.accessed)?, to_time(times.modified)?)
+            }
+            None => (Some(now), Some(now)),
+        };
+        ctx.runtime
+            .block_on(ctx.workspace.set_times(&path, accessed, modified))?;
+        Ok(0)
+    })
+}
+
+extern "C" fn utimens(path: *const c_char, times: *const [Timespec; 2]) -> c_int {
+    call(path, |ctx, path| {
+        let now = SystemTime::now();
+        // SAFETY: A non-null FUSE timespec array contains the access and modification times.
+        let (accessed, modified) = match unsafe { times.as_ref() } {
+            Some([accessed, modified]) => (
+                requested_time(accessed, now)?,
+                requested_time(modified, now)?,
+            ),
+            None => (Some(now), Some(now)),
+        };
+        ctx.runtime
+            .block_on(ctx.workspace.set_times(&path, accessed, modified))?;
+        Ok(0)
+    })
 }
 
 extern "C" fn fgetattr(path: *const c_char, stat: *mut Stat, _: Opaque) -> c_int {
@@ -505,6 +856,10 @@ extern "C" fn open(path: *const c_char, _: Opaque) -> c_int {
 extern "C" fn unlink(path: *const c_char) -> c_int {
     call(path, |ctx, path| {
         ctx.runtime.block_on(ctx.workspace.remove(&path, false))?;
+        ctx.inodes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&path);
         Ok(0)
     })
 }
@@ -512,6 +867,10 @@ extern "C" fn unlink(path: *const c_char) -> c_int {
 extern "C" fn rmdir(path: *const c_char) -> c_int {
     call(path, |ctx, path| {
         ctx.runtime.block_on(ctx.workspace.remove(&path, true))?;
+        ctx.inodes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&path);
         Ok(0)
     })
 }
@@ -548,6 +907,10 @@ extern "C" fn rename(old: *const c_char, new: *const c_char) -> c_int {
         )?;
         ctx.runtime
             .block_on(ctx.workspace.rename(&old, &new, true))?;
+        ctx.inodes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .rename(&old, &new)?;
         Ok(0)
     })
 }
@@ -646,4 +1009,96 @@ extern "C" fn readdir(
         }
         Ok(0)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_driver_cannot_enter_the_loop_after_startup_timed_out() {
+        let (ready, starting) = startup_gate();
+        assert_eq!(ready.try_send(()), Err(mpsc::TrySendError::Full(())));
+        assert_eq!(
+            starting.recv_timeout(Duration::ZERO),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        drop(starting);
+        assert!(ready.send(()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unused_mountpoint_returns_after_failed_preflight_or_driver_teardown() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let path = root.join("mountpoint");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join(".git"), b"managed pointer").unwrap();
+        {
+            let _start = WindowsMountpoint::take(path.clone(), true).unwrap();
+            assert!(!path.exists());
+        }
+        assert_eq!(
+            std::fs::read(path.join(".git")).unwrap(),
+            b"managed pointer"
+        );
+
+        let mut started = WindowsMountpoint::take(path.clone(), true).unwrap();
+        assert!(!path.exists());
+        std::fs::create_dir(&path).unwrap();
+        started.restore().unwrap();
+        assert_eq!(
+            std::fs::read(path.join(".git")).unwrap(),
+            b"managed pointer"
+        );
+    }
+
+    #[test]
+    fn native_inode_reuses_the_moved_tree_identity_and_retires_the_replaced_one() {
+        let from = RelPath::try_from("source".to_owned()).unwrap();
+        let file = from.join("file").unwrap();
+        let to = RelPath::try_from("target".to_owned()).unwrap();
+        let mut inodes = NativeInodes::default();
+        let source = inodes.get(&from);
+        let original_file = inodes.get(&file);
+        let destination = inodes.get(&to);
+        assert_ne!(source, 0);
+        assert_ne!(source, destination);
+        inodes.rename(&from, &to).unwrap();
+        assert_eq!(inodes.get(&to), source);
+        assert_eq!(inodes.get(&to.join("file").unwrap()), original_file);
+        assert_ne!(inodes.get(&from), source);
+        inodes.remove(&to);
+        assert_ne!(inodes.get(&to), source);
+    }
+
+    #[test]
+    fn native_inode_numbers_are_deterministic_across_lookup_orders() {
+        let first = RelPath::try_from("usr/file".to_owned()).unwrap();
+        let second = RelPath::try_from("bin/file".to_owned()).unwrap();
+        let mut a = NativeInodes::default();
+        let mut b = NativeInodes::default();
+        let first_inode = a.get(&first);
+        let second_inode = a.get(&second);
+        assert_eq!(b.get(&second), second_inode);
+        assert_eq!(b.get(&first), first_inode);
+        assert_ne!(first_inode, second_inode);
+        assert!(first_inode > 1 && second_inode > 1);
+    }
+
+    #[test]
+    fn native_time_callbacks_follow_the_fuse_two_slot_layout() {
+        let ops = operations();
+        assert_eq!(ops.0[13], utime as *const c_void);
+        assert_eq!(ops.0[36], utimens as *const c_void);
+        let stamp = Timestamp {
+            seconds: -2,
+            nanos: 123_456_700,
+        };
+        assert_eq!(
+            requested_time(&native_time(stamp).unwrap(), SystemTime::now()).unwrap(),
+            Some(stamp.as_system_time())
+        );
+    }
 }

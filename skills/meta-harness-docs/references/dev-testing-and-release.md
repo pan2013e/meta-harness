@@ -51,6 +51,7 @@ Meta-Harness supports deterministic integration testing without external AI subs
 - See `crates/mh-server/tests/e2e_switch.rs` and `crates/mh-acp/tests/acp_integration.rs` for full end-to-end fixtures.
 - Server integration tests launch the mock agent and bridge from `mh-test-fixture`. Release builds package only the `meta-harness` executable and enforce the startup privilege check.
 - SSH integration tests use the fixture's local SSH shim and a temporary Git repository. Run on a host with a working virtual filesystem driver to exercise the full mount, delta sync, merge, and promotion flow. `MH_SSH_BIN` can select that shim for test binaries.
+- For native mount changes, verify the driver is present before interpreting a green test run. Without a driver, the smoke test exercises the unavailable-driver response. With a driver, also run the local virtual checkout and SSH cases in `e2e_switch` to cover Git discovery, the shell, and teardown.
 
 ---
 

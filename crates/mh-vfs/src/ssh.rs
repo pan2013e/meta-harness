@@ -1,10 +1,18 @@
-use std::{ffi::OsString, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex as SyncMutex, OnceLock, PoisonError, Weak},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use mh_core::process::{ProcessTreeGuard, prepare_isolated_command};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
 };
 
@@ -158,6 +166,7 @@ pub fn git(path: &str) -> String {
 pub struct SshOutput {
     pub code: i32,
     pub bytes: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl SshOutput {
@@ -165,10 +174,16 @@ impl SshOutput {
         if self.code == 0 {
             Ok(self.bytes)
         } else {
+            let diagnostics = if self.stderr.is_empty() {
+                &self.bytes
+            } else {
+                &self.stderr
+            };
+            let tail = &diagnostics[diagnostics.len().saturating_sub(CONTROL_STDERR_LIMIT)..];
             Err(VfsError::Ssh(format!(
                 "remote command exited with status {}: {}",
                 self.code,
-                String::from_utf8_lossy(&self.bytes).trim()
+                String::from_utf8_lossy(tail).trim()
             )))
         }
     }
@@ -180,17 +195,30 @@ pub struct SshRemoteSource {
     control: Mutex<Option<Control>>,
     batch: Mutex<Option<Batch>>,
     head_manifest: Mutex<Option<(String, Arc<RamTreeManifest>)>>,
-    manifest_dir: PathBuf,
+    manifest_dir: Arc<PathBuf>,
+}
+
+type ManifestCaches = HashMap<PathBuf, Weak<PathBuf>>;
+static MANIFEST_CACHES: OnceLock<SyncMutex<ManifestCaches>> = OnceLock::new();
+
+fn manifest_caches() -> &'static SyncMutex<ManifestCaches> {
+    MANIFEST_CACHES.get_or_init(SyncMutex::default)
 }
 
 impl SshRemoteSource {
-    pub fn new(
-        endpoint: SshEndpoint,
-        root: &str,
-        data_dir: &std::path::Path,
-    ) -> Result<Self, VfsError> {
-        let manifest_dir = mh_core::normalize_for_create(data_dir)?.join("cache/ssh-manifests");
-        mh_core::scoped_file::create_dir_all(&manifest_dir)?;
+    pub fn new(endpoint: SshEndpoint, root: &str, data_dir: &Path) -> Result<Self, VfsError> {
+        let cache_path = mh_core::normalize_for_create(data_dir)?.join("cache/ssh-manifests");
+        let mut caches = manifest_caches()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let manifest_dir = if let Some(cache) = caches.get(&cache_path).and_then(Weak::upgrade) {
+            cache
+        } else {
+            mh_core::scoped_file::create_dir_all(&cache_path)?;
+            let cache = Arc::new(cache_path.clone());
+            caches.insert(cache_path, Arc::downgrade(&cache));
+            cache
+        };
         Ok(Self {
             endpoint,
             root: validate_remote_path(root)?.to_owned(),
@@ -199,6 +227,27 @@ impl SshRemoteSource {
             head_manifest: Mutex::default(),
             manifest_dir,
         })
+    }
+
+    pub fn clear_manifests_if_unused(data_dir: &Path) -> Result<bool, VfsError> {
+        let root = mh_core::normalize_for_create(data_dir)?.join("cache/ssh-manifests");
+        let mut caches = manifest_caches()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if caches.get(&root).and_then(Weak::upgrade).is_some() {
+            return Ok(false);
+        }
+        let canonical = match dunce::canonicalize(&root) {
+            Ok(canonical) => canonical,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        if canonical != root {
+            return Err(VfsError::InvalidPath(root.display().to_string()));
+        }
+        std::fs::remove_dir_all(&root)?;
+        caches.remove(&root);
+        Ok(true)
     }
 
     fn cache_manifest(&self, revision: &str, bytes: &[u8]) -> Result<RamTreeManifest, VfsError> {
@@ -232,9 +281,12 @@ impl SshRemoteSource {
             Control::new(self.endpoint.command("exec sh"))?
         };
         // If the caller is cancelled, drop the framing state and child together.
-        let output = tokio::time::timeout(Duration::from_secs(45), control.run(script))
-            .await
-            .map_err(|_| VfsError::Ssh("The SSH control command timed out.".into()))??;
+        let output = tokio::time::timeout(
+            Duration::from_secs(45),
+            control.run(script, &self.endpoint.target),
+        )
+        .await
+        .map_err(|_| VfsError::Ssh("The SSH control command timed out.".into()))??;
         *slot = Some(control);
         Ok(output)
     }
@@ -305,13 +357,16 @@ struct Control {
     _guard: ProcessTreeGuard,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    error: BufReader<ChildStderr>,
 }
+
+const CONTROL_STDERR_LIMIT: usize = 8 * 1024;
 
 impl Control {
     fn new(mut command: Command) -> Result<Self, VfsError> {
         let mut child = command
             .stdin(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
         let guard = ProcessTreeGuard::attach(&child);
         Ok(Self {
@@ -325,23 +380,63 @@ impl Control {
                     .take()
                     .ok_or_else(|| VfsError::Ssh("Missing SSH stdout.".into()))?,
             ),
+            error: BufReader::new(
+                child
+                    .stderr
+                    .take()
+                    .ok_or_else(|| VfsError::Ssh("Missing SSH stderr.".into()))?,
+            ),
             child,
             _guard: guard,
         })
     }
 
-    async fn run(&mut self, script: &str) -> Result<SshOutput, VfsError> {
+    async fn run(&mut self, script: &str, target: &str) -> Result<SshOutput, VfsError> {
         let marker = format!("mh-{}:", uuid::Uuid::new_v4().simple());
-        let request = format!("(\n{script}\n) </dev/null 2>&1\nprintf '\\n{marker}%s\\n' \"$?\"\n");
-        self.input.write_all(request.as_bytes()).await?;
-        self.input.flush().await?;
+        let terminator = format!("\n{marker}\n");
+        let request = format!(
+            "(\n{script}\n) </dev/null\nprintf '\\n{marker}%s\\n' \"$?\"\nprintf '\\n{marker}\\n' >&2\n"
+        );
+        let write = async {
+            self.input.write_all(request.as_bytes()).await?;
+            self.input.flush().await
+        };
+        // Read both streams while sending the request. OpenSSH may emit
+        // diagnostics or the command may fill either pipe before it exits.
+        let (sent, output, error) = tokio::join!(
+            write,
+            Self::read_output(&mut self.output, marker.as_bytes()),
+            Self::read_error(&mut self.error, terminator.as_bytes()),
+        );
+        let (stderr, complete) = error?;
+        if let (Ok(()), Some((code, bytes)), true) = (sent, output?, complete) {
+            return Ok(SshOutput {
+                code,
+                bytes,
+                stderr,
+            });
+        }
+        let detail = String::from_utf8_lossy(&stderr);
+        let detail = detail.trim();
+        let summary = format!("The OpenSSH control channel to {target} closed");
+        Err(VfsError::Ssh(if detail.is_empty() {
+            format!("{summary}. Check the connection, host key, and authentication.")
+        } else {
+            format!("{summary}: {detail}")
+        }))
+    }
+
+    async fn read_output(
+        output: &mut BufReader<ChildStdout>,
+        marker: &[u8],
+    ) -> Result<Option<(i32, Vec<u8>)>, VfsError> {
         let mut bytes = Vec::new();
         let mut line = Vec::new();
         loop {
-            if self.output.read_until(b'\n', &mut line).await? == 0 {
-                return Err(VfsError::Ssh("The SSH control channel closed.".into()));
+            if output.read_until(b'\n', &mut line).await? == 0 {
+                return Ok(None);
             }
-            if let Some(code) = line.strip_prefix(marker.as_bytes()) {
+            if let Some(code) = line.strip_prefix(marker) {
                 let code = String::from_utf8_lossy(code)
                     .trim()
                     .parse::<i32>()
@@ -349,16 +444,119 @@ impl Control {
                 if bytes.pop() != Some(b'\n') {
                     return Err(VfsError::Ssh("Incomplete SSH frame.".into()));
                 }
-                return Ok(SshOutput { code, bytes });
+                return Ok(Some((code, bytes)));
             }
             bytes.append(&mut line);
         }
     }
+
+    async fn read_error(
+        error: &mut (impl tokio::io::AsyncBufRead + Unpin),
+        marker: &[u8],
+    ) -> io::Result<(Vec<u8>, bool)> {
+        let mut tail = Vec::new();
+        loop {
+            let chunk = error.fill_buf().await?;
+            let count = chunk.len();
+            if count == 0 {
+                trim_stderr_tail(&mut tail, CONTROL_STDERR_LIMIT);
+                return Ok((tail, false));
+            }
+            let previous = tail.len();
+            let search = previous.saturating_sub(marker.len() - 1);
+            tail.extend_from_slice(chunk);
+            if let Some(found) = tail[search..]
+                .windows(marker.len())
+                .position(|part| part == marker)
+            {
+                let start = search + found;
+                error.consume(start + marker.len() - previous);
+                tail.truncate(start);
+                trim_stderr_tail(&mut tail, CONTROL_STDERR_LIMIT);
+                return Ok((tail, true));
+            }
+            error.consume(count);
+            trim_stderr_tail(&mut tail, CONTROL_STDERR_LIMIT + marker.len() - 1);
+        }
+    }
+}
+
+fn trim_stderr_tail(bytes: &mut Vec<u8>, limit: usize) {
+    let excess = bytes.len().saturating_sub(limit);
+    bytes.drain(..excess);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mock_control(command: &str) -> Control {
+        #[cfg(windows)]
+        let shell = which::which("git")
+            .unwrap()
+            .ancestors()
+            .skip(2)
+            .map(|dir| dir.join("bin/sh.exe"))
+            .find(|path| path.is_file())
+            .unwrap();
+        #[cfg(not(windows))]
+        let shell = which::which("sh").unwrap();
+        let mut child = Command::new(shell);
+        prepare_isolated_command(&mut child);
+        child
+            .arg("-c")
+            .arg(command)
+            .kill_on_drop(true)
+            .stdout(Stdio::piped());
+        Control::new(child).unwrap()
+    }
+
+    #[tokio::test]
+    async fn control_keeps_bounded_stderr_out_of_binary_stdout_across_commands() {
+        let mut control = mock_control("exec sh");
+        let output = control
+            .run(
+                "printf 'object\\000name'; printf '%012000d-tail' 0 >&2; exit 9",
+                "offline",
+            )
+            .await
+            .unwrap();
+        assert_eq!(output.code, 9);
+        assert_eq!(output.bytes, b"object\0name");
+        assert_eq!(output.stderr.len(), CONTROL_STDERR_LIMIT);
+        assert!(output.stderr.ends_with(b"-tail"));
+        assert!(output.checked().unwrap_err().to_string().ends_with("-tail"));
+        let next = control.run("printf 'ready'", "offline").await.unwrap();
+        assert_eq!(next.bytes, b"ready");
+        assert!(next.stderr.is_empty());
+    }
+
+    #[tokio::test]
+    async fn control_reports_open_ssh_diagnostics_when_a_channel_cannot_open() {
+        let mut control = mock_control("printf 'Host key verification failed.\\n' >&2; exit 255");
+        let error = control.run(":", "test-host").await.unwrap_err().to_string();
+        assert!(error.contains("test-host"), "{error}");
+        assert!(error.contains("Host key verification failed"), "{error}");
+    }
+
+    #[test]
+    fn manifest_cache_is_preserved_until_the_last_source_drops() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint =
+            SshEndpoint::with_program("offline", std::env::current_exe().unwrap(), Vec::new())
+                .unwrap();
+        let first = SshRemoteSource::new(endpoint.clone(), "/", directory.path()).unwrap();
+        let second = SshRemoteSource::new(endpoint, "/", directory.path()).unwrap();
+        let manifest = first.manifest_dir.join("old-manifest");
+        std::fs::write(&manifest, b"cached").unwrap();
+        assert!(!SshRemoteSource::clear_manifests_if_unused(directory.path()).unwrap());
+        drop(first);
+        assert!(!SshRemoteSource::clear_manifests_if_unused(directory.path()).unwrap());
+        assert!(manifest.is_file());
+        drop(second);
+        assert!(SshRemoteSource::clear_manifests_if_unused(directory.path()).unwrap());
+        assert!(!manifest.exists());
+    }
 
     #[test]
     fn ssh_requires_verified_host_keys_and_disallows_credentials_in_the_target() {

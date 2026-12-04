@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use crate::{Entry, RelPath, VfsError};
+use crate::{Entry, RelPath, VfsError, manifest::FileTimes};
 
 const CHANGES_LIMIT: usize = 8192;
 
@@ -23,10 +23,23 @@ pub(crate) enum Record {
     },
 }
 
+impl Record {
+    fn data_id(&self) -> Option<&str> {
+        match self {
+            Self::Entry { data, .. } => data.as_deref(),
+            Self::Whiteout => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct UpperState {
     pub records: BTreeMap<RelPath, Record>,
     pub dirty: BTreeSet<RelPath>,
+    #[serde(default)]
+    pub times: BTreeMap<RelPath, FileTimes>,
+    #[serde(default)]
+    pub synced: BTreeSet<RelPath>,
 }
 
 pub struct SparseUpperDir {
@@ -69,13 +82,37 @@ impl SparseUpperDir {
     pub(crate) fn replace(&self, state: UpperState, changed: &[RelPath]) -> Result<(), VfsError> {
         let encoded = serde_json::to_vec(&state)?;
         mh_core::scoped_file::replace(&self.root.join("state.json"), &encoded)?;
-        *self.state.write().unwrap_or_else(PoisonError::into_inner) = state;
+        let retired = {
+            let mut old = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            let retained = state
+                .records
+                .values()
+                .filter_map(Record::data_id)
+                .collect::<std::collections::HashSet<_>>();
+            let retired = old
+                .records
+                .values()
+                .filter_map(Record::data_id)
+                .filter(|id| !retained.contains(id))
+                .map(str::to_owned)
+                .collect::<std::collections::HashSet<_>>();
+            *old = state;
+            retired
+        };
         let mut journal = self.journal.write().unwrap_or_else(PoisonError::into_inner);
         for path in changed.iter().filter(|path| !is_git(path)) {
             let sequence = self.sequence.fetch_add(1, Ordering::AcqRel) + 1;
             journal.push_back((sequence, path.clone()));
             if journal.len() > CHANGES_LIMIT {
                 journal.pop_front();
+            }
+        }
+        drop(journal);
+        for file in retired {
+            let path = self.data_path(&file)?;
+            match mh_core::scoped_file::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+                _ => {}
             }
         }
         Ok(())
@@ -104,11 +141,16 @@ impl SparseUpperDir {
             .collect()
     }
 
-    pub fn fsmonitor_v2(&self, token: &str) -> Vec<u8> {
+    pub(crate) fn change_cursor(&self) -> String {
+        let _journal = self.journal.read().unwrap_or_else(PoisonError::into_inner);
+        format!("{}:{}", self.epoch, self.sequence.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn changes_since(&self, token: &str) -> (String, Option<Vec<RelPath>>) {
         // The journal lock makes each response describe one complete sequence.
         let journal = self.journal.read().unwrap_or_else(PoisonError::into_inner);
         let now = self.sequence.load(Ordering::Acquire);
-        let mut bytes = format!("{}:{now}\0", self.epoch).into_bytes();
+        let cursor = format!("{}:{now}", self.epoch);
         let before = token
             .split_once(':')
             .filter(|(epoch, _)| *epoch == self.epoch)
@@ -116,14 +158,31 @@ impl SparseUpperDir {
         let Some(before) = before
             .filter(|before| *before <= now && *before >= now.saturating_sub(journal.len() as u64))
         else {
-            bytes.extend_from_slice(b"/\0");
-            return bytes;
+            return (cursor, None);
         };
         let mut returned = std::collections::HashSet::new();
-        for (_, path) in journal.iter().rev().take_while(|(seq, _)| *seq > before) {
-            if returned.insert(path) {
-                bytes.extend_from_slice(path.as_str().as_bytes());
-                bytes.push(0);
+        let changed = journal
+            .iter()
+            .rev()
+            .take_while(|(seq, _)| *seq > before)
+            .filter_map(|(_, path)| returned.insert(path).then_some(path.clone()))
+            .collect();
+        (cursor, Some(changed))
+    }
+
+    pub fn fsmonitor_v2(&self, token: &str) -> Vec<u8> {
+        let (cursor, paths) = self.changes_since(token);
+        let mut bytes = cursor.into_bytes();
+        bytes.push(0);
+        match paths {
+            Some(paths) => {
+                for path in paths {
+                    bytes.extend_from_slice(path.as_str().as_bytes());
+                    bytes.push(0);
+                }
+            }
+            None => {
+                bytes.extend_from_slice(b"/\0");
             }
         }
         bytes

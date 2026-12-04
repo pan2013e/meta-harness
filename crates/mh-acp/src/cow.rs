@@ -24,21 +24,22 @@ impl From<io::Result<()>> for CowCloneResult {
 }
 
 fn unsupported(error: &io::Error) -> bool {
-    if matches!(
+    let generic = matches!(
         error.kind(),
         io::ErrorKind::Unsupported | io::ErrorKind::CrossesDevices
-    ) {
-        return true;
-    }
+    );
     #[cfg(target_os = "linux")]
-    if matches!(error.raw_os_error(), Some(libc::ENOTTY | libc::EINVAL)) {
-        return true;
+    {
+        generic || matches!(error.raw_os_error(), Some(libc::ENOTTY | libc::EINVAL))
     }
     #[cfg(windows)]
-    if matches!(error.raw_os_error(), Some(1 | 17 | 50 | 87)) {
-        return true;
+    {
+        generic || matches!(error.raw_os_error(), Some(1 | 17 | 50 | 87))
     }
-    false
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        generic
+    }
 }
 
 fn clone_entry(source: &Path, dest: &Path) -> io::Result<()> {

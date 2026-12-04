@@ -1,12 +1,12 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fmt::Write as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use mh_vfs::{
-    EntryKind, RelPath, TreeSource, VirtualWorkspace,
+    Entry, EntryKind, RelPath, TreeSource, VfsError, VirtualWorkspace,
     ssh::{SshEndpoint, SshOutput, SshRemoteSource, git, quote},
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
@@ -125,6 +125,21 @@ pub fn unregister(root: &Path) {
         .remove(&root);
 }
 
+pub fn has_checkout_under(root: &Path) -> bool {
+    let Ok(root) = dunce::canonicalize(root) else {
+        return false;
+    };
+    worktrees()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .keys()
+        .any(|path| path.starts_with(&root))
+}
+
+pub fn clear_manifest_cache(data_dir: &Path) -> Result<bool, AcpError> {
+    SshRemoteSource::clear_manifests_if_unused(data_dir).map_err(vfs_error)
+}
+
 pub fn is_remote(path: &Path) -> bool {
     lookup(path).is_some() || repository(path).is_some()
 }
@@ -165,7 +180,11 @@ pub(crate) async fn git_output(
     } else {
         args
     };
-    let SshOutput { code, bytes } = remote.git(args, author).await?;
+    let SshOutput {
+        code,
+        bytes,
+        stderr,
+    } = remote.git(args, author).await?;
     #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
     #[cfg(windows)]
@@ -174,14 +193,9 @@ pub(crate) async fn git_output(
     let status = std::process::ExitStatus::from_raw(code << 8);
     #[cfg(windows)]
     let status = std::process::ExitStatus::from_raw(code as u32);
-    let (stdout, stderr) = if code == 0 || (code == 1 && args.first() == Some(&"merge-tree")) {
-        (bytes, Vec::new())
-    } else {
-        (Vec::new(), bytes)
-    };
     Ok(Some(std::process::Output {
         status,
-        stdout,
+        stdout: bytes,
         stderr,
     }))
 }
@@ -222,11 +236,7 @@ pub(crate) async fn project_checkout(
         match ancestor.code {
             0 => None,
             1 => Some("The target branch no longer contains the session baseline.".into()),
-            _ => {
-                return Err(AcpError::Git(
-                    String::from_utf8_lossy(&ancestor.bytes).trim().into(),
-                ));
-            }
+            _ => ancestor.checked().map(|_| None).map_err(vfs_error)?,
         }
     };
     Ok(crate::worktree::ProjectCheckout {
@@ -609,6 +619,40 @@ impl RemoteWorktree {
             .map_err(vfs_error)
     }
 
+    fn local_entry(&self, path: &RelPath) -> Result<Option<Entry>, AcpError> {
+        match self.workspace.lookup(path) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(VfsError::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(vfs_error(error)),
+        }
+    }
+
+    async fn mark_remote_absent(&self, path: &RelPath) -> Result<(), AcpError> {
+        let tracked = self
+            .remote
+            .git(
+                &["--literal-pathspecs", "ls-files", "-z", "--", path.as_str()],
+                false,
+            )
+            .await?
+            .checked()
+            .map_err(vfs_error)?;
+        if tracked.is_empty() {
+            self.workspace
+                .mark_synced(path, false)
+                .await
+                .map_err(vfs_error)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn sync_dirty(&self) -> Result<Vec<RelPath>, AcpError> {
         let mut paths = self
             .workspace
@@ -619,17 +663,18 @@ impl RemoteWorktree {
         // Remove children first so renames and directory replacements leave no stale entries.
         paths.sort_by_key(|path| std::cmp::Reverse(path.as_str().matches('/').count()));
         for path in &paths {
-            if self.workspace.lookup(path).is_ok() {
+            if self.local_entry(path)?.is_some() {
                 continue;
             }
             let parent = path.parent().unwrap_or_else(RelPath::root);
             let name = quote(&format!("./{}", path.as_str()));
             let guards = safe_directories(parent.as_str(), false);
             self.checked(&format!("(\n{guards}\nif [ -d {name} ] && [ ! -L {name} ]; then rmdir {name}; else rm -f {name}; fi\n)\nstatus=$?; [ \"$status\" -eq 125 ] || exit \"$status\"")).await?;
+            self.mark_remote_absent(path).await?;
         }
         paths.reverse();
         for path in &paths {
-            let Ok(entry) = self.workspace.lookup(path) else {
+            let Some(entry) = self.local_entry(path)? else {
                 continue;
             };
             let parent = path.parent().unwrap_or_else(RelPath::root);
@@ -637,6 +682,10 @@ impl RemoteWorktree {
             let guards = safe_directories(parent.as_str(), true);
             if entry.kind == EntryKind::Directory {
                 self.checked(&format!("{guards}\nif [ -L {name} ] || [ ! -d {name} ]; then rm -f {name} && mkdir {name}; fi")).await?;
+                self.workspace
+                    .mark_synced(path, true)
+                    .await
+                    .map_err(vfs_error)?;
                 continue;
             }
             let temporary = quote(&format!(
@@ -649,13 +698,7 @@ impl RemoteWorktree {
                 let data = self.workspace.readlink(path).await.map_err(vfs_error)?;
                 let link = std::str::from_utf8(&data)
                     .map_err(|_| AcpError::Git("SSH symlink targets must be UTF-8.".into()))?;
-                // Prefix relative targets beginning with '-' without changing their meaning.
-                let link = if link.starts_with('-') {
-                    format!("./{link}")
-                } else {
-                    link.to_owned()
-                };
-                self.checked(&format!("{guards}\ntrap {cleanup} EXIT\nln -s {} {temporary} && {{ [ ! -d {name} ] || [ -L {name} ] || rmdir {name}; }} && rm -f {name} && mv {temporary} {name}", quote(&link))).await?;
+                self.checked(&format!("{guards}\ntrap {cleanup} EXIT\nln -s -- {} {temporary} && {{ [ ! -d {name} ] || [ -L {name} ] || rmdir {name}; }} && rm -f {name} && mv {temporary} {name}", quote(link))).await?;
             } else {
                 self.checked(&format!("{guards}\n(umask 077; set -C; : > {temporary})"))
                     .await?;
@@ -667,6 +710,10 @@ impl RemoteWorktree {
                 }
                 result?;
             }
+            self.workspace
+                .mark_synced(path, true)
+                .await
+                .map_err(vfs_error)?;
         }
         Ok(paths)
     }
@@ -683,7 +730,7 @@ impl RemoteWorktree {
         loop {
             let data = self
                 .workspace
-                .read(path, offset, 64 * 1024)
+                .read(path, offset, 8 * 1024)
                 .await
                 .map_err(vfs_error)?;
             if data.is_empty() {
@@ -703,14 +750,33 @@ impl RemoteWorktree {
         Ok(())
     }
 
-    async fn pull_tracked(&self, previous: &str) -> Result<(), AcpError> {
-        let head = self
+    async fn head(&self) -> Result<String, AcpError> {
+        let output = self
             .remote
             .git(&["rev-parse", "--verify", "HEAD"], false)
             .await?
             .checked()
             .map_err(vfs_error)?;
-        let head = String::from_utf8_lossy(&head).trim().to_owned();
+        Ok(String::from_utf8_lossy(&output).trim().to_owned())
+    }
+
+    async fn pull_changes(&self, interactive_cursor: Option<&str>) -> Result<(), AcpError> {
+        let local_changes = if let Some(cursor) = interactive_cursor {
+            self.workspace.changes_since(cursor).ok_or_else(|| AcpError::Git(
+                "Too many local edits occurred while the SSH shell was open to synchronize safely.".into()
+            ))?
+        } else {
+            Vec::new()
+        };
+        let locally_changed = |path: &RelPath| {
+            local_changes
+                .iter()
+                .any(|changed| path.is_at_or_under(changed) || changed.is_at_or_under(path))
+        };
+        // A discrete command may already have advanced the mounted workspace
+        // while an interactive shell was open. Read against its current revision.
+        let previous = self.workspace.revision();
+        let head = self.head().await?;
         let diff = self
             .remote
             .git(
@@ -721,7 +787,7 @@ impl RemoteWorktree {
                     "--no-renames",
                     "--name-only",
                     "-z",
-                    previous,
+                    &previous,
                     "--",
                 ],
                 false,
@@ -729,25 +795,68 @@ impl RemoteWorktree {
             .await?
             .checked()
             .map_err(vfs_error)?;
-        let paths = diff
-            .split(|byte| *byte == 0)
+        let untracked = self
+            .remote
+            .git(
+                &["ls-files", "--others", "--exclude-standard", "-z", "--"],
+                false,
+            )
+            .await?
+            .checked()
+            .map_err(vfs_error)?;
+        let synced: BTreeSet<_> = self.workspace.synced_paths().into_iter().collect();
+        let mut paths = [diff, untracked]
+            .iter()
+            .flat_map(|entries| entries.split(|byte| *byte == 0))
             .filter(|path| !path.is_empty())
             .map(|path| {
                 let path = std::str::from_utf8(path)
                     .map_err(|_| AcpError::Git("SSH workspace paths must be UTF-8.".into()))?;
                 RelPath::try_from(path.to_owned()).map_err(vfs_error)
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        paths.extend(synced.iter().cloned());
+        let mut paths: Vec<_> = paths.into_iter().collect();
+        // Process deletions below a replaced directory before installing its file.
+        paths.sort_by_key(|path| std::cmp::Reverse(path.as_str().matches('/').count()));
         for path in paths.iter().filter(|path| safe_delta(path)) {
+            if locally_changed(path) {
+                tracing::debug!(
+                    path = path.as_str(),
+                    "Preserved a newer local edit during SSH shell synchronization"
+                );
+                continue;
+            }
             let name = quote(&format!("./{}", path.as_str()));
             let parent = path.parent().unwrap_or_else(RelPath::root);
             let guards = safe_directories(parent.as_str(), false);
-            let bytes = self.checked(&format!("(\n{guards}\nif [ -L {name} ]; then printf l; readlink {name}; elif [ -f {name} ]; then if [ -x {name} ]; then printf x; else printf f; fi; cat {name}; fi\n)\nstatus=$?; [ \"$status\" -eq 125 ] || exit \"$status\"")).await?;
+            let bytes = self.checked(&format!("(\n{guards}\nif [ -L {name} ]; then printf l; readlink {name}; elif [ -f {name} ]; then if [ -x {name} ]; then printf x; else printf f; fi; cat {name}; elif [ -d {name} ]; then printf d; fi\n)\nstatus=$?; [ \"$status\" -eq 125 ] || exit \"$status\"")).await?;
             self.apply_remote_file(path, &bytes).await?;
+            if bytes.is_empty() {
+                if synced.contains(path) {
+                    self.mark_remote_absent(path).await?;
+                }
+            } else {
+                self.workspace
+                    .mark_synced(path, true)
+                    .await
+                    .map_err(vfs_error)?;
+            }
         }
         if head != previous {
+            if self.head().await? != head {
+                return Err(AcpError::Git(
+                    "The SSH checkout changed again while synchronizing.".into(),
+                ));
+            }
+            let absorbed: Vec<_> = self
+                .workspace
+                .dirty_paths()
+                .into_iter()
+                .filter(|path| !locally_changed(path))
+                .collect();
             self.workspace
-                .advance(&head, &self.workspace.dirty_paths())
+                .advance(&head, &absorbed)
                 .await
                 .map_err(vfs_error)?;
         }
@@ -755,15 +864,16 @@ impl RemoteWorktree {
     }
 
     async fn apply_remote_file(&self, path: &RelPath, bytes: &[u8]) -> Result<(), AcpError> {
-        let existing = self.workspace.lookup(path).ok();
+        let existing = self.local_entry(path)?;
         let Some((&marker, contents)) = bytes.split_first() else {
-            if let Some(existing) = existing
-                && existing.kind != EntryKind::Directory
-            {
-                self.workspace
+            match existing.map(|entry| entry.kind) {
+                Some(EntryKind::Directory) => self.remove_empty_tree(path).await?,
+                Some(_) => self
+                    .workspace
                     .remove(path, false)
                     .await
-                    .map_err(vfs_error)?;
+                    .map_err(vfs_error)?,
+                None => {}
             }
             return Ok(());
         };
@@ -775,10 +885,11 @@ impl RemoteWorktree {
             ),
             b'x' => (EntryKind::File, 0o755, contents),
             b'f' => (EntryKind::File, 0o644, contents),
+            b'd' => (EntryKind::Directory, 0o755, contents),
             _ => return Err(AcpError::Git("Invalid SSH worktree file response.".into())),
         };
         if let Some(existing) = existing {
-            if existing.kind == EntryKind::Directory {
+            if existing.kind == EntryKind::Directory && kind == EntryKind::Directory {
                 return Ok(());
             }
             if existing.kind == kind
@@ -809,10 +920,14 @@ impl RemoteWorktree {
                     .map_err(vfs_error)?;
                 return Ok(());
             }
-            self.workspace
-                .remove(path, false)
-                .await
-                .map_err(vfs_error)?;
+            if existing.kind == EntryKind::Directory {
+                self.remove_empty_tree(path).await?;
+            } else {
+                self.workspace
+                    .remove(path, false)
+                    .await
+                    .map_err(vfs_error)?;
+            }
         }
         let mut parent = RelPath::root();
         for component in path
@@ -821,7 +936,14 @@ impl RemoteWorktree {
             .take(path.as_str().matches('/').count())
         {
             parent = parent.join(component).map_err(vfs_error)?;
-            if self.workspace.lookup(&parent).is_err() {
+            let existing = self.local_entry(&parent)?.map(|entry| entry.kind);
+            if existing.is_some_and(|kind| kind != EntryKind::Directory) {
+                self.workspace
+                    .remove(&parent, false)
+                    .await
+                    .map_err(vfs_error)?;
+            }
+            if existing != Some(EntryKind::Directory) {
                 self.workspace
                     .create(&parent, EntryKind::Directory, 0o755, &[])
                     .await
@@ -832,6 +954,33 @@ impl RemoteWorktree {
             .create(path, kind, mode, contents)
             .await
             .map_err(vfs_error)?;
+        Ok(())
+    }
+
+    async fn remove_empty_tree(&self, path: &RelPath) -> Result<(), AcpError> {
+        let mut directories = Vec::new();
+        let mut pending = vec![path.clone()];
+        while let Some(directory) = pending.pop() {
+            for child in self.workspace.readdir(&directory).map_err(vfs_error)? {
+                if !safe_delta(&child)
+                    || self
+                        .local_entry(&child)?
+                        .is_some_and(|entry| entry.kind != EntryKind::Directory)
+                {
+                    return Err(AcpError::Git(format!(
+                        "The SSH command replaced {path:?}, but local files remain under it."
+                    )));
+                }
+                pending.push(child);
+            }
+            directories.push(directory);
+        }
+        for directory in directories.iter().rev() {
+            self.workspace
+                .remove(directory, true)
+                .await
+                .map_err(vfs_error)?;
+        }
         Ok(())
     }
 
@@ -847,14 +996,8 @@ impl RemoteWorktree {
             .replace('\\', "/");
         let relative = RelPath::try_from(relative).map_err(vfs_error)?;
         let guard = self.lock().await;
+        let interactive_cursor = tty.then(|| self.workspace.change_cursor());
         self.sync_dirty().await?;
-        let previous = self
-            .remote
-            .git(&["rev-parse", "--verify", "HEAD"], false)
-            .await?
-            .checked()
-            .map_err(vfs_error)?;
-        let previous = String::from_utf8_lossy(&previous).trim().to_owned();
         let pid = format!(
             "{}/../.command-{}",
             self.remote.path,
@@ -865,23 +1008,18 @@ impl RemoteWorktree {
             pid = quote(&pid)
         );
         let dirs = safe_directories(relative.as_str(), false);
-        let setsid = !tty
-            && self
-                .checked("command -v setsid >/dev/null 2>&1")
-                .await
-                .is_ok();
-        let command = if !setsid {
+        let command = if tty {
             // OpenSSH allocates the remote controlling terminal and its session.
             process_script
         } else {
-            format!("exec setsid -w sh -c {}", quote(&process_script))
+            discrete_command_script(&process_script)
         };
         let script = format!(
             "cd {} || exit 125\n{dirs}\ncd {} || exit 125\n{command}",
             quote(&self.remote.path),
             quote(&format!("./{}", relative.as_str()))
         );
-        let (program, args) = self.remote.source.endpoint().invocation(&script, !setsid);
+        let (program, args) = self.remote.source.endpoint().invocation(&script, tty);
         Ok(RemoteCommand {
             program,
             args: args
@@ -890,12 +1028,32 @@ impl RemoteWorktree {
                 .collect(),
             cleanup: Some(CommandCleanup {
                 checkout: Arc::clone(self),
-                previous,
+                interactive_cursor,
                 pid,
-                _guard: guard,
+                guard: (!tty).then_some(guard),
             }),
         })
     }
+
+    /// Sync once before opening a Web Shell. Each discrete command can acquire
+    /// the checkout reservation independently while the shell stays open.
+    pub async fn prepare_interactive(
+        self: &Arc<Self>,
+        relative: &Path,
+        script: &str,
+    ) -> Result<RemoteCommand, AcpError> {
+        self.prepare_command(relative, script, true).await
+    }
+}
+
+fn discrete_command_script(script: &str) -> String {
+    let script = quote(script);
+    // The setsid child is not a process-group leader, so it can exec
+    // without forking. The parent shell waits without needing a -w option.
+    // Without setsid, reuse the session established by OpenSSH.
+    format!(
+        "if command -v setsid >/dev/null 2>&1 && setsid sh -c ':' >/dev/null 2>&1; then\n  setsid sh -c {script}\n  exit \"$?\"\nfi\nexec sh -c {script}"
+    )
 }
 
 pub(crate) async fn diff_prefix(
@@ -919,7 +1077,8 @@ pub(crate) async fn diff_prefix(
 
 pub(crate) async fn prune_checkouts(project: &Path, session: &str) -> Result<(), AcpError> {
     let repo = registered_repository(project)?;
-    let integration = crate::worktree::integration_worktree_path(project, session);
+    let project = dunce::canonicalize(project)?;
+    let integration = crate::worktree::integration_worktree_path(&project, session);
     let parent = integration
         .parent()
         .ok_or_else(|| AcpError::Git("Missing session directory.".into()))?;
@@ -938,28 +1097,155 @@ pub(crate) async fn prune_checkouts(project: &Path, session: &str) -> Result<(),
             .remove(&path);
     }
     let managed = format!(
-        "{}/.meta-harness/worktrees/{}",
-        repo.path.trim_end_matches('/'),
+        ".meta-harness/worktrees/{}",
         sanitize_ref_component(session)
     );
     let git = git(&repo.path);
-    repo.run(&format!("set -e\nif [ -d {managed} ] && [ ! -L {managed} ]; then\n  for path in {managed}/_integration {managed}/_exec_*; do\n    if [ ! -L \"$path\" ] && [ -f \"$path/.git\" ]; then {git} worktree remove --force \"$path\"; fi\n  done\n  rmdir {managed}\nfi", managed = quote(&managed))).await?.checked().map_err(vfs_error)?;
+    let cleanup = repo.run(&format!(
+        r#"set -e
+cd {root}
+managed={managed}
+for directory in .meta-harness .meta-harness/worktrees "$managed"; do
+  if [ -L "$directory" ]; then printf 'Unexpected SSH checkout symlink: %s\n' "$directory" >&2; exit 125; fi
+  [ -d "$directory" ] || exit 0
+done
+for path in "$managed"/_integration "$managed"/_exec_*; do
+  if [ ! -L "$path" ] && [ -f "$path/.git" ]; then
+    {git} worktree remove --force "$path"
+  fi
+done
+for path in "$managed"/.command-* "$managed"/.review-*; do
+  name=${{path##*/}}
+  id=${{name#.*-}}
+  case "$name" in .review-*.lock) id=${{id%.lock}};; esac
+  [ "${{#id}}" -eq 32 ] || continue
+  case "$id" in *[!0-9a-f]*) continue;; esac
+  if [ -f "$path" ] || [ -L "$path" ]; then rm -f -- "$path"; fi
+done
+for path in "$managed"/* "$managed"/.[!.]* "$managed"/..?*; do
+  if [ -e "$path" ] || [ -L "$path" ]; then
+    printf 'Preserved unexpected content under %s\n' "$managed" >&2
+    exit 0
+  fi
+done
+rmdir "$managed"
+"#,
+        root = quote(&repo.path),
+        managed = quote(&managed),
+    )).await?;
+    if cleanup.code == 0 && !cleanup.stderr.is_empty() {
+        tracing::warn!(detail = %String::from_utf8_lossy(&cleanup.stderr).trim(), "SSH checkout cleanup");
+    }
+    cleanup.checked().map_err(vfs_error)?;
     repo.git(&["worktree", "prune"], false)
         .await?
         .checked()
         .map_err(vfs_error)?;
+    prune_local_checkouts(parent).await?;
     Ok(())
+}
+
+fn checkout_dir_name(name: &str) -> bool {
+    name == "_integration"
+        || name
+            .strip_prefix("_exec_")
+            .is_some_and(|handle| !handle.is_empty() && sanitize_ref_component(handle) == handle)
+}
+
+async fn managed_children(path: &Path) -> Result<Option<tokio::fs::ReadDir>, AcpError> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(info) if info.is_dir() && dunce::canonicalize(path)? == path => {
+            Ok(Some(tokio::fs::read_dir(path).await?))
+        }
+        Ok(_) => {
+            tracing::warn!(path = %path.display(), "Preserved unexpected SSH checkout entry");
+            Ok(None)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn remove_empty_local_dir(path: &Path) -> Result<(), AcpError> {
+    match mh_core::scoped_file::remove_empty_dir(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+            tracing::warn!(path = %path.display(), "Preserved unexpected SSH checkout contents");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn prune_local_checkouts(parent: &Path) -> Result<(), AcpError> {
+    let Some(mut entries) = managed_children(parent).await? else {
+        return Ok(());
+    };
+    while let Some(entry) = entries.next_entry().await? {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(checkout_dir_name)
+            && managed_children(&entry.path()).await?.is_some()
+        {
+            remove_empty_local_dir(&entry.path())?;
+        }
+    }
+    drop(entries);
+    let upper = parent.join(".vfs-upper");
+    if let Some(mut entries) = managed_children(&upper).await? {
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_name().to_str().is_some_and(checkout_dir_name)
+                && managed_children(&entry.path()).await?.is_some()
+            {
+                prune_local_upper(&entry.path()).await?;
+            }
+        }
+        drop(entries);
+        remove_empty_local_dir(&upper)?;
+    }
+    remove_empty_local_dir(parent)
+}
+
+async fn prune_local_upper(upper: &Path) -> Result<(), AcpError> {
+    let files = upper.join("files");
+    if let Some(mut entries) = managed_children(&files).await? {
+        while let Some(entry) = entries.next_entry().await? {
+            if entry.file_type().await?.is_file()
+                && entry.file_name().to_str().is_some_and(|name| {
+                    name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                mh_core::scoped_file::remove_file(&entry.path())?;
+            }
+        }
+        drop(entries);
+        remove_empty_local_dir(&files)?;
+    }
+    let state = upper.join("state.json");
+    match tokio::fs::symlink_metadata(&state).await {
+        Ok(info) if info.is_file() => mh_core::scoped_file::remove_file(&state)?,
+        Ok(_) => {
+            tracing::warn!(path = %state.display(), "Preserved unexpected SSH overlay state entry")
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    remove_empty_local_dir(upper)
 }
 
 struct CommandCleanup {
     checkout: Arc<RemoteWorktree>,
-    previous: String,
+    interactive_cursor: Option<String>,
     pid: String,
-    _guard: OwnedMutexGuard<()>,
+    guard: Option<OwnedMutexGuard<()>>,
 }
 
 impl CommandCleanup {
     async fn finish(self, cancel: bool) -> Result<(), AcpError> {
+        let _guard = match self.guard {
+            Some(guard) => guard,
+            None => self.checkout.lock().await,
+        };
         let pid = quote(&self.pid);
         let stop = if cancel {
             "kill -TERM -\"$number\" 2>/dev/null || :; sleep 0.2; kill -KILL -\"$number\" 2>/dev/null || :"
@@ -967,7 +1253,9 @@ impl CommandCleanup {
             "kill -TERM -\"$number\" 2>/dev/null || :"
         };
         self.checkout.checked(&format!("if [ -f {pid} ]; then\n IFS= read -r number < {pid}\n case \"$number\" in ''|*[!0-9]*) exit 125;; esac\n if [ \"$number\" -gt 1 ]; then {stop}; fi\n rm -f {pid}\nfi")).await?;
-        self.checkout.pull_tracked(&self.previous).await
+        self.checkout
+            .pull_changes(self.interactive_cursor.as_deref())
+            .await
     }
 }
 
@@ -989,7 +1277,7 @@ impl RemoteCommand {
     }
 }
 
-pub(crate) fn terminal_script(
+pub fn terminal_script(
     command: &str,
     args: &[String],
     env: impl IntoIterator<Item = (String, String)>,
@@ -1012,7 +1300,18 @@ pub(crate) fn terminal_script(
     if args.is_empty() {
         let _ = write!(script, "exec sh -c {}", quote(command));
     } else {
-        let _ = write!(script, "exec {}", quote(command));
+        if command.starts_with('-') {
+            // Some POSIX shells interpret "exec --" as a command named "--".
+            // Resolve the executable first, so it cannot be an exec option.
+            let _ = writeln!(
+                script,
+                "program=$(command -v -- {}) || exit 127\ncase \"$program\" in -*) program=./$program;; esac",
+                quote(command)
+            );
+            script.push_str("exec \"$program\"");
+        } else {
+            let _ = write!(script, "exec {}", quote(command));
+        }
         for arg in args {
             let _ = write!(script, " {}", quote(arg));
         }
@@ -1031,5 +1330,58 @@ impl Drop for RemoteCommand {
                 }
             });
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn discrete_command_preserves_exact_output_and_status_with_or_without_setsid() {
+        let temp = tempfile::tempdir().unwrap();
+        let sh = which::which("sh").unwrap();
+        symlink(&sh, temp.path().join("sh")).unwrap();
+        for setsid in [false, true] {
+            if setsid {
+                let program = temp.path().join("setsid");
+                std::fs::write(&program, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+                std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let output = std::process::Command::new(&sh)
+                .arg("-c")
+                .arg(discrete_command_script(
+                    "printf 'payload\\000'; printf 'diagnostic' >&2; exit 7",
+                ))
+                .env("PATH", temp.path())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(7));
+            assert_eq!(output.stdout, b"payload\0");
+            assert_eq!(output.stderr, b"diagnostic");
+        }
+    }
+
+    #[test]
+    fn terminal_script_preserves_an_option_like_executable_and_literal_arguments() {
+        let temp = tempfile::tempdir().unwrap();
+        let program = temp.path().join("-tool");
+        std::fs::write(&program, "#!/bin/sh\nprintf '%s' \"$1\"\n").unwrap();
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = terminal_script(
+            "-tool",
+            &["literal ' argument".into()],
+            [("PATH".into(), ".".into())],
+        )
+        .unwrap();
+        let output = std::process::Command::new(which::which("sh").unwrap())
+            .current_dir(temp.path())
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(output.stdout, b"literal ' argument");
     }
 }

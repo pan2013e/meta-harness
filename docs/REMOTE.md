@@ -74,7 +74,7 @@ curl -fsS "http://127.0.0.1:$mac_port/api/auth/status"
 
 Expect `required: true`, `authenticated: false` and `remote: true`. Open the loopback URL and use the pairing token from `docker compose logs app`. The three ports in this guide serve different purposes. The app listens on container port `4410`, Mutagen selects the Mac loopback port, and Tailscale Serve selects the tailnet port. `MH_REMOTE_PORT` applies to the base Compose HTTPS configuration described below.
 
-Keep the same `COMPOSE_FILE` for updates and folder sharing. You can put it in the deployment's `.env` to retain it across shell sessions. To start Mutagen at macOS login, run `mutagen daemon register` and configure Docker to start in the same user session. The forward uses the Compose container name so it can reconnect after replacement.
+Keep the full `COMPOSE_FILE` list for updates and folder sharing, including any FUSE or site-specific overrides. You can put it in the deployment's `.env` to retain it across shell sessions. To start Mutagen at macOS login, run `mutagen daemon register` and configure Docker to start in the same user session. The forward uses the Compose container name so it can reconnect after replacement.
 
 After a Docker restart, check `docker compose --profile share ps` and `mutagen forward list`. If the helper failed to join the app's network namespace, run `docker compose up -d app` followed by `docker compose --profile share up -d share`. Repeat the loopback check before switching a proxy upstream. [Mutagen installation](https://mutagen.io/documentation/introduction/installation/) · [Docker transport](https://mutagen.io/documentation/transports/docker/)
 
@@ -148,7 +148,40 @@ After restarting the container, interrupted streaming replies offer **Resume**. 
 
 Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
-Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
+### Enable virtual worktrees in Docker
+
+The Docker image includes `fusermount3`. The host running Docker, or its Linux VM, must expose `/dev/fuse`. Keep your deployment directory, project name, transport, profiles, and site-specific files such as custom mounts. Start with your existing ordered file list, add `compose.fuse.yaml`, and put any file that sets app security options last.
+
+The examples below cover stock deployments. Pick the one for your transport. Explicit `-f` flags replace the entire `COMPOSE_FILE` list, so add a flag for **every** local override before running the command. Check the resulting mounts and network with the same flags and `docker compose config` first.
+
+```sh
+# Local HTTPS or a reverse proxy on the Docker host
+docker compose -f compose.yaml -f compose.fuse.yaml up --no-build -d
+
+# Mac loopback with the Mutagen share helper
+docker compose -f compose.yaml -f compose.loopback.yaml -f compose.fuse.yaml \
+  --profile share up --no-build -d app share
+
+# Docker Tailscale sidecar
+docker compose -f compose.yaml -f compose.tailscale.yaml -f compose.fuse.yaml up --no-build -d
+```
+
+If you use `COMPOSE_FILE`, save the complete ordered list in `.env`. Update any exported `COMPOSE_FILE` in your shell to match, or run `unset COMPOSE_FILE` to use the saved value. Shell variables take precedence over `.env`. Omit the `-f` flags when using this method. Keep `--profile share` for Mutagen. The image update helper reads the file list from the running service, so recreate it with the new list before later updates.
+
+The override gives `app` access to `/dev/fuse` and adds `SYS_ADMIN`. It clears the app's default `no-new-privileges` option so the setuid mount helper can acquire that capability. Use this mode for a trusted single-owner deployment.
+
+On hosts where AppArmor blocks the mount, ask the Docker host administrator to load a confined profile for the app that permits its required FUSE mount operations. In a separate Compose file, set `services.app.security_opt` to the loaded profile. Use the name your administrator provides. [Docker AppArmor documentation](https://docs.docker.com/engine/security/apparmor/)
+
+```yaml
+services:
+  app:
+    security_opt:
+      - apparmor=meta-harness-fuse
+```
+
+Add this file last in the `-f` arguments or `COMPOSE_FILE`. The FUSE override resets the app's security options, so include any other application security options you need in the final file. Keep the rest of the deployment confined and use native worktrees if the host cannot allow FUSE within its policy.
+
+Choose **Virtual** in the workspace backend controls. Native worktrees remain the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 
 ### Connect to a Git repository over SSH
 
@@ -156,7 +189,7 @@ The **Remote SSH** project option opens Git repositories through OpenSSH from th
 
 For brokered SSH terminals and remote post-merge checks, the local OpenSSH process receives read access to the container user's `$HOME/.ssh`. This grant applies only to the transport. Keep the files OpenSSH needs under that directory.
 
-Expose `/dev/fuse` to the backend and grant the container permission to mount FUSE before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
+Include the [FUSE Compose override](#enable-virtual-worktrees-in-docker) before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
 
 An open SSH Web Shell shares its remote checkout with session commands and Git operations. Avoid editing the same file in both places at once. Sync includes newly created files unless Git ignores them. Add build outputs to the remote repository's ignore rules if you want them to stay on the SSH host.
 
@@ -194,14 +227,22 @@ For a deployment created before this helper shipped, or to apply custom Compose 
 
 Copy the new release's deployment files into a separate directory first. Replace unmodified stock Compose files with the versions shipped with the new image. Review local Compose settings and carry forward the [package allowlist override](#install-development-tools) if you use a custom catalog. Keep the existing deployment directory, project name and local settings in `.env`, then update `MH_IMAGE` to the new version. This preserves the workspace and runtime volumes.
 
-Pull the images and recreate the active services with the same Compose files and profiles used at startup.
+Pull and recreate with the complete file list and profiles used at startup. If you started with explicit `-f` flags, repeat **all** of them on both commands. For example, a base HTTPS deployment with just the FUSE override uses
 
 ```sh
+docker compose -f compose.yaml -f compose.fuse.yaml pull
+docker compose -f compose.yaml -f compose.fuse.yaml up --no-build -d
+```
+
+If you saved the full list in `COMPOSE_FILE` in `.env`, clear any stale shell override first. The following example assumes no extra profiles. Add `--profile share` after `docker compose` on both commands when using the share helper.
+
+```sh
+unset COMPOSE_FILE
 docker compose pull
 docker compose up --no-build -d
 ```
 
-For Mac loopback forwarding, set `COMPOSE_FILE=compose.yaml:compose.loopback.yaml` and include `--profile share` with both commands. Verify the loopback URL after the containers are recreated. If you use a reverse proxy, also verify the browser-facing URL and pairing.
+For Mac loopback forwarding, keep `compose.loopback.yaml` in `COMPOSE_FILE` and include `--profile share`. For the Docker Tailscale sidecar, keep `compose.tailscale.yaml`. Preserve the [FUSE and AppArmor override order](#enable-virtual-worktrees-in-docker) if you use either override. Verify the active URL and pairing after the containers are recreated.
 
 Version 0.18.2 uses Debian 13 and its system Python. Recreate project virtual environments that reference the previous image’s system interpreter. The host update continues to reuse the workspace and runtime volumes.
 

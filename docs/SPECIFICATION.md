@@ -109,6 +109,8 @@ sequenceDiagram
 
 ### Native virtual mounts
 
+The standard Docker deployment uses native Git worktrees. The image bundles the FUSE mount helper and an opt-in Compose override. Preserve the deployment's transport overlay when enabling FUSE. The Docker host must expose `/dev/fuse` and allow the mount under its security policy. [Enable virtual worktrees in Docker](REMOTE.md#enable-virtual-worktrees-in-docker)
+
 On Windows, WinFsp creates the directory mountpoint. For a local linked checkout, Meta-Harness saves the backing `.git` pointer, exposes it through the virtual filesystem, and restores it when the mount closes. The mount uses the current user's ownership so Git can discover the worktree. Brokered access to registered Windows mounts resolves paths within the virtual workspace because ordinary Windows directory traversal can fail at the mount boundary.
 
 If mount startup fails, cleanup waits for the driver to release the checkout. An unfinished teardown keeps the path reserved. Recovery checks saved pointers against the repository's worktree records and limits stale registration cleanup to the affected session. Session file previews retain their own path restrictions.

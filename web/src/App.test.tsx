@@ -2375,7 +2375,7 @@ describe("UI primitives", () => {
       started_at: 1, finished_at: null,
     };
     const reply: ChatMessage = {
-      id: "reply", seq: 2, session_id: "session", chain_id: "chain", parent_msg_id: null,
+      id: "reply", seq: 3, session_id: "session", chain_id: "chain", parent_msg_id: null,
       sender_kind: "orchestrator", sender_id: "antigravity", recipients: [],
       kind: "text", content: "I reviewed the workspace.", turn_id: turn.turn_id,
       metadata: { streaming: true }, created_at: 2,
@@ -2388,10 +2388,13 @@ describe("UI primitives", () => {
         orchestrator_member: "antigravity", confirm_before_dispatch: false, max_hops: 6,
         permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
       },
-      messages: [{
-        ...reply, id: "prompt", seq: 1, sender_kind: "user", sender_id: "user",
-        content: "Review the workspace", turn_id: null, metadata: {},
-      }],
+      messages: [
+        {
+          ...reply, id: "prompt", seq: 1, sender_kind: "user", sender_id: "user",
+          content: "Review the workspace", turn_id: null, metadata: {},
+        },
+        { ...reply, seq: 2, content: "" },
+      ],
       memberStatuses: {
         antigravity: { status: "thinking", turnId: turn.turn_id },
         codex: { status: "running_tool", turnId: "codex-turn" },

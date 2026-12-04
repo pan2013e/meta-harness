@@ -392,12 +392,44 @@ impl Store {
         self.get_message(id)
     }
 
+    /// Publish a completed stream to agent context without moving the chat row.
+    /// Reserve a cursor in the same sequence space as new messages, atomically
+    /// with closing the segment, so concurrent snapshots see either state.
+    pub fn complete_stream_message(
+        &self,
+        id: &str,
+        content: &str,
+        metadata: &Value,
+    ) -> Result<ChatMessage, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let context_seq: i64 = tx.query_row(
+            "UPDATE sqlite_sequence SET seq = seq + 1 WHERE name = 'messages' RETURNING seq",
+            [],
+            |row| row.get(0),
+        )?;
+        let message = tx.query_row(
+            "UPDATE messages SET content = ?2, metadata_json = ?3, context_seq = ?4
+             WHERE id = ?1 AND CASE WHEN json_valid(metadata_json)
+                 THEN json_extract(metadata_json, '$.streaming') = 1 END
+             RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                       sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at",
+            params![id, content, serde_json::to_string(metadata)?, context_seq],
+            map_message_row,
+        )?;
+        tx.commit()?;
+        Ok(message)
+    }
+
     /// Keep the question at its original chat position while making its answer
     /// available to peers that already read past that position.
     pub fn resolve_question(&self, id: &str, metadata: &Value) -> Result<ChatMessage, StoreError> {
         self.conn()?.query_row(
              "UPDATE messages SET metadata_json = json_set(?2, '$.resolved_after_seq',
-                (SELECT MAX(peer.seq) FROM messages peer WHERE peer.session_id = messages.session_id))
+                MAX(
+                    (SELECT MAX(peer.seq) FROM messages peer WHERE peer.session_id = messages.session_id),
+                    COALESCE((SELECT MAX(peer.context_seq) FROM messages peer
+                        WHERE peer.session_id = messages.session_id), 0)))
              WHERE id = ?1 AND kind = 'user_question'
                AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.question_state') = 'pending' END
              RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind, sender_id,
@@ -497,32 +529,66 @@ impl Store {
         Ok(rows_vec)
     }
 
-    /// Returns unseen group-chat messages after `since_seq` in ascending chronological order.
     pub fn list_unseen_deltas(
         &self,
         session_id: &str,
         since_seq: i64,
         limit: u32,
     ) -> Result<Vec<ChatMessage>, StoreError> {
+        self.list_prompt_messages(session_id, Some(since_seq), limit)
+            .map(|(messages, _)| messages)
+    }
+
+    /// Prompt snapshots use publication order for the cursor and chat order for
+    /// presentation. A fresh native conversation receives the newest window.
+    pub fn list_prompt_messages(
+        &self,
+        session_id: &str,
+        since_seq: Option<i64>,
+        limit: u32,
+    ) -> Result<(Vec<ChatMessage>, i64), StoreError> {
         let conn = self.conn()?;
-        let limit_i = i64::from(limit.clamp(1, 200));
+        let limit = i64::from(limit.clamp(1, 200));
         let mut stmt = conn.prepare(
-            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
-                    sender_id, recipients_json, kind, content, turn_id,
-                    metadata_json, created_at
-             FROM messages WHERE seq IN (
-                 SELECT seq FROM (
-                     SELECT seq FROM messages WHERE session_id = ?1 AND seq > ?2
-                       AND kind IN ('text', 'consult_thread', 'merge_notice', 'dispatch_card', 'user_question')
-                     ORDER BY seq LIMIT ?3
-                 )
+            "WITH visible AS (
+                 SELECT seq, seq AS cursor FROM messages
+                 WHERE session_id = ?1 AND seq > COALESCE(?2, 0) AND context_seq IS NULL
+                     AND (kind IN ('text', 'consult_thread', 'merge_notice', 'dispatch_card', 'user_question')
+                         OR CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.compacted_context') = 1 END)
+                     AND (kind != 'text' OR (
+                         (TRIM(content, char(9, 10, 13, 32)) != '' OR
+                          CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json, '$.images') = 'array' END)
+                         AND CASE WHEN json_valid(metadata_json)
+                             THEN json_extract(metadata_json, '$.streaming') IS NOT 1 ELSE 1 END
+                     ))
                  UNION ALL
-                 SELECT seq FROM messages WHERE session_id = ?1 AND seq <= ?2 AND kind = 'user_question'
-                   AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.resolved_after_seq') >= ?2 END
-             ) ORDER BY seq",
+                 SELECT seq, context_seq FROM messages
+                 WHERE session_id = ?1 AND context_seq > COALESCE(?2, 0)
+                     AND TRIM(content, char(9, 10, 13, 32)) != ''
+             ), recent AS (
+                 SELECT seq, cursor FROM visible ORDER BY
+                     CASE WHEN ?2 IS NULL THEN cursor END DESC, cursor ASC LIMIT ?3
+             ), updates AS (
+                 SELECT seq, cursor FROM recent
+                 UNION ALL
+                 SELECT seq, 0 FROM messages WHERE session_id = ?1 AND seq <= ?2 AND kind = 'user_question'
+                     AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.resolved_after_seq') >= ?2 END
+             )
+             SELECT m.seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+                    sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at, updates.cursor
+             FROM updates JOIN messages m ON m.seq = updates.seq ORDER BY m.seq",
         )?;
-        let rows = stmt.query_map(params![session_id, since_seq, limit_i], map_message_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        let rows = stmt.query_map(params![session_id, since_seq, limit], |row| {
+            Ok((map_message_row(row)?, row.get::<_, i64>(13)?))
+        })?;
+        let mut messages = Vec::new();
+        let mut cursor = since_seq.unwrap_or_default();
+        for row in rows {
+            let (message, seen) = row?;
+            cursor = cursor.max(seen);
+            messages.push(message);
+        }
+        Ok((messages, cursor))
     }
 }
 

@@ -194,8 +194,10 @@ Read-only turns cannot launch arbitrary brokered terminals. For path-scoped turn
 1. Mention parsing masks blockquotes, fenced code blocks, and inline code spans. Email addresses and scoped package names do not route messages. The parser recognizes `@<handle>`, optional `@<handle>[<model>:<effort>]`, `@all`, and `@orchestrator`.
 2. A leading address list, such as `@codex @claude review this`, identifies initial recipients. In `@codex say hello to @antigravity`, Antigravity remains a task reference until Codex hands off. Inline mentions separated by prose can use a bounded low-effort orchestrator pass. The pass uses a standalone ACP prompt, validates its output against the mentioned roster handles, and leaves the message list untouched. If it cannot resolve recipients, the first mentioned member is used. Both this prompt and automatic session naming request read-only access on every platform.
 3. Within an addressed list, `@orchestrator` takes precedence over the other targets. An unmentioned message goes to the available orchestrator, with an available-member fallback. `@all` addresses eligible available members. Multiple explicit members can work concurrently in isolated worktrees.
-4. The first ACP message in a session introduces Meta-Harness, and every turn includes the member's current role and caller context. A reused ACP session receives unseen messages in `<group_chat_updates>`. If a user answers a question after the member has read past it, the next update also includes that answer. The question stays at its original position in chat. A new ACP session receives a bounded recent transcript. The prompt can also include persona instructions, a compacted summary, and orchestrator telemetry.
+4. The first ACP message in a session introduces Meta-Harness, and every turn includes the member's current role and caller context. A reused ACP session receives unseen messages in `<group_chat_updates>`. If a user answers a question after the member has read past it, the next update also includes that answer. The question stays at its original position in chat. A new ACP session receives a bounded recent transcript. Agent context excludes open text streams and empty recovery anchors. Completed segments receive a context cursor at publication, while their original sequence still determines their chat position. The prompt can also include persona instructions, a compacted summary, and orchestrator telemetry.
 5. Chat updates have a combined message-body budget of 6,000 characters. The newest substantive handoff from another sender can use up to 3,000 characters. Empty or cancelled text replies do not take that slot. Other messages can use up to 800 each, with newer messages using the remaining budget first. Each clipped entry includes a `chat_read_messages` pointer with `before_seq` set to the message's sequence plus one and a `trajectory_read` pointer when it has a turn ID.
+
+Agent replies can mention peers in prose. Use `chat_send_message` to request an asynchronous handoff. Pending sends to a given recipient in the same routing chain are batched when that recipient can start a new turn. Each message remains a distinct instruction in the brief. Reading chat leaves queued work pending. A peer follow-up uses the recipient’s most recent explicit turn overrides from that chain and falls back to its configured settings for unspecified options.
 
 ### 4.2 Synchronous `peer_consult` & Deadlock Detection
 In an isolated worktree session, an active harness can call `peer_consult(target, question, context_turn_id?)`. Shared-folder sessions use asynchronous `chat_send_message` handoffs.
@@ -210,11 +212,11 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 
 | Tool Name | Caller | Description & UI Visibility |
 | :--- | :--- | :--- |
-| `chat_list_peers` | All | Lists available session members, adapters, roles, `MemberStatus` values such as `thinking` or `consulting`, active models and efforts, and worktree branches. |
+| `chat_list_peers` | All | Lists available session members, adapters, roles, status, worktree branches, and configured member defaults alongside effective model and effort for the live turn. |
 | `chat_read_messages` | All | Paginated read of group chat messages (`limit`, `before_seq`). |
 | `user_ask_question` | Active chat turns | Shows a task question with optional choices and waits for the user to answer, decline, or cancel. ACP clients also accept session-scoped scalar forms through `elicitation/create`. |
 | `session_read` | All | Paginated transcript read by session ID. Cross-session reads require the user to share the ID in the requesting chat. |
-| `chat_send_message` | All | Posts a visible message labeled with its peer recipients and triggers their turns asynchronously (consumes 1 hop). |
+| `chat_send_message` | All | Posts a visible message labeled with its peer recipients and source turn. The `to` list and peer addresses in the tool’s content queue recipient turns asynchronously. Each send consumes one hop. |
 | `peer_consult` | Isolated worktrees | Synchronous mid-turn question to a peer with DAG deadlock prevention. Renders as a compact collapsible thread in Group Chat (consumes 1 hop). |
 | `trajectory_list` | All | Lists recent turns with `turn_id`, `member_handle`, `summary`, `touched_files`, `diff_stat`, and `status`. The optional `member` filter takes a handle. |
 | `trajectory_read` | All | Reads a session turn with `detail` set to `summary`, `tool_calls`, `diffs`, or `full`. The zero-based `page` uses a 16 KiB event budget. Reading another member's turn during an active turn can show an activity pill in chat. |
@@ -258,7 +260,7 @@ When an unmentioned user prompt arrives:
 ### 6.1 Orchestrator LLM Memory Curation Pass
 To keep memory high-signal without low-level clutter:
 - Project sessions share curated job summaries and durable project facts.
-- Conflict-resolution prompts ask the orchestrator to curate memory in the same turn. Other completed project jobs can send a low-effort curation turn when `curation_mode = "orchestrator_llm"` and an orchestrator is available.
+- Conflict-resolution prompts ask the orchestrator to curate memory in the same turn. Other completed project jobs can send a low-effort curation turn when `curation_mode = "orchestrator_llm"` and an orchestrator is configured. The execution budget starts after acquiring the reservations for the turn. The server logs the reason when an attempted curation falls back.
 - Deterministic records cover sessions configured for deterministic curation and jobs for which an orchestrator does not produce a record.
 
 ### 6.2 SQLite and FTS5

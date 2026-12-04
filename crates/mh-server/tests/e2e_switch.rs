@@ -4313,7 +4313,7 @@ async fn read_only_orchestrator_preserves_dirty_integration_and_routes_its_hando
     let chain = "read-only-orchestrator";
     let mut task = task_for(
         "codex",
-        r#"[MOCK:WRITE path="tracked.txt" content="unexpected"] [MOCK:REPLY text="@claude Review whether the user's staged changes and unstaged notes are ready for the next integration step."]"#,
+        r#"[MOCK:WRITE path="tracked.txt" content="unexpected"] [MOCK:MCP tool="chat_send_message" args={"to":["claude"],"content":"Review whether the user's staged changes and unstaged notes are ready for the next integration step."}]"#,
     );
     task.access.read_only = true;
     let mut events = engine.events_tx.subscribe();
@@ -8068,7 +8068,7 @@ async fn delegates_body_mentions_and_keeps_intent_routing_out_of_chat() {
     let intent_chain = ambiguous["message"]["chain_id"].as_str().unwrap();
 
     let direct: Value = http.post(&endpoint)
-        .json(&json!({ "content": "@codex say hello to @antigravity [MOCK:REPLY text=\"Hi, @antigravity!\"]" }))
+        .json(&json!({ "content": "@codex say hello to @antigravity [MOCK:REPLY text=\"@antigravity and I agree.\"]" }))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(direct["message"]["recipients"], json!(["codex"]));
     let handoff_chain = direct["message"]["chain_id"].as_str().unwrap();
@@ -8078,8 +8078,8 @@ async fn delegates_body_mentions_and_keeps_intent_routing_out_of_chat() {
             let messages = switch.store.list_messages(sid, None, 50).unwrap();
             if messages.iter().any(|message| {
                 message.chain_id == handoff_chain
-                    && message.sender_id == "antigravity"
-                    && message.metadata["streaming"] == false
+                    && message.sender_id == "codex"
+                    && message.metadata["turn_complete"] == true
             }) {
                 break messages;
             }
@@ -8100,17 +8100,135 @@ async fn delegates_body_mentions_and_keeps_intent_routing_out_of_chat() {
         .filter(|message| message.chain_id == handoff_chain)
         .map(|message| message.sender_id.as_str())
         .collect();
-    assert_eq!(handoff_authors, ["user", "codex", "antigravity"]);
+    assert_eq!(handoff_authors, ["user", "codex"]);
     assert_eq!(
         switch
             .store
             .list_trajectories(sid, Some("antigravity"), 10)
             .unwrap()
             .len(),
-        1
+        0
     );
     switch.supervisor.shutdown_all().await;
     srv.abort();
+}
+
+#[tokio::test]
+async fn busy_peer_batches_handoffs_and_keeps_its_chain_overrides() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title": "Queued handoffs", "isolation_mode": "worktree_per_member"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let gate = temp.path().join("release-peers");
+    let kickoff = engine.handle_user_message(sid, format!(
+        r#"@codex[mock-pro:high] @claude [MOCK:PROGRESS text="Waiting for handoffs"] [MOCK:SLEEP ms="20000" until="{}"]"#,
+        gate.display(),
+    )).await.unwrap();
+    let (codex_turn, claude_turn) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let messages = engine.store.list_messages(sid, None, 30).unwrap();
+            let waiting = |handle: &str| {
+                messages.iter().find_map(|message| {
+                    (message.chain_id == kickoff.chain_id
+                        && message.sender_id == handle
+                        && message.content == "Waiting for handoffs")
+                        .then(|| message.turn_id.clone())
+                        .flatten()
+                })
+            };
+            if let (Some(codex), Some(claude)) = (waiting("codex"), waiting("claude")) {
+                break (codex, claude);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let call = async |tool: &str, args: Value| -> Value {
+        let result: Value = http.post(format!("{base}/internal/mcp"))
+            .bearer_auth(engine.member_bridge_token(sid, "claude"))
+            .json(&json!({"session_id":sid, "caller":"claude", "action":"call", "tool_name":tool,"arguments":args}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_ne!(result["isError"], true, "{result}");
+        result
+    };
+    let peers = call("chat_list_peers", json!({})).await;
+    let peer = peers["peers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|peer| peer["handle"] == "codex")
+        .unwrap();
+    assert_eq!(peer["current_turn_id"], codex_turn);
+    assert_eq!(peer["active_model"], "mock-pro");
+    assert_eq!(peer["active_effort"], "high");
+    assert!(peer["default_effort"].is_null());
+
+    for content in [
+        r#"[MOCK:PROGRESS text="Handled first request"]"#,
+        r#"[MOCK:REPLY text="Handled second request"]"#,
+    ] {
+        let sent = call(
+            "chat_send_message",
+            json!({"to":["codex"],"content":content}),
+        )
+        .await;
+        let message = engine
+            .store
+            .get_message(sent["message_id"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(message.turn_id.as_deref(), Some(claude_turn.as_str()));
+        assert_eq!(message.recipients, ["codex"]);
+    }
+    std::fs::write(gate, "").unwrap();
+    let (first, second) = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let messages = engine.store.list_messages(sid, None, 30).unwrap();
+            let find = |content: &str| {
+                messages.iter().find_map(|message| {
+                    (message.chain_id == kickoff.chain_id
+                        && message.sender_id == "codex"
+                        && message.content == content)
+                        .then(|| message.turn_id.clone())
+                        .flatten()
+                })
+            };
+            if let (Some(first), Some(second)) = (
+                find("Handled first request"),
+                find("Handled second request"),
+            ) {
+                break (first, second);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(first, second);
+    assert_ne!(first, codex_turn);
+    let followup = engine.store.get_trajectory(&second).unwrap();
+    assert_eq!(followup.model.as_deref(), Some("mock-pro"));
+    assert_eq!(followup.effort.as_deref(), Some("high"));
+    assert_eq!(
+        engine
+            .store
+            .list_trajectories(sid, Some("codex"), 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
 }
 
 #[tokio::test]

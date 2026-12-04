@@ -404,7 +404,8 @@ pub async fn execute_mcp_tool(
                         .get(&m.handle)
                         .cloned()
                         .unwrap_or((mh_core::MemberStatus::Hibernated, None));
-                    json!({
+                    let turn = turn_id.as_deref().map(|id| engine.store.get_trajectory(id)).transpose()?;
+                    Ok::<_, mh_store::StoreError>(                    json!({
                         "handle": m.handle,
                         "adapter_id": m.adapter_id,
                         "display_name": m.display_name,
@@ -412,12 +413,14 @@ pub async fn execute_mcp_tool(
                         "available": true,
                         "status": st,
                         "current_turn_id": turn_id,
-                        "active_model": m.active_model,
-                        "active_effort": m.active_effort,
+                        "active_model": turn.as_ref().map_or(m.active_model.as_deref(), |turn| turn.model.as_deref()),
+                        "active_effort": turn.as_ref().map_or(m.active_effort.as_deref(), |turn| turn.effort.as_deref()),
+                        "default_model": m.active_model,
+                        "default_effort": m.active_effort,
                         "worktree_branch": m.worktree_branch,
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             Ok(json!({ "peers": list }))
         }
         "chat_read_messages" => {

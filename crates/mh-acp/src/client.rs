@@ -602,6 +602,20 @@ impl AcpClient {
         Ok(())
     }
 
+    pub async fn current_model_and_effort(&self) -> (Option<String>, Option<String>) {
+        let options = self.config_options.read().await;
+        let model = find_option_by_category_or_id(&options, &["model"], &["model"]);
+        let effort = find_option_by_category_or_id(
+            &options,
+            &["thought_level", "reasoning_effort"],
+            &["reasoning_effort", "thought_level", "effort"],
+        );
+        (
+            model.and_then(|option| option.current_value.clone()),
+            effort.and_then(|option| option.current_value.clone()),
+        )
+    }
+
     pub async fn apply_model_and_effort(
         &self,
         target_model: Option<&str>,

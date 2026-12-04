@@ -259,7 +259,7 @@ pub struct GlobalPersona {
     pub access: crate::AccessScopeSpec,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TurnModelSelection {
     pub model: Option<String>,
     pub effort: Option<String>,

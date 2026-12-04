@@ -360,7 +360,8 @@ impl Store {
              SET metadata_json = json_set(question.metadata_json, '$.resolved_after_seq', forked.seq)
              FROM messages original JOIN messages forked ON forked.id = ?2 || '_' || original.id
              WHERE question.session_id = ?2 AND question.kind = 'user_question'
-               AND original.session_id = ?1 AND original.seq = json_extract(question.metadata_json, '$.resolved_after_seq')",
+               AND original.session_id = ?1 AND
+                   json_extract(question.metadata_json, '$.resolved_after_seq') IN (original.seq, original.context_seq)",
             params![source, id],
         )?;
         tx.execute(

@@ -33,6 +33,8 @@ interface Props {
   consultReplies: ChatMessage[];
   onQuote?: (sessionId: string, text: string, author: string) => void;
   legacySkills?: string[];
+  showTimeline?: boolean;
+  onViewSourceTurn?: (turnId: string) => void;
 }
 
 function TurnOutcome({ title, cancelled = false, message, detail, onResume, resuming }: {
@@ -102,7 +104,7 @@ function readTurnOutcome(message: ChatMessage) {
   return { title: titles[reason] ?? fallbackTitle, message: detail ? content : undefined, detail: detail ?? content };
 }
 
-export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills }: Props) {
+export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn }: Props) {
   const failedCheckCommit = useAppStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useAppStore((state) => {
@@ -127,6 +129,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     ]);
   };
   const streaming = message.metadata.streaming === true;
+  const sourceTurnId = message.metadata.via === "mcp_chat_send_message" ? message.turn_id : null;
   const outcome = readTurnOutcome(message);
   const resumeSeq = typeof message.metadata.resume_anchor_seq === "number" ? message.metadata.resume_anchor_seq : message.seq;
   const canResume = useAppStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
@@ -149,10 +152,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const outcomeCard = outcome && (
     <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined} resuming={resuming} />
   );
-  const turnRunning = useAppStore((state) => {
-    const member = state.memberStatuses[message.sender_id];
-    return !outcome && (streaming || (message.turn_id !== null && member?.turnId === message.turn_id));
-  });
+  const turnRunning = !outcome && streaming;
   const waitingForApproval = useAppStore((state) =>
     turnRunning && state.pendingPermissions.some((prompt) =>
       prompt.session_id === message.session_id &&
@@ -398,13 +398,19 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                   To {message.recipients.map((handle) => `@${handle}`).join(", ")}
                 </span>
               )}
+              {onViewSourceTurn && sourceTurnId && (
+                <button type="button" className="text-xs text-brand-ink hover:underline"
+                  onClick={() => onViewSourceTurn(sourceTurnId)}>
+                  View source turn
+                </button>
+              )}
             </div>
             <span className="shrink-0 text-xs sm:text-[11px] text-ink-muted ml-auto">{time}</span>
           </div>
 
           {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}
 
-          {message.turn_id && (
+          {showTimeline && message.turn_id && !sourceTurnId && (
             <TurnActivityTimeline
               turnId={message.turn_id}
               sessionId={message.session_id}
@@ -412,7 +418,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               waitingForApproval={waitingForApproval}
               intermediateNotes={intermediateNotes}
               legacySkills={legacySkills}
-              compact={!!outcome || message.metadata.continuation === true}
+              compact={!!outcome}
               actor={message.sender_kind === "orchestrator" ? "Orchestrator" : `@${message.sender_id}`}
             />
           )}

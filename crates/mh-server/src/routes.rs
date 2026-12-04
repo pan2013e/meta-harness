@@ -1494,15 +1494,21 @@ pub async fn get_session(
     }
     let runtime = state.switch.get_runtime(&session_id).await;
     let hop_paused = if let Some(runtime) = runtime {
-        runtime.chains.lock().await.values()
-        .filter(|chain| !chain.cancelled && !chain.paused_targets.is_empty())
-        .min_by_key(|chain| &chain.chain_id)
-        .map(|chain| json!({
-            "chain_id": chain.chain_id,
-            "hops_used": chain.hops_used,
-            "max_hops": chain.max_hops,
-            "pending_targets": chain.paused_targets.iter().map(|task| &task.target).collect::<Vec<_>>()
-        }))
+        runtime
+            .chains
+            .lock()
+            .await
+            .values()
+            .filter(|chain| !chain.cancelled && chain.paused_targets().len() > 0)
+            .min_by_key(|chain| &chain.chain_id)
+            .map(|chain| {
+                json!({
+                    "chain_id": chain.chain_id,
+                    "hops_used": chain.hops_used,
+                    "max_hops": chain.max_hops,
+                    "pending_targets": chain.paused_targets().collect::<Vec<_>>()
+                })
+            })
     } else {
         None
     };

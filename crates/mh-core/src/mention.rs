@@ -122,8 +122,7 @@ fn push_masked_line(out: &mut String, line: &str) {
     }
 }
 
-/// Extracts all valid mentions outside quotes and code. Agents use this
-/// when handing off a completed reply or naming peers in an MCP message.
+/// Extracts all valid mentions outside quotes and code.
 pub fn parse_mentions(markdown: &str, valid_handles: &HashSet<String>) -> ParsedMentions {
     parse_clean_mentions(&mask_code_regions(markdown), valid_handles)
 }

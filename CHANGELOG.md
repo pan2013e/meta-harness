@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Combine queued peer handoffs from the same chat chain, preserve recipient model and effort overrides, and use explicit peer sends for routing. Deliver completed reply segments to agent context in publication order while keeping their original chat positions.
+- Show live activity on the current reply segment and link peer sends to their source turn. Start the memory curation time budget once the orchestrator has acquired its turn reservations.
+
 - Preserve virtual checkouts and their backing when mount rollback cannot remove them. Allow a skill uninstall to finish on retry after its files have already been removed.
 
 - Keep a virtual worktree's blob cache pinned until a background write finishes, including when the request is cancelled.

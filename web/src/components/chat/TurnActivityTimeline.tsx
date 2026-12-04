@@ -37,7 +37,7 @@ export function TurnActivityTimeline({
   compact?: boolean;
   liveLabel?: string;
 }) {
-  const expansionKey = compact ? `compact:${turnId}` : turnId;
+  const expansionKey = turnId;
   const expanded = useAppStore((state) => state.expandedTurnSteps[expansionKey] === true);
   const setTurnStepsExpanded = useAppStore((s) => s.setTurnStepsExpanded);
   const events = useAppStore((s) => expanded ? s.turnEvents[turnId] : undefined);

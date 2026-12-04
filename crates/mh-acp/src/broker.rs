@@ -925,49 +925,17 @@ impl WorkspaceBroker {
             }));
         }
 
-        let prompt = PendingPermissionView {
-            request_id: format!(
-                "permreq_{}",
-                &uuid::Uuid::new_v4().simple().to_string()[..12]
-            ),
-            session_id: self.ctx.session_id.clone(),
-            member_handle: self.ctx.member_handle.clone(),
-            turn_id: self.ctx.active_turn_id.read().await.clone(),
-            tool_kind: kind.to_string(),
-            title: title.clone(),
-            detail: serde_json::to_string_pretty(&params.tool_call).unwrap_or(title.clone()),
-            suggested_pattern: None,
-            options,
-            created_at: chrono::Utc::now().timestamp_millis(),
-        };
-
+        let detail = serde_json::to_string_pretty(&params.tool_call).unwrap_or(title.clone());
         match self
-            .callbacks()
-            .await
-            .request_user_permission(prompt)
+            .request_and_record_permission(kind, &title, detail, None, options, false)
             .await?
         {
-            PermissionResolution::Selected {
-                option_id,
-                allow_pattern,
-            } => {
-                if let Some(pat) = allow_pattern {
-                    self.ctx.rules.write().await.push(PermissionRule {
-                        id: format!("rule_{}", uuid::Uuid::new_v4().simple()),
-                        session_id: self.ctx.session_id.clone(),
-                        tool_kind: "terminal".into(),
-                        pattern: pat,
-                        decision: "allow".into(),
-                        created_at: chrono::Utc::now().timestamp_millis(),
-                    });
+            PermissionResolution::Selected { option_id, .. } => Ok(json!({
+                "outcome": {
+                    "outcome": "selected",
+                    "optionId": option_id,
                 }
-                Ok(json!({
-                    "outcome": {
-                        "outcome": "selected",
-                        "optionId": option_id,
-                    }
-                }))
-            }
+            })),
             PermissionResolution::Cancelled => Ok(json!({
                 "outcome": { "outcome": "cancelled" }
             })),
@@ -982,6 +950,33 @@ impl WorkspaceBroker {
         suggested_pattern: Option<String>,
         options: Vec<PermissionPromptOption>,
     ) -> Result<(), AcpError> {
+        match self
+            .request_and_record_permission(
+                tool_kind,
+                title,
+                detail.to_string(),
+                suggested_pattern,
+                options,
+                true,
+            )
+            .await?
+        {
+            PermissionResolution::Selected { .. } => Ok(()),
+            PermissionResolution::Cancelled => {
+                Err(AcpError::PermissionDenied("cancelled by user".into()))
+            }
+        }
+    }
+
+    async fn request_and_record_permission(
+        &self,
+        tool_kind: &str,
+        title: &str,
+        detail: String,
+        suggested_pattern: Option<String>,
+        options: Vec<PermissionPromptOption>,
+        reject_as_error: bool,
+    ) -> Result<PermissionResolution, AcpError> {
         let prompt = PendingPermissionView {
             request_id: format!(
                 "permreq_{}",
@@ -992,41 +987,37 @@ impl WorkspaceBroker {
             turn_id: self.ctx.active_turn_id.read().await.clone(),
             tool_kind: tool_kind.to_string(),
             title: title.to_string(),
-            detail: detail.to_string(),
+            detail,
             suggested_pattern,
             options,
             created_at: chrono::Utc::now().timestamp_millis(),
         };
 
-        match self
+        let resolution = self
             .callbacks()
             .await
             .request_user_permission(prompt)
-            .await?
+            .await?;
+        if let PermissionResolution::Selected {
+            ref option_id,
+            ref allow_pattern,
+        } = resolution
         {
-            PermissionResolution::Selected {
-                option_id,
-                allow_pattern,
-            } => {
-                if option_id.starts_with("reject") {
-                    return Err(AcpError::PermissionDenied(title.to_string()));
-                }
-                if let Some(pat) = allow_pattern {
-                    self.ctx.rules.write().await.push(PermissionRule {
-                        id: format!("rule_{}", uuid::Uuid::new_v4().simple()),
-                        session_id: self.ctx.session_id.clone(),
-                        tool_kind: tool_kind.to_string(),
-                        pattern: pat,
-                        decision: "allow".into(),
-                        created_at: chrono::Utc::now().timestamp_millis(),
-                    });
-                }
-                Ok(())
+            if reject_as_error && option_id.starts_with("reject") {
+                return Err(AcpError::PermissionDenied(title.to_string()));
             }
-            PermissionResolution::Cancelled => {
-                Err(AcpError::PermissionDenied("cancelled by user".into()))
+            if let Some(pat) = allow_pattern {
+                self.ctx.rules.write().await.push(PermissionRule {
+                    id: format!("rule_{}", uuid::Uuid::new_v4().simple()),
+                    session_id: self.ctx.session_id.clone(),
+                    tool_kind: tool_kind.to_string(),
+                    pattern: pat.clone(),
+                    decision: "allow".into(),
+                    created_at: chrono::Utc::now().timestamp_millis(),
+                });
             }
         }
+        Ok(resolution)
     }
 
     async fn get_terminal(&self, id: &str) -> Result<Arc<ManagedTerminal>, AcpError> {
@@ -1208,23 +1199,6 @@ fn tool_call_paths(tool_call: &Value) -> (Vec<&str>, bool) {
 
 fn nonempty_tool_path(value: &Value) -> Option<&str> {
     value.as_str().filter(|path| !path.is_empty())
-}
-
-pub fn suggest_command_pattern(cmd: &str) -> String {
-    let parts: Vec<&str> = cmd.split_whitespace().collect();
-    match parts.as_slice() {
-        [first, second, ..] => format!("{first} {second}*"),
-        [first] => format!("{first}*"),
-        [] => "*".to_string(),
-    }
-}
-
-pub fn wildcard_match(pattern: &str, candidate: &str) -> bool {
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        candidate.starts_with(prefix)
-    } else {
-        pattern == candidate
-    }
 }
 
 #[cfg(test)]

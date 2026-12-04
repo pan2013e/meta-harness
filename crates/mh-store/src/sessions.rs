@@ -408,13 +408,24 @@ impl Store {
     }
 
     pub fn delete_archived_sessions(&self) -> Result<Vec<Session>, StoreError> {
-        let archived: Vec<Session> = self
-            .list_all_sessions(true)?
-            .into_iter()
-            .filter(|s| s.archived_at.is_some())
-            .collect();
         let conn = self.conn()?;
-        conn.execute("DELETE FROM sessions WHERE archived_at IS NOT NULL", [])?;
+        let mut stmt = conn.prepare(
+            "DELETE FROM sessions WHERE archived_at IS NOT NULL
+             RETURNING id, project_id, title, base_branch, base_commit_sha,
+                       integration_branch, integration_wt_path, isolation_mode,
+                       orchestrator_member, confirm_before_dispatch, max_hops,
+                       permission_policy, working_summary, archived_at, created_at, updated_at,
+                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override",
+        )?;
+        let archived: Vec<Session> = stmt
+            .query_map([], map_session_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        if !archived.is_empty() {
+            let deleted_ids: std::collections::HashSet<&str> =
+                archived.iter().map(|s| s.id.as_str()).collect();
+            self.trajectory_activity()
+                .retain(|_, activity| !deleted_ids.contains(activity.session_id.as_str()));
+        }
         Ok(archived)
     }
 
@@ -682,33 +693,37 @@ impl Store {
         active_model: Option<Option<&str>>,
         active_effort: Option<Option<&str>>,
     ) -> Result<SessionMember, StoreError> {
-        let mut member = self.get_member(session_id, handle)?;
-        if let Some(m) = active_model {
-            member.active_model = m
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-        }
-        if let Some(e) = active_effort {
-            member.active_effort = e
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-        }
+        let normalize = |value: Option<Option<&str>>| {
+            value.map(|inner| {
+                inner
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+        };
+        let model_patch = normalize(active_model);
+        let effort_patch = normalize(active_effort);
         let conn = self.conn()?;
-        conn.execute(
+        conn.query_row(
             "UPDATE session_members
-             SET active_model = ?1, active_effort = ?2
-             WHERE session_id = ?3 AND handle = ?4",
+             SET active_model = CASE WHEN ?1 THEN ?2 ELSE active_model END,
+                 active_effort = CASE WHEN ?3 THEN ?4 ELSE active_effort END
+             WHERE session_id = ?5 AND handle = ?6
+             RETURNING session_id, handle, adapter_id, display_name, role, persona_prompt,
+                       worktree_branch, worktree_path, acp_session_id, active_model, active_effort,
+                       last_seen_msg_seq, read_only, writable_paths_json, read_only_paths_json",
             params![
-                member.active_model,
-                member.active_effort,
+                model_patch.is_some(),
+                model_patch.flatten(),
+                effort_patch.is_some(),
+                effort_patch.flatten(),
                 session_id,
                 handle
             ],
-        )?;
-        drop(conn);
-        self.get_member(session_id, handle)
+            map_member_row,
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("member {session_id}/{handle}")))
     }
 
     pub fn advance_member_last_seen(

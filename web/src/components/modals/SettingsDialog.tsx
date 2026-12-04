@@ -1,7 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Bell,
@@ -181,10 +181,15 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
   const installedProbes = probes.filter((p) => p.installed);
   const uninstalledProbes = probes.filter((p) => !p.installed);
-  const readyAdapters = probes.filter((p) => chatAdapterAvailable(p, remote)).map((p) => p.adapter_id);
+  const readyAdapters = useMemo(
+    () => probes.filter((p) => chatAdapterAvailable(p, remote)).map((p) => p.adapter_id),
+    [probes, remote],
+  );
   const visibleMembers = members.filter((m) =>
     readyAdapters.includes(m.adapter_id)
   );
+
+  useEffect(() => () => window.clearTimeout(hopTimer.current), []);
 
 
   useEffect(() => {

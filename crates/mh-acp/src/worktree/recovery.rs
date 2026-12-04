@@ -243,36 +243,55 @@ async fn recover_backing(
             return Ok(false);
         }
         crate::virtual_worktrees::ensure_native_mount_idle(path)?;
-        match read_pointer(&pointer).await? {
-            Some(current) if current == saved => {}
+        let write_saved = match read_pointer(&pointer).await? {
+            Some(current) if current == saved => false,
             Some(_) => continue,
             None => {
                 ensure_empty_checkout(path).await?;
-                let mut file = mh_core::scoped_file::create_new(&pointer)?;
+                true
+            }
+        };
+        let pointer_for_task = pointer.clone();
+        let marker = crate::virtual_worktrees::marker(path);
+        let backup_pointer_for_task = backup_pointer.clone();
+        let backup_for_task = backup.clone();
+        let saved_for_task = write_saved.then(|| saved.clone());
+        tokio::task::spawn_blocking(move || -> Result<(), AcpError> {
+            if let Some(saved) = saved_for_task {
+                let mut file = mh_core::scoped_file::create_new(&pointer_for_task)?;
                 let result = file
                     .write_all(saved.as_bytes())
                     .and_then(|()| file.sync_all());
                 drop(file);
                 if let Err(error) = result {
-                    mh_core::scoped_file::remove_file(&pointer)?;
+                    if let Err(cleanup) = mh_core::scoped_file::remove_file(&pointer_for_task) {
+                        tracing::warn!(
+                            error = %cleanup,
+                            path = %pointer_for_task.display(),
+                            "failed to remove incomplete checkout pointer after write error"
+                        );
+                    }
                     return Err(error.into());
                 }
             }
-        }
-        if let Some(marker) = crate::virtual_worktrees::marker(path)
-            && let Some(upper) = marker.parent()
-            && upper.is_dir()
-            && !marker.is_file()
-        {
-            let mut marker = mh_core::scoped_file::create_new(&marker)?;
-            marker.write_all(b"meta-harness-vfs-v1")?;
-        }
-        mh_core::scoped_file::remove_file(&backup_pointer)?;
-        match mh_core::scoped_file::remove_empty_dir(&backup) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
-            Err(error) => return Err(error.into()),
-        }
+            if let Some(marker) = marker
+                && let Some(upper) = marker.parent()
+                && upper.is_dir()
+                && !marker.is_file()
+            {
+                let mut marker = mh_core::scoped_file::create_new(&marker)?;
+                marker.write_all(b"meta-harness-vfs-v1")?;
+            }
+            mh_core::scoped_file::remove_file(&backup_pointer_for_task)?;
+            match mh_core::scoped_file::remove_empty_dir(&backup_for_task) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                Err(error) => return Err(error.into()),
+            }
+            Ok(())
+        })
+        .await
+        .map_err(io::Error::other)??;
         recovered = true;
     }
     Ok(recovered)

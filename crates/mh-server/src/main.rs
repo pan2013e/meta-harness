@@ -144,6 +144,7 @@ fn main() -> anyhow::Result<()> {
     {
         // The published binary uses the GUI subsystem to stay silent when launched from Explorer.
         // Attach only to an existing parent console when invoked as an interactive CLI.
+        // SAFETY: `ATTACH_PARENT_PROCESS` is a constant sentinel and attaching does not transfer handle ownership.
         unsafe {
             windows_sys::Win32::System::Console::AttachConsole(
                 windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,

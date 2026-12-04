@@ -331,12 +331,15 @@ impl Store {
         turn_id: &str,
         event_id: i64,
     ) -> Result<TrajectoryEvent, StoreError> {
-        Ok(self.conn()?.query_row(
-            "SELECT id, turn_id, event_kind, payload_json, created_at
-             FROM trajectory_events WHERE id = ?1 AND turn_id = ?2",
-            params![event_id, turn_id],
-            map_event_row,
-        )?)
+        self.conn()?
+            .query_row(
+                "SELECT id, turn_id, event_kind, payload_json, created_at
+                 FROM trajectory_events WHERE id = ?1 AND turn_id = ?2",
+                params![event_id, turn_id],
+                map_event_row,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("trajectory event {turn_id}/{event_id}")))
     }
 
     pub fn list_trajectory_events_bounded(

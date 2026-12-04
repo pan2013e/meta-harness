@@ -414,7 +414,11 @@ pub async fn delete_skill(
     tokio::fs::remove_dir_all(&target)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let _ = state.switch.store.delete_skill_state(&slug);
+    state
+        .switch
+        .store
+        .delete_skill_state(&slug)
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "deleted": true })))
 }
 

@@ -121,6 +121,8 @@ pub(crate) fn has_agy_keyring_entry() -> bool {
     let target = "gemini:antigravity\0".encode_utf16().collect::<Vec<_>>();
     let mut credential = std::ptr::null_mut();
     // Check for the exact credential record used by agy. Never inspect its contents.
+    // SAFETY: `target` is NUL-terminated UTF-16, and `credential` is passed to `CredFree`
+    // only after `CredReadW` succeeds and initializes the pointer.
     unsafe {
         if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) == 0 {
             return false;

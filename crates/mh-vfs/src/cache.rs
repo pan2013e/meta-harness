@@ -43,19 +43,23 @@ impl BlobCache {
 
     pub fn clear_unpinned(data_dir: &Path) -> Result<bool, VfsError> {
         let root = mh_core::normalize_for_create(data_dir)?.join("cache/blobs");
-        let caches = caches().lock().unwrap_or_else(PoisonError::into_inner);
+        let mut caches = caches().lock().unwrap_or_else(PoisonError::into_inner);
         if caches.get(&root).and_then(Weak::upgrade).is_some() {
             return Ok(false);
         }
         let canonical = match dunce::canonicalize(&root) {
             Ok(canonical) => canonical,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                caches.remove(&root);
+                return Ok(false);
+            }
             Err(error) => return Err(error.into()),
         };
         if canonical != root {
             return Err(VfsError::InvalidPath(root.display().to_string()));
         }
-        std::fs::remove_dir_all(root)?;
+        std::fs::remove_dir_all(&root)?;
+        caches.remove(&root);
         Ok(true)
     }
 
@@ -83,19 +87,24 @@ impl BlobCache {
             return Ok(file);
         }
         let content = source.fetch_blob(id).await?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| VfsError::InvalidPath(path.display().to_string()))?;
-        mh_core::scoped_file::create_dir_all(parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        temp.write_all(&content)?;
-        temp.as_file().sync_all()?;
-        match temp.persist_noclobber(&path) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.error.into()),
-        }
-        Ok(mh_core::scoped_file::open_read(&path)?)
+        let path_for_write = path.clone();
+        tokio::task::spawn_blocking(move || -> Result<File, VfsError> {
+            let parent = path_for_write
+                .parent()
+                .ok_or_else(|| VfsError::InvalidPath(path_for_write.display().to_string()))?;
+            mh_core::scoped_file::create_dir_all(parent)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            temp.write_all(&content)?;
+            temp.as_file().sync_all()?;
+            match temp.persist_noclobber(&path_for_write) {
+                Ok(_) => {}
+                Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.error.into()),
+            }
+            Ok(mh_core::scoped_file::open_read(&path_for_write)?)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 }
 

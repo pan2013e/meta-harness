@@ -5,6 +5,8 @@ import { gzipSync } from "node:zlib";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+const lazyMermaidBundle = /\/node_modules\/mermaid\/dist\/(mermaid\.core\.mjs$|chunks\/mermaid\.core\/(elk|cynefinDiagram)-)/;
+
 export default defineConfig({
   html: { cspNonce: "MH_DOCUMENT_NONCE" },
   plugins: [react(), tailwindcss(), {
@@ -17,11 +19,18 @@ export default defineConfig({
         if (!/\.(js|css)$/.test(name)) continue;
         const file = join(dir, name);
         const source = await readFile(file);
+        const output = bundle[name];
+        if (output.type === "chunk" && source.length > 500_000
+          && !(output.isDynamicEntry && lazyMermaidBundle.test(output.facadeModuleId ?? ""))) {
+          this.warn(`${name} exceeds the 500 kB JavaScript chunk budget.`);
+        }
         if (source.length >= 4096) await writeFile(file + ".gz", gzipSync(source));
       }
     },
   }],
   build: {
+    // Allow Mermaid's prebuilt lazy bundles while enforcing the normal limit on other chunks.
+    chunkSizeWarningLimit: 1600,
     rollupOptions: {
       output: {
         onlyExplicitManualChunks: true,

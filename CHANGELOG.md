@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.0.0
+
+Meta-Harness 1.0 is the first stable release. Bring multiple coding agents into one project chat, let them work in parallel, and review their combined changes before promoting them to your checkout. You can now connect GitHub, choose a private repository, and build Meta-Harness itself inside the Docker workspace.
+
+### Install or upgrade
+
+- **Windows x64** — Get the app from the [Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC). Store availability follows certification. The signed AppX is attached to the GitHub release after Microsoft publishes it.
+- **Apple Silicon** — Download `meta-harness-desktop-macos-arm64.dmg` from the release assets. The app is unsigned. Follow the [installation and Gatekeeper instructions](https://github.com/pan2013e/meta-harness/blob/v1.0.0/README.md#install-on-apple-silicon).
+- **Linux AMD64 and ARM64** — Use `ghcr.io/pan2013e/meta-harness:1.0.0` and the [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.0.0/docs/REMOTE.md). Back up persistent volumes before upgrading.
+
+Native Git worktrees remain the default. Virtual worktrees and SSH workspaces are still **Beta**. See the [usage guide](https://github.com/pan2013e/meta-harness/blob/v1.0.0/docs/USAGE.md) for setup, recovery, and GitHub permissions.
+
 ### GitHub and development
 
 - Connect GitHub from Settings using GitHub CLI. Choose an accessible public, private, or organization repository in the clone picker, or keep using a repository URL.
@@ -12,7 +24,7 @@
 - Update the HTML sanitizer used by the Monaco editor.
 - Recognize GitHub CLI sign-in prompts that report copying the code to the clipboard. Retry a failed repository page even after clearing the search.
 
-The Docker images include third-party packages with outstanding advisory matches. Review the [container inventory and limitations](https://github.com/pan2013e/meta-harness/blob/main/docs/SECURITY-AUDIT.md#container-dependency-inventory) and the release workflow reports before deployment.
+The Docker images include third-party packages with outstanding advisory matches. Review the [container inventory and limitations](https://github.com/pan2013e/meta-harness/blob/v1.0.0/docs/SECURITY-AUDIT.md#container-dependency-inventory) and the release workflow reports before deployment.
 
 ### Setup and upgrades
 
@@ -36,7 +48,7 @@ The Docker images include third-party packages with outstanding advisory matches
 
 ### Workspaces and recovery
 
-- Mark virtual worktrees and SSH workspaces as **Beta**. Native Git worktrees remain the default.
+- Check for Git's required `files` reference format before creating managed worktrees.
 - Put **Refresh** beside the **Skills** heading and keep the directory path and installation actions readable on small screens.
 - Show the port and a retry action when a workspace preview cannot reach a stopped demo. Direct requests keep gateway errors and preserve the demo's own HTTP status when it responds.
 - Give writable container workers private Git state. The broker verifies successful work before updating a session branch. Shared Git objects remain read-only to workers.

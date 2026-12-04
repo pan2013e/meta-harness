@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -13,16 +13,20 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use mh_acp::member_worktree_path;
-use mh_core::IsolationMode;
+use mh_acp::{
+    ProcessTreeGuard, member_worktree_path,
+    ssh_worktrees::{InteractiveCleanup, RemoteCommand},
+};
+use mh_core::{IsolationMode, Session};
+use mh_switch::router::SessionRuntime;
 
 use crate::{
     AppState,
@@ -46,17 +50,63 @@ const KEEPALIVE: Duration = Duration::from_secs(15);
 const SOCKET_WRITE_TIMEOUT: Duration = Duration::from_secs(8);
 const REPLAY_BYTES: usize = 512 * 1024;
 
-pub(crate) struct PtySessions {
+pub struct PtySessions {
     slots: Arc<Semaphore>,
-    terminals: Mutex<HashMap<Uuid, PtySession>>,
+    registry: Mutex<TerminalRegistry>,
+}
+
+#[derive(Default)]
+struct TerminalRegistry {
+    terminals: HashMap<Uuid, PtySession>,
+    closing: HashSet<TerminalScope>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TerminalScope {
+    session: String,
+    member: Option<String>,
+}
+
+impl TerminalScope {
+    fn includes(&self, terminal: &TerminalScope) -> bool {
+        self.session == terminal.session
+            && self
+                .member
+                .as_ref()
+                .is_none_or(|member| terminal.member.as_ref() == Some(member))
+    }
+}
+
+enum TerminalCompletion {
+    Running,
+    Exited,
+    Failed(CleanupFailure),
+}
+
+struct CleanupFailure {
+    message: String,
+    retry: Option<InteractiveCleanup>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PtyCloseError {
+    #[error("The Web Shell registry is unavailable.")]
+    RegistryUnavailable,
+    #[error("The workspace is already closing.")]
+    AlreadyClosing,
+    #[error("The Web Shell is still stopping. Retry after it closes.")]
+    TimedOut,
+    #[error("Could not confirm Web Shell cleanup. {0}")]
+    Unconfirmed(String),
 }
 
 #[derive(Clone)]
 struct PtySession {
-    session_id: String,
+    scope: TerminalScope,
     auth_binding: String,
-    attach: mpsc::Sender<Attachment>,
+    attach: Option<mpsc::Sender<Attachment>>,
     stop: CancellationToken,
+    completion: watch::Sender<TerminalCompletion>,
 }
 
 struct Attachment {
@@ -68,41 +118,239 @@ struct Attachment {
 struct ShellRegistration {
     registry: Arc<PtySessions>,
     terminal: Uuid,
+    completion: Option<watch::Sender<TerminalCompletion>>,
+}
+
+impl ShellRegistration {
+    fn complete(mut self, result: Result<(), CleanupFailure>) {
+        let status = match result {
+            Ok(()) => match self.registry.registry.lock() {
+                Ok(mut registry) => {
+                    registry.terminals.remove(&self.terminal);
+                    TerminalCompletion::Exited
+                }
+                Err(_) => TerminalCompletion::Failed(CleanupFailure {
+                    message: "The terminal registry is unavailable.".into(),
+                    retry: None,
+                }),
+            },
+            Err(error) => TerminalCompletion::Failed(error),
+        };
+        if let Some(completion) = self.completion.take() {
+            completion.send_replace(status);
+        }
+    }
 }
 
 impl Drop for ShellRegistration {
     fn drop(&mut self) {
-        if let Ok(mut terminals) = self.registry.terminals.lock() {
-            terminals.remove(&self.terminal);
+        if let Some(completion) = self.completion.take() {
+            completion.send_replace(TerminalCompletion::Failed(CleanupFailure {
+                message: "The terminal owner ended before reporting cleanup. Stop any remaining Web Shell processes before restarting Meta-Harness.".into(),
+                retry: None,
+            }));
+        }
+    }
+}
+
+pub(crate) struct PtyCloseGuard {
+    registry: Arc<PtySessions>,
+    scope: TerminalScope,
+}
+
+impl Drop for PtyCloseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.registry.registry.lock() {
+            registry.closing.remove(&self.scope);
+        }
+    }
+}
+
+impl Default for PtySessions {
+    fn default() -> Self {
+        Self {
+            slots: Arc::new(Semaphore::new(32)),
+            registry: Mutex::default(),
         }
     }
 }
 
 impl PtySessions {
-    pub(crate) fn new() -> Self {
-        Self {
-            slots: Arc::new(Semaphore::new(32)),
-            terminals: Mutex::new(HashMap::new()),
-        }
-    }
-
     pub(crate) fn has_session_pty(&self, session_id: &str) -> bool {
-        self.terminals.lock().map_or(true, |terminals| {
-            terminals
+        self.registry.try_lock().map_or(true, |registry| {
+            registry
+                .terminals
                 .values()
-                .any(|terminal| terminal.session_id == session_id)
+                .any(|terminal| terminal.scope.session == session_id)
         })
     }
 
     fn find(&self, terminal: Uuid, session_id: &str, access: &SessionAccess) -> Option<PtySession> {
-        self.terminals
-            .lock()
-            .ok()?
-            .get(&terminal)
-            .filter(|entry| {
-                entry.session_id == session_id && entry.auth_binding == access.binding()
-            })
-            .cloned()
+        let registry = self.registry.lock().ok()?;
+        let terminal = registry.terminals.get(&terminal)?;
+        (terminal.scope.session == session_id
+            && terminal.auth_binding == access.binding()
+            && terminal.attach.is_some()
+            && !terminal.stop.is_cancelled()
+            && !registry
+                .closing
+                .iter()
+                .any(|scope| scope.includes(&terminal.scope)))
+        .then(|| terminal.clone())
+    }
+
+    fn register(
+        self: &Arc<Self>,
+        scope: TerminalScope,
+        auth_binding: &str,
+        attach: Option<mpsc::Sender<Attachment>>,
+        stop: CancellationToken,
+    ) -> Result<ShellRegistration, (StatusCode, String)> {
+        let mut registry = self.registry.lock().map_err(|_| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The Web Shell registry is unavailable.".into(),
+            )
+        })?;
+        if registry
+            .closing
+            .iter()
+            .any(|closing| closing.includes(&scope))
+        {
+            return Err((StatusCode::CONFLICT, "The worktree is closing.".into()));
+        }
+        let terminal = Uuid::new_v4();
+        let (completion, _) = watch::channel(TerminalCompletion::Running);
+        registry.terminals.insert(
+            terminal,
+            PtySession {
+                scope,
+                auth_binding: auth_binding.into(),
+                attach,
+                stop,
+                completion: completion.clone(),
+            },
+        );
+        Ok(ShellRegistration {
+            registry: Arc::clone(self),
+            terminal,
+            completion: Some(completion),
+        })
+    }
+
+    fn retry_failed_shell(
+        self: &Arc<Self>,
+        terminal: Uuid,
+        completion: &watch::Sender<TerminalCompletion>,
+    ) {
+        let mut retry = None;
+        completion.send_if_modified(|status| {
+            if let TerminalCompletion::Failed(failure) = status
+                && let Some(pending) = failure.retry.take()
+            {
+                retry = Some(pending);
+                *status = TerminalCompletion::Running;
+                true
+            } else {
+                false
+            }
+        });
+        if let Some(retry) = retry {
+            let registration = ShellRegistration {
+                registry: Arc::clone(self),
+                terminal,
+                completion: Some(completion.clone()),
+            };
+            tokio::spawn(async move {
+                let result = retry.finish().await.map_err(|error| CleanupFailure {
+                    message: error.to_string(),
+                    retry: Some(retry),
+                });
+                registration.complete(result);
+            });
+        }
+    }
+
+    pub(crate) async fn close_session(
+        self: &Arc<Self>,
+        session: &str,
+        timeout: Duration,
+    ) -> Result<PtyCloseGuard, PtyCloseError> {
+        self.close(
+            TerminalScope {
+                session: session.to_owned(),
+                member: None,
+            },
+            timeout,
+        )
+        .await
+    }
+
+    pub(crate) async fn close_member(
+        self: &Arc<Self>,
+        session: &str,
+        member: &str,
+        timeout: Duration,
+    ) -> Result<PtyCloseGuard, PtyCloseError> {
+        self.close(
+            TerminalScope {
+                session: session.to_owned(),
+                member: Some(member.to_owned()),
+            },
+            timeout,
+        )
+        .await
+    }
+
+    // Callers hold the session lifecycle lock. No registry lock is held while
+    // waiting for terminal owners to finish local and remote cleanup.
+    async fn close(
+        self: &Arc<Self>,
+        scope: TerminalScope,
+        timeout: Duration,
+    ) -> Result<PtyCloseGuard, PtyCloseError> {
+        let terminals: Vec<_> = {
+            let mut registry = self
+                .registry
+                .lock()
+                .map_err(|_| PtyCloseError::RegistryUnavailable)?;
+            if !registry.closing.insert(scope.clone()) {
+                return Err(PtyCloseError::AlreadyClosing);
+            }
+            registry
+                .terminals
+                .iter()
+                .filter(|(_, entry)| scope.includes(&entry.scope))
+                .map(|(id, entry)| (*id, entry.clone()))
+                .collect()
+        };
+        let guard = PtyCloseGuard {
+            registry: Arc::clone(self),
+            scope,
+        };
+        let mut completions = Vec::with_capacity(terminals.len());
+        for (id, terminal) in terminals {
+            terminal.stop.cancel();
+            completions.push(terminal.completion.subscribe());
+            self.retry_failed_shell(id, &terminal.completion);
+        }
+        tokio::time::timeout(timeout, async {
+            for mut completion in completions {
+                let done = completion
+                    .wait_for(|status| !matches!(status, TerminalCompletion::Running))
+                    .await
+                    .map_err(|_| {
+                        PtyCloseError::Unconfirmed("the terminal owner disappeared".into())
+                    })?;
+                if let TerminalCompletion::Failed(error) = &*done {
+                    return Err(PtyCloseError::Unconfirmed(error.message.clone()));
+                }
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| PtyCloseError::TimedOut)??;
+        Ok(guard)
     }
 }
 
@@ -114,10 +362,10 @@ pub(crate) struct CloseTerminalQuery {
 pub(crate) async fn close_terminal(
     AxumPath(session_id): AxumPath<String>,
     Query(query): Query<CloseTerminalQuery>,
+    State(state): State<AppState>,
     Extension(access): Extension<SessionAccess>,
-    Extension(registry): Extension<Arc<PtySessions>>,
 ) -> StatusCode {
-    if let Some(shell) = registry.find(query.terminal, &session_id, &access) {
+    if let Some(shell) = state.terminals.find(query.terminal, &session_id, &access) {
         shell.stop.cancel();
     }
     StatusCode::NO_CONTENT
@@ -137,26 +385,26 @@ pub(crate) async fn session_pty_ws_handler(
     Query(q): Query<PtyQuery>,
     State(state): State<AppState>,
     Extension(access): Extension<SessionAccess>,
-    Extension(registry): Extension<Arc<PtySessions>>,
 ) -> Response {
     let size = terminal_size(q.cols.unwrap_or(80), q.rows.unwrap_or(24));
     let ws = ws.max_message_size(1024 * 1024).max_frame_size(1024 * 1024);
     if let Some(terminal) = q.terminal {
-        let active = state
-            .switch
-            .store
-            .get_session(&session_id)
-            .is_ok_and(|session| session.archived_at.is_none());
-        let shell = active
-            .then(|| registry.find(terminal, &session_id, &access))
-            .flatten();
         return ws.on_upgrade(move |mut socket| async move {
-            if let Some(shell) = shell {
+            let shell = tokio::select! {
+                biased;
+                () = access.clone().expires() => { close_expired_socket(&mut socket).await; return; }
+                shell = resumable_shell(&state, &session_id, terminal, &access) => shell,
+            };
+            if let Some(shell) = shell
+                && let Some(attach) = shell.attach
+            {
                 let permit = tokio::select! {
+                    biased;
                     () = access.expires() => { close_expired_socket(&mut socket).await; return; }
-                    permit = shell.attach.reserve() => permit,
+                    () = shell.stop.cancelled() => None,
+                    permit = attach.reserve() => permit.ok(),
                 };
-                if let Ok(permit) = permit {
+                if let Some(permit) = permit {
                     permit.send(Attachment {
                         socket,
                         size,
@@ -169,38 +417,131 @@ pub(crate) async fn session_pty_ws_handler(
         });
     }
 
-    let Ok(slot) = Arc::clone(&registry.slots).try_acquire_owned() else {
+    let member = q
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|handle| !handle.is_empty() && *handle != "integration")
+        .map(str::to_owned);
+    let scope = TerminalScope {
+        session: session_id,
+        member,
+    };
+    if let Err(error) = terminal_session(&state, &scope) {
+        return error.into_response();
+    }
+    let Ok(slot) = Arc::clone(&state.terminals.slots).try_acquire_owned() else {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             "Close an existing terminal before opening another.",
         )
             .into_response();
     };
-    let cwd = match resolve_pty_cwd(&state, &session_id, q.target.as_deref()).await {
-        Ok(cwd) => cwd,
-        Err(error) => return error.into_response(),
-    };
-    let container = state.auth.workspace_root.is_some();
-    #[cfg(target_os = "linux")]
-    let executable = state.switch.self_exe.clone();
-    ws.on_upgrade(move |socket| async move {
-        handle_pty_socket(
-            Attachment {
-                socket,
-                size,
-                after: 0,
-            },
-            PtyLaunch {
-                cwd,
-                container,
-                resumable: q.resumable.then_some((registry, session_id)),
-                _slot: slot,
-                #[cfg(target_os = "linux")]
-                executable,
-            },
-            access,
-        )
+    ws.on_upgrade(move |mut socket| async move {
+        let launch = admit_shell(&state, scope, &access, q.resumable, slot).await;
+        match launch {
+            Ok(launch) => {
+                handle_pty_socket(
+                    Attachment {
+                        socket,
+                        size,
+                        after: 0,
+                    },
+                    launch,
+                    access,
+                )
+                .await
+            }
+            Err((StatusCode::UNAUTHORIZED, _)) => close_expired_socket(&mut socket).await,
+            Err((_, message)) => {
+                send_json(&mut socket, json!({ "type": "error", "message": message })).await;
+            }
+        }
+    })
+}
+
+async fn resumable_shell(
+    state: &AppState,
+    session: &str,
+    terminal: Uuid,
+    access: &SessionAccess,
+) -> Option<PtySession> {
+    let runtime = state.switch.get_runtime(session).await?;
+    let _lifecycle = runtime.lifecycle_lock.lock().await;
+    let session = state.switch.store.get_session(session).ok()?;
+    if session.archived_at.is_some() {
+        return None;
+    }
+    state.terminals.find(terminal, &session.id, access)
+}
+
+fn terminal_session(
+    state: &AppState,
+    scope: &TerminalScope,
+) -> Result<Session, (StatusCode, String)> {
+    let session = state
+        .switch
+        .store
+        .get_session(&scope.session)
+        .map_err(|error| (StatusCode::NOT_FOUND, error.to_string()))?;
+    if session.archived_at.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            "Restore the session before opening its workspace.".into(),
+        ));
+    }
+    if let Some(handle) = &scope.member {
+        state
+            .switch
+            .store
+            .get_member(&scope.session, handle)
+            .map_err(|_| {
+                (
+                    StatusCode::NOT_FOUND,
+                    format!("Unknown terminal target @{handle}"),
+                )
+            })?;
+    }
+    Ok(session)
+}
+
+async fn admit_shell(
+    state: &AppState,
+    scope: TerminalScope,
+    access: &SessionAccess,
+    resumable: bool,
+    slot: OwnedSemaphorePermit,
+) -> Result<PtyLaunch, (StatusCode, String)> {
+    let runtime = state
+        .switch
+        .runtime(&scope.session)
         .await
+        .map_err(|error| (StatusCode::NOT_FOUND, error.to_string()))?;
+    let _lifecycle = tokio::select! {
+        biased;
+        () = access.clone().expires() => return Err((StatusCode::UNAUTHORIZED, "Web Shell access expired.".into())),
+        lifecycle = runtime.lifecycle_lock.lock() => lifecycle,
+    };
+    let session = terminal_session(state, &scope)?;
+    let cwd = resolve_pty_cwd(state, &session, &runtime, scope.member.as_deref()).await?;
+    let (attach, attachments) = mpsc::channel(1);
+    let stop = CancellationToken::new();
+    let registration = state.terminals.register(
+        scope,
+        access.binding(),
+        resumable.then_some(attach),
+        stop.clone(),
+    )?;
+    Ok(PtyLaunch {
+        cwd,
+        container: state.auth.workspace_root.is_some(),
+        stop,
+        terminal: resumable.then_some(registration.terminal),
+        registration,
+        attachments,
+        _slot: slot,
+        #[cfg(target_os = "linux")]
+        executable: state.switch.self_exe.clone(),
     })
 }
 
@@ -215,68 +556,50 @@ fn terminal_size(cols: u16, rows: u16) -> PtySize {
 
 async fn resolve_pty_cwd(
     state: &AppState,
-    session_id: &str,
+    sess: &Session,
+    runtime: &SessionRuntime,
     target: Option<&str>,
 ) -> Result<PathBuf, (StatusCode, String)> {
-    let runtime = state.switch.runtime(session_id).await;
-    let _lifecycle = runtime.lifecycle_lock.lock().await;
-    let sess = state
-        .switch
-        .store
-        .get_session(session_id)
-        .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
+    let session_id = &sess.id;
     let repo_root = state
         .switch
-        .resolve_session_repo_root(&sess)
+        .resolve_session_repo_root(sess)
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-    let session_root = crate::routes::active_session_workspace(state, &sess).await?;
+    let session_root = crate::routes::active_session_workspace(state, sess).await?;
 
     if let Some(handle) = target
-        .map(str::trim)
-        .filter(|h| !h.is_empty() && *h != "integration")
+        && let IsolationMode::WorktreePerMember = sess.isolation_mode
     {
-        let member = state
+        let path = member_worktree_path(&repo_root, session_id, handle);
+        state
             .switch
-            .store
-            .get_member(session_id, handle)
-            .map_err(|_| {
-                (
-                    StatusCode::NOT_FOUND,
-                    format!("Unknown terminal target @{handle}"),
-                )
-            })?;
-        if let IsolationMode::WorktreePerMember = sess.isolation_mode {
-            let path = member_worktree_path(&repo_root, session_id, &member.handle);
-            state
-                .switch
-                .validate_managed_path(&path)
-                .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
-            if path.join(".git").is_file() || mh_acp::ssh_worktrees::lookup(&path).is_some() {
-                return Ok(path);
-            }
-            let branch = sess.integration_branch.as_deref().ok_or_else(|| {
-                (
-                    StatusCode::CONFLICT,
-                    "The session integration worktree is unavailable".into(),
-                )
-            })?;
-            let member_lock = {
-                let mut locks = runtime.member_locks.lock().await;
-                Arc::clone(locks.entry(member.handle.clone()).or_default())
-            };
-            let _idle = member_lock.try_lock().map_err(|_| {
-                (
-                    StatusCode::CONFLICT,
-                    "The member is setting up its worktree. Try again in a moment.".into(),
-                )
-            })?;
-            return state
-                .switch
-                .ensure_executor_checkout(&sess, &repo_root, branch, &member.handle)
-                .await
-                .map(|worktree| worktree.path)
-                .map_err(|e| (StatusCode::CONFLICT, e.to_string()));
+            .validate_managed_path(&path)
+            .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
+        if path.join(".git").is_file() || mh_acp::ssh_worktrees::lookup(&path).is_some() {
+            return Ok(path);
         }
+        let branch = sess.integration_branch.as_deref().ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                "The session integration worktree is unavailable".into(),
+            )
+        })?;
+        let member_lock = {
+            let mut locks = runtime.member_locks.lock().await;
+            Arc::clone(locks.entry(handle.to_owned()).or_default())
+        };
+        let _idle = member_lock.try_lock().map_err(|_| {
+            (
+                StatusCode::CONFLICT,
+                "The member is setting up its worktree. Try again in a moment.".into(),
+            )
+        })?;
+        return state
+            .switch
+            .ensure_executor_checkout(sess, &repo_root, branch, handle)
+            .await
+            .map(|worktree| worktree.path)
+            .map_err(|e| (StatusCode::CONFLICT, e.to_string()));
     }
     Ok(session_root)
 }
@@ -401,10 +724,65 @@ pub fn exec_pty_shell(parent_pid: u32, arguments: &[std::ffi::OsString]) -> std:
 struct PtyLaunch {
     cwd: PathBuf,
     container: bool,
-    resumable: Option<(Arc<PtySessions>, String)>,
+    stop: CancellationToken,
+    terminal: Option<Uuid>,
+    registration: ShellRegistration,
+    attachments: mpsc::Receiver<Attachment>,
     _slot: OwnedSemaphorePermit,
     #[cfg(target_os = "linux")]
     executable: PathBuf,
+}
+
+struct LocalShell {
+    child: Box<dyn Child + Send + Sync>,
+    master: Box<dyn MasterPty + Send>,
+    process_tree: ProcessTreeGuard,
+}
+
+async fn finish_shell(
+    registration: ShellRegistration,
+    local: Option<LocalShell>,
+    remote: Option<RemoteCommand>,
+) {
+    let local = if let Some(LocalShell {
+        mut child,
+        master,
+        mut process_tree,
+    }) = local
+    {
+        tokio::task::spawn_blocking(move || {
+            process_tree.kill_tree_blocking();
+            let _ = child.kill();
+            drop(master);
+            child.wait().map(|_| ()).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())
+        .flatten()
+    } else {
+        Ok(())
+    };
+    let remote = if let Some(remote) = remote {
+        let retry = remote.interactive_cleanup();
+        remote.finish(true).await.map_err(|error| CleanupFailure {
+            message: format!("{error}. Retry to finish synchronizing the SSH Web Shell."),
+            retry,
+        })
+    } else {
+        Ok(())
+    };
+    let result = local
+        .map_err(|error| CleanupFailure {
+            message: format!(
+                "{error}. Stop any remaining Web Shell processes before restarting Meta-Harness."
+            ),
+            retry: None,
+        })
+        .and(remote);
+    if let Err(error) = &result {
+        tracing::warn!(error = %error.message, "Could not confirm Web Shell cleanup");
+    }
+    registration.complete(result);
 }
 
 async fn send_json(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
@@ -420,11 +798,23 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     let PtyLaunch {
         cwd,
         container,
-        resumable,
+        stop,
+        terminal,
+        registration,
+        mut attachments,
         _slot,
         #[cfg(target_os = "linux")]
         executable,
     } = launch;
+    let expired = access.is_expired();
+    if stop.is_cancelled() || expired {
+        if expired {
+            close_expired_socket(&mut initial.socket).await;
+        }
+        drop(initial);
+        registration.complete(Ok(()));
+        return;
+    }
     let pty_system = native_pty_system();
     let Ok(pair) = pty_system.openpty(initial.size) else {
         send_json(
@@ -432,15 +822,36 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
             json!({ "type": "error", "message": "Could not allocate a terminal." }),
         )
         .await;
+        drop(initial);
+        registration.complete(Ok(()));
         return;
     };
 
     let remote_command = if let Some(remote) = mh_acp::ssh_worktrees::lookup(&cwd) {
-        let prepared = tokio::select! {
-            () = access.clone().expires() => { close_expired_socket(&mut initial.socket).await; return; }
-            result = tokio::time::timeout(Duration::from_secs(15), remote.prepare_interactive(std::path::Path::new(""), "exec sh +m -i")) => result,
+        let prepared = tokio::time::timeout(
+            Duration::from_secs(15),
+            remote.prepare_interactive(std::path::Path::new(""), "exec sh +m -i"),
+        );
+        tokio::pin!(prepared);
+        let result = tokio::select! {
+            biased;
+            () = stop.cancelled() => None,
+            () = access.clone().expires() => {
+                close_expired_socket(&mut initial.socket).await;
+                None
+            }
+            result = &mut prepared => Some(result),
         };
-        match prepared {
+        let Some(result) = result else {
+            drop(initial);
+            drop(pair);
+            // The browser is gone. Finish any synchronization already in progress
+            // before the registry lets a lifecycle operation remove the checkout.
+            let remote = prepared.await.ok().and_then(Result::ok);
+            finish_shell(registration, None, remote).await;
+            return;
+        };
+        match result {
             Ok(Ok(command)) => Some(command),
             result => {
                 let message = match result {
@@ -452,12 +863,25 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
                     json!({ "type": "error", "message": message }),
                 )
                 .await;
+                drop(initial);
+                drop(pair);
+                registration.complete(Ok(()));
                 return;
             }
         }
     } else {
         None
     };
+    let expired = access.is_expired();
+    if stop.is_cancelled() || expired {
+        if expired {
+            close_expired_socket(&mut initial.socket).await;
+        }
+        drop(initial);
+        drop(pair);
+        finish_shell(registration, None, remote_command).await;
+        return;
+    }
     let mut cmd = if let Some(remote) = &remote_command {
         let mut cmd = CommandBuilder::new(&remote.program);
         cmd.args(&remote.args);
@@ -479,30 +903,43 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         cmd.get_argv_mut().splice(0..0, prefix);
         cmd
     };
-    let Ok(mut child) = pair.slave.spawn_command(cmd) else {
+    let Ok(child) = pair.slave.spawn_command(cmd) else {
         send_json(
             &mut initial.socket,
             json!({ "type": "error", "message": "Could not start the shell process." }),
         )
         .await;
+        drop(initial);
+        drop(pair);
+        finish_shell(registration, None, remote_command).await;
         return;
     };
     #[cfg(windows)]
-    let mut process_tree = mh_acp::ProcessTreeGuard::attach_windows(child.as_raw_handle());
+    let process_tree = ProcessTreeGuard::attach_windows(child.as_raw_handle());
     #[cfg(unix)]
     // portable-pty creates a new session, so the shell starts in its own process group.
-    let mut process_tree = mh_acp::ProcessTreeGuard::attach_process_group(child.process_id());
+    let process_tree = ProcessTreeGuard::attach_process_group(child.process_id());
     drop(pair.slave);
 
-    let Ok(mut reader) = pair.master.try_clone_reader() else {
-        let _ = child.kill();
+    let master = pair.master;
+    let streams = master
+        .take_writer()
+        .and_then(|writer| master.try_clone_reader().map(|reader| (reader, writer)));
+    let Ok((mut reader, mut writer)) = streams else {
+        drop(initial);
+        finish_shell(
+            registration,
+            Some(LocalShell {
+                child,
+                master,
+                process_tree,
+            }),
+            remote_command,
+        )
+        .await;
         return;
     };
-    let Ok(mut writer) = pair.master.take_writer() else {
-        let _ = child.kill();
-        return;
-    };
-    let master = Arc::new(Mutex::new(pair.master));
+    let master = Mutex::new(master);
 
     let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
     let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(32);
@@ -520,11 +957,12 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
                     }
                     break;
                 }
+                Ok(_) if out_tx.is_closed() => {}
                 Ok(n) => {
                     pending.extend_from_slice(&buf[..n]);
                     let emitted = decode_utf8_stream_chunk(&mut pending);
-                    if !emitted.is_empty() && out_tx.blocking_send(emitted).is_err() {
-                        break;
+                    if !emitted.is_empty() {
+                        let _ = out_tx.blocking_send(emitted);
                     }
                 }
                 Err(_) => break,
@@ -540,22 +978,6 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         }
     });
 
-    let stop = CancellationToken::new();
-    let (attach, mut attachments) = mpsc::channel(1);
-    let registration = resumable.and_then(|(registry, session_id)| {
-        let terminal = Uuid::new_v4();
-        registry.terminals.lock().ok()?.insert(
-            terminal,
-            PtySession {
-                session_id,
-                auth_binding: access.binding().into(),
-                attach,
-                stop: stop.clone(),
-            },
-        );
-        Some(ShellRegistration { registry, terminal })
-    });
-    let terminal = registration.as_ref().map(|entry| entry.terminal);
     let mut socket = None;
     let pump = async {
         let mut attachment = Some(initial);
@@ -657,8 +1079,8 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
                                         pending_input = Some(data.into_bytes());
                                     }
                                     ClientPtyMsg::Resize { cols, rows } => {
-                                        if let Ok(m) = master.lock() {
-                                            let _ = m.resize(terminal_size(cols, rows));
+                                        if let Ok(master) = master.lock() {
+                                            let _ = master.resize(terminal_size(cols, rows));
                                         }
                                     }
                                     ClientPtyMsg::Terminate => break,
@@ -679,12 +1101,12 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         }
     };
     let expired = tokio::select! {
+        biased;
         () = access.expires() => true,
         () = stop.cancelled() => false,
         () = pump => false,
     };
 
-    drop(registration);
     drop(attachments);
     if expired && let Some(ws) = socket.as_mut() {
         close_expired_socket(ws).await;
@@ -693,18 +1115,19 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
     drop(socket);
     drop(in_tx);
     drop(out_rx);
-    process_tree.kill_tree();
-    let _ = tokio::task::spawn_blocking(move || {
-        let _ = child.kill();
-        drop(master);
-        let _ = child.wait();
-    })
+    let master = master
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    finish_shell(
+        registration,
+        Some(LocalShell {
+            child,
+            master,
+            process_tree,
+        }),
+        remote_command,
+    )
     .await;
-    if let Some(remote) = remote_command
-        && let Err(error) = remote.finish(true).await
-    {
-        tracing::debug!(%error, "Could not finish the SSH Web Shell");
-    }
 }
 
 fn configure_shell_monitor(cmd: &mut CommandBuilder, cwd: &std::path::Path, remote: bool) {
@@ -798,6 +1221,55 @@ pub fn decode_utf8_stream_chunk(pending: &mut Vec<u8>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn terminal_lifecycle_timeout_keeps_shell_until_its_owner_finishes() {
+        let registry = Arc::new(PtySessions::default());
+        let scope = TerminalScope {
+            session: "session".into(),
+            member: None,
+        };
+        let stopping = CancellationToken::new();
+        let original = registry
+            .register(scope.clone(), "bearer", None, stopping.clone())
+            .unwrap();
+
+        assert!(matches!(
+            registry.close_session("session", Duration::ZERO).await,
+            Err(PtyCloseError::TimedOut)
+        ));
+        assert!(stopping.is_cancelled());
+        assert!(registry.has_session_pty("session"));
+        let replacement = registry
+            .register(scope.clone(), "bearer", None, CancellationToken::new())
+            .unwrap();
+        replacement.complete(Ok(()));
+        original.complete(Ok(()));
+
+        let closing = registry
+            .close_session("session", Duration::ZERO)
+            .await
+            .unwrap();
+        assert!(
+            registry
+                .register(scope.clone(), "bearer", None, CancellationToken::new())
+                .is_err()
+        );
+        drop(closing);
+        assert!(!registry.has_session_pty("session"));
+        let shell = registry
+            .register(scope, "bearer", None, CancellationToken::new())
+            .unwrap();
+        shell.complete(Err(CleanupFailure {
+            message: "Shell process wait failed".into(),
+            retry: None,
+        }));
+        assert!(matches!(
+            registry.close_session("session", Duration::ZERO).await,
+            Err(PtyCloseError::Unconfirmed(error)) if error == "Shell process wait failed"
+        ));
+        assert!(registry.has_session_pty("session"));
+    }
 
     #[test]
     fn web_shell_does_not_inherit_an_unrelated_fsmonitor_capability() {

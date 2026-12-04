@@ -469,22 +469,6 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
     })
     .await
     .unwrap();
-    shell
-        .send(Message::Text(r#"{"type":"terminate"}"#.into()))
-        .await
-        .unwrap();
-    tokio::time::timeout(FIXTURE_TIMEOUT, async {
-        while shell.next().await.is_some() {}
-    })
-    .await
-    .unwrap();
-    tokio::time::timeout(FIXTURE_TIMEOUT, async {
-        while engine.has_open_workspace_shell(&session.id) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
     recovery_fixture_git(&remote_integration, &["switch", "-c", "ssh-temporary"]).await;
     let temporary_head = recovery_fixture_git(&remote_integration, &["rev-parse", "HEAD"]).await;
     recovery_fixture_git(&remote_integration, &["add", "tracked.txt"]).await;
@@ -498,6 +482,37 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         "fresh SSH file",
     )
     .unwrap();
+    let marker = std::fs::read_dir(remote_integration.parent().unwrap())
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_name().to_string_lossy().starts_with(".command-"))
+        .expect("the interactive SSH shell must hold a PID marker")
+        .path();
+    let shell_pid = std::fs::read(&marker).unwrap();
+    std::fs::write(&marker, "invalid pid\n").unwrap();
+    let failed = http
+        .patch(&session_url)
+        .json(&json!({"archived":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), reqwest::StatusCode::CONFLICT);
+    assert!(failed.text().await.unwrap().contains("Web Shell cleanup"));
+    wait_for_terminal_disconnect(&mut shell).await;
+    assert!(remote_integration.exists());
+    assert!(
+        engine
+            .store
+            .get_session(&session.id)
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+    assert!(engine.has_open_workspace_shell(&session.id));
+
+    std::fs::write(&marker, shell_pid).unwrap();
+    let shell_trace_start = std::fs::metadata(&control).unwrap().len() as usize;
+    assert!(engine.has_open_workspace_shell(&session.id));
     let archived = successful_ssh_json(
         http.patch(&session_url)
             .json(&json!({"archived":true}))
@@ -506,6 +521,16 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
             .unwrap(),
     )
     .await;
+    assert!(!engine.has_open_workspace_shell(&session.id));
+    let ssh_trace = std::fs::read_to_string(&control).unwrap();
+    let archive_trace = &ssh_trace[shell_trace_start..];
+    let shell_cleanup = archive_trace
+        .find("kill -TERM")
+        .expect("missing SSH shell cleanup");
+    let checkout_remove = archive_trace
+        .find("'worktree' 'remove' '--force'")
+        .expect("missing SSH checkout removal");
+    assert!(shell_cleanup < checkout_remove);
     assert!(
         archived["harness_warnings"]
             .as_array()
@@ -1032,6 +1057,296 @@ async fn terminal_reconnect_replays_output_and_preserves_the_owned_shell() {
     server.abort();
 }
 
+type TestTerminalSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn terminal_frame(socket: &mut TestTerminalSocket, expected: &str) -> Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while let Some(message) = socket.next().await {
+            if let Message::Text(text) = message.unwrap() {
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                if frame["type"] == expected {
+                    return frame;
+                }
+                assert_ne!(frame["type"], "error", "{frame}");
+                assert_ne!(frame["type"], "exit", "{frame}");
+            }
+        }
+        panic!("terminal closed before sending its {expected} frame");
+    })
+    .await
+    .unwrap()
+}
+
+async fn wait_for_terminal_disconnect(socket: &mut TestTerminalSocket) {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while let Some(Ok(message)) = socket.next().await {
+            if matches!(message, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_lifecycle_closes_only_the_selected_member_and_reaps_session_shells() {
+    use tokio_tungstenite::connect_async;
+
+    let (base, engine, server, _temp, paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(
+        http.post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"PTY lifecycle", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let session = created["session"]["id"].as_str().unwrap();
+    let endpoint = format!("{base}/api/sessions/{session}");
+    let pty = format!("{}/pty", endpoint.replacen("http://", "ws://", 1));
+    successful_ssh_json(
+        http.post(format!("{endpoint}/members"))
+            .json(&json!({"handle":"reviewer", "adapter_id":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (mut integration, _) = connect_async(&pty).await.unwrap();
+    let integration_cwd = terminal_frame(&mut integration, "cwd").await;
+    let (mut member, _) = connect_async(format!("{pty}?target=reviewer"))
+        .await
+        .unwrap();
+    let member_cwd = terminal_frame(&mut member, "cwd").await;
+    assert_ne!(integration_cwd["path"], member_cwd["path"]);
+    assert!(engine.has_open_workspace_shell(session));
+
+    successful_ssh_json(
+        http.delete(format!("{endpoint}/members/reviewer"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    wait_for_terminal_disconnect(&mut member).await;
+    assert!(!std::path::Path::new(member_cwd["path"].as_str().unwrap()).exists());
+    assert!(
+        engine.has_open_workspace_shell(session),
+        "member removal stopped the integration shell"
+    );
+
+    successful_ssh_json(
+        http.patch(&endpoint)
+            .json(&json!({"archived":true}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    wait_for_terminal_disconnect(&mut integration).await;
+    assert!(!std::path::Path::new(integration_cwd["path"].as_str().unwrap()).exists());
+    assert!(!engine.has_open_workspace_shell(session));
+
+    successful_ssh_json(
+        http.patch(&endpoint)
+            .json(&json!({"archived":false}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let (mut detached, _) = connect_async(format!("{pty}?resumable=true"))
+        .await
+        .unwrap();
+    let ready = terminal_frame(&mut detached, "ready").await;
+    terminal_frame(&mut detached, "cwd").await;
+    detached.close(None).await.unwrap();
+    wait_for_terminal_disconnect(&mut detached).await;
+    drop(detached);
+    assert!(engine.has_open_workspace_shell(session));
+    successful_ssh_json(http.delete(&endpoint).send().await.unwrap()).await;
+    assert!(!engine.has_open_workspace_shell(session));
+    assert!(!paths.standalone_session_root(session).exists());
+    let terminal = ready["terminal"].as_str().unwrap();
+    let (mut reattach, _) = connect_async(format!("{pty}?terminal={terminal}"))
+        .await
+        .unwrap();
+    terminal_frame(&mut reattach, "gone").await;
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_lifecycle_fences_pending_upgrades_and_reopens_after_archive_failure() {
+    use tokio_tungstenite::connect_async;
+
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(
+        http.post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"PTY admission", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let session = created["session"]["id"].as_str().unwrap();
+    let endpoint = format!("{base}/api/sessions/{session}");
+    let pty = format!("{}/pty", endpoint.replacen("http://", "ws://", 1));
+    let runtime = engine.runtime(session).await.unwrap();
+    let fence = runtime.lifecycle_lock.lock().await;
+    let (mut pending, _) = tokio::time::timeout(FIXTURE_TIMEOUT, connect_async(&pty))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!engine.has_open_workspace_shell(session));
+    // Publish the state transition while still holding the same fence used by
+    // the real archive route. The WebSocket upgraded, but cannot start a PTY.
+    engine
+        .store
+        .patch_session(
+            session,
+            mh_store::PatchSessionParams {
+                archived_at: Some(Some(1)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(fence);
+    assert!(
+        terminal_frame(&mut pending, "error").await["message"]
+            .as_str()
+            .unwrap()
+            .contains("Restore")
+    );
+    assert!(!engine.has_open_workspace_shell(session));
+    engine
+        .store
+        .patch_session(
+            session,
+            mh_store::PatchSessionParams {
+                archived_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let (mut live, _) = connect_async(&pty).await.unwrap();
+    let cwd = terminal_frame(&mut live, "cwd").await;
+    let pointer = std::path::Path::new(cwd["path"].as_str().unwrap()).join(".git");
+    let original = std::fs::read(&pointer).unwrap();
+    std::fs::write(&pointer, "invalid Git metadata pointer\n").unwrap();
+    let failed = http
+        .patch(&endpoint)
+        .json(&json!({"archived":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        failed.status(),
+        reqwest::StatusCode::CONFLICT,
+        "{}",
+        failed.text().await.unwrap()
+    );
+    wait_for_terminal_disconnect(&mut live).await;
+    assert!(!engine.has_open_workspace_shell(session));
+    assert!(
+        engine
+            .store
+            .get_session(session)
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+    std::fs::write(pointer, original).unwrap();
+
+    let (mut reopened, _) = connect_async(&pty).await.unwrap();
+    terminal_frame(&mut reopened, "cwd").await;
+    successful_ssh_json(http.delete(&endpoint).send().await.unwrap()).await;
+    wait_for_terminal_disconnect(&mut reopened).await;
+    assert!(!engine.has_open_workspace_shell(session));
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_lifecycle_project_delete_and_bulk_cleanup_close_shells() {
+    use tokio_tungstenite::connect_async;
+
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let root = temp.path().join("shared-folder");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("source.txt"), "keep project files").unwrap();
+    let project = engine
+        .store
+        .upsert_project("Shared PTY", root.to_str().unwrap(), false)
+        .unwrap();
+    for bulk in [true, false] {
+        let created = successful_ssh_json(
+            http.post(format!("{base}/api/projects/{}/sessions", project.id))
+                .json(&json!({"title":"Session shell", "isolation_mode":"shared_cwd"}))
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await;
+        let session = created["session"]["id"].as_str().unwrap();
+        let (mut shell, _) = connect_async(format!(
+            "{}/api/sessions/{session}/pty",
+            base.replacen("http://", "ws://", 1)
+        ))
+        .await
+        .unwrap();
+        terminal_frame(&mut shell, "cwd").await;
+        assert!(engine.has_open_workspace_shell(session));
+
+        let response = if bulk {
+            // Model an archived record that already has a live shell so the bulk
+            // path must still ask the registry to stop it before deletion.
+            engine
+                .store
+                .patch_session(
+                    session,
+                    mh_store::PatchSessionParams {
+                        archived_at: Some(Some(1)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            http.post(format!("{base}/api/storage/cleanup"))
+                .json(&json!({"action":"delete_archived"}))
+                .send()
+                .await
+                .unwrap()
+        } else {
+            http.delete(format!("{base}/api/projects/{}", project.id))
+                .send()
+                .await
+                .unwrap()
+        };
+        successful_ssh_json(response).await;
+        wait_for_terminal_disconnect(&mut shell).await;
+        assert!(!engine.has_open_workspace_shell(session));
+        assert!(engine.store.get_session(session).is_err());
+        assert_eq!(
+            std::fs::read(root.join("source.txt")).unwrap(),
+            b"keep project files"
+        );
+    }
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
 #[tokio::test]
 async fn clones_local_repository_into_new_and_existing_empty_project_folders() {
     let (base, engine, server, tmp, _) = start_test_server_with_paths().await;
@@ -1150,7 +1465,7 @@ async fn project_deletion_cleans_up_a_concurrent_fork_and_reports_preserved_file
         .await
         .unwrap();
     let source = created["session"]["id"].as_str().unwrap();
-    let runtime = engine.runtime(source).await;
+    let runtime = engine.runtime(source).await.unwrap();
     let git_lock = runtime.git_merge_lock.lock().await;
     let forking = tokio::spawn({
         let engine = Arc::clone(&engine);
@@ -1193,7 +1508,13 @@ async fn project_deletion_cleans_up_a_concurrent_fork_and_reports_preserved_file
             .any(|entry| entry.as_str().unwrap().contains(source))
     );
     assert!(*runtime.cancel_epoch.read().await > 0);
-    assert!(*engine.runtime(&fork.id).await.cancel_epoch.read().await > 0);
+    assert!(engine.get_runtime(source).await.is_none());
+    assert!(engine.get_runtime(&fork.id).await.is_none());
+    assert!(matches!(
+        engine.runtime(&fork.id).await,
+        Err(SwitchError::NotFound(_))
+    ));
+    assert!(engine.get_runtime(&fork.id).await.is_none());
     assert!(engine.store.get_project(&project.id).is_err());
     assert!(engine.store.get_session(&fork.id).is_err());
     assert!(!std::path::Path::new(fork.integration_wt_path.as_deref().unwrap()).exists());
@@ -2093,7 +2414,7 @@ async fn stop_all_releases_turn_waiting_for_a_busy_member() {
         .await
         .unwrap();
     let session_id = created["session"]["id"].as_str().unwrap();
-    let runtime = switch.runtime(session_id).await;
+    let runtime = switch.runtime(session_id).await.unwrap();
     let lock = Arc::new(tokio::sync::Mutex::new(()));
     runtime
         .member_locks
@@ -2354,7 +2675,13 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
             ));
             continue;
         }
-        assert!(matches!(result, Err(SwitchError::HopLimitReached { .. })));
+        assert!(
+            matches!(
+                result,
+                Err(SwitchError::HopLimitReached { hops_used: 0, .. })
+            ),
+            "{result:?}"
+        );
         assert_eq!(status(), "paused");
         let snapshot: Value = http
             .get(format!("{base}/api/sessions/{session_id}"))
@@ -2367,6 +2694,7 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
             .await
             .unwrap();
         assert_eq!(snapshot["hop_paused"]["pending_targets"], json!(["claude"]));
+        assert_eq!(snapshot["hop_paused"]["max_hops"], 0);
 
         if should_continue {
             switch
@@ -2866,6 +3194,7 @@ async fn start_server_for_mode(
         switch: Arc::clone(&switch),
         auth: auth.clone(),
         harness_jobs: Default::default(),
+        terminals: Default::default(),
     };
 
     let base_url = format!("http://{address}");
@@ -3477,7 +3806,7 @@ async fn wait_for_curated_executor(
     chain: &str,
     handle: &str,
 ) {
-    let runtime = switch.runtime(session).await;
+    let runtime = switch.runtime(session).await.unwrap();
     let completed = async {
         loop {
             let messages = switch.store.list_messages(session, None, 150).unwrap();
@@ -3524,6 +3853,39 @@ async fn wait_for_curated_executor(
             .is_ok(),
         "timed out waiting for @{handle}'s completed turn and curated job in chain {chain}"
     );
+}
+
+#[tokio::test]
+async fn runtime_reaper_waits_for_the_mock_acp_client_to_hibernate() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let root = temp.path().join("runtime-project");
+    std::fs::create_dir(&root).unwrap();
+    let project = engine
+        .store
+        .upsert_project("Runtime reaping", root.to_str().unwrap(), false)
+        .unwrap();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Runtime reclamation","isolation_mode":"shared_cwd","members":[{"handle":"codex","adapter_id":"codex"}]}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    engine
+        .execute_member_turn(
+            sid,
+            "offline-reaper",
+            task_for("codex", "Complete the turn"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert!(engine.supervisor.has_member_client(sid, "codex").await);
+    assert_eq!(engine.reap_idle_runtimes().await, 0);
+    assert!(engine.get_runtime(sid).await.is_some());
+    assert!(engine.supervisor.hibernate_member(sid, "codex").await);
+    assert_eq!(engine.reap_idle_runtimes().await, 1);
+    assert!(engine.get_runtime(sid).await.is_none());
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3629,7 +3991,7 @@ async fn integration_writer_can_consult_readers_and_cancel_dropped_consults() {
         TurnPurpose::OrchestratorTriage,
     );
     wait_for_prompt("codex").await;
-    let runtime = engine.runtime(sid).await;
+    let runtime = engine.runtime(sid).await.unwrap();
     assert!(runtime.integration_checkout.try_read().is_err());
 
     let mut events = engine.events_tx.subscribe();
@@ -3822,7 +4184,7 @@ async fn stopping_an_active_curator_does_not_record_a_fallback_job() {
                 break;
             }
         }
-        let runtime = engine.runtime(sid).await;
+        let runtime = engine.runtime(sid).await.unwrap();
         let lock = Arc::clone(&runtime.member_locks.lock().await["codex"]);
         drop(lock.lock().await);
     })
@@ -4120,7 +4482,7 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
 
     // 4. Verify WaitForGraph cycle detection prevents deadlocks
     {
-        let rt = switch.runtime(&session_id).await;
+        let rt = switch.runtime(&session_id).await.unwrap();
         rt.wait_for_graph
             .lock()
             .await
@@ -4586,6 +4948,7 @@ async fn serve_test_store(
         switch: Arc::clone(&switch),
         auth,
         harness_jobs: Default::default(),
+        terminals: Default::default(),
     };
 
     let base_url = format!("http://{address}");
@@ -5303,7 +5666,7 @@ async fn cancellation_fences_late_mcp_mutations_and_git_updates() {
         .await
         .unwrap();
     let sid = created["session"]["id"].as_str().unwrap();
-    let rt = engine.runtime(sid).await;
+    let rt = engine.runtime(sid).await.unwrap();
     let git = rt.git_merge_lock.lock().await;
     let mut events = engine.events_tx.subscribe();
     let worker = tokio::spawn({
@@ -6216,7 +6579,11 @@ async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() 
     let root = temp.path().join("check-project");
     std::fs::create_dir(&root).unwrap();
     init_git_repo(&root).await.unwrap();
-    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    {
+        let mut config = engine.config.write().await;
+        config.memory.curation_mode = "deterministic".into();
+        config.git.dehydrate_idle_executors = false;
+    }
     let project = engine
         .store
         .upsert_project("Checks", root.to_str().unwrap(), true)
@@ -6303,6 +6670,15 @@ async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() 
         .unwrap()
         .error_for_status()
         .unwrap();
+    let adapters = std::mem::take(&mut engine.config.write().await.adapters);
+    let unavailable = client
+        .post(format!("{session_url}/check-fix"))
+        .json(&json!({"commit_sha":failed_sha}))
+        .send()
+        .await
+        .unwrap();
+    engine.config.write().await.adapters = adapters;
+    assert_eq!(unavailable.status(), reqwest::StatusCode::BAD_REQUEST);
     let fix: Value = client
         .post(format!("{session_url}/check-fix"))
         .json(&json!({"commit_sha":failed_sha}))
@@ -6315,6 +6691,35 @@ async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() 
         .await
         .unwrap();
     assert_eq!(fix["message"]["recipients"], json!(["codex"]));
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && Some(message.chain_id.as_str()) == fix["message"]["chain_id"].as_str()
+                && message.metadata["turn_complete"] == true
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            for member in engine.store.list_members(sid).unwrap() {
+                engine
+                    .supervisor
+                    .hibernate_member(sid, &member.handle)
+                    .await;
+            }
+            engine.reap_idle_runtimes().await;
+            if engine.get_runtime(sid).await.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .unwrap();
     let duplicate = client
         .post(format!("{session_url}/check-fix"))
         .json(&json!({"commit_sha":failed_sha}))
@@ -6753,7 +7158,7 @@ async fn archive_and_delete_wait_for_the_canceled_turn_to_release_its_worktree()
     let session = created["session"]["id"].as_str().unwrap();
     let checkout =
         std::path::Path::new(created["session"]["integration_wt_path"].as_str().unwrap());
-    let runtime = engine.runtime(session).await;
+    let runtime = engine.runtime(session).await.unwrap();
     let member = Arc::clone(
         runtime
             .member_locks
@@ -7916,7 +8321,7 @@ async fn e2e_skills_builtin_install_mcp_access_and_slash_preload() {
     })
     .await
     .unwrap();
-    let runtime = switch.runtime(&sid).await;
+    let runtime = switch.runtime(&sid).await.unwrap();
     runtime.member_statuses.write().await.insert(
         "codex".into(),
         (MemberStatus::Thinking, Some(turn_id.to_owned())),
@@ -8217,5 +8622,208 @@ async fn migrated_projects_obey_the_configured_remote_root() {
     assert_eq!(list["projects"][0]["id"], current.id);
     assert!(switch.project_directory(&old.root_path).is_err());
     assert_eq!(switch.store.get_project(&old.id).unwrap().name, "Old");
+    server.abort();
+}
+
+#[tokio::test]
+async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
+    use futures_util::{SinkExt, StreamExt};
+    use mh_core::{TrajectoryEventKind, WsEvent};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+    let (base, switch, server, _temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Steps fixture","isolation_mode":"shared_cwd"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let start = || {
+        switch
+            .store
+            .start_trajectory(mh_store::StartTrajectoryParams {
+                turn_id: None,
+                session_id: sid.to_owned(),
+                member_handle: "codex".to_owned(),
+                adapter_id: "codex".to_owned(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap()
+    };
+    let first = start();
+    let second = start();
+    let hidden = start();
+    let steps = vec![
+        (
+            TrajectoryEventKind::Thought,
+            json!({"text":"Internal step"})
+        );
+        500
+    ];
+    let persisted = switch
+        .store
+        .append_trajectory_events(&first.turn_id, &steps)
+        .unwrap();
+
+    let read_json = |url: String| async {
+        reqwest::get(url)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let session = read_json(format!("{base}/api/sessions/{sid}?view=chat")).await;
+    assert_eq!(session["session"]["id"], sid);
+    assert!(!session.to_string().contains("Internal step"));
+    let startup = read_json(format!("{base}/api/auth/status?view=workspace")).await;
+    assert_eq!(startup["workspace"]["chat"]["session"]["id"], sid);
+    assert!(!startup.to_string().contains("Internal step"));
+    let list = read_json(format!("{base}/api/trajectories?session_id={sid}")).await;
+    let summary = list["trajectories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["turn_id"] == first.turn_id)
+        .unwrap();
+    assert!(summary.get("events").is_none());
+    assert!(
+        summary["latest_activity"]["text"]
+            .as_str()
+            .is_some_and(|text| text.chars().count() <= 160)
+    );
+
+    let detail_url = format!("{base}/api/trajectories/{}", first.turn_id);
+    let tail = read_json(detail_url.clone()).await;
+    assert_eq!(tail["events"].as_array().unwrap().len(), 150);
+    assert_eq!(tail["total_events"], 500);
+    assert_eq!(tail["has_more"], true);
+    let oldest = tail["oldest_id"].as_i64().unwrap();
+    let before = read_json(format!("{detail_url}?before_id={oldest}&limit=2")).await;
+    assert_eq!(before["events"][1]["id"], persisted[349].id);
+    assert_eq!(before["events"].as_array().unwrap().len(), 2);
+    let after = read_json(format!("{detail_url}?after_id={oldest}&limit=2")).await;
+    assert_eq!(after["events"][0]["id"], persisted[351].id);
+    assert_eq!(after["events"].as_array().unwrap().len(), 2);
+    let invalid = http
+        .get(format!("{detail_url}?before_id={oldest}&after_id={oldest}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+    let export = read_json(format!("{base}/api/sessions/{sid}/export")).await;
+    let exported = export["trajectories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["turn"]["turn_id"] == first.turn_id)
+        .unwrap();
+    assert_eq!(exported["events"].as_array().unwrap().len(), 500);
+
+    let ws_url = base.replacen("http://", "ws://", 1);
+    let (mut socket, _) = connect_async(format!("{ws_url}/api/ws?session_id={sid}"))
+        .await
+        .unwrap();
+    let send = |frame: Value| Message::text(frame.to_string());
+    let read = |frame: Message| serde_json::from_str::<Value>(frame.to_text().unwrap()).unwrap();
+    let apply = |turn_id: &str| {
+        let mut event = persisted[499].clone();
+        event.turn_id = turn_id.to_owned();
+        switch
+            .events_tx
+            .send(WsEvent::TrajectoryEvent {
+                session_id: sid.to_owned(),
+                turn_id: turn_id.to_owned(),
+                event,
+            })
+            .unwrap();
+    };
+    let counters = || {
+        switch
+            .events_tx
+            .send(WsEvent::TrajectoryCounters {
+                session_id: sid.to_owned(),
+                turn_id: first.turn_id.clone(),
+                tool_calls: 0,
+                file_edits: 0,
+                thoughts: 500,
+                latest_activity: None,
+            })
+            .unwrap()
+    };
+
+    // The pong and counter frames are ordered barriers, so absence assertions need no sleep.
+    socket.send(send(json!({"type":"ping"}))).await.unwrap();
+    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(read(frame)["type"], "pong");
+    apply(&first.turn_id);
+    counters();
+    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(read(frame)["type"], "trajectory.counters");
+
+    socket.send(send(json!({"type":"subscribe_trajectory","turn_ids":[first.turn_id, second.turn_id],"request_id":9}))).await.unwrap();
+    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read(frame),
+        json!({"type":"trajectory.subscription","request_id":9})
+    );
+    apply(&hidden.turn_id);
+    apply(&first.turn_id);
+    apply(&second.turn_id);
+    for turn_id in [&first.turn_id, &second.turn_id] {
+        let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let detail = read(frame);
+        assert_eq!(detail["type"], "trajectory.event");
+        assert_eq!(detail["turn_id"].as_str(), Some(turn_id.as_str()));
+    }
+
+    socket
+        .send(send(
+            json!({"type":"subscribe_trajectory","turn_id":second.turn_id}),
+        ))
+        .await
+        .unwrap();
+    socket.send(send(json!({"type":"ping"}))).await.unwrap();
+    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(read(frame)["type"], "pong");
+    apply(&first.turn_id);
+    apply(&second.turn_id);
+    let frame = tokio::time::timeout(FIXTURE_TIMEOUT, socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(read(frame)["turn_id"], second.turn_id);
     server.abort();
 }

@@ -104,6 +104,75 @@ async fn restarted_member_can_stop_its_background_process_without_crossing_scope
 }
 
 #[tokio::test]
+async fn reaped_switch_runtime_reuses_the_live_detached_worker_scope() {
+    use mh_core::{AppConfig, AppPaths, IsolationMode, PermissionPolicy};
+    use mh_store::{CreateSessionParams, Store};
+    use std::sync::Arc;
+
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let supervisor = mh_acp::AcpSupervisor::new(300);
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    let switch = mh_switch::SwitchEngine::new_with_paths(
+        AppConfig::default(),
+        Store::open_in_memory().unwrap(),
+        Arc::clone(&supervisor),
+        Arc::new(mh_acp::QuotaTracker::new()),
+        executable.to_owned(),
+        String::new(),
+        "test".into(),
+        AppPaths {
+            config_dir: fixture.path().join("config"),
+            data_dir: fixture.path().join("data"),
+            workspaces_dir: fixture.path().join("workspaces"),
+        },
+    );
+    let session = switch
+        .store
+        .create_session(CreateSessionParams {
+            id: None,
+            project_id: None,
+            title: "Detached scope".into(),
+            base_branch: None,
+            base_commit_sha: None,
+            integration_branch: None,
+            integration_wt_path: None,
+            isolation_mode: IsolationMode::SharedCwd,
+            orchestrator_member: None,
+            confirm_before_dispatch: false,
+            max_hops: 6,
+            permission_policy: PermissionPolicy::RequireApproval,
+        })
+        .unwrap();
+    let runtime = switch.runtime(&session.id).await.unwrap();
+    let member = supervisor
+        .worker_scope_for_member(&session.id, "mock", "mock", executable)
+        .await
+        .unwrap();
+    let (mut worker, detached) = start_background(&member).await;
+    worker.child.stop();
+    worker.child.wait().await.unwrap();
+    drop(runtime);
+    assert_eq!(switch.reap_idle_runtimes().await, 1);
+    assert!(switch.get_runtime(&session.id).await.is_none());
+    assert!(alive(detached));
+
+    let _next = switch.runtime(&session.id).await.unwrap();
+    let reused = supervisor
+        .worker_scope_for_member(&session.id, "mock", "mock", executable)
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&member, &reused));
+    let mut check = launch(&reused, "kill -0 \"$1\"", Some(detached)).await;
+    assert_eq!(check.child.wait().await.unwrap(), 0);
+    drop((member, reused));
+    supervisor.shutdown_session(&session.id).await;
+    wait_for_exit(detached).await;
+}
+
+#[tokio::test]
 async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
     if !linux_scope_available() {
         return;

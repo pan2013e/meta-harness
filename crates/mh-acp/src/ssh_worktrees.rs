@@ -1457,16 +1457,43 @@ impl CommandCleanup {
             Some(guard) => guard,
             None => self.checkout.lock().await,
         };
-        let pid = quote(&self.pid);
-        let stop = if cancel {
-            "kill -TERM -\"$number\" 2>/dev/null || :; sleep 0.2; kill -KILL -\"$number\" 2>/dev/null || :"
-        } else {
-            "kill -TERM -\"$number\" 2>/dev/null || :"
-        };
-        self.checkout.checked(&format!("if [ -f {pid} ]; then\n IFS= read -r number < {pid}\n case \"$number\" in ''|*[!0-9]*) exit 125;; esac\n if [ \"$number\" -gt 1 ]; then {stop}; fi\n rm -f {pid}\nfi")).await?;
-        self.checkout
-            .pull_changes(self.interactive_cursor.as_deref())
-            .await
+        finish_remote_command(
+            &self.checkout,
+            self.interactive_cursor.as_deref(),
+            &self.pid,
+            cancel,
+        )
+        .await
+    }
+}
+
+async fn finish_remote_command(
+    checkout: &RemoteWorktree,
+    interactive_cursor: Option<&str>,
+    pid: &str,
+    cancel: bool,
+) -> Result<(), AcpError> {
+    let pid = quote(pid);
+    let stop = if cancel {
+        "kill -TERM -\"$number\" 2>/dev/null || :; sleep 0.2; kill -KILL -\"$number\" 2>/dev/null || :"
+    } else {
+        "kill -TERM -\"$number\" 2>/dev/null || :"
+    };
+    checkout.checked(&format!("if [ -f {pid} ]; then\n IFS= read -r number < {pid}\n case \"$number\" in ''|*[!0-9]*) exit 125;; esac\n if [ \"$number\" -gt 1 ]; then {stop}; fi\n rm -f {pid}\nfi")).await?;
+    checkout.pull_changes(interactive_cursor).await
+}
+
+/// The remote operations needed to finish a stopped interactive shell.
+pub struct InteractiveCleanup {
+    checkout: Arc<RemoteWorktree>,
+    cursor: String,
+    pid: String,
+}
+
+impl InteractiveCleanup {
+    pub async fn finish(&self) -> Result<(), AcpError> {
+        let _guard = self.checkout.lock().await;
+        finish_remote_command(&self.checkout, Some(&self.cursor), &self.pid, true).await
     }
 }
 
@@ -1477,6 +1504,15 @@ pub struct RemoteCommand {
 }
 
 impl RemoteCommand {
+    pub fn interactive_cleanup(&self) -> Option<InteractiveCleanup> {
+        let cleanup = self.cleanup.as_ref()?;
+        Some(InteractiveCleanup {
+            checkout: Arc::clone(&cleanup.checkout),
+            cursor: cleanup.interactive_cursor.clone()?,
+            pid: cleanup.pid.clone(),
+        })
+    }
+
     pub async fn finish(mut self, cancel: bool) -> Result<(), AcpError> {
         if let Some(cleanup) = self.cleanup.take() {
             // Keep cancellation cleanup alive if its caller disconnects while it is running.

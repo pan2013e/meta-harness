@@ -29,7 +29,8 @@ use mh_core::{
     expand_user_path, is_path_within, normalize_path,
 };
 use mh_store::{
-    CreateSessionParams, PatchSessionParams, UpsertMemberParams, projects::PatchProjectParams,
+    CreateSessionParams, PatchSessionParams, TrajectoryCursor, UpsertMemberParams,
+    projects::PatchProjectParams,
 };
 use mh_switch::{SwitchError, execute_mcp_tool, list_switch_tools_for_scope};
 
@@ -896,7 +897,11 @@ pub async fn delete_project(
             // A fork holds its source lifecycle lock through insertion. Drain children
             // published during this pass before deleting the project row.
             for session in sessions {
-                let runtime = state.switch.runtime(&session.id).await;
+                let runtime = match state.switch.runtime(&session.id).await {
+                    Ok(runtime) => runtime,
+                    Err(SwitchError::NotFound(_)) => continue,
+                    Err(error) => return Err(map_switch_err(error)),
+                };
                 let _lifecycle = runtime.lifecycle_lock.lock().await;
                 let session = match store.get_session(&session.id) {
                     Ok(session) => session,
@@ -1447,8 +1452,9 @@ pub async fn get_session(
             discovered_options.insert(m.handle.clone(), opts);
         }
     }
-    let runtime = state.switch.runtime(&session_id).await;
-    let hop_paused = runtime.chains.lock().await.values()
+    let runtime = state.switch.get_runtime(&session_id).await;
+    let hop_paused = if let Some(runtime) = runtime {
+        runtime.chains.lock().await.values()
         .filter(|chain| !chain.cancelled && !chain.paused_targets.is_empty())
         .min_by_key(|chain| &chain.chain_id)
         .map(|chain| json!({
@@ -1456,7 +1462,10 @@ pub async fn get_session(
             "hops_used": chain.hops_used,
             "max_hops": chain.max_hops,
             "pending_targets": chain.paused_targets.iter().map(|task| &task.target).collect::<Vec<_>>()
-        }));
+        }))
+    } else {
+        None
+    };
     let mut detail = json!({
         "session": sess,
         "members": members,
@@ -1631,7 +1640,11 @@ pub async fn patch_session(
     Json(body): Json<PatchSessionRequest>,
 ) -> ApiResult<Value> {
     let check_command_override = validate_check_command(body.check_command_override)?;
-    let runtime = state.switch.runtime(&session_id).await;
+    let runtime = state
+        .switch
+        .runtime(&session_id)
+        .await
+        .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     if let Some(Some(handle)) = body.orchestrator_member.as_ref() {
         state
@@ -1665,15 +1678,14 @@ pub async fn patch_session(
     )?;
     let mut archived_at_patch: Option<Option<i64>> = None;
     let mut recovery_warnings = Vec::new();
+    let _shell_cleanup;
     if let Some(archive) = body.archived {
         if archive && existing.archived_at.is_none() {
-            require_closed_workspace_shell(&state, &session_id)?;
             let repo_root = state
                 .switch
                 .resolve_session_repo_root(&existing)
                 .map_err(map_switch_err)?;
-            state.switch.cancel_all_in_session(&session_id).await;
-            state.switch.supervisor.shutdown_session(&session_id).await;
+            _shell_cleanup = close_session_processes(&state, &session_id).await?;
             let _reservations = match reserve_worktree_cleanup(&state, &session_id, &runtime).await
             {
                 Ok(reservations) => reservations,
@@ -2010,7 +2022,7 @@ pub async fn delete_session(
 ) -> ApiResult<Value> {
     // Closing the browser or abandoning the request must not interrupt cleanup.
     tokio::spawn(async move {
-        let runtime = state.switch.runtime(&session_id).await;
+        let runtime = state.switch.runtime(&session_id).await.map_err(map_switch_err)?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
         let session = state.switch.store.get_session(&session_id)
             .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
@@ -2027,10 +2039,12 @@ async fn remove_session(
     session: &Session,
 ) -> Result<(bool, Vec<String>), (StatusCode, Json<Value>)> {
     let session_id = &session.id;
-    require_closed_workspace_shell(state, session_id)?;
-    state.switch.cancel_all_in_session(session_id).await;
-    state.switch.supervisor.shutdown_session(session_id).await;
-    let runtime = state.switch.runtime(session_id).await;
+    let runtime = state
+        .switch
+        .runtime(session_id)
+        .await
+        .map_err(map_switch_err)?;
+    let _shell_cleanup = close_session_processes(state, session_id).await?;
     let _reservations = match reserve_worktree_cleanup(state, session_id, &runtime).await {
         Ok(reservations) => reservations,
         Err(error) => {
@@ -2099,28 +2113,38 @@ async fn remove_session(
     warnings.extend(
         sync_harness_conversations(state, session_id, HarnessConversationAction::Delete).await,
     );
-    state
-        .switch
-        .store
-        .delete_session(session_id)
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Err(error) = state.switch.delete_session_state(session_id).await {
+        state.switch.supervisor.reopen_session(session_id).await;
+        return Err(map_switch_err(error));
+    }
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
     });
     Ok((true, warnings))
 }
 
-fn require_closed_workspace_shell(
+const WEB_SHELL_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+
+// Callers hold the lifecycle lock. Cancel ACP first so an SSH shell can
+// finish synchronizing even when an agent still holds the remote checkout.
+async fn close_session_processes(
     state: &AppState,
     session_id: &str,
-) -> Result<(), (StatusCode, Json<Value>)> {
-    if state.switch.has_open_workspace_shell(session_id) {
-        return Err(err_resp(
-            StatusCode::CONFLICT,
-            "Close the session's Web Shell tabs before changing its worktrees.",
-        ));
+) -> Result<crate::pty::PtyCloseGuard, (StatusCode, Json<Value>)> {
+    state.switch.cancel_all_in_session(session_id).await;
+    let (shells, ()) = tokio::join!(
+        state
+            .terminals
+            .close_session(session_id, WEB_SHELL_CLOSE_TIMEOUT),
+        state.switch.supervisor.shutdown_session(session_id),
+    );
+    match shells {
+        Ok(guard) => Ok(guard),
+        Err(error) => {
+            state.switch.supervisor.reopen_session(session_id).await;
+            Err(err_resp(StatusCode::CONFLICT, error.to_string()))
+        }
     }
-    Ok(())
 }
 
 fn with_prior_recovery(
@@ -2278,7 +2302,11 @@ pub async fn delete_session_member(
     State(state): State<AppState>,
     AxumPath((session_id, handle)): AxumPath<(String, String)>,
 ) -> ApiResult<Value> {
-    let runtime = state.switch.runtime(&session_id).await;
+    let runtime = state
+        .switch
+        .runtime(&session_id)
+        .await
+        .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     let member_lock = {
         let mut locks = runtime.member_locks.lock().await;
@@ -2300,9 +2328,13 @@ pub async fn delete_session_member(
         .store
         .get_member(&session_id, &handle)
         .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    let _shell_cleanup = state
+        .terminals
+        .close_member(&session_id, &handle, WEB_SHELL_CLOSE_TIMEOUT)
+        .await
+        .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
     let mut recovery = Vec::new();
     if session.isolation_mode == IsolationMode::WorktreePerMember {
-        require_closed_workspace_shell(&state, &session_id)?;
         let _integration = runtime
             .integration_checkout
             .try_write()
@@ -3151,7 +3183,11 @@ async fn promote_session_changes(
     session_id: String,
     body: PromoteRequest,
 ) -> ApiResult<Value> {
-    let runtime = state.switch.runtime(&session_id).await;
+    let runtime = state
+        .switch
+        .runtime(&session_id)
+        .await
+        .map_err(map_switch_err)?;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     let (_checkout, _merge) = tokio::time::timeout(Duration::from_secs(5), async {
         let checkout = runtime.integration_checkout.write().await;
@@ -3286,19 +3322,38 @@ pub async fn list_trajectories(
     Ok(Json(json!({ "trajectories": list })))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TrajectoryPageQuery {
+    pub before_id: Option<i64>,
+    pub after_id: Option<i64>,
+    pub limit: Option<u32>,
+}
+
 pub async fn get_trajectory(
     State(state): State<AppState>,
     AxumPath(turn_id): AxumPath<String>,
+    Query(q): Query<TrajectoryPageQuery>,
 ) -> ApiResult<Value> {
+    let cursor = match (q.before_id, q.after_id) {
+        (None, None) => TrajectoryCursor::Latest,
+        (Some(id), None) if id > 0 => TrajectoryCursor::Before(id),
+        (None, Some(id)) if id >= 0 => TrajectoryCursor::After(id),
+        _ => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Use a valid before_id or after_id cursor.",
+            ));
+        }
+    };
     let traj = state
         .switch
         .store
         .get_trajectory(&turn_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
-    let events = state
+    let page = state
         .switch
         .store
-        .list_trajectory_events(&turn_id)
+        .list_trajectory_page(&turn_id, cursor, q.limit.unwrap_or(150))
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let resolved_questions = state
         .switch
@@ -3307,8 +3362,11 @@ pub async fn get_trajectory(
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({
         "trajectory": traj,
-        "events": events,
+        "events": page.events,
         "resolved_questions": resolved_questions,
+        "has_more": page.has_more,
+        "oldest_id": page.oldest_id,
+        "total_events": page.total_events,
     })))
 }
 
@@ -3804,7 +3862,11 @@ pub async fn cleanup_storage_handler(
             .iter()
             .filter(|session| session.archived_at.is_some())
         {
-            let runtime = state.switch.runtime(&session.id).await;
+            let runtime = match state.switch.runtime(&session.id).await {
+                Ok(runtime) => runtime,
+                Err(SwitchError::NotFound(_)) => continue,
+                Err(error) => return Err(map_switch_err(error)),
+            };
             let _lifecycle = runtime.lifecycle_lock.lock().await;
             let Ok(session) = state.switch.store.get_session(&session.id) else {
                 continue;

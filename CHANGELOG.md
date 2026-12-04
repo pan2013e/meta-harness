@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Close affected Web Shells before archiving a chat, deleting a session or project, or removing a member. Cleanup waits for shell exit and SSH synchronization.
+- Show a compact live activity summary in collapsed turns. Expand a turn to fetch its steps, then load older steps as needed. Session exports retain the full history.
+- Reclaim completed routing chains and idle session runtimes while preserving queued work, pending decisions, and active shells.
+- **API change.** Trajectory detail reads now return a bounded page by default. Clients that need complete histories must follow the cursors. WebSocket clients must subscribe to the turns whose detailed events they need.
+
 ## 0.29.0
 
 - Mark virtual worktrees and SSH workspaces as **Beta**. Native Git worktrees remain the default.

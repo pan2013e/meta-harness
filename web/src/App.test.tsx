@@ -729,7 +729,8 @@ it("exposes authentication and persistent package installs to remote browsers", 
   fireEvent.change(filter, { target: { value: "unlisted" } });
   expect(await screen.findByText("No matching packages.")).toBeTruthy();
   fireEvent.change(filter, { target: { value: "SQLITE3" } });
-  fireEvent.click(await screen.findByRole("button", { name: "Install sqlite" }));
+  const installButton = await screen.findByRole("button", { name: "Install sqlite" });
+  await act(async () => { fireEvent.click(installButton); });
   expect(install).toHaveBeenCalledExactlyOnceWith("sqlite");
   expect((await screen.findByRole("button", { name: "Installed sqlite" }) as HTMLButtonElement).disabled).toBe(true);
 });
@@ -1352,15 +1353,15 @@ describe("Session navigation", () => {
     }
   });
 
-  it("backfills a running turn on return and merges its streamed steps", async () => {
+  it("keeps a 500-event turn collapsed on session return and merges detail only after expansion", async () => {
     const turn: TurnTrajectory = {
       turn_id: "running", session_id: "first", member_handle: "codex", adapter_id: "codex",
       model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
       summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
       started_at: 1, finished_at: null,
     };
-    const firstStep: TrajectoryEvent = { id: 1, turn_id: turn.turn_id, event_kind: "thought", payload: { text: "Before switching" }, created_at: 1 };
-    const liveStep: TrajectoryEvent = { ...firstStep, id: 2, payload: { text: "While loading history" } };
+    const firstStep: TrajectoryEvent = { id: 500, turn_id: turn.turn_id, event_kind: "thought", payload: { text: "Before switching" }, created_at: 1 };
+    const liveStep: TrajectoryEvent = { ...firstStep, id: 501, payload: { text: "While loading history" } };
     vi.spyOn(api, "getSession").mockImplementation(async (id) => ({
       session: {
         id, project_id: null, title: id, isolation_mode: "shared_cwd", base_branch: null,
@@ -1374,16 +1375,146 @@ describe("Session navigation", () => {
     vi.spyOn(api, "listTrajectories").mockImplementation(async (id) => ({ trajectories: id === "first" ? [turn] : [] }));
     vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
     let deliverSnapshot!: () => void;
-    vi.spyOn(api, "getTrajectory").mockImplementation(() => new Promise((resolve) => {
-      deliverSnapshot = () => resolve({ trajectory: turn, events: [firstStep] });
+    const load = vi.spyOn(api, "getTrajectory").mockImplementation(() => new Promise((resolve) => {
+      deliverSnapshot = () => resolve({ trajectory: turn, events: [firstStep], oldest_id: 500, has_more: true, total_events: 500 });
     }));
 
     const store = useAppStore.getState();
     await store.selectSession("other");
     await store.selectSession("first");
     store.handleWsEvent({ type: "trajectory.event", session_id: "first", turn_id: "running", event: liveStep });
+    expect(load).not.toHaveBeenCalled();
+    expect(useAppStore.getState().turnEvents.running).toBeUndefined();
+    store.setTurnStepsExpanded(turn.turn_id, true);
+    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id, undefined, expect.any(AbortSignal));
+    store.handleWsEvent({ type: "trajectory.event", session_id: "first", turn_id: "running", event: liveStep });
     deliverSnapshot();
     await waitFor(() => expect(useAppStore.getState().turnEvents.running).toEqual([firstStep, liveStep]));
+    store.setTurnStepsExpanded(turn.turn_id, false);
+    expect(useAppStore.getState().turnEvents.running).toBeUndefined();
+  });
+
+  it("repairs a reconnect gap and groups earlier tool updates without duplicating live events", async () => {
+    const session = { ...testSession, id: "steps-catchup" };
+    const turn: TurnTrajectory = {
+      turn_id: "catchup", session_id: session.id, member_handle: "codex", adapter_id: "codex",
+      model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
+      summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+      started_at: 1, finished_at: null,
+    };
+    const step = (id: number, payload: TrajectoryEvent["payload"]): TrajectoryEvent => ({
+      id, payload, turn_id: turn.turn_id, event_kind: "tool_call", created_at: id,
+    });
+    const initial = step(6, { toolCallId: "read", status: "completed" });
+    const missed = step(7, { toolCallId: "missed", title: "Missed tool" });
+    const live = step(8, { toolCallId: "live", title: "New live tool" });
+    const snapshot = { session, members: [], messages: [], statuses: {}, permission_rules: [], pending_permissions: [] };
+    vi.spyOn(api, "authStatus").mockResolvedValue({ required: false, authenticated: true, workspace: {
+      projects: [], project_id: null, sessions: [session], adapters: { adapters: {} }, probes: [], chat: snapshot,
+    } });
+    vi.spyOn(api, "listProjects").mockResolvedValue({ projects: [] });
+    vi.spyOn(api, "listStandaloneSessions").mockResolvedValue({ sessions: [session] });
+    vi.spyOn(api, "listAdapters").mockResolvedValue({ adapters: {} });
+    vi.spyOn(api, "listQuotas").mockResolvedValue({ quotas: [] });
+    vi.spyOn(api, "getSession").mockResolvedValue(snapshot);
+    vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [turn] });
+    vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
+    const load = vi.spyOn(api, "getTrajectory").mockImplementation(async (_id, cursor) => {
+      if (cursor?.before_id !== undefined) return { trajectory: turn, events: [step(5, { toolCallId: "read", title: "Read files once" })] };
+      if (cursor?.after_id !== undefined) return { trajectory: turn, events: [missed, live] };
+      return { trajectory: turn, events: [initial], has_more: true };
+    });
+
+    const fakeSocket = () => ({ readyState: 1, send: vi.fn(), close: vi.fn(), onopen: () => {}, onmessage: (_ev: MessageEvent) => {} });
+    const first = fakeSocket();
+    const second = fakeSocket();
+    const sockets = [first, second];
+    const open = vi.fn(function () { return sockets.shift(); });
+    vi.stubGlobal("WebSocket", Object.assign(open, { OPEN: 1 }));
+    const ack = (socket: typeof second) => {
+      const subscribe = socket.send.mock.calls.map(([frame]) => JSON.parse(frame)).reverse().find((frame) => frame.type === "subscribe_trajectory");
+      expect(subscribe.turn_ids).toEqual([turn.turn_id]);
+      socket.onmessage(new MessageEvent("message", { data: JSON.stringify({ type: "trajectory.subscription", request_id: subscribe.request_id }) }));
+    };
+
+    const store = useAppStore.getState();
+    await store.init();
+    try {
+      first.onopen();
+      expect(load).not.toHaveBeenCalled();
+      store.setTurnStepsExpanded(turn.turn_id, true);
+      await waitFor(() => expect(useAppStore.getState().turnEvents.catchup).toEqual([initial]));
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+      window.dispatchEvent(new Event("online"));
+      expect(open).toHaveBeenCalledTimes(2);
+      second.onopen();
+      ack(second);
+      second.onmessage(new MessageEvent("message", { data: JSON.stringify({
+        type: "trajectory.event", session_id: session.id, turn_id: turn.turn_id, event: live,
+      }) }));
+      await waitFor(() => expect(useAppStore.getState().turnEvents.catchup).toEqual([initial, missed, live]));
+      expect(load).toHaveBeenCalledWith(turn.turn_id, { after_id: 6 }, expect.any(AbortSignal));
+
+      render(<TurnActivityTimeline turnId={turn.turn_id} sessionId={session.id} actor="@codex"
+        streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
+      fireEvent.click(screen.getByRole("button", { name: "Load earlier steps" }));
+      expect(await screen.findByTitle("Read files once")).toBeTruthy();
+      expect(screen.getAllByTitle("Read files once")).toHaveLength(1);
+      expect(screen.getByText(/^completed$/i)).toBeTruthy();
+      expect(load).toHaveBeenLastCalledWith(turn.turn_id, { before_id: 6 }, expect.any(AbortSignal));
+    } finally {
+      useAppStore.getState().wsClient?.disconnect();
+    }
+  });
+
+  it("discards detail requests from a collapsed window when the same turn reopens", async () => {
+    const session = { ...testSession, id: "steps-reopen" };
+    const turn: TurnTrajectory = {
+      turn_id: "reopen", session_id: session.id, member_handle: "codex", adapter_id: "codex",
+      model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "running",
+      summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+      started_at: 1, finished_at: null,
+    };
+    const step = (id: number): TrajectoryEvent => ({
+      id, turn_id: turn.turn_id, event_kind: "thought", payload: { text: `Step ${id}` }, created_at: id,
+    });
+    type Page = { trajectory: TurnTrajectory; events: TrajectoryEvent[] };
+    let resolveOld!: (page: Page) => void;
+    let resolveNext!: (page: Page) => void;
+    const old = new Promise<Page>((resolve) => { resolveOld = resolve; });
+    const next = new Promise<Page>((resolve) => { resolveNext = resolve; });
+    const load = vi.spyOn(api, "getTrajectory").mockReturnValueOnce(old).mockReturnValueOnce(next);
+    useAppStore.setState({ activeSession: session });
+    const store = useAppStore.getState();
+    store.setTurnStepsExpanded(turn.turn_id, true);
+    store.setTurnStepsExpanded(turn.turn_id, false);
+    expect(load.mock.calls[0][2]?.aborted).toBe(true);
+    store.setTurnStepsExpanded(turn.turn_id, true);
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveNext({ trajectory: turn, events: [step(8)] });
+      await next;
+    });
+    await act(async () => {
+      resolveOld({ trajectory: turn, events: [step(3)] });
+      await old;
+    });
+    expect(useAppStore.getState().turnEvents.reopen).toEqual([step(8)]);
+    expect(useAppStore.getState().turnEventLoading.reopen).toBe(false);
+  });
+
+  it("explains how to open another turn when the live subscription limit is reached", () => {
+    const load = vi.spyOn(api, "getTrajectory");
+    useAppStore.setState({
+      activeSession: testSession,
+      expandedTurnSteps: Object.fromEntries(Array.from({ length: 128 }, (_, index) => [`open-${index}`, true])),
+    });
+    useAppStore.getState().setTurnStepsExpanded("another-turn", true);
+    expect(useAppStore.getState().expandedTurnSteps["another-turn"]).toBeUndefined();
+    expect(useInAppNotifications.getState().items).toEqual([expect.objectContaining({
+      message: "Close another turn's steps before opening more.", severity: "warning",
+    })]);
+    expect(load).not.toHaveBeenCalled();
   });
 
   it("replaces streaming content when a new step starts after tool calls", () => {
@@ -2047,41 +2178,31 @@ describe("UI primitives", () => {
     expect(agy.getAttribute("aria-expanded")).toBe("true");
     expect(codex.getAttribute("aria-expanded")).toBe("false");
     await activity.findByText("Waiting for the first step…");
-    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id);
+    expect(load).toHaveBeenCalledExactlyOnceWith(turn.turn_id, undefined, expect.any(AbortSignal));
 
     fireEvent.click(agy);
-    act(() => {
-      ["Checking the ", "workspace layout"].forEach((text, index) => useAppStore.getState().handleWsEvent({
-        type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-        event: {
-          id: index + 1, turn_id: turn.turn_id, event_kind: "thought", created_at: index + 1,
-          payload: { text },
-        },
-      }));
-    });
+    const preview = (kind: TrajectoryEvent["event_kind"], label: string, text: string, thoughts: number) =>
+      useAppStore.getState().handleWsEvent({
+        type: "trajectory.counters", session_id: "session", turn_id: turn.turn_id,
+        tool_calls: kind === "thought" && thoughts === 2 ? 0 : 1, file_edits: 0, thoughts,
+        latest_activity: { kind, label, text },
+      });
+    act(() => preview("thought", "Thinking", "Checking the workspace layout", 2));
     expect(activity.getByText("Checking the workspace layout")).toBeTruthy();
 
-    act(() => useAppStore.getState().handleWsEvent({
-      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-      event: {
-        id: 3, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 3,
-        payload: { toolCallId: "read", kind: "read", title: "Read workspace files", status: "in_progress" },
-      },
-    }));
+    act(() => preview("tool_call", "Running", "Read workspace files", 2));
     expect(activity.getByText("Running")).toBeTruthy();
     expect(activity.getByText("Read workspace files")).toBeTruthy();
     expect(activity.queryByText("Checking the workspace layout")).toBeNull();
-    act(() => useAppStore.getState().handleWsEvent({
-      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-      event: {
-        id: 4, turn_id: turn.turn_id, event_kind: "thought", created_at: 4,
-        payload: { text: "Reviewing the results" },
-      },
-    }));
+    act(() => preview("tool_call", "Running", "Read workspace files", 3));
     expect(activity.queryByText("Reviewing the results")).toBeNull();
 
+    load.mockResolvedValue({ trajectory: turn, events: [{
+      id: 3, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 3,
+      payload: { toolCallId: "read", kind: "read", title: "Read workspace files", status: "in_progress" },
+    }] });
     fireEvent.click(agy);
-    expect(activity.getByTitle("Read workspace files")).toBeTruthy();
+    expect(await activity.findByTitle("Read workspace files")).toBeTruthy();
 
     act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: reply }));
     expect(activity.queryByRole("button", { name: /@antigravity/ })).toBeNull();
@@ -2093,13 +2214,7 @@ describe("UI primitives", () => {
     expect(screen.getByTitle("Read workspace files")).toBeTruthy();
     fireEvent.click(replyTimeline);
     expect(screen.getByText("Read workspace files")).toBeTruthy();
-    act(() => useAppStore.getState().handleWsEvent({
-      type: "trajectory.event", session_id: "session", turn_id: turn.turn_id,
-      event: {
-        id: 5, turn_id: turn.turn_id, event_kind: "tool_call", created_at: 5,
-        payload: { toolCallId: "read", status: "completed" },
-      },
-    }));
+    act(() => preview("thought", "Thinking", "Reviewing the results", 3));
     expect(screen.getByText("Reviewing the results")).toBeTruthy();
   });
 

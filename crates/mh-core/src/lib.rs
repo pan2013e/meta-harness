@@ -11,6 +11,7 @@ pub mod process;
 pub mod scoped_file;
 pub mod skills;
 pub mod tokens;
+pub mod trajectory_activity;
 
 pub use access::{AccessScopeSpec, EffectiveAccessScope, ScopeViolation};
 pub use chat_image::{

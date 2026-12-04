@@ -23,7 +23,7 @@ SSH projects use the harness profiles on the computer running Meta-Harness. Work
 
 Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete** it:
 
-- **Archive** checkpoints dirty worktree edits, removes on-disk checkouts to save space, and keeps chat history and Git branches (`mh/<session_id>/*`) intact under the collapsible **Archived (N)** list.
+- **Archive** closes the session's shells, checkpoints dirty worktree edits, removes on-disk checkouts to save space, and keeps chat history and Git branches (`mh/<session_id>/*`) intact under the collapsible **Archived (N)** list.
 - Open an archived title to read its transcript. Choose **Restore session** below the transcript, or **Restore** in the sidebar, to restore the integration worktree and continue the conversation.
 - **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed.
 
@@ -80,6 +80,7 @@ While working concurrently, harnesses collaborate through Meta-Harness's built-i
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
 - **Trajectory Inspection:** When one harness reads a peer's reasoning steps, tool calls, or diffs, an inline activity pill appears in chat (e.g., `@claude read @codex's trajectory`).
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, Codex image inspections, and skills are shown in those steps.
+- **Long turns.** A collapsed turn shows a short activity summary. Expand it to read recent steps. Use **Load earlier steps** for older activity. Export the session if you need the entire history at once.
 
 ### Composer Controls & Slash Commands
 
@@ -143,6 +144,7 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 - **Interactive Shell:** Runs PowerShell (Windows) or your login shell (`$SHELL` on macOS/Linux) with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
 - **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live session for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
 - **Per-Worktree Tabs:** Click `+` in the terminal toolbar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
+- **Closing a workspace.** Archive and delete end its shells, including shells still open in another browser or waiting to reconnect. Removing a member ends that member's shells. Save interactive work first. If a shell cannot finish shutting down, retry cleanup after it exits.
 - **Terminal keys:** The keyboard button shares the unified toolbar with tabs, Copy, and Paste. On desktop, it opens shortcuts for the OS running the shell. On touch devices, it toggles the in-app keyboard, with special keys and shortcuts in its top strip. Tap the terminal to open the keyboard while a shell is connected.
 
 ---

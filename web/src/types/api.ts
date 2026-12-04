@@ -199,6 +199,13 @@ export interface TurnTrajectory {
   diff_stat: DiffStat;
   started_at: number;
   finished_at: number | null;
+  latest_activity?: TrajectoryActivity | null;
+}
+
+export interface TrajectoryActivity {
+  kind: TrajectoryEventKind;
+  label: string;
+  text: string;
 }
 
 export interface TrajectoryEvent {
@@ -555,6 +562,7 @@ export type WsEvent =
       tool_calls: number;
       file_edits: number;
       thoughts: number;
+      latest_activity?: TrajectoryActivity | null;
     }
   | {
       type: "git.branch_updated";

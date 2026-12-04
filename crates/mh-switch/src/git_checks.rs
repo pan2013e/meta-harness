@@ -5,25 +5,47 @@ use std::{
 };
 
 use mh_acp::{get_head_sha, run_post_merge_check, sync_member_worktree};
-use mh_core::{GitCheckOutcome, GitCheckStatus, MessageKind, SenderKind, Session, WsEvent};
+use mh_core::{
+    GitCheckOutcome, GitCheckStatus, MessageKind, SenderKind, Session, TurnModelSelection, WsEvent,
+};
 use mh_store::NewMessageParams;
 use serde_json::json;
 
-use crate::{SwitchEngine, SwitchError};
+use crate::{SwitchEngine, SwitchError, UserMessageContext};
+
+fn fix_message_id(session_id: &str, commit: &str) -> uuid::Uuid {
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(b"meta-harness:check-fix:v1\0");
+    digest.update(session_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(commit.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest.finish().as_ref()[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
 
 #[derive(Default)]
 pub(crate) struct GitCheckController {
     generation: u64,
     pending: Option<tokio::task::AbortHandle>,
+    pending_chain_id: Option<String>,
     fix_requested: Option<String>,
 }
 
 impl GitCheckController {
     pub(crate) fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.pending_chain_id = None;
         if let Some(pending) = self.pending.take() {
             pending.abort();
         }
+    }
+
+    pub(crate) fn pending_chain(&self) -> Option<&str> {
+        self.pending
+            .as_ref()
+            .filter(|pending| !pending.is_finished())?;
+        self.pending_chain_id.as_deref()
     }
 }
 
@@ -59,7 +81,9 @@ impl SwitchEngine {
             }
             return;
         };
-        let runtime = self.runtime(&session.id).await;
+        let Some(runtime) = self.get_runtime(&session.id).await else {
+            return;
+        };
         let mut controller = runtime.git_check.lock().await;
         controller.cancel();
         let Some(command) = command else {
@@ -84,6 +108,7 @@ impl SwitchEngine {
         };
         let engine = Arc::clone(self);
         let generation = controller.generation;
+        controller.pending_chain_id = Some(chain_id.to_owned());
         controller.pending = Some(
             tokio::spawn(async move {
                 if let Err(error) = engine.run_git_check(check, generation).await {
@@ -118,7 +143,9 @@ impl SwitchEngine {
         generation: u64,
     ) -> Result<(), SwitchError> {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        let runtime = self.runtime(&check.session_id).await;
+        let Some(runtime) = self.get_runtime(&check.session_id).await else {
+            return Ok(());
+        };
         {
             let controller = runtime.git_check.lock().await;
             if controller.generation != generation
@@ -172,6 +199,7 @@ impl SwitchEngine {
         check.report.output_excerpt = output;
         self.publish_git_check(&check)?;
         controller.pending = None;
+        controller.pending_chain_id = None;
         drop(controller);
         if status == GitCheckOutcome::Passed {
             self.sync_idle_peers(
@@ -227,7 +255,9 @@ impl SwitchEngine {
         let Ok(members) = self.store.list_members(session_id) else {
             return;
         };
-        let runtime = self.runtime(session_id).await;
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return;
+        };
         for member in members {
             if let Some(path) = member.worktree_path.as_deref().map(Path::new)
                 && member.handle != exclude
@@ -289,9 +319,15 @@ impl SwitchEngine {
                 "The original member and the orchestrator are unavailable.".into(),
             ));
         };
-        let runtime = self.runtime(session_id).await;
+        let message_id = fix_message_id(session_id, commit_sha);
+        let runtime = self.runtime(session_id).await?;
         let mut controller = runtime.git_check.lock().await;
-        if controller.fix_requested.as_deref() == Some(commit_sha) {
+        if controller.fix_requested.as_deref() == Some(commit_sha)
+            || self
+                .store
+                .get_client_message(session_id, message_id)?
+                .is_some()
+        {
             return Err(SwitchError::Validation(
                 "A fix has already been requested for this check.".into(),
             ));
@@ -299,14 +335,17 @@ impl SwitchEngine {
         controller.fix_requested = Some(commit_sha.to_owned());
         drop(controller);
         let excerpt = crate::orchestrator::truncate_str(&check.output_excerpt, 2_000);
-        let result = self.handle_user_message(session_id, format!(
-            "@{target} Fix the failed post-merge check for commit {commit_sha}. Review the latest integration changes and address the failure.\n\n{excerpt}"
-        )).await;
-        if result.is_err() {
-            let mut controller = runtime.git_check.lock().await;
-            if controller.fix_requested.as_deref() == Some(commit_sha) {
-                controller.fix_requested = None;
-            }
+        let result = self.handle_user_message_with_overrides(
+            session_id,
+            format!("@{target} Fix the failed post-merge check for commit {commit_sha}. Review the latest integration changes and address the failure.\n\n{excerpt}"),
+            TurnModelSelection::default(),
+            Default::default(),
+            Vec::new(),
+            UserMessageContext { id: Some(message_id), time_zone: None },
+        ).await;
+        let mut controller = runtime.git_check.lock().await;
+        if controller.fix_requested.as_deref() == Some(commit_sha) {
+            controller.fix_requested = None;
         }
         result
     }

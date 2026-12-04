@@ -327,6 +327,20 @@ The [Axum router](../crates/mh-server/src/lib.rs) lists the full routes. [Shared
 
 `/api/ws` carries typed events with a `type` discriminator. The client sets the active session through `set_session`, uses `ping` and `pong` to detect stale connections after sleep, and reloads the session snapshot after reconnecting. Chat, trajectory, and context events are scoped to the active session. Quota and other global updates are multiplexed on the same connection. ACP streaming updates are coalesced at 25 ms.
 
+#### Reading long turns
+
+Collapsed turn cards use counters and a short `latest_activity` summary. To receive detailed events, send `subscribe_trajectory` with the full set of expanded `turn_ids` (up to 128 per connection). Send an empty list when all cards close. The legacy `turn_id` form still selects a single turn. Include a `request_id` to match the server's `trajectory.subscription` acknowledgement. Restore subscriptions after reconnecting and fetch missed rows by event ID.
+
+The trajectory detail endpoint returns the most recent 150 events by default. Set `limit` up to 500. Use either `before_id` for older rows or `after_id` for catch-up. Both cursors are exclusive. Each page is chronological and includes `has_more`, `oldest_id` (null for an empty page), and `total_events`, alongside the turn, events, and resolved questions. Merge event pages by ID before grouping tool activity. Clients upgrading from an earlier release must page through history instead of assuming one response contains every event. Session export still includes the complete trajectory history.
+
+The interactive event list also has a 512 KiB page budget. An oversized event payload (over 16 KiB) is represented by a marked summary. A short page can therefore have more results. Follow `has_more` in the requested direction. The workspace keeps a bounded window of up to 300 events per expanded turn.
+
+#### Workspace lifetime
+
+The server tracks interactive shells while connected and while waiting for reconnection. Archive and deletion close the session's shells. Removing a member closes its shells. Cleanup waits for process exit and remote synchronization before removing affected worktrees. A timeout leaves the checkout available for a retry.
+
+Every five minutes the switch checks for completed routing chains and idle session runtimes. Queued tasks, paused decisions, and pending Git checks keep their chains available. A runtime can be removed only while the registry is its sole owner and it has no pending work, live clients, open terminals, or required recovery state. The supervisor owns detached worker scopes independently. Reopening a session reads its durable history from SQLite.
+
 HTML preview documents can load local styles, scripts, and other relative assets. Their content policy blocks script-initiated network connections, forms, and nested frames.
 
 For an embedded port preview, the authenticated open endpoint checks loopback connectivity before returning a preview URL. The workspace can show a stopped demo and offer a retry without embedding a reverse proxy's error page. The check does not request the demo document. A direct proxy request can still return HTTP 502 if the service goes away. A running demo's HTTP 404 passes through.

@@ -21,7 +21,9 @@ pub use memory::{AdapterQuotaPref, RecordEpisodicJobParams};
 pub use messages::{NewMessageParams, PendingDispatchPayload};
 pub use sessions::{CreateSessionParams, PatchSessionParams, UpsertMemberParams};
 pub use skills::SkillStateRow;
-pub use trajectories::{PaginatedTrajectoryRead, StartTrajectoryParams};
+pub use trajectories::{
+    PaginatedTrajectoryRead, StartTrajectoryParams, TrajectoryCursor, TrajectoryEventPage,
+};
 
 #[derive(Clone)]
 pub struct Store {

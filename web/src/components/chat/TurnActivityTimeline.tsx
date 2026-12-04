@@ -1,26 +1,9 @@
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Terminal } from "lucide-react";
 import { useAppStore } from "../../store/useAppStore";
-import type { TrajectoryEvent } from "../../types/api";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TrajectoryRow } from "../drawer/TrajectoryRow";
-import { cleanWorktreePath, groupTrajectoryEvents, questionOutcome, switchToolLabel, type ToolEntry, type TrajectoryEntry } from "../drawer/trajectory";
-
-function thoughtPreview(events: readonly TrajectoryEvent[], event: TrajectoryEvent): string {
-  let text = "";
-  let truncated = false;
-  const start = events.findIndex((item) => item.id === event.id);
-  // Consecutive ACP thought events can be fragments of the same update.
-  for (let i = start; i >= 0 && text.length < 240; i--) {
-    const item = events[i];
-    if (item.event_kind !== "thought" || item.payload.kind !== event.payload.kind || typeof item.payload.text !== "string") break;
-    truncated ||= item.payload.text.length > 240;
-    text = item.payload.text.slice(-240) + text;
-    if (event.payload.kind === "narration") break;
-  }
-  const compact = text.replace(/\s+/g, " ").trim();
-  return compact && (truncated || compact.length > 240) ? `…${compact.slice(-240).trimStart()}` : compact;
-}
+import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel } from "../drawer/trajectory";
 
 export function WaitingForTurn({ waitingForApproval = false }: { waitingForApproval?: boolean }) {
   return (
@@ -57,19 +40,17 @@ export function TurnActivityTimeline({
   const expansionKey = compact ? `compact:${turnId}` : turnId;
   const expanded = useAppStore((state) => state.expandedTurnSteps[expansionKey] === true);
   const setTurnStepsExpanded = useAppStore((s) => s.setTurnStepsExpanded);
-  const showDetails = !compact || expanded;
-  const events = useAppStore((s) => showDetails ? s.turnEvents[turnId] : undefined);
-  const questions = useAppStore((s) => showDetails ? s.turnQuestions[turnId] : undefined);
-  const counters = useAppStore((s) => showDetails ? s.turnCounters[turnId] : undefined);
+  const events = useAppStore((s) => expanded ? s.turnEvents[turnId] : undefined);
+  const questions = useAppStore((s) => expanded ? s.turnQuestions[turnId] : undefined);
+  const counters = useAppStore((s) => !compact || expanded ? s.turnCounters[turnId] : undefined);
+  const latestActivity = useAppStore((s) =>
+    s.turnCounters[turnId]?.latest_activity ?? s.trajectories.find((turn) => turn.turn_id === turnId)?.latest_activity);
   const snapshotReady = useAppStore((s) => s.turnEventSnapshots[turnId]);
   const snapshotFailed = useAppStore((s) => s.turnEventErrors[turnId]);
   const loadTurnEvents = useAppStore((s) => s.loadTurnEvents);
-
-  useEffect(() => {
-    if (expanded && !snapshotReady) {
-      void loadTurnEvents(turnId);
-    }
-  }, [expanded, snapshotReady, turnId, loadTurnEvents]);
+  const loadEarlierTurnEvents = useAppStore((s) => s.loadEarlierTurnEvents);
+  const window = useAppStore((s) => s.turnEventWindows[turnId]);
+  const loading = useAppStore((s) => s.turnEventLoading[turnId] === true);
 
   const entries = useMemo(() => groupTrajectoryEvents(events ?? [], questions), [events, questions]);
 
@@ -84,7 +65,7 @@ export function TurnActivityTimeline({
   const fallbackNotes = hasNarrationInEvents ? [] : intermediateNotes;
 
   const totalSteps =
-    entries.length > 0
+    entries.length > 0 && !window?.hasOlder && !window?.historical
       ? entries.length + fallbackNotes.length
       : (counters?.tool_calls ?? 0) + (counters?.thoughts ?? 0) + fallbackNotes.length;
 
@@ -94,48 +75,14 @@ export function TurnActivityTimeline({
 
   const preview = useMemo(() => {
     if (!streaming || compact || expanded) return null;
-    let running: ToolEntry | undefined;
-    let latest: TrajectoryEntry | undefined;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
-      if (entry.type === "tool" && entry.exitCode == null && (entry.status === "in_progress" || entry.status === "running")) {
-        running = entry;
-        break;
-      }
-      if (!latest && (entry.type !== "event" || ["thought", "diff", "skill"].includes(entry.event.event_kind))) {
-        latest = entry;
-      }
+    if (latestActivity) {
+      const tool = latestActivity.kind === "tool_call" || latestActivity.kind === "terminal";
+      const toolLabel = tool ? switchToolLabel({ title: latestActivity.text }, actor) : undefined;
+      return { label: latestActivity.label, text: toolLabel ?? cleanWorktreePath(latestActivity.text), tool };
     }
-    const recent = running ?? latest;
-    if (!recent) {
-      const note = fallbackNotes.at(-1)?.trim();
-      return note ? { label: "Progress note", text: note, tool: false } : null;
-    }
-    if (recent.type === "tool") {
-      return {
-        label: running ? "Running" : "Tool",
-        text: switchToolLabel(recent, actor) ?? cleanWorktreePath(recent.title ?? recent.name ?? "Tool call"),
-        tool: true,
-      };
-    }
-    if (recent.type === "question") {
-      return { label: "Question", text: questionOutcome(recent.message), tool: false };
-    }
-    const { event } = recent;
-    if (event.event_kind === "thought") {
-      const text = thoughtPreview(events ?? [], event);
-      const label = event.payload.kind === "network" ? "Connection"
-        : event.payload.kind === "narration" ? "Progress note" : "Thinking";
-      return text ? { label, text, tool: false } : null;
-    }
-    if (event.event_kind === "diff" && typeof event.payload.path === "string") {
-      return { label: "Edited", text: cleanWorktreePath(event.payload.path), tool: false };
-    }
-    if (event.event_kind === "skill" && typeof event.payload.skill_name === "string") {
-      return { label: "Loaded skill", text: event.payload.skill_name, tool: false };
-    }
-    return null;
-  }, [streaming, compact, expanded, entries, events, fallbackNotes, actor]);
+    const note = fallbackNotes.at(-1)?.trim();
+    return note ? { label: "Progress note", text: Array.from(note).slice(0, 160).join(""), tool: false } : null;
+  }, [streaming, compact, expanded, latestActivity, fallbackNotes, actor]);
 
   const summaryLabel = compact ? "Turn steps" : streaming
     ? liveLabel ?? (waitingForApproval ? "Waiting for approval" : "Working")
@@ -147,7 +94,7 @@ export function TurnActivityTimeline({
         .filter(Boolean)
         .join(" · ");
 
-  if (!liveLabel && !compact && streaming && !expanded && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
+  if (!liveLabel && !compact && streaming && !expanded && !preview && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
     return <WaitingForTurn waitingForApproval={waitingForApproval} />;
   }
 
@@ -201,7 +148,15 @@ export function TurnActivityTimeline({
       )}
 
       {expanded && (
-        <div className={`space-y-2 overflow-y-auto border-t border-line bg-app/50 p-2.5 ${liveLabel ? "max-h-[28dvh]" : "max-h-96"}`}>
+        <div aria-busy={loading || undefined} className={`space-y-2 overflow-y-auto border-t border-line bg-app/50 p-2.5 ${liveLabel ? "max-h-[28dvh]" : "max-h-96"}`}>
+          {(window?.hasOlder || window?.historical) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {window.hasOlder && <button type="button" className="settings-button" disabled={loading}
+                onClick={() => void loadEarlierTurnEvents(turnId)}>Load earlier steps</button>}
+              {window.historical && <button type="button" className="settings-button" disabled={loading}
+                onClick={() => void loadTurnEvents(turnId)}>Latest steps</button>}
+            </div>
+          )}
           {legacySkills?.map((skill) => (
             <div key={skill} className="flex items-center gap-2 px-3 py-1 text-ink-soft">
               <Sparkles aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />

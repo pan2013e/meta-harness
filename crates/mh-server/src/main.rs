@@ -399,6 +399,7 @@ async fn run(
         switch: Arc::clone(&switch),
         auth: auth.clone(),
         harness_jobs: Default::default(),
+        terminals: Default::default(),
     };
 
     let bridge_router = build_bridge_router(state.clone());

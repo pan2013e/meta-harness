@@ -1,5 +1,19 @@
 # Security audit
 
+## 0.30.0 · Session lifetime and bounded activity
+
+The three operational findings from the 0.24.0 review are addressed below. Earlier sections describe the code and evidence available at the time of each review.
+
+| Area | Resolution | Remaining behavior |
+| --- | --- | --- |
+| Shell teardown | The server tracks reconnectable and one-shot terminals. Session and member cleanup stop the affected shells and wait for process exit and SSH cleanup before pruning. | A shutdown timeout blocks destructive cleanup. A disconnected shell can still reconnect during its normal grace period. |
+| Long turns | Collapsed cards receive counters and a short activity summary. Only subscribed turns stream detail. REST reads use bounded pages, and the UI merges event IDs across reconnects and page boundaries. | Full exports still contain the stored history and can be large. Older clients need to subscribe and page explicitly. |
+| Runtime retention | Queued and active tasks hold their chain state. Pending decisions, questions, consultations, checks, and active shells prevent premature reclamation. Idle runtime removal requires sole ownership under the registry lock. | The supervisor keeps detached worker services available independently of the chat runtime. Deleting a session retires its runtime and supervisor state. |
+
+### Open findings
+
+None of the three lifecycle findings above remain open. This is a focused update to the earlier review. The single-owner trust model, desktop limitations, and manual release checks still apply.
+
 ## 0.29.0 · Worker Git state and recovery
 
 The current workspace has six crates, including `mh-vfs`. The dated reviews below describe the versions they examined. This update covers the changes to checkout handling and permissions. It does not refresh historical dependency scan results.
@@ -26,11 +40,7 @@ Scope includes the five Rust crates, the React client and its REST and WebSocket
 | Message retries | A lost acknowledgement could lead the browser to submit an already accepted draft as a new turn. | Retrying the same draft reuses its message ID. The service serializes requests with that ID within the session, returns the stored result, and completes accepted routing independently of the HTTP connection. |
 | Model context | Direct replies could receive the initiating message both in the task and in the chat transcript. A single oversized trajectory event could also exceed the peer page budget. | Direct turns include the initiating text in the task and still advance the history cursor. Peer trajectory pages report omitted oversized events and retain the original record for the workspace UI. |
 
-### Open findings
-
-- An already-open web terminal can outlive its session's archive or deletion when another client misses the UI close. Opening and reattaching through the normal entry point require an active session. Closing all existing terminal processes before worktree cleanup needs coordination between the PTY registry and the session lifecycle.
-- Reopening an active turn can refetch its complete trajectory while it is collapsed. The active-session WebSocket forwards detailed events, and an expanded turn renders its step list in full. Bounded snapshots and cursor-based detail loading would reduce transfer and rendering costs for long turns.
-- Session runtimes and completed chain records can remain in memory for the life of the service. Reclamation needs to account for in-flight, queued, and paused work.
+The three lifecycle findings from this review are tracked in the 0.30.0 update above.
 
 ### Evidence and limits
 

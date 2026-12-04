@@ -69,6 +69,15 @@ export interface ChatSnapshot {
   context?: SessionContextReport | null;
 }
 
+export interface TrajectoryPage {
+  trajectory: TurnTrajectory;
+  events: TrajectoryEvent[];
+  resolved_questions?: ChatMessage[];
+  has_more?: boolean;
+  oldest_id?: number | null;
+  total_events?: number;
+}
+
 export interface WorkspaceBootstrap {
   projects: Project[];
   project_id: string | null;
@@ -709,10 +718,13 @@ export const api = {
     apiFetch<{ trajectories: TurnTrajectory[] }>(
       `/api/trajectories?session_id=${encodeURIComponent(sessionId)}`, { signal }
     ),
-  getTrajectory: (turnId: string) =>
-    apiFetch<{ trajectory: TurnTrajectory; events: TrajectoryEvent[]; resolved_questions?: ChatMessage[] }>(
-      `/api/trajectories/${encodeURIComponent(turnId)}`
-    ),
+  getTrajectory: (turnId: string, cursor?: { before_id?: number; after_id?: number; limit?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (cursor) for (const [key, value] of Object.entries(cursor)) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    return apiFetch<TrajectoryPage>(`/api/trajectories/${encodeURIComponent(turnId)}${params.size ? `?${params}` : ""}`, { signal });
+  },
 
   getMemory: (projectId: string, q?: string) =>
     apiFetch<{ jobs: EpisodicJob[]; facts: ProjectFact[] }>(
@@ -755,12 +767,15 @@ export class WsHubClient {
   private lastResponse = 0;
   private sessionId: string | null = null;
   private subscribedTurn: string | null = null;
+  private subscribedTurns: readonly string[] | null = null;
+  private subscriptionRequest = 0;
   private closed = false;
 
   constructor(
     private readonly onEvent: (ev: WsEvent) => void,
     private readonly onConnected?: () => void,
     private readonly onSessionExpired?: () => void,
+    private readonly onTrajectorySubscribed?: (turnIds: readonly string[]) => void,
   ) {}
 
   connect(sessionId: string | null) {
@@ -781,10 +796,20 @@ export class WsHubClient {
 
   subscribeTrajectory(turnId: string | null) {
     this.subscribedTurn = turnId;
+    this.subscribedTurns = null;
+    this.sendTrajectorySubscription();
+  }
+
+  subscribeTrajectories(turnIds: readonly string[]) {
+    this.subscribedTurns = [...turnIds];
+    this.sendTrajectorySubscription();
+  }
+
+  private sendTrajectorySubscription() {
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(
-        JSON.stringify({ type: "subscribe_trajectory", turn_id: turnId })
-      );
+      this.ws.send(JSON.stringify(this.subscribedTurns === null
+        ? { type: "subscribe_trajectory", turn_id: this.subscribedTurn }
+        : { type: "subscribe_trajectory", turn_ids: this.subscribedTurns, request_id: ++this.subscriptionRequest }));
     }
   }
 
@@ -841,7 +866,7 @@ export class WsHubClient {
       this.reconnectAttempts = 0;
       this.lastResponse = Date.now();
       this.setSession(this.sessionId);
-      this.subscribeTrajectory(this.subscribedTurn);
+      this.sendTrajectorySubscription();
       this.onConnected?.();
     };
 
@@ -849,8 +874,13 @@ export class WsHubClient {
       if (this.ws !== socket) return;
       this.lastResponse = Date.now();
       try {
-        const ev = JSON.parse(String(msg.data)) as WsEvent | { type: "pong" };
-        if (ev.type !== "pong") this.onEvent(ev);
+        const ev = JSON.parse(String(msg.data)) as WsEvent | { type: "pong" }
+          | { type: "trajectory.subscription"; request_id: number };
+        if (ev.type === "trajectory.subscription") {
+          if (ev.request_id === this.subscriptionRequest && this.subscribedTurns !== null) {
+            this.onTrajectorySubscribed?.(this.subscribedTurns);
+          }
+        } else if (ev.type !== "pong") this.onEvent(ev);
       } catch {
         // ignore malformed frames
       }

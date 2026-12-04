@@ -233,7 +233,7 @@ impl SwitchEngine {
         session: &Session,
         root: &Path,
     ) -> Result<(String, PathBuf), SwitchError> {
-        let runtime = self.runtime(&session.id).await;
+        let runtime = self.runtime(&session.id).await?;
         runtime
             .last_workspace_use
             .store(chrono::Utc::now().timestamp_millis(), Ordering::Release);
@@ -373,7 +373,7 @@ impl SwitchEngine {
         {
             return Ok(());
         }
-        let runtime = self.runtime(session_id).await;
+        let runtime = self.runtime(session_id).await?;
         let member_lock = Arc::clone(
             runtime
                 .member_locks
@@ -385,7 +385,9 @@ impl SwitchEngine {
         let Ok(_member) = member_lock.try_lock() else {
             return Ok(());
         };
-        if self.supervisor.has_member_client(session_id, handle).await {
+        if self.supervisor.has_member_client(session_id, handle).await
+            || self.supervisor.session_has_worker_scope(session_id)
+        {
             return Ok(());
         }
         let session = self.store.get_session(session_id)?;
@@ -436,7 +438,22 @@ impl SwitchEngine {
             {
                 continue;
             }
-            let runtime = self.runtime(&session.id).await;
+            let runtime = if let Some(runtime) = self.get_runtime(&session.id).await {
+                runtime
+            } else {
+                // After a restart a dormant session may still have a physical
+                // checkout to dehydrate. Reserve an actual checkout only.
+                let Some(path) = session.integration_wt_path.as_deref().map(Path::new) else {
+                    continue;
+                };
+                if !path.is_dir() || has_open_pty(&session.id) {
+                    continue;
+                }
+                let Ok(runtime) = self.runtime(&session.id).await else {
+                    continue;
+                };
+                runtime
+            };
             let Ok(_lifecycle) = runtime.lifecycle_lock.try_lock() else {
                 continue;
             };
@@ -460,6 +477,7 @@ impl SwitchEngine {
                 continue;
             };
             if has_open_pty(&session.id)
+                || self.supervisor.session_has_worker_scope(&session.id)
                 || runtime.last_workspace_use.load(Ordering::Acquire) > cutoff
                 || self.store.get_session(&session.id)?.updated_at > cutoff
             {

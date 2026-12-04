@@ -18,6 +18,7 @@ export interface ToolEntry {
   result?: unknown;
   output: string;
   outputTruncated: boolean;
+  payloadTruncated?: boolean;
   content: string[];
   image?: { src: string; name: string };
   subagentSessions?: Map<string, TrajectoryEvent[]>;
@@ -51,7 +52,9 @@ const switchActions: Record<string, [action: string, completed: string]> = {
   memory_curate_job: ["save a job summary", "saved a job summary"],
 };
 
-function switchToolName(entry: ToolEntry): string | undefined {
+type ToolLabelFields = Pick<ToolEntry, "title" | "name" | "status">;
+
+function switchToolName(entry: ToolLabelFields): string | undefined {
   const switchName = /^(?:Run\s+)?(?:mcp_meta-harness-switch_|mcp__meta-harness-switch__|mcp\.meta-harness-switch\.|meta-harness-switch\/)([a-z][a-z_]+)$/i;
   return (switchName.exec(entry.name ?? "")?.[1] ?? switchName.exec(entry.title ?? "")?.[1])?.toLowerCase();
 }
@@ -61,7 +64,7 @@ export function questionOutcome(message: ChatMessage): "Answered" | "Declined" |
   return decision === "accept" ? "Answered" : decision === "decline" ? "Declined" : "Cancelled";
 }
 
-export function switchToolLabel(entry: ToolEntry, actor?: string): string | undefined {
+export function switchToolLabel(entry: ToolLabelFields, actor?: string): string | undefined {
   const name = switchToolName(entry);
   if (!name) return;
   const [action, completed] = Object.hasOwn(switchActions, name) ? switchActions[name] : ["use group tools", "used group tools"];
@@ -126,6 +129,7 @@ export function groupTrajectoryEvents(events: TrajectoryEvent[], questions: read
       entries.push(tool);
     }
     const child = asRecord(payload.subagent_update);
+    tool.payloadTruncated ||= payload.truncated === true;
     const childKind = SUBAGENT_EVENT_KINDS.find((kind) => kind === child.event_kind);
     if (typeof child.session_id === "string" && childKind) {
       tool.subagentSessions ??= new Map();

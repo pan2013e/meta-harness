@@ -302,26 +302,16 @@ impl AcpSupervisor {
 
         #[cfg(target_os = "linux")]
         let scope = if crate::signal_scope::workers_scoped() {
-            let sessions = self.closed_sessions.read().await;
-            if sessions.contains(&spec.session_id) {
-                return Err(AcpError::Cancelled);
-            }
-            let mut scopes = self.worker_scopes.lock().await;
-            if !scopes
-                .get(&key)
-                .is_some_and(|member| member.adapter == spec.adapter_id && member.scope.alive())
-            {
-                let executable = std::env::current_exe()?;
-                let scope = Arc::new(crate::worker_scope::WorkerScope::start(&executable)?);
-                scopes.insert(
-                    key.clone(),
-                    MemberScope {
-                        adapter: spec.adapter_id.clone(),
-                        scope,
-                    },
-                );
-            }
-            scopes.get(&key).map(|member| Arc::clone(&member.scope))
+            let executable = std::env::current_exe()?;
+            Some(
+                self.worker_scope_for_member(
+                    &spec.session_id,
+                    &spec.member_handle,
+                    &spec.adapter_id,
+                    &executable,
+                )
+                .await?,
+            )
         } else {
             None
         };
@@ -710,6 +700,66 @@ impl AcpSupervisor {
 
     pub async fn reopen_session(&self, session_id: &str) {
         self.closed_sessions.write().await.remove(session_id);
+    }
+
+    pub async fn forget_session(&self, session_id: &str) {
+        self.closed_sessions.write().await.remove(session_id);
+    }
+
+    /// Nonblocking query for use while the switch owns its runtime map.
+    pub fn session_has_acp_clients(&self, session_id: &str) -> bool {
+        self.clients.try_lock().map_or(true, |clients| {
+            clients.keys().any(|(id, _)| id == session_id)
+        })
+    }
+
+    /// The supervisor owns detached scopes independently of switch runtimes.
+    /// Workspace maintenance keeps their checkouts available until shutdown.
+    pub fn session_has_worker_scope(&self, session_id: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.worker_scopes.try_lock().map_or(true, |mut scopes| {
+                scopes.retain(|(id, _), member| id != session_id || member.scope.alive());
+                scopes.keys().any(|(id, _)| id == session_id)
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = session_id;
+            false
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[doc(hidden)]
+    pub async fn worker_scope_for_member(
+        &self,
+        session_id: &str,
+        handle: &str,
+        adapter: &str,
+        executable: &Path,
+    ) -> Result<Arc<crate::worker_scope::WorkerScope>, AcpError> {
+        let sessions = self.closed_sessions.read().await;
+        if sessions.contains(session_id) {
+            return Err(AcpError::Cancelled);
+        }
+        let key = (session_id.to_owned(), handle.to_owned());
+        let mut scopes = self.worker_scopes.lock().await;
+        if let Some(member) = scopes.get(&key)
+            && member.adapter == adapter
+            && member.scope.alive()
+        {
+            return Ok(Arc::clone(&member.scope));
+        }
+        let scope = Arc::new(crate::worker_scope::WorkerScope::start(executable)?);
+        scopes.insert(
+            key,
+            MemberScope {
+                adapter: adapter.to_owned(),
+                scope: Arc::clone(&scope),
+            },
+        );
+        Ok(scope)
     }
 
     /// Shuts down active ACP child processes for `session_id` without marking the
@@ -1671,6 +1721,17 @@ pub fn build_mcp_bridge_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn forgetting_a_deleted_session_releases_its_closed_entry() {
+        let supervisor = AcpSupervisor::new(300);
+        supervisor.shutdown_session("deleted").await;
+        supervisor.shutdown_session("archived").await;
+        supervisor.forget_session("deleted").await;
+        let closed = supervisor.closed_sessions.read().await;
+        assert!(!closed.contains("deleted"));
+        assert!(closed.contains("archived"));
+    }
 
     #[test]
     fn session_lifecycle_respects_the_adapter_protocol_and_archive_capability() {

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::{
     Extension,
     extract::{
@@ -7,6 +9,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde::Deserialize;
+use serde_json::json;
 
 use mh_core::WsEvent;
 
@@ -24,9 +27,17 @@ pub struct WsQuery {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ClientWsCmd {
     Ping,
-    SubscribeTrajectory { turn_id: Option<String> },
-    SetSession { session_id: Option<String> },
+    SubscribeTrajectory {
+        turn_id: Option<String>,
+        turn_ids: Option<Vec<String>>,
+        request_id: Option<u64>,
+    },
+    SetSession {
+        session_id: Option<String>,
+    },
 }
+
+const MAX_TRAJECTORY_SUBSCRIPTIONS: usize = 128;
 
 pub(crate) async fn ws_handler(
     ws: WebSocketUpgrade,
@@ -46,7 +57,7 @@ async fn handle_socket(
     access: SessionAccess,
 ) {
     let mut rx = state.switch.events_tx.subscribe();
-    let mut subscribed_turn: Option<String> = None;
+    let mut subscribed_turns = HashSet::new();
 
     let pump = async {
         loop {
@@ -58,7 +69,7 @@ async fn handle_socket(
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)
                             | tokio::sync::broadcast::error::RecvError::Closed) => break,
                     };
-                    if !should_forward(&ev, active_session.as_deref(), subscribed_turn.as_deref()) {
+                    if !should_forward(&ev, active_session.as_deref(), &subscribed_turns) {
                         continue;
                     }
                     if let Ok(txt) = serde_json::to_string(&ev)
@@ -76,10 +87,20 @@ async fn handle_socket(
                                             break;
                                         }
                                     }
-                                    ClientWsCmd::SubscribeTrajectory { turn_id } => {
-                                        subscribed_turn = turn_id;
+                                    ClientWsCmd::SubscribeTrajectory { turn_id, turn_ids, request_id } => {
+                                        subscribed_turns = turn_ids.unwrap_or_else(|| turn_id.into_iter().collect())
+                                            .into_iter().take(MAX_TRAJECTORY_SUBSCRIPTIONS).collect();
+                                        if let Some(request_id) = request_id {
+                                            let ack = json!({"type":"trajectory.subscription", "request_id":request_id});
+                                            if socket.send(Message::Text(ack.to_string().into())).await.is_err() {
+                                                break;
+                                            }
+                                        }
                                     }
                                     ClientWsCmd::SetSession { session_id } => {
+                                        if active_session != session_id {
+                                            subscribed_turns.clear();
+                                        }
                                         active_session = session_id;
                                     }
                                 }
@@ -107,9 +128,16 @@ async fn handle_socket(
 fn should_forward(
     ev: &WsEvent,
     active_session: Option<&str>,
-    _subscribed_turn: Option<&str>,
+    subscribed_turns: &HashSet<String>,
 ) -> bool {
     let ev_session = match ev {
+        WsEvent::TrajectoryEvent {
+            session_id,
+            turn_id,
+            ..
+        } => {
+            return active_session == Some(session_id) && subscribed_turns.contains(turn_id);
+        }
         WsEvent::ChatMessageCreated { message }
         | WsEvent::ChatMessageCompleted { message }
         | WsEvent::SwitchConsultUpdated { message, .. }
@@ -118,7 +146,6 @@ fn should_forward(
         | WsEvent::SwitchDispatchDecided { session_id, .. }
         | WsEvent::SwitchHopLimitPaused { session_id, .. }
         | WsEvent::MemberStatusChanged { session_id, .. }
-        | WsEvent::TrajectoryEvent { session_id, .. }
         | WsEvent::TrajectoryCounters { session_id, .. }
         | WsEvent::GitBranchUpdated { session_id, .. }
         | WsEvent::GitCheckUpdated { session_id, .. }
@@ -137,4 +164,59 @@ fn should_forward(
     };
 
     ev_session.is_none_or(|actual| active_session == Some(actual))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mh_core::{TrajectoryEvent, TrajectoryEventKind};
+
+    #[test]
+    fn only_subscribed_turns_in_the_active_session_receive_detail() {
+        let empty = HashSet::new();
+        let expanded = HashSet::from([String::from("running"), String::from("another")]);
+        for id in 1..=500 {
+            let detail = WsEvent::TrajectoryEvent {
+                session_id: "chat".to_owned(),
+                turn_id: "running".to_owned(),
+                event: TrajectoryEvent {
+                    id,
+                    turn_id: "running".to_owned(),
+                    event_kind: TrajectoryEventKind::Thought,
+                    payload: json!({"text":"Detail"}),
+                    created_at: 0,
+                },
+            };
+            assert!(!should_forward(&detail, Some("chat"), &empty));
+            assert!(!should_forward(&detail, Some("different"), &expanded));
+            assert!(should_forward(&detail, Some("chat"), &expanded));
+        }
+        let counters = WsEvent::TrajectoryCounters {
+            session_id: "chat".to_owned(),
+            turn_id: "running".to_owned(),
+            tool_calls: 0,
+            file_edits: 0,
+            thoughts: 500,
+            latest_activity: None,
+        };
+        assert!(should_forward(&counters, Some("chat"), &empty));
+    }
+
+    #[test]
+    fn accepts_legacy_and_multi_turn_subscriptions() {
+        let legacy = serde_json::from_value::<ClientWsCmd>(
+            json!({"type":"subscribe_trajectory","turn_id":"a"}),
+        )
+        .unwrap();
+        assert!(
+            matches!(legacy, ClientWsCmd::SubscribeTrajectory { turn_id: Some(id), turn_ids: None, request_id: None } if id == "a")
+        );
+        let multi = serde_json::from_value::<ClientWsCmd>(
+            json!({"type":"subscribe_trajectory","turn_ids":["a","b"],"request_id":7}),
+        )
+        .unwrap();
+        assert!(
+            matches!(multi, ClientWsCmd::SubscribeTrajectory { turn_id: None, turn_ids: Some(ids), request_id: Some(7) } if ids == ["a", "b"])
+        );
+    }
 }

@@ -337,6 +337,7 @@ mod tests {
             switch,
             auth,
             harness_jobs: Default::default(),
+            terminals: Default::default(),
         };
         let id = String::from("codex");
         let file = profile.join("config.toml");

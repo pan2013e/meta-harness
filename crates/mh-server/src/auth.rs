@@ -45,6 +45,12 @@ struct BrowserAccess {
 }
 
 impl SessionAccess {
+    pub(crate) fn is_expired(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|browser| browser.expires <= now() || browser.revoked.is_cancelled())
+    }
+
     pub(crate) fn binding(&self) -> &str {
         self.0.as_ref().map_or("bearer", |browser| &browser.id)
     }

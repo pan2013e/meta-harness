@@ -8,6 +8,10 @@ pub struct WaitForGraph {
 }
 
 impl WaitForGraph {
+    pub fn is_empty(&self) -> bool {
+        self.edges.is_empty()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

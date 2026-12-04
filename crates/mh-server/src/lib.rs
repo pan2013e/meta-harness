@@ -42,12 +42,13 @@ pub struct AppState {
     pub switch: Arc<SwitchEngine>,
     pub auth: AuthConfig,
     pub harness_jobs: harness_jobs::HarnessJobs,
+    pub terminals: Arc<pty::PtySessions>,
 }
 
 pub fn build_router(state: AppState) -> Router {
-    let terminals = Arc::new(pty::PtySessions::new());
+    let runtime_engine = Arc::downgrade(&state.switch);
     let workspace_engine = Arc::downgrade(&state.switch);
-    let workspace_terminals = Arc::downgrade(&terminals);
+    let workspace_terminals = Arc::downgrade(&state.terminals);
     state.switch.set_open_shell_check({
         let terminals = workspace_terminals.clone();
         move |id| {
@@ -57,6 +58,19 @@ pub fn build_router(state: AppState) -> Router {
         }
     });
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(async move {
+            let interval = std::time::Duration::from_secs(5 * 60);
+            let mut ticks =
+                tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                let Some(engine) = runtime_engine.upgrade() else {
+                    break;
+                };
+                engine.reap_idle_runtimes().await;
+            }
+        });
         runtime.spawn(async move {
             let interval = std::time::Duration::from_secs(30 * 60);
             let start = tokio::time::Instant::now() + interval;
@@ -288,9 +302,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/sessions/{id}/pty",
-            get(pty::session_pty_ws_handler)
-                .delete(pty::close_terminal)
-                .layer(axum::Extension(terminals)),
+            get(pty::session_pty_ws_handler).delete(pty::close_terminal),
         )
         .route("/api/storage", get(routes::get_storage_handler))
         .route(

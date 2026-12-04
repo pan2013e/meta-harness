@@ -9,7 +9,11 @@ COPY scripts/share-workspace.mjs scripts/update-container.mjs /scripts/
 COPY docs/REMOTE.md /docs/
 
 FROM ${BASE_REGISTRY}/rust:trixie AS rust-toolchain
-RUN rustup component add rustfmt clippy && chmod -R go-w /usr/local/rustup
+RUN rustup component add rustfmt clippy
+
+FROM rust-toolchain AS rust-runtime
+# Preserve the sysroot layout and leave rustup's writable state in the build stages.
+RUN cp -a "$(rustc --print sysroot)" /packaged-rust && chmod -R go-w /packaged-rust
 
 FROM rust-toolchain AS backend
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -32,12 +36,10 @@ RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y -
     iproute2 iputils-ping jq less libsecret-1-0 lsof net-tools netcat-openbsd openssh-client openssl \
     pipx pkg-config procps psmisc python3 python3-venv ripgrep rsync tar unzip xz-utils zip \
     ${EXTRA_APT_PACKAGES} && bwrap --version && rm -rf /var/lib/apt/lists/*
-# Copy the installed toolchain and keep Cargo's writable home under the node home volume.
-COPY --from=rust-toolchain /usr/local/rustup/toolchains/ /usr/local/rustup/toolchains/
-COPY --from=rust-toolchain /usr/local/rustup/settings.toml /usr/local/rustup/settings.toml
-COPY --from=rust-toolchain /usr/local/cargo/bin/rustup /usr/local/bin/rustup
+# Keep Cargo's writable home under the node home volume.
+COPY --from=rust-runtime /packaged-rust/ /usr/local/lib/meta-harness-rust/
 RUN for tool in cargo rustc rustdoc rustfmt cargo-fmt clippy-driver cargo-clippy; do \
-        ln -s rustup "/usr/local/bin/$tool"; \
+        ln -s "../lib/meta-harness-rust/bin/$tool" "/usr/local/bin/$tool"; \
     done
 RUN case "$(dpkg --print-architecture)" in \
         arm64) arch=aarch64; sha=053b714663e5721d1362290279d66df98d3389f07cc4bb2782a9afa5a94d7ab3 ;; \
@@ -90,7 +92,6 @@ RUN chmod 755 /usr/local/bin/mh-remote && install -d -o node -g node /workspace 
 ENV LANG=C.UTF-8 \
     SHELL=/bin/bash \
     HOME=/home/node \
-    RUSTUP_HOME=/usr/local/rustup \
     NPM_CONFIG_PREFIX=/home/node/.local \
     PATH=/home/node/.pixi/bin:/home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     MH_REMOTE_ROOT=/workspace

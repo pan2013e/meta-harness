@@ -6,7 +6,7 @@
 
 - Connect GitHub from Settings using GitHub CLI. Choose an accessible public, private, or organization repository in the clone picker, or keep using a repository URL.
 - Keep GitHub access for container agents off by default. The workspace owner can enable it in Settings for eligible agent turns.
-- Include GitHub CLI, stable Rust, Cargo, rustfmt, and Clippy in the Docker image. Test the packaged development environment on both Linux architectures.
+- Include GitHub CLI, stable Rust, Cargo, rustfmt, and Clippy in the Docker image. Run the installed tools directly on the read-only filesystem. Test the packaged development environment on both Linux architectures.
 - Let container build tools move files between writable checkout directories while preserving worker filesystem and signal restrictions.
 - Show **Require sign-in** when an installed harness needs authentication.
 - Update the HTML sanitizer used by the Monaco editor.

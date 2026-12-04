@@ -11,7 +11,7 @@ git archive --format=tar "$revision" | docker run --rm -i --init --read-only \
   --user node --volume /home/node --volume /workspace --workdir /workspace \
   --entrypoint /usr/bin/env "$image" -i \
   HOME=/home/node USER=node LANG=C.UTF-8 SHELL=/bin/bash \
-  PATH=/usr/local/bin:/usr/bin:/bin RUSTUP_HOME=/usr/local/rustup \
+  PATH=/usr/local/bin:/usr/bin:/bin \
   MH_BUILD_COMMIT="$revision" CI=1 CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
   MH_REQUIRE_WORKER_DEVELOPMENT=1 \
@@ -23,7 +23,8 @@ git archive --format=tar "$revision" | docker run --rm -i --init --read-only \
     esac
     test "$(id -un)" = node
     test "$(dpkg --print-architecture)" = "$1"
-    test ! -w "$RUSTUP_HOME"
+    rust_sysroot=/usr/local/lib/meta-harness-rust
+    test ! -w "$rust_sysroot"
     test -z "${MH_REMOTE_ROOT+x}"
     executable=$(mktemp /tmp/mh-executable.XXXXXXXX)
     printf "#!/bin/sh\nexit 0\n" >"$executable"
@@ -39,7 +40,7 @@ git archive --format=tar "$revision" | docker run --rm -i --init --read-only \
     git --version
     gh --version
     cargo --version
-    rustup show active-toolchain
+    test "$(rustc --print sysroot)" = "$rust_sysroot"
     rustc --version --verbose | grep -Fx "host: $rust_target"
     rustfmt --version
     cargo clippy --version

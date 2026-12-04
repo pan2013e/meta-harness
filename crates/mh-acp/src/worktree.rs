@@ -146,6 +146,9 @@ fn workspace_git_with_config(
 }
 
 async fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output, AcpError> {
+    if let Some(output) = crate::ssh_worktrees::git_output(dir, args, false).await? {
+        return Ok(output);
+    }
     Ok(workspace_git(dir, args).output().await?)
 }
 
@@ -244,6 +247,13 @@ pub(crate) async fn run_git_with_author(
     dir: &Path,
     args: &[&str],
 ) -> Result<(bool, String, String), AcpError> {
+    if let Some(output) = crate::ssh_worktrees::git_output(dir, args, true).await? {
+        return Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).trim().into(),
+            String::from_utf8_lossy(&output.stderr).trim().into(),
+        ));
+    }
     let mut cmd = workspace_git(dir, args);
 
     // Ensure automated commits succeed even if user hasn't set global git user.name/email in CI
@@ -322,6 +332,9 @@ pub async fn inspect_repo(project_root: &Path) -> RepoStatus {
 
 /// Resolves the worktree containing a directory, including linked worktrees.
 pub async fn repository_root(dir: &Path) -> Result<PathBuf, AcpError> {
+    if crate::ssh_worktrees::is_remote(dir) {
+        return Ok(dunce::canonicalize(dir)?);
+    }
     let output = git_output(dir, &["rev-parse", "--show-toplevel"]).await?;
     if !output.status.success() {
         return Err(AcpError::Git(format!(
@@ -987,6 +1000,18 @@ pub async fn sync_member_worktree(
     member_wt: &Path,
     integration_branch: &str,
 ) -> Result<(), AcpError> {
+    let remote = crate::ssh_worktrees::lookup(member_wt);
+    let _remote = if let Some(remote) = &remote {
+        let Ok(guard) = remote.try_lock() else {
+            return Ok(());
+        };
+        if remote.has_local_edits() {
+            return Ok(());
+        }
+        Some(guard)
+    } else {
+        None
+    };
     let (ok, dirty, error) = run_git(member_wt, &["status", "--porcelain"]).await?;
     if !ok {
         return Err(AcpError::Git(format!(
@@ -1045,6 +1070,16 @@ pub async fn integrate_member_turn(
     keep_conflict_for_orchestrator: bool,
 ) -> Result<MergeOutcome, AcpError> {
     commit_worktree_if_dirty(member_wt, handle, summary).await?;
+    let remote = crate::ssh_worktrees::lookup(integration_wt);
+    let _remote = if let Some(remote) = &remote {
+        let guard = remote.try_lock()?;
+        if remote.has_local_edits() {
+            return Err(AcpError::Git("The integration worktree has unsaved edits. Commit or discard them before integrating.".into()));
+        }
+        Some(guard)
+    } else {
+        None
+    };
 
     let range = format!("{integration_branch}..{member_branch}");
     let (cnt_ok, cnt_out, err) = run_git(integration_wt, &["rev-list", "--count", &range]).await?;
@@ -1112,11 +1147,15 @@ pub async fn integrate_member_turn(
         return Err(AcpError::Git(format!("merge failed: {merge_err}")));
     }
 
-    let (diff_preview, _) = review::git_prefix(
-        workspace_git(integration_wt, &["diff", "--no-color"]),
-        12_000,
-    )
-    .await?;
+    let (diff_preview, _) = if remote.is_some() {
+        crate::ssh_worktrees::diff_prefix(integration_wt, &["diff", "--no-color"], 12_000).await?
+    } else {
+        review::git_prefix(
+            workspace_git(integration_wt, &["diff", "--no-color"]),
+            12_000,
+        )
+        .await?
+    };
 
     let merge_head = run_git(integration_wt, &["rev-parse", "--verify", "MERGE_HEAD"]).await;
     if !keep_conflict_for_orchestrator {
@@ -1170,6 +1209,9 @@ pub async fn revert_out_of_scope(
     baseline: &str,
     scope: &mh_core::EffectiveAccessScope,
 ) -> Result<Vec<PathBuf>, AcpError> {
+    if let Some(remote) = crate::ssh_worktrees::lookup(cwd) {
+        return remote.revert_out_of_scope(scope).await;
+    }
     use std::collections::BTreeSet;
     let mut blocked = BTreeSet::new();
     let status = git_output(
@@ -1303,6 +1345,11 @@ fn raw_git_path(input: &[u8]) -> Result<PathBuf, AcpError> {
 }
 
 pub async fn clean_worktree_head(path: &Path) -> Result<String, AcpError> {
+    if crate::ssh_worktrees::lookup(path).is_some_and(|checkout| checkout.has_local_edits()) {
+        return Err(AcpError::Git(
+            "Commit SSH workspace changes before forking the session.".into(),
+        ));
+    }
     let (ok, status, detail) = run_git(path, &["status", "--porcelain"]).await?;
     if !ok {
         return Err(AcpError::Git(detail));
@@ -1336,6 +1383,9 @@ pub async fn commit_worktree_if_dirty(
     handle: &str,
     summary: &str,
 ) -> Result<Option<(String, DiffStat, Vec<String>)>, AcpError> {
+    if let Some(remote) = crate::ssh_worktrees::lookup(wt_path) {
+        return remote.commit(wt_path, handle, summary).await;
+    }
     if worktree_has_merge(wt_path).await? {
         return Err(AcpError::Git(
             "Finish or abort the in-progress merge before saving workspace changes.".into(),
@@ -1379,18 +1429,7 @@ pub async fn commit_worktree_if_dirty(
         Vec::new()
     };
 
-    let short_sum: String = summary
-        .lines()
-        .next()
-        .unwrap_or("worktree updates")
-        .chars()
-        .take(64)
-        .collect();
-    let commit_msg = if short_sum.trim().is_empty() {
-        format!("mh({handle}): turn updates")
-    } else {
-        format!("mh({handle}): {short_sum}")
-    };
+    let commit_msg = turn_commit_message(handle, summary);
 
     let (commit_ok, _, commit_err) =
         run_git_with_author(wt_path, &["commit", "-m", &commit_msg]).await?;
@@ -1419,6 +1458,21 @@ pub async fn commit_worktree_if_dirty(
     };
 
     Ok(Some((new_sha, stat, files)))
+}
+
+pub(crate) fn turn_commit_message(handle: &str, summary: &str) -> String {
+    let short_sum: String = summary
+        .lines()
+        .next()
+        .unwrap_or("worktree updates")
+        .chars()
+        .take(64)
+        .collect();
+    if short_sum.trim().is_empty() {
+        format!("mh({handle}): turn updates")
+    } else {
+        format!("mh({handle}): {short_sum}")
+    }
 }
 
 async fn stage_virtual_changes(
@@ -1514,7 +1568,10 @@ pub async fn checkpoint_session_worktrees(
             Err(error) => return Err(error.into()),
         };
     while let Some(entry) = entries.next_entry().await? {
-        if entry.file_type().await?.is_dir() && entry.path().join(".git").is_file() {
+        if entry.file_type().await?.is_dir()
+            && (entry.path().join(".git").is_file()
+                || crate::ssh_worktrees::lookup(&entry.path()).is_some())
+        {
             commit_worktree_if_dirty(&entry.path(), "archive", title).await?;
         }
     }
@@ -1530,13 +1587,16 @@ pub async fn reset_worktree_to_sha(wt_path: &Path, sha: &str) -> Result<(), AcpE
             "failed to reset worktree to {sha}: {err}"
         )));
     }
+    if crate::ssh_worktrees::lookup(wt_path).is_some() {
+        crate::virtual_worktrees::advance_current(wt_path, sha).await?;
+    }
     Ok(())
 }
 
 mod review;
 pub use review::{SessionDiffSummary, get_session_diff, get_session_diff_summary};
 
-fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
+pub(crate) fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
     let mut stat = DiffStat::default();
     let mut files = Vec::new();
     let mut records = out.split_terminator('\0');
@@ -1577,6 +1637,9 @@ async fn project_checkout(
     expected_branch: Option<&str>,
     baseline: &str,
 ) -> Result<ProjectCheckout, AcpError> {
+    if crate::ssh_worktrees::is_remote(root) {
+        return crate::ssh_worktrees::project_checkout(root, expected_branch, baseline).await;
+    }
     let mut status_cmd = workspace_git(
         root,
         &[
@@ -1786,6 +1849,9 @@ async fn update_checkout(
     candidate: &str,
     new_head: Option<&str>,
 ) -> Result<(), AcpError> {
+    if crate::ssh_worktrees::is_remote(root) {
+        return crate::ssh_worktrees::update_checkout(root, branch, old, candidate, new_head).await;
+    }
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -1858,6 +1924,9 @@ pub async fn sync_promoted_integration(
     old: &str,
     new: &str,
 ) -> Result<(), AcpError> {
+    if crate::ssh_worktrees::lookup(worktree).is_some() {
+        return reset_worktree_to_sha(worktree, new).await;
+    }
     if old != new {
         let ancestor = git_value(worktree, &["merge-base", old, new]).await?;
         let candidate = if ancestor == old {
@@ -1951,6 +2020,9 @@ async fn merged_session_tree(
                 .collect::<Vec<_>>()
                 .join(", ");
             Err(promotion_conflict(base_branch, &paths))
+        }
+        Some(129) if crate::ssh_worktrees::is_remote(root) => {
+            crate::ssh_worktrees::merge_in_scratch_worktree(root, target, source).await
         }
         Some(129) => merge_in_scratch_worktree(root, target, source, base_branch).await,
         _ => Err(AcpError::Git(
@@ -2056,6 +2128,9 @@ pub async fn prune_session_worktree_checkouts(
     project_root: &Path,
     session_id: &str,
 ) -> Result<(), AcpError> {
+    if crate::ssh_worktrees::is_remote(project_root) {
+        return crate::ssh_worktrees::prune_checkouts(project_root, session_id).await;
+    }
     let status = inspect_repo(project_root).await;
     if !status.is_git_repo {
         return Ok(());

@@ -6,6 +6,8 @@ pub enum VfsError {
     Json(#[from] serde_json::Error),
     #[error("Git source: {0}")]
     Git(String),
+    #[error("SSH workspace: {0}")]
+    Ssh(String),
     #[error("invalid virtual workspace path: {0}")]
     InvalidPath(String),
     #[error("virtual workspace driver unavailable: {0}")]

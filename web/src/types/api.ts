@@ -68,7 +68,12 @@ export interface Project {
   check_command?: string | null;
   cow_seed_dirs?: string[];
   workspace_backend?: WorkspaceBackend;
+  kind?: "local" | "ssh";
+  ssh_target?: string | null;
+  ssh_remote_path?: string | null;
 }
+
+export interface SshProjectLocation { ssh_target: string; ssh_remote_path: string }
 
 export type WorkspaceBackend = "native" | "vfs";
 export interface VfsDriverStatus { driver: string; available: boolean; detail: string }

@@ -207,7 +207,7 @@ fn main() -> anyhow::Result<()> {
         && !cli.desktop_child
         && matches!(cli.command, None | Some(Commands::Serve))
     {
-        return tray::run(cli, runtime);
+        return Ok(tray::run(cli, runtime)?);
     }
     runtime.block_on(run(cli, None, None))
 }
@@ -239,12 +239,14 @@ async fn run(
                 .await
                 .map_err(Into::into);
         }
-        Some(Commands::Update { check }) => return mh_server::release::update_cli(*check).await,
+        Some(Commands::Update { check }) => {
+            return Ok(mh_server::release::update_cli(*check).await?);
+        }
         Some(Commands::Install { bin_dir }) => {
-            return mh_server::release::install_cli(bin_dir.clone());
+            return Ok(mh_server::release::install_cli(bin_dir.clone())?);
         }
         Some(Commands::Uninstall { bin_dir }) => {
-            return mh_server::release::uninstall_cli(bin_dir.clone());
+            return Ok(mh_server::release::uninstall_cli(bin_dir.clone())?);
         }
         Some(Commands::StageDesktopUpdate { version }) => {
             let path = mh_server::release::stage_desktop_update(version).await?;
@@ -259,7 +261,7 @@ async fn run(
         caller,
     }) = cli.command
     {
-        return run_mcp_bridge(url, session, caller).await;
+        return Ok(run_mcp_bridge(url, session, caller).await?);
     }
 
     tracing_subscriber::fmt()

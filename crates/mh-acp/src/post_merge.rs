@@ -13,9 +13,24 @@ pub async fn run_post_merge_check(cwd: &Path, command: &str) -> Result<(i32, Str
 }
 
 async fn run(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
-    let (program, args) = shell_command_invocation(command);
-    let program =
-        which::which(&program).map_err(|error| io::Error::new(io::ErrorKind::NotFound, error))?;
+    let remote_command = if let Some(remote) = crate::ssh_worktrees::lookup(cwd) {
+        let script = crate::ssh_worktrees::terminal_script(command, &[], [])?;
+        Some(
+            remote
+                .prepare_command(Path::new(""), &script, false)
+                .await?,
+        )
+    } else {
+        None
+    };
+    let (program, args) = if let Some(remote) = &remote_command {
+        (remote.program.clone(), remote.args.clone())
+    } else {
+        let (program, args) = shell_command_invocation(command);
+        let program = which::which(&program)
+            .map_err(|error| io::Error::new(io::ErrorKind::NotFound, error))?;
+        (program, args)
+    };
     #[cfg(target_os = "linux")]
     let scope = crate::signal_scope::workers_scoped()
         .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
@@ -39,6 +54,9 @@ async fn run(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
                 None => Ok(Vec::new()),
             }
         },)?;
+    if let Some(remote) = remote_command {
+        remote.finish(false).await?;
+    }
     let mut merged = out;
     if !merged.is_empty() && !err.is_empty() {
         merged.push(b'\n');

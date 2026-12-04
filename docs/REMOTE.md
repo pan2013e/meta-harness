@@ -142,6 +142,12 @@ Git worktrees can use native reflinks when the workspace filesystem supports the
 
 Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 
+### Connect to a Git repository over SSH
+
+The **Remote SSH** project option opens Git repositories through OpenSSH from the machine running the backend. In a container, the operator must set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch mode, so provision a working identity or agent before testing the connection. Only the target and repository path are stored in project records.
+
+Expose `/dev/fuse` to the backend and grant the container permission to mount FUSE before opening an SSH project. The SSH host needs a POSIX shell and Git. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
+
 ## Preview a demo running in the container
 
 Turn this on only for remote Docker deployments. Native CLI and desktop users can open the regular localhost URL directly.

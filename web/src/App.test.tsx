@@ -562,6 +562,43 @@ describe("Opening project folders", () => {
     expect(useAppStore.getState()).toMatchObject({ projects: [project], folderModalOpen: false });
   });
 
+  it("checks an SSH host and driver, displays errors, and opens the verified repository", async () => {
+    vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: "/", entries: [] });
+    const check = vi.spyOn(api, "checkSshProject")
+      .mockRejectedValueOnce(new Error("Host key verification failed."))
+      .mockResolvedValueOnce({ ssh_target: "dev@host", ssh_remote_path: "/repo", driver: { driver: "fuse3", available: false, detail: "Install fusermount3." } })
+      .mockResolvedValueOnce({ ssh_target: "dev@host", ssh_remote_path: "/repo", driver: { driver: "fuse3", available: true, detail: "FUSE is available." } });
+    const onOpenSsh = vi.fn().mockResolvedValue(undefined);
+    render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
+    await screen.findByText(/No subdirectories here/);
+    fireEvent.click(screen.getByRole("tab", { name: "Remote SSH" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: "dev@host" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Remote repository path" }), { target: { value: "/repo/subdir" } });
+    const test = screen.getByRole("button", { name: "Test Connection & Driver" });
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open Project" });
+    await act(async () => { fireEvent.click(test); });
+    expect(screen.getByRole("alert").textContent).toContain("Host key verification failed.");
+    expect(check).toHaveBeenCalledWith({ ssh_target: "dev@host", ssh_remote_path: "/repo/subdir" }, expect.any(AbortSignal));
+    await act(async () => { fireEvent.click(test); });
+    expect(screen.getByRole("alert").textContent).toContain("Install fusermount3.");
+    expect(open.disabled).toBe(true);
+    await act(async () => { fireEvent.click(test); });
+    expect(screen.getByRole("status").textContent).toContain("FUSE is available.");
+    await act(async () => { fireEvent.click(open); });
+    expect(onOpenSsh).toHaveBeenCalledExactlyOnceWith({ ssh_target: "dev@host", ssh_remote_path: "/repo" }, expect.any(AbortSignal));
+  });
+
+  it("shows SSH badges and the remote repository address in the sidebar", () => {
+    const project = { id: "ssh-project", kind: "ssh" as const, name: "Remote work", root_path: "/local/mount", ssh_target: "dev@host", ssh_remote_path: "/repo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
+    useAppStore.setState({ activeProjectId: project.id, projects: [project] });
+    render(<Sidebar />);
+    const active = screen.getByRole("button", { name: /Remote work SSH/ });
+    expect(within(active).getByText("SSH")).toBeTruthy();
+    fireEvent.click(active);
+    expect(screen.getByText("dev@host:/repo")).toBeTruthy();
+    expect(screen.getAllByText("SSH")).toHaveLength(2);
+  });
+
   it("selects the opened project without reloading the project list", async () => {
     const project = { id: "p_1", name: "workspace", root_path: "/workspace", is_git_repo: false, created_at: 0, last_opened_at: 1 };
     const refresh = vi.spyOn(api, "listProjects");

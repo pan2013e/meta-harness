@@ -22,6 +22,7 @@ import {
   PinOff,
   X,
   Sparkles,
+  TerminalSquare,
   Trash2,
 } from "lucide-react";
 import { WorkspaceMenu } from "./WorkspaceMenu";
@@ -30,6 +31,10 @@ import { copyPlainText } from "../../desktop";
 import { notifyInApp } from "../../inAppNotifications";
 import type { Session } from "../../types/api";
 import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
+
+function SshBadge() {
+  return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-[10px] text-brand-ink">SSH</span>;
+}
 
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
@@ -222,6 +227,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             )}
+            <button type="button" aria-label="Open SSH repository" title="Open SSH repository" disabled={pickingFolder}
+              onClick={() => setFolderModalOpen(true, "ssh")}
+              className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40">
+              <TerminalSquare aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               disabled={pickingFolder}
@@ -238,6 +248,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         <div className="relative">
           <button
             type="button"
+            aria-label={activeProject?.kind === "ssh" ? `${activeProject.name} SSH` : undefined}
             onClick={() => setProjDropdownOpen((o) => !o)}
             className="w-full flex items-center justify-between gap-2 rounded-xl bg-inset hover:bg-elevated border border-line px-3 py-2 text-xs text-ink transition-colors"
           >
@@ -250,6 +261,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               <span className="truncate font-medium">
                 {activeProject ? activeProject.name : "Quick Sessions"}
               </span>
+              {activeProject?.kind === "ssh" && <SshBadge />}
             </span>
             <ChevronsUpDown className="w-3.5 h-3.5 text-ink-muted shrink-0" />
           </button>
@@ -300,9 +312,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="font-medium truncate text-ink">{p.name}</div>
+                        <div className="flex items-center gap-1.5 font-medium text-ink">
+                          <span className="truncate">{p.name}</span>
+                          {p.kind === "ssh" && <SshBadge />}
+                        </div>
                         <div className="text-[10px] font-mono text-ink-muted truncate">
-                          {p.root_path}
+                          {p.kind === "ssh" ? `${p.ssh_target}:${p.ssh_remote_path}` : p.root_path}
                         </div>
                       </div>
                       {selected && <Check className="w-3.5 h-3.5 text-brand-ink shrink-0" />}

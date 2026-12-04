@@ -1,5 +1,11 @@
 use clap::{Parser, Subcommand};
 
+type FixtureResult = Result<(), Box<dyn std::error::Error>>;
+
+fn invalid(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+}
+
 #[derive(Parser)]
 struct Fixture {
     #[command(subcommand)]
@@ -56,11 +62,13 @@ enum ConversationOperation {
     },
 }
 
-fn mock_conversation_operation(operation: ConversationOperation) -> anyhow::Result<()> {
+fn mock_conversation_operation(operation: ConversationOperation) -> FixtureResult {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .ok_or_else(|| anyhow::anyhow!("missing CLI home"))?;
+        .ok_or_else(|| invalid("missing CLI home"))?;
     let root = std::path::PathBuf::from(home).join(".gemini/fixture-conversations");
-    anyhow::ensure!(root.join(".fixture").is_file(), "missing isolated fixture");
+    if !root.join(".fixture").is_file() {
+        return Err(invalid("missing isolated fixture").into());
+    }
     match operation {
         ConversationOperation::List { limit: 0 } => {
             let ids: Vec<_> = std::fs::read_dir(root)?
@@ -77,7 +85,7 @@ fn mock_conversation_operation(operation: ConversationOperation) -> anyhow::Resu
                 std::fs::remove_file(root.join(id.to_string()))?;
             }
         }
-        _ => anyhow::bail!("unexpected cleaner arguments"),
+        _ => return Err(invalid("unexpected cleaner arguments").into()),
     }
     Ok(())
 }
@@ -85,7 +93,13 @@ fn mock_conversation_operation(operation: ConversationOperation) -> anyhow::Resu
 // Release packaging builds only `meta-harness`. CI uses this fixture for subprocess tests,
 // including on hosted Windows runners whose process tokens are already elevated.
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn main() -> FixtureResult {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|arg| arg == "mock-ssh")
+        || args.first().is_some_and(|arg| arg == "-T" || arg == "-tt")
+    {
+        return run_mock_ssh(&args).await;
+    }
     match Fixture::parse().command {
         #[cfg(target_os = "linux")]
         Commands::PtyChild {
@@ -107,7 +121,7 @@ async fn main() -> anyhow::Result<()> {
             url,
             session,
             caller,
-        } => mh_server::mcp_bridge::run_mcp_bridge(url, session, caller).await,
+        } => Ok(mh_server::mcp_bridge::run_mcp_bridge(url, session, caller).await?),
         Commands::VfsFsmonitor {
             url,
             mount,
@@ -116,5 +130,85 @@ async fn main() -> anyhow::Result<()> {
         } => mh_server::vfs_monitor::run(&url, &mount, version, &since)
             .await
             .map_err(Into::into),
+    }
+}
+
+async fn run_mock_ssh(args: &[std::ffi::OsString]) -> FixtureResult {
+    let boundary = args
+        .iter()
+        .position(|arg| arg == "--")
+        .ok_or_else(|| invalid("Missing fixture SSH target"))?;
+    let Some([target, script]) = args.get(boundary + 1..) else {
+        return Err(invalid("Invalid fixture SSH invocation").into());
+    };
+    if target == "untrusted-fixture" {
+        return Err(invalid("Host key verification failed.").into());
+    }
+    let target = target
+        .to_str()
+        .ok_or_else(|| invalid("Invalid SSH fixture host"))?;
+    let script = script
+        .to_str()
+        .ok_or_else(|| invalid("Invalid SSH fixture script"))?;
+    let script = if let Some(encoded) = target.strip_prefix("fixture-") {
+        let directory = std::path::PathBuf::from(String::from_utf8(hex::decode(encoded)?)?);
+        if !directory.join(".ssh-fixture").is_file() {
+            return Err(invalid("Missing isolated SSH fixture").into());
+        }
+        if script == "exec sh" {
+            let log = directory
+                .join("ssh-control.log")
+                .to_string_lossy()
+                .replace('\\', "/");
+            format!("tee -a '{}' | sh", log.replace('\'', "'\\''"))
+        } else if script.ends_with("cat-file --batch") {
+            let log = directory
+                .join("ssh-blobs.log")
+                .to_string_lossy()
+                .replace('\\', "/");
+            format!("tee -a '{}' | ({script})", log.replace('\'', "'\\''"))
+        } else {
+            script.to_owned()
+        }
+    } else {
+        if target != "fixture" {
+            return Err(invalid("Unexpected SSH fixture host").into());
+        }
+        script.to_owned()
+    };
+    #[cfg(windows)]
+    let shell = {
+        let git = which::which("git")?;
+        git.ancestors()
+            .skip(2)
+            .map(|dir| dir.join("bin/sh.exe"))
+            .find(|path| path.is_file())
+            .ok_or_else(|| invalid("Git for Windows shell is unavailable"))?
+    };
+    #[cfg(not(windows))]
+    let shell = which::which("sh")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Reuse the local mock SSH process group. The invoked remote command
+        // itself establishes a separate group, just as it does over real SSH.
+        Err(std::process::Command::new(shell)
+            .arg("-c")
+            .arg(script)
+            .exec()
+            .into())
+    }
+    #[cfg(windows)]
+    {
+        let mut command = tokio::process::Command::new(shell);
+        command.arg("-c").arg(script);
+        mh_acp::prepare_isolated_command(&mut command);
+        let mut child = command.spawn()?;
+        let _guard = mh_acp::ProcessTreeGuard::attach(&child);
+        let status = child.wait().await?;
+        if !status.success() {
+            return Err(std::io::Error::other(format!("Fixture SSH exited with {status}")).into());
+        }
+        Ok(())
     }
 }

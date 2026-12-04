@@ -13,25 +13,46 @@ pub struct BridgeCallPayload {
     pub arguments: Value,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum BridgeError {
+    #[error("The switch endpoint must be a numeric loopback address.")]
+    InvalidEndpoint,
+    #[error("Missing bridge credential")]
+    MissingCredential,
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
 /// Runs the stdio MCP JSON-RPC 2.0 server bridge, proxying tool listing and invocations
 /// to the local Meta-Harness server authenticated by `MH_BRIDGE_TOKEN`.
-pub async fn run_mcp_bridge(url: String, session_id: String, caller: String) -> anyhow::Result<()> {
-    let url = reqwest::Url::parse(&url)?;
-    anyhow::ensure!(
-        url.scheme() == "http"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path() == "/internal/mcp"
-            && url.host_str().is_some_and(|host| host
-                .trim_matches(['[', ']'])
+pub async fn run_mcp_bridge(
+    url: String,
+    session_id: String,
+    caller: String,
+) -> Result<(), BridgeError> {
+    let url = reqwest::Url::parse(&url).map_err(|_| BridgeError::InvalidEndpoint)?;
+    if !(url.scheme() == "http"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path() == "/internal/mcp"
+        && url.host_str().is_some_and(|host| {
+            host.trim_matches(['[', ']'])
                 .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())),
-        "The switch endpoint must be a numeric loopback address."
-    );
-    let token = std::env::var("MH_BRIDGE_TOKEN")?;
-    anyhow::ensure!(!token.is_empty(), "Missing bridge credential");
+                .is_ok_and(|ip| ip.is_loopback())
+        }))
+    {
+        return Err(BridgeError::InvalidEndpoint);
+    }
+    let token = std::env::var("MH_BRIDGE_TOKEN").map_err(|_| BridgeError::MissingCredential)?;
+    if token.is_empty() {
+        return Err(BridgeError::MissingCredential);
+    }
     let http = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())

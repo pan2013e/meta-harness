@@ -10,6 +10,7 @@ const action = "rounded-lg border border-line bg-elevated px-3 py-2 text-xs font
 const label = "block space-y-1 text-xs font-medium text-ink-soft";
 
 export function SessionGitSettings({ session }: { session: Session }) {
+  const ssh = useAppStore((state) => state.projects.some((project) => project.id === session.project_id && project.kind === "ssh"));
   const [command, setCommand] = useState(session.check_command_override ?? "");
   const [saving, setSaving] = useState(false);
   const save = async (override: string | null) => {
@@ -45,9 +46,9 @@ export function SessionGitSettings({ session }: { session: Session }) {
       </label>
       <p className="text-xs text-ink-muted">The check runs in the integration worktree. Save a blank command to disable it for this session.</p>
       {session.last_check_status && <p className="text-xs text-ink-soft" role="status">{session.last_check_status.summary}</p>}
-      <WorkspaceBackendPicker label="Session workspace backend" value={session.workspace_backend_override ?? null}
+      {!ssh && <WorkspaceBackendPicker label="Session workspace backend" value={session.workspace_backend_override ?? null}
         onChange={(value) => void changeBackend(value)}
-        inherit disabled={saving} />
+        inherit disabled={saving} />}
       <div className="flex flex-wrap gap-2">
         <button type="submit" className={action} disabled={saving}>Save session check</button>
         {session.project_id && <button type="button" className={action} disabled={saving}
@@ -58,6 +59,7 @@ export function SessionGitSettings({ session }: { session: Session }) {
 }
 
 export function ProjectGitSettings({ project }: { project: Project }) {
+  const ssh = project.kind === "ssh";
   const [command, setCommand] = useState(project.check_command ?? "");
   const [directories, setDirectories] = useState(project.cow_seed_dirs?.join("\n") ?? "");
   const [saving, setSaving] = useState(false);
@@ -67,8 +69,8 @@ export function ProjectGitSettings({ project }: { project: Project }) {
     try {
       const result = await api.patchProject(project.id, {
         check_command: command.trim() || null,
-        cow_seed_dirs: directories.split(/\r?\n/).map((path) => path.trim()).filter(Boolean),
-        ...(backend !== (project.workspace_backend ?? "native") && { workspace_backend: backend }),
+        ...(!ssh && { cow_seed_dirs: directories.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) }),
+        ...(!ssh && backend !== (project.workspace_backend ?? "native") && { workspace_backend: backend }),
       });
       setCommand(result.project.check_command ?? "");
       setDirectories(result.project.cow_seed_dirs?.join("\n") ?? "");
@@ -87,13 +89,13 @@ export function ProjectGitSettings({ project }: { project: Project }) {
         Project check command
         <input className={input} value={command} onChange={(event) => setCommand(event.currentTarget.value)} />
       </label>
-      <label className={label}>
+      {!ssh && <><label className={label}>
         Copy-on-write seed directories
         <textarea className={input} rows={3} value={directories} onChange={(event) => setDirectories(event.currentTarget.value)} />
       </label>
       <p className="text-xs text-ink-muted">Enter one workspace-relative directory per line. Seeding requires filesystem support.</p>
       <WorkspaceBackendPicker label="Project workspace backend" value={backend}
-        onChange={(value) => setBackend(value ?? "native")} disabled={saving} />
+        onChange={(value) => setBackend(value ?? "native")} disabled={saving} /></>}
       <button type="submit" className={action} disabled={saving}>Save project worktree settings</button>
     </form>
   </section>;

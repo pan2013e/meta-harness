@@ -53,6 +53,10 @@ impl SwitchEngine {
         };
         let _checkout = runtime.integration_checkout.write().await;
         let root = self.resolve_session_repo_root(&source)?;
+        let ssh = mh_acp::ssh_worktrees::is_remote(&root);
+        if ssh {
+            self.restore_integration_checkout(&source, &root).await?;
+        }
         let source_path = source
             .integration_wt_path
             .as_deref()
@@ -69,7 +73,12 @@ impl SwitchEngine {
         let mut created_conversations: HashMap<String, Vec<String>> = HashMap::new();
         let result = async {
             let mut fresh_contexts = Vec::new();
-            let integration = ensure_session_integration_worktree(&root, &id).await?;
+            let integration = if ssh {
+                mh_acp::ssh_worktrees::ensure_integration(&root, &id, &self.app_paths.data_dir)
+                    .await?
+            } else {
+                ensure_session_integration_worktree(&root, &id).await?
+            };
             reset_worktree_to_sha(&integration.path, &integration_head).await?;
             for member in &mut members {
                 let previous_path = member.worktree_path.as_deref().map(Path::new);
@@ -83,10 +92,24 @@ impl SwitchEngine {
                                 &member.handle,
                             ),
                         )?;
-                        let sha = clean_worktree_head(path).await?;
-                        let worktree =
-                            ensure_member_worktree(&root, &id, &integration.branch, &member.handle)
+                        if ssh && let Some(branch) = &source.integration_branch {
+                            self.ensure_executor_checkout(&source, &root, branch, &member.handle)
                                 .await?;
+                        }
+                        let sha = clean_worktree_head(path).await?;
+                        let worktree = if ssh {
+                            mh_acp::ssh_worktrees::ensure_member(
+                                &root,
+                                &id,
+                                &integration.branch,
+                                &member.handle,
+                                &self.app_paths.data_dir,
+                            )
+                            .await?
+                        } else {
+                            ensure_member_worktree(&root, &id, &integration.branch, &member.handle)
+                                .await?
+                        };
                         reset_worktree_to_sha(&worktree.path, &sha).await?;
                         (worktree.branch, worktree.path)
                     }

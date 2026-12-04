@@ -479,7 +479,7 @@ impl SwitchEngine {
     }
     pub fn resolve_session_repo_root(&self, session: &Session) -> Result<PathBuf, SwitchError> {
         let root = if let Some(ref pid) = session.project_id {
-            self.project_directory(&self.store.get_project(pid)?.root_path)?
+            self.project_workspace_root(&self.store.get_project(pid)?)?
         } else {
             let path = self.app_paths.standalone_session_root(&session.id);
             if self.remote_project_root.is_some() {
@@ -2873,6 +2873,13 @@ impl SwitchEngine {
             scope.first_message,
         );
         buf.push_str(&scope.access.prompt_instructions());
+        if session.project_id.as_ref().is_some_and(|id| {
+            self.store
+                .get_project(id)
+                .is_ok_and(|project| project.kind == mh_core::ProjectKind::Ssh)
+        }) {
+            buf.push_str("This is an SSH project. Read and edit the local mounted files. Use the ACP terminal for Git, build, and test commands on the SSH host. Meta-Harness syncs the workspace edits before running an ACP terminal command.\n");
+        }
         let mut activated_summaries = Vec::new();
 
         if let Some(time_zone) = scope.time_zone {

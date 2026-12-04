@@ -602,7 +602,10 @@ fn visible_projects(
         store.recent_projects()
     }
     .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    projects.retain(|project| state.switch.project_directory(&project.root_path).is_ok());
+    projects.retain(|project| match project.kind {
+        mh_core::ProjectKind::Local => state.switch.project_directory(&project.root_path).is_ok(),
+        mh_core::ProjectKind::Ssh => state.switch.allow_ssh_projects().is_ok(),
+    });
     Ok(projects)
 }
 
@@ -670,8 +673,54 @@ pub async fn forget_recent_project(
 
 #[derive(Debug, Deserialize)]
 pub struct CreateProjectRequest {
-    pub root_path: String,
+    pub root_path: Option<String>,
     pub name: Option<String>,
+    #[serde(default)]
+    pub kind: mh_core::ProjectKind,
+    pub ssh_target: Option<String>,
+    pub ssh_remote_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CheckSshProjectRequest {
+    pub ssh_target: String,
+    pub ssh_remote_path: String,
+}
+
+pub async fn check_ssh_project(
+    State(state): State<AppState>,
+    Json(body): Json<CheckSshProjectRequest>,
+) -> ApiResult<Value> {
+    let (target, path) =
+        verify_ssh_project(&state, &body.ssh_target, &body.ssh_remote_path).await?;
+    Ok(Json(
+        json!({"ssh_target": target, "ssh_remote_path": path, "driver": mh_acp::virtual_worktrees::probe_vfs_driver()}),
+    ))
+}
+
+async fn verify_ssh_project(
+    state: &AppState,
+    target: &str,
+    path: &str,
+) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    state
+        .switch
+        .allow_ssh_projects()
+        .map_err(|error| err_resp(StatusCode::FORBIDDEN, error.to_string()))?;
+    let target = target.trim();
+    let path = tokio::time::timeout(
+        Duration::from_secs(25),
+        mh_acp::ssh_worktrees::probe_repository(target, path.trim(), &state.switch.self_exe),
+    )
+    .await
+    .map_err(|_| {
+        err_resp(
+            StatusCode::REQUEST_TIMEOUT,
+            "The SSH repository check timed out.",
+        )
+    })?
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok((target.to_owned(), path))
 }
 
 async fn require_repository_root(path: &Path) -> Result<(), (StatusCode, Json<Value>)> {
@@ -697,7 +746,56 @@ pub async fn create_project(
     State(state): State<AppState>,
     Json(body): Json<CreateProjectRequest>,
 ) -> ApiResult<Value> {
-    let raw = selected_folder(&state, &body.root_path)?;
+    if body.kind == mh_core::ProjectKind::Ssh {
+        state
+            .switch
+            .allow_ssh_projects()
+            .map_err(|error| err_resp(StatusCode::FORBIDDEN, error.to_string()))?;
+        let driver = mh_acp::virtual_worktrees::probe_vfs_driver();
+        if !driver.available {
+            return Err(err_resp(StatusCode::CONFLICT, driver.detail));
+        }
+        let (target, path) = verify_ssh_project(
+            &state,
+            body.ssh_target.as_deref().unwrap_or_default(),
+            body.ssh_remote_path.as_deref().unwrap_or_default(),
+        )
+        .await?;
+        let _registration = state.switch.workspace_paths_lock.lock().await;
+        let parent = mh_core::normalize_for_create(&state.switch.app_paths.workspaces_dir)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+            .join("ssh-projects");
+        mh_core::scoped_file::create_dir_all(&parent)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let workspace = tempfile::Builder::new()
+            .prefix("project-")
+            .tempdir_in(&parent)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let local = dunce::simplified(workspace.path()).to_string_lossy();
+        let name = body
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| path.rsplit('/').find(|part| !part.is_empty()))
+            .unwrap_or(&target);
+        let project = state
+            .switch
+            .store
+            .upsert_ssh_project(name, &local, &target, &path)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        if project.root_path == local {
+            let _ = workspace.keep();
+        }
+        let root = state
+            .switch
+            .project_workspace_root(&project)
+            .map_err(map_switch_err)?;
+        let repo = inspect_repo(&root).await;
+        let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
+        return Ok(Json(json!({"project": project, "repo_status": repo})));
+    }
+    let raw = selected_folder(&state, body.root_path.as_deref().unwrap_or_default())?;
     if !raw.exists() || !raw.is_dir() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
@@ -747,6 +845,12 @@ pub async fn git_init_project(
         .store
         .get_project(&project_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
+    if proj.kind == mh_core::ProjectKind::Ssh {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "SSH projects already use a remote Git repository.",
+        ));
+    }
     let root = state
         .switch
         .project_directory(&proj.root_path)
@@ -806,6 +910,9 @@ pub async fn delete_project(
         }
         store.delete_project(&project_id)
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        if project.kind == mh_core::ProjectKind::Ssh {
+            mh_acp::ssh_worktrees::unregister(Path::new(&project.root_path));
+        }
         let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
         Ok(Json(json!({ "deleted": true, "harness_warnings": warnings })))
     }).await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
@@ -920,7 +1027,7 @@ async fn create_session_workspace(
             .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
         let path = state
             .switch
-            .project_directory(&proj.root_path)
+            .project_workspace_root(&proj)
             .map_err(map_switch_err)?;
         if !path.is_dir() {
             return Err(err_resp(
@@ -1057,15 +1164,38 @@ async fn create_session_workspace(
         })
         .collect();
 
-    let want_worktree = match body.isolation_mode {
-        Some(IsolationMode::WorktreePerMember) => true,
-        Some(IsolationMode::SharedCwd) => false,
-        None => {
-            git_workspace
-                && IsolationMode::parse(&cfg.git.isolation_mode) == IsolationMode::WorktreePerMember
+    let ssh = mh_acp::ssh_worktrees::is_remote(&root_path);
+    if ssh && body.isolation_mode == Some(IsolationMode::SharedCwd) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "SSH sessions require isolated worktrees.",
+        ));
+    }
+    let want_worktree = ssh
+        || match body.isolation_mode {
+            Some(IsolationMode::WorktreePerMember) => true,
+            Some(IsolationMode::SharedCwd) => false,
+            None => {
+                git_workspace
+                    && IsolationMode::parse(&cfg.git.isolation_mode)
+                        == IsolationMode::WorktreePerMember
+            }
+        };
+    let integration = if ssh {
+        let result = mh_acp::ssh_worktrees::ensure_integration(
+            &root_path,
+            &sid,
+            &state.switch.app_paths.data_dir,
+        )
+        .await;
+        match result {
+            Ok(checkout) => Some(checkout),
+            Err(error) => {
+                let _ = prune_session_worktrees(&root_path, &sid).await;
+                return Err(err_resp(StatusCode::CONFLICT, error.to_string()));
+            }
         }
-    };
-    let integration = if managed_workspace.is_some() && git_workspace {
+    } else if managed_workspace.is_some() && git_workspace {
         mh_acp::worktree::initialize_quick_session(&root_path, &sid, want_worktree)
             .await
             .map_err(|error| {
@@ -1123,7 +1253,7 @@ async fn create_session_workspace(
 
     let created = state.switch.store.create_session_with_members(
         CreateSessionParams {
-            id: Some(sid),
+            id: Some(sid.clone()),
             project_id,
             title: clean_title,
             base_branch: integration.as_ref().and_then(|int| int.base_branch.clone()),
@@ -1159,8 +1289,11 @@ async fn create_session_workspace(
         Err(error) => {
             if managed_workspace.is_none()
                 && let Some(int) = integration
-                && let Err(cleanup) =
+                && let Err(cleanup) = if ssh {
+                    prune_session_worktrees(&root_path, &sid).await
+                } else {
                     mh_acp::worktree::discard_new_integration_worktree(&root_path, &int).await
+                }
             {
                 return Err(err_resp(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1357,9 +1490,21 @@ pub async fn patch_project(
         .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
     state
         .switch
-        .project_directory(&project.root_path)
+        .project_workspace_root(&project)
         .map_err(map_switch_err)?;
     validate_vfs_backend(body.workspace_backend, project.is_git_repo)?;
+    if project.kind == mh_core::ProjectKind::Ssh
+        && (body.workspace_backend == Some(mh_core::WorkspaceBackendKind::Native)
+            || body
+                .cow_seed_dirs
+                .as_ref()
+                .is_some_and(|dirs| !dirs.is_empty()))
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "SSH projects use virtual worktrees with no local seed directories.",
+        ));
+    }
     let cow_seed_dirs = body
         .cow_seed_dirs
         .as_deref()
@@ -1441,6 +1586,19 @@ pub async fn patch_session(
         .get_session(&session_id)
         .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
 
+    if body.workspace_backend_override.flatten() == Some(mh_core::WorkspaceBackendKind::Native)
+        && let Some(project) = &existing.project_id
+        && state
+            .switch
+            .store
+            .get_project(project)
+            .is_ok_and(|project| project.kind == mh_core::ProjectKind::Ssh)
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "SSH projects require virtual worktrees.",
+        ));
+    }
     validate_vfs_backend(
         body.workspace_backend_override.flatten(),
         existing.isolation_mode == IsolationMode::WorktreePerMember,
@@ -1497,15 +1655,24 @@ pub async fn patch_session(
                 } else {
                     None
                 };
-                let int = mh_acp::worktree::ensure_integration_with_backend(
-                    &repo_root,
-                    &session_id,
-                    vfs.as_ref().map_or(
-                        mh_acp::worktree::WorkspaceBackend::Native(Default::default()),
-                        mh_acp::worktree::WorkspaceBackend::Vfs,
-                    ),
-                )
-                .await
+                let int = if mh_acp::ssh_worktrees::is_remote(&repo_root) {
+                    mh_acp::ssh_worktrees::ensure_integration(
+                        &repo_root,
+                        &session_id,
+                        &state.switch.app_paths.data_dir,
+                    )
+                    .await
+                } else {
+                    mh_acp::worktree::ensure_integration_with_backend(
+                        &repo_root,
+                        &session_id,
+                        vfs.as_ref().map_or(
+                            mh_acp::worktree::WorkspaceBackend::Native(Default::default()),
+                            mh_acp::worktree::WorkspaceBackend::Vfs,
+                        ),
+                    )
+                    .await
+                }
                 .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
                 let int_wt = dunce::simplified(&int.path).to_string_lossy().into_owned();
                 state
@@ -3032,7 +3199,7 @@ async fn compute_storage_summary(
         .filter_map(|project| {
             Some((
                 switch
-                    .project_directory(&project.root_path)
+                    .project_workspace_root(project)
                     .ok()?
                     .join(".meta-harness/worktrees"),
                 false,
@@ -3174,7 +3341,7 @@ pub async fn cleanup_storage_handler(
             .list_projects()
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         for proj in &projects {
-            let Ok(project_root) = state.switch.project_directory(&proj.root_path) else {
+            let Ok(project_root) = state.switch.project_workspace_root(proj) else {
                 continue;
             };
             let wt_root = project_root.join(".meta-harness").join("worktrees");

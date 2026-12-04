@@ -8,6 +8,7 @@
 - Give executors the first attempt to resolve integration conflicts. Run configurable post-merge checks with a Fix action for failures.
 - Configure read-only personas and workspace-relative write scopes for members and dispatches. Read-only turns reuse the integration checkout. Linux container workers receive filesystem restrictions, and worker processes drop ambient credentials.
 - Offer opt-in virtual Git worktrees backed by a shared Git blob cache and sparse copy-on-write edits. The Git fsmonitor bridge reports dirty paths over authenticated loopback.
+- Open SSH Git repositories with local ACP harnesses. Sync edits before remote terminal and check commands, and review and promote Git changes on the SSH host.
 
 ## 0.24.1
 

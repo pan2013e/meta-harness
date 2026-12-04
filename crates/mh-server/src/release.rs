@@ -3,7 +3,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json,
     extract::{Query, State},
@@ -26,6 +25,36 @@ const RELEASES_URL: &str = "https://github.com/pan2013e/meta-harness/releases";
 const LATEST_URL: &str = "https://api.github.com/repos/pan2013e/meta-harness/releases/latest";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReleaseError {
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Version(#[from] semver::Error),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{message}")]
+    Context {
+        message: String,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+}
+
+type Result<T> = std::result::Result<T, ReleaseError>;
+
+fn with_context<E>(message: impl Into<String>) -> impl FnOnce(E) -> ReleaseError
+where
+    E: std::error::Error + Send + Sync + 'static,
+{
+    |error| ReleaseError::Context {
+        message: message.into(),
+        source: Box::new(error),
+    }
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -112,7 +141,7 @@ pub async fn check_handler(
     Ok(Json(report))
 }
 
-fn update_api_error(error: anyhow::Error) -> (StatusCode, Json<serde_json::Value>) {
+fn update_api_error(error: ReleaseError) -> (StatusCode, Json<serde_json::Value>) {
     err_resp(StatusCode::BAD_GATEWAY, error.to_string())
 }
 
@@ -182,17 +211,17 @@ async fn latest_release(http: &Client) -> Result<Option<GithubRelease>> {
         .timeout(Duration::from_secs(15))
         .send()
         .await
-        .context("Could not reach GitHub Releases")?;
+        .map_err(with_context("Could not reach GitHub Releases"))?;
     let release = if response.status() == StatusCode::NOT_FOUND {
         None
     } else {
         Some(
             response
                 .error_for_status()
-                .context("GitHub release check failed")?
+                .map_err(with_context("GitHub release check failed"))?
                 .json()
                 .await
-                .context("Could not read the GitHub release")?,
+                .map_err(with_context("Could not read the GitHub release"))?,
         )
     };
     Ok(release)
@@ -202,7 +231,7 @@ fn stable_version(tag: &str) -> Result<Version> {
     tag.strip_prefix('v')
         .and_then(|v| Version::parse(v).ok())
         .filter(|v| v.pre.is_empty() && v.build.is_empty())
-        .context("Expected a stable release tag")
+        .ok_or_else(|| ReleaseError::Invalid("Expected a stable release tag".into()))
 }
 
 async fn image_published(version: &Version) -> Result<bool> {
@@ -336,35 +365,39 @@ fn inspect_release(
 
 async fn download(http: &Client, asset: &Asset, destination: &Path) -> Result<()> {
     let mut response = http
-        .get(Url::parse(&asset.url)?)
+        .get(Url::parse(&asset.url).map_err(with_context("Invalid release download URL"))?)
         .timeout(Duration::from_secs(8 * 60))
         .send()
         .await
-        .context("Could not download the release")?
+        .map_err(with_context("Could not download the release"))?
         .error_for_status()
-        .context("GitHub rejected the release download")?;
-    ensure!(
-        response
-            .content_length()
-            .is_none_or(|size| size == asset.size),
-        "Release download size did not match GitHub"
-    );
+        .map_err(with_context("GitHub rejected the release download"))?;
+    if response
+        .content_length()
+        .is_some_and(|size| size != asset.size)
+    {
+        return Err(ReleaseError::Invalid(
+            "Release download size did not match GitHub".into(),
+        ));
+    }
     let mut file = tokio::fs::File::create_new(destination).await?;
     let mut bytes = 0;
     let mut hash = digest::Context::new(&SHA256);
     while let Some(chunk) = response.chunk().await? {
         bytes += chunk.len() as u64;
-        ensure!(
-            bytes <= asset.size,
-            "Release download exceeded its declared size"
-        );
+        if bytes > asset.size {
+            return Err(ReleaseError::Invalid(
+                "Release download exceeded its declared size".into(),
+            ));
+        }
         hash.update(&chunk);
         file.write_all(&chunk).await?;
     }
-    ensure!(
-        bytes == asset.size && hash.finish().as_ref() == asset.digest,
-        "Release download failed SHA-256 verification"
-    );
+    if bytes != asset.size || hash.finish().as_ref() != asset.digest {
+        return Err(ReleaseError::Invalid(
+            "Release download failed SHA-256 verification".into(),
+        ));
+    }
     file.sync_all().await?;
     Ok(())
 }
@@ -380,24 +413,31 @@ pub async fn update_cli(check_only: bool) -> Result<()> {
             "GitHub has no published release yet. {}",
             report.release_url
         ),
-        UpdateStatus::Unsupported => bail!("Self-updates are unavailable on this platform."),
-        UpdateStatus::MissingAsset => bail!(
-            "Release {version} has no verified standalone binary for this platform. {}",
-            report.release_url
-        ),
+        UpdateStatus::Unsupported => {
+            return Err(ReleaseError::Invalid(
+                "Self-updates are unavailable on this platform.".into(),
+            ));
+        }
+        UpdateStatus::MissingAsset => {
+            return Err(ReleaseError::Invalid(format!(
+                "Release {version} has no verified standalone binary for this platform. {}",
+                report.release_url
+            )));
+        }
         UpdateStatus::Available if check_only => println!(
             "Meta-Harness {version} is available. Run `meta-harness update` to install it."
         ),
         UpdateStatus::Available => {
             let exe = dunce::canonicalize(std::env::current_exe()?)?;
             ensure_standalone_executable(&exe)?;
-            let asset = asset.context("Missing update download")?;
-            let install_dir = exe
-                .parent()
-                .context("The executable has no installation directory")?;
+            let asset =
+                asset.ok_or_else(|| ReleaseError::Invalid("Missing update download".into()))?;
+            let install_dir = exe.parent().ok_or_else(|| {
+                ReleaseError::Invalid("The executable has no installation directory".into())
+            })?;
             let mut lock_name = exe
                 .file_name()
-                .context("The executable has no filename")?
+                .ok_or_else(|| ReleaseError::Invalid("The executable has no filename".into()))?
                 .to_os_string();
             lock_name.push(".update.lock");
             let lock = std::fs::OpenOptions::new()
@@ -406,8 +446,11 @@ pub async fn update_cli(check_only: bool) -> Result<()> {
                 .create(true)
                 .truncate(false)
                 .open(install_dir.join(lock_name))
-                .context("Could not open the installation directory for updates")?;
-            lock.try_lock().context("Another update is in progress")?;
+                .map_err(with_context(
+                    "Could not open the installation directory for updates",
+                ))?;
+            lock.try_lock()
+                .map_err(with_context("Another update is in progress"))?;
             let staging = tempfile::Builder::new()
                 .prefix(".meta-harness-update-")
                 .tempdir_in(install_dir)?;
@@ -426,24 +469,26 @@ pub async fn update_cli(check_only: bool) -> Result<()> {
 
 #[cfg(not(windows))]
 fn replace_installed_binary(exe: &Path, binary: &Path, _staging: tempfile::TempDir) -> Result<()> {
-    std::fs::rename(binary, exe).context("Could not replace the installed executable")
+    std::fs::rename(binary, exe).map_err(with_context("Could not replace the installed executable"))
 }
 
 #[cfg(windows)]
 fn replace_installed_binary(exe: &Path, binary: &Path, staging: tempfile::TempDir) -> Result<()> {
     let backup = staging.path().join("previous.exe");
-    std::fs::rename(exe, &backup)
-        .context("Could not move the installed executable. Close Meta-Harness and try again")?;
+    std::fs::rename(exe, &backup).map_err(with_context(
+        "Could not move the installed executable. Close Meta-Harness and try again",
+    ))?;
     if let Err(error) = std::fs::rename(binary, exe) {
         if let Err(rollback) = std::fs::rename(&backup, exe) {
             let saved = staging.keep().join("previous.exe");
-            bail!(
+            return Err(ReleaseError::Invalid(format!(
                 "Could not install the update ({error}) or restore the previous executable ({rollback}). It was saved at {}",
                 saved.display()
-            );
+            )));
         }
-        return Err(error)
-            .context("Could not install the update. The previous executable was restored");
+        return Err(with_context(
+            "Could not install the update. The previous executable was restored",
+        )(error));
     }
     if let Err(error) = self_replace::self_delete_at(&backup) {
         let saved = staging.keep();
@@ -460,11 +505,14 @@ pub async fn stage_desktop_update(expected_version: &str) -> Result<PathBuf> {
     require_release_build()?;
     let http = github_client()?;
     let (report, asset) = check(&http, ArtifactKind::Desktop).await?;
-    ensure!(
-        report.latest_version.as_deref() == Some(expected_version),
-        "The GitHub release changed. Check for updates again."
-    );
-    let asset = asset.context("A verified desktop installer is unavailable")?;
+    if report.latest_version.as_deref() != Some(expected_version) {
+        return Err(ReleaseError::Invalid(
+            "The GitHub release changed. Check for updates again.".into(),
+        ));
+    }
+    let asset = asset.ok_or_else(|| {
+        ReleaseError::Invalid("A verified desktop installer is unavailable".into())
+    })?;
     let staging = tempfile::Builder::new()
         .prefix("meta-harness-update-")
         .tempdir()?;
@@ -477,7 +525,9 @@ pub fn install_cli(bin_dir: Option<PathBuf>) -> Result<()> {
     let source = std::env::current_exe()?;
     ensure_standalone_executable(&source)?;
     let dest = install_path(bin_dir)?;
-    let dir = dest.parent().context("Invalid installation directory")?;
+    let dir = dest
+        .parent()
+        .ok_or_else(|| ReleaseError::Invalid("Invalid installation directory".into()))?;
     std::fs::create_dir_all(dir)?;
     if dest.exists() && dunce::canonicalize(&source)? == dunce::canonicalize(&dest)? {
         println!("Meta-Harness is already installed at {}", dest.display());
@@ -485,11 +535,11 @@ pub fn install_cli(bin_dir: Option<PathBuf>) -> Result<()> {
     }
     let staged = tempfile::NamedTempFile::new_in(dir)?;
     std::fs::copy(&source, staged.path())?;
-    staged.persist_noclobber(&dest).with_context(|| {
-        format!(
+    staged.persist_noclobber(&dest).map_err(|error| {
+        with_context(format!(
             "Could not install to {}. Use `meta-harness update` for an existing installation.",
             dest.display()
-        )
+        ))(error)
     })?;
     println!("Installed Meta-Harness at {}", dest.display());
     if !std::env::var_os("PATH").is_some_and(|path| {
@@ -509,12 +559,14 @@ pub fn uninstall_cli(bin_dir: Option<PathBuf>) -> Result<()> {
     let exe = std::env::current_exe()?;
     ensure_standalone_executable(&exe)?;
     let installed = install_path(bin_dir)?;
-    ensure!(
-        dunce::canonicalize(&installed).ok().as_ref() == Some(&dunce::canonicalize(&exe)?),
-        "Run `uninstall` from the installed executable at {}",
-        installed.display()
-    );
-    self_replace::self_delete().context("Could not remove the installed executable")?;
+    if dunce::canonicalize(&installed).ok().as_ref() != Some(&dunce::canonicalize(&exe)?) {
+        return Err(ReleaseError::Invalid(format!(
+            "Run `uninstall` from the installed executable at {}",
+            installed.display()
+        )));
+    }
+    self_replace::self_delete()
+        .map_err(with_context("Could not remove the installed executable"))?;
     println!(
         "Removed Meta-Harness from {}. Sessions and settings were kept.",
         installed.display()
@@ -530,9 +582,11 @@ fn install_path(bin_dir: Option<PathBuf>) -> Result<PathBuf> {
             dirs::home_dir().map(|base| base.join(".local").join("bin"))
         }
     };
-    let dir = bin_dir
-        .or_else(default_bin)
-        .context("Pass --bin-dir to choose a user-writable installation directory")?;
+    let dir = bin_dir.or_else(default_bin).ok_or_else(|| {
+        ReleaseError::Invalid(
+            "Pass --bin-dir to choose a user-writable installation directory".into(),
+        )
+    })?;
     Ok(dir.join(if cfg!(windows) {
         "meta-harness.exe"
     } else {
@@ -542,23 +596,25 @@ fn install_path(bin_dir: Option<PathBuf>) -> Result<PathBuf> {
 
 fn ensure_standalone_executable(exe: &Path) -> Result<()> {
     // The bundled Rust process is owned by the Electron installer.
-    ensure!(
-        !exe.parent().and_then(Path::parent).is_some_and(|parent| {
-            parent
-                .file_name()
-                .is_some_and(|part| part.eq_ignore_ascii_case("resources"))
-                && parent.join("app.asar").is_file()
-        }),
-        "Use Settings → About to update a desktop installation."
-    );
+    if exe.parent().and_then(Path::parent).is_some_and(|parent| {
+        parent
+            .file_name()
+            .is_some_and(|part| part.eq_ignore_ascii_case("resources"))
+            && parent.join("app.asar").is_file()
+    }) {
+        return Err(ReleaseError::Invalid(
+            "Use Settings → About to update a desktop installation.".into(),
+        ));
+    }
     Ok(())
 }
 
 fn require_release_build() -> Result<()> {
-    ensure!(
-        is_release_build(),
-        "Run this command from a Meta-Harness release build."
-    );
+    if !is_release_build() {
+        return Err(ReleaseError::Invalid(
+            "Run this command from a Meta-Harness release build.".into(),
+        ));
+    }
     Ok(())
 }
 

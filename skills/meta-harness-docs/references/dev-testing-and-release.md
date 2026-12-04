@@ -50,6 +50,7 @@ Meta-Harness supports deterministic integration testing without external AI subs
   - `[MOCK:ORCH_AUTO]`, `[MOCK:CURATE]`, `[MOCK:SLEEP ms=... until="..."]`, `[MOCK:429]`, `[MOCK:CHILD_UPDATE]` — Cover quota-aware dispatch, memory curation, `<250 ms` cancellation, 429 failover, and child-session filtering.
 - See `crates/mh-server/tests/e2e_switch.rs` and `crates/mh-acp/tests/acp_integration.rs` for full end-to-end fixtures.
 - Server integration tests launch the mock agent and bridge from `mh-test-fixture`. Release builds package only the `meta-harness` executable and enforce the startup privilege check.
+- SSH integration tests use the fixture's local SSH shim and a temporary Git repository. Run on a host with a working virtual filesystem driver to exercise the full mount, delta sync, merge, and promotion flow. `MH_SSH_BIN` can select that shim for test binaries.
 
 ---
 

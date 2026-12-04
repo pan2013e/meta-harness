@@ -320,6 +320,34 @@ impl VirtualWorkspace {
         self.upper.dirty_paths()
     }
 
+    pub async fn discard_changes(&self, paths: &[RelPath]) -> Result<(), VfsError> {
+        let _guard = self.mutate.lock().await;
+        let mut state = self.upper.snapshot();
+        let mut removed = Vec::new();
+        let mut retired = Vec::new();
+        for path in paths {
+            if let Some(Record::Entry {
+                data: Some(file), ..
+            }) = state.records.remove(path)
+            {
+                retired.push(file);
+            }
+            if state.dirty.remove(path) {
+                removed.push(path.clone());
+            }
+        }
+        retired.retain(|file| {
+            !state.records.values().any(|record| {
+            matches!(record, Record::Entry { data: Some(existing), .. } if existing == file)
+        })
+        });
+        self.upper.replace(state, &removed)?;
+        for id in retired {
+            let _ = mh_core::scoped_file::remove_file(&self.upper.data_path(&id)?);
+        }
+        Ok(())
+    }
+
     pub fn fsmonitor_v2(&self, token: &str) -> Vec<u8> {
         self.upper.fsmonitor_v2(token)
     }

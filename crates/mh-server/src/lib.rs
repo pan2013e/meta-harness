@@ -232,6 +232,7 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::list_projects).post(routes::create_project),
         )
         .route("/api/projects/clone", post(project_clone::clone_project))
+        .route("/api/projects/ssh-check", post(routes::check_ssh_project))
         .route(
             "/api/projects/{id}",
             delete(routes::delete_project).patch(routes::patch_project),

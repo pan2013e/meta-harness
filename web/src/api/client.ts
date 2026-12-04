@@ -469,6 +469,14 @@ export const api = {
     apiFetch<{ project: Project }>("/api/projects/clone", {
       method: "POST", body: JSON.stringify({ source, destination }), signal,
     }),
+  checkSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").SshProjectLocation & { driver: VfsDriverStatus }>("/api/projects/ssh-check", {
+      method: "POST", body: JSON.stringify(location), signal,
+    }),
+  createSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) =>
+    apiFetch<{ project: Project }>("/api/projects", {
+      method: "POST", body: JSON.stringify({ kind: "ssh", ...location }), signal,
+    }),
   gitInitProject: (projectId: string) =>
     apiFetch<{ project: Project }>(
       `/api/projects/${encodeURIComponent(projectId)}/git-init`,

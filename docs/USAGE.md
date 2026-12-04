@@ -6,15 +6,18 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 
 ## 1. Workspaces: Projects vs. Quick Sessions
 
-Meta-Harness supports three workspace modes from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
+Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
+- **SSH Projects.** Choose **Open SSH repository** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host` and the Git repository’s absolute path on the host. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp x64 on Windows).
 - **Non-Git Folders.** Folders without `.git` run in serialized **Shared Folder** mode, or you can click **Initialize Git** directly from the sidebar or Welcome screen to enable full worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
 
 To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
+
+SSH projects use the harness profiles on the computer running Meta-Harness. Workspace files open through local mounts, and the ACP terminal, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back changes to tracked files when it exits. Use **Diff Review & Promote** to update the remote primary checkout. SSH terminal commands require an unrestricted member.
 
 ### Archiving, Restoring, & Deleting Sessions
 

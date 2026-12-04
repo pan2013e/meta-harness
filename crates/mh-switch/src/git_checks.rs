@@ -220,7 +220,7 @@ impl SwitchEngine {
             if let Some(path) = member.worktree_path.as_deref().map(Path::new)
                 && member.handle != exclude
                 && path != checkout
-                && path.join(".git").is_file()
+                && (path.join(".git").is_file() || mh_acp::ssh_worktrees::lookup(path).is_some())
             {
                 let lock = Arc::clone(
                     runtime

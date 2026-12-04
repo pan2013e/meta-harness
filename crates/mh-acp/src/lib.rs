@@ -17,6 +17,7 @@ pub mod worker_scope;
 pub use profile::{profile_config_file, resume_profile_session, store_profile_session};
 pub mod protocol;
 pub mod quota;
+pub mod ssh_worktrees;
 pub mod supervisor;
 mod trajectory;
 mod turn_activity;

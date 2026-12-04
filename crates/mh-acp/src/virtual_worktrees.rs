@@ -30,7 +30,7 @@ pub struct VfsWorktreeOptions {
 struct Registration {
     id: String,
     token: String,
-    hook: String,
+    hook: Option<String>,
     workspace: Arc<VirtualWorkspace>,
     mount: Mutex<Option<MountedWorkspace>>,
 }
@@ -52,7 +52,7 @@ fn registration(path: &Path) -> Option<Arc<Registration>> {
 }
 
 pub fn monitor_hook(path: &Path) -> Option<(String, String)> {
-    registration(path).map(|mount| (mount.hook.clone(), mount.token.clone()))
+    registration(path).and_then(|mount| Some((mount.hook.clone()?, mount.token.clone())))
 }
 
 pub fn workspace(path: &Path) -> Option<Arc<VirtualWorkspace>> {
@@ -223,7 +223,7 @@ pub(crate) async fn mount_existing(
     let registration = Arc::new(Registration {
         id,
         token,
-        hook: hook.clone(),
+        hook: Some(hook.clone()),
         workspace,
         mount: Mutex::new(Some(mounted)),
     });
@@ -247,6 +247,28 @@ pub(crate) async fn mount_existing(
         unmount(&path).await?;
     }
     configured
+}
+
+pub(crate) async fn mount_ssh(
+    path: &Path,
+    workspace: Arc<VirtualWorkspace>,
+) -> Result<(), AcpError> {
+    let path = dunce::canonicalize(path)?;
+    let mounted = MountedWorkspace::mount(Arc::clone(&workspace), &path)
+        .await
+        .map_err(vfs_error)?;
+    let registration = Arc::new(Registration {
+        id: String::new(),
+        token: String::new(),
+        hook: None,
+        workspace,
+        mount: Mutex::new(Some(mounted)),
+    });
+    map()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(path, registration);
+    Ok(())
 }
 
 pub(crate) fn vfs_error(error: mh_vfs::VfsError) -> AcpError {

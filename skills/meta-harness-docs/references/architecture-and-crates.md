@@ -1,6 +1,6 @@
 # Meta-Harness Architecture & Module Map
 
-Meta-Harness separates concerns across five strictly layered Rust crates (`Edition 2024`), a React 19 SPA (`web/`), an Electron shell (`desktop/`), and synchronization scripts (`scripts/`).
+Meta-Harness separates concerns across six layered Rust crates (`Edition 2024`), a React 19 SPA (`web/`), an Electron shell (`desktop/`), and synchronization scripts (`scripts/`).
 
 ---
 
@@ -10,6 +10,8 @@ Meta-Harness separates concerns across five strictly layered Rust crates (`Editi
 mh-core       (domain DTOs, mention parser, skill metadata, WaitForGraph, AppPaths, config, token estimator)
   ▲
 mh-store      (SQLite WAL + FTS5, projects, sessions, messages, trajectories, project facts, settings, skill states)
+  ▲
+mh-vfs        (Git tree sources, disk blob cache, writable overlay, and filesystem drivers)
   ▲
 mh-acp        (ACP JSON-RPC client & stdio supervisor, Git worktree broker, WorkspaceBroker permissions, quota probes, profiles)
   ▲
@@ -52,13 +54,23 @@ Never introduce upward or cyclic crate dependencies.
   - **v13:** `passkey_metadata` (labels, `created_at`, `last_used_at` referencing `passkeys`).
   - **v14:** `projects.in_recents` and `remembered_devices` (30-day persisted remote login token hashes and device metadata).
   - **v15:** `edited_harness_configs` (paths of active-profile harness config files edited in Meta-Harness for settings backups).
+  - **v16:** durable dispatch confirmations.
+  - **v17:** seed directories, post-merge checks, and session overrides.
+  - **v18:** workspace access scopes for personas and session members.
+  - **v19:** project workspace backend and session override.
+  - **v20:** project kind and SSH target and repository path.
 - `sessions.rs`, `messages.rs`, `trajectories.rs`, `memory.rs`, `settings.rs`, `skills.rs`, `projects.rs`, `passkeys.rs`, `devices.rs` — CRUD, passkey & remembered-device persistence, & sanitized FTS5 queries.
+
+### `crates/mh-vfs/src/`
+- `source.rs` and `ssh.rs` supply Git manifests and request blobs on demand. SSH uses persistent OpenSSH shell and binary Git batch channels.
+- `cache.rs`, `fs.rs`, and `upper.rs` store shared blobs and per-worktree changes. `mount.rs` selects FUSE, FUSE-T, or WinFsp on the host.
 
 ### `crates/mh-acp/src/`
 - `protocol.rs` & `client.rs` — ACP stdio JSON-RPC 2.0 client (`initialize`, `session/new`, `session/load`, `session/set_config_option`, `session/prompt`, `session/cancel`, `usage_update`, 25 ms delta coalescing, child-session isolation).
 - `supervisor.rs` — Lazy spawning keyed by `(session_id, member_handle)`, idle hibernation reaper (`idle_process_ttl_secs`), catalog cache, `run_ephemeral_prompt` (for auto-titling & intent classification), and native conversation archive/restore/delete hooks.
 - `broker.rs` & `approval.rs` — `WorkspaceBroker` handling `fs/read_text_file`, `fs/write_text_file`, `terminal/*`, `session/request_permission` (auto-allowing member worktree edits, project reads, read-only `skill_read_roots`, saved session patterns, and registered MCP switch tools), plus per-harness native approval-mode mapping.
 - `worktree.rs` (and `worktree/review.rs`) — Integration & lazy executor worktree lifecycle, auto-commit, fast-forward/merge/conflict detection, peer sync, bounded diff review, `merge`/`squash`/`patch` promotion, checkpointing, and pruning.
+- `virtual_worktrees.rs` mounts virtual checkouts and serves fsmonitor queries. `ssh_worktrees.rs` syncs sparse deltas, launches remote commands, and handles SSH checkout review and promotion.
 - `quota.rs`, `profile.rs`, `antigravity.rs`, `maintenance.rs`, `trajectory.rs`, `platform.rs`, `signal_scope.rs`, `worker_scope.rs`, `worker_process.rs`, `mock_agent.rs` — Quota probes, Antigravity CLI lifecycle helpers, CLI version and sign-in jobs, isolated profiles, trajectory normalization, process-tree guards, Linux Landlock ABI 6 per-member `worker-scope` subreapers (keeping detached demos controllable across ACP hibernation), and the deterministic mock ACP agent used in tests.
 
 ### `crates/mh-switch/src/`

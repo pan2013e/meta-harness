@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "mh-acp"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2912,7 +2912,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -2937,7 +2937,7 @@ dependencies = [
 
 [[package]]
 name = "mh-server"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -2972,6 +2972,7 @@ dependencies = [
  "subtle",
  "tao",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
@@ -2990,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "chrono",
  "libc",
@@ -3005,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "mh-switch"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3026,7 +3027,7 @@ dependencies = [
 
 [[package]]
 name = "mh-vfs"
-version = "0.27.0"
+version = "0.28.0"
 dependencies = [
  "async-trait",
  "dunce",

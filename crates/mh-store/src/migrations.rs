@@ -172,7 +172,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
 }
 
 pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
-    apply_migrations_through(conn, 19)
+    apply_migrations_through(conn, 20)
 }
 
 fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<(), StoreError> {
@@ -460,6 +460,17 @@ fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<()
              COMMIT;",
         )?;
     }
+    if current_ver < 20 && latest_version >= 20 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN kind TEXT NOT NULL DEFAULT 'local' CHECK (kind IN ('local', 'ssh'));
+             ALTER TABLE projects ADD COLUMN ssh_target TEXT;
+             ALTER TABLE projects ADD COLUMN ssh_remote_path TEXT;
+             CREATE UNIQUE INDEX projects_ssh_repository ON projects (ssh_target, ssh_remote_path) WHERE kind = 'ssh';
+             INSERT INTO schema_migrations (version) VALUES (20);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -468,6 +479,33 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn v20_preserves_local_projects_and_records_ssh_coordinates() {
+        use mh_core::ProjectKind;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v19.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 19).unwrap();
+            conn.execute_batch("INSERT INTO projects (id,name,root_path,created_at,last_opened_at) VALUES ('p','Old','/old',1,2);").unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let local = store.get_project("p").unwrap();
+        assert_eq!(local.kind, ProjectKind::Local);
+        assert_eq!((local.ssh_target, local.ssh_remote_path), (None, None));
+        let remote = store
+            .upsert_ssh_project("Work", "/local/work", "work", "/remote/repo")
+            .unwrap();
+        assert_eq!(remote.kind, ProjectKind::Ssh);
+        assert_eq!(remote.ssh_target.as_deref(), Some("work"));
+        assert_eq!(remote.ssh_remote_path.as_deref(), Some("/remote/repo"));
+        let reopened = store
+            .upsert_ssh_project("Reopened", "/unused", "work", "/remote/repo")
+            .unwrap();
+        assert_eq!(reopened.id, remote.id);
+        assert_eq!(reopened.root_path, remote.root_path);
+    }
 
     #[test]
     fn v19_upgrades_legacy_projects_to_the_native_backend() {

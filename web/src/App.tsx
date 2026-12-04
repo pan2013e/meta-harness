@@ -56,6 +56,7 @@ function AppContent() {
     setDiffModalOpen,
     createAndSelectProject,
     cloneAndSelectProject,
+    openSshProject,
     toggleSidebar,
     init,
   } = useAppStore(useShallow((state) => ({
@@ -77,6 +78,7 @@ function AppContent() {
     setDiffModalOpen: state.setDiffModalOpen,
     createAndSelectProject: state.createAndSelectProject,
     cloneAndSelectProject: state.cloneAndSelectProject,
+    openSshProject: state.openSshProject,
     toggleSidebar: state.toggleSidebar,
     init: state.init,
   })));
@@ -184,6 +186,7 @@ function AppContent() {
             onClose={() => setFolderModalOpen(false)}
             onSelect={(path, signal) => createAndSelectProject(path, undefined, signal)}
             onClone={cloneAndSelectProject}
+            onOpenSsh={openSshProject}
           />
         )}
         {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}

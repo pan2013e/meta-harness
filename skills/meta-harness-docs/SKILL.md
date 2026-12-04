@@ -18,6 +18,7 @@ Use this skill whenever you are operating inside Meta-Harness (coordinating with
 ## Core Capabilities at a Glance
 
 - **Per-Session Integration & Executor Worktrees**: Git-backed sessions create an integration branch (`mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`) and lazily spin up per-executor checkouts (`mh/<session_id>/exec-<handle>` under `_exec_<handle>`). Your main checkout stays clean until you click **Review & Promote** (`merge`, `squash`, or `patch`). Non-Git folders offer **Initialize Git** or serialized **Shared Folder** mode; **Quick Sessions** allocate Git-initialized scratch repos under `~/.meta-harness/workspaces/<session_id>`.
+- **SSH projects** Local ACP harnesses edit virtual worktrees while Git and terminal commands run on the SSH host. Use **Remote SSH** to check the existing OpenSSH connection and local filesystem driver.
 - **`HarnessAdapter` vs. `SessionMember`**: Each adapter (`codex`, `claude`, `antigravity`, or custom in `harnesses.toml`) tracks a CLI driver, discovered `configOptions` (models + reasoning efforts), sign-in profile (`default` or isolated `profile_dir`), and shared subscription quota pool. Session members (`@handle`) bind a role (`orchestrator`, `executor`, `both`), optional persona prompt, model/effort override, worktree, and `last_seen_msg_seq`.
 - **Parallel ACP + Single-Binary MCP Switch**: Harnesses communicate over ACP stdio JSON-RPC 2.0 and connect to the embedded MCP server (`meta-harness mcp-bridge`) for peer coordination (`chat_send_message`, cycle-checked `peer_consult`, `trajectory_read`, `memory_recall`, `orchestrator_dispatch`, `skill_list`, `skill_read`). Task questions use ACP session forms or `user_ask_question` and wait for your decision in chat.
 - **Agent Skills**: Standard `SKILL.md` bundles stored in `<MH_DATA_DIR>/skills/` or repo-local `.agents/skills/` are advertised to all harnesses (`<available_skills>`), invocable manually via `/skill-name` composer pills, or autonomously via `skill_list`/`skill_read` and read-only brokered file reads.
@@ -37,8 +38,8 @@ Read the targeted reference guide under this skill's directory (via `skill_read`
    - Settings panels, desktop clipboard and quote menus, release updates, and remote container HTTPS pairing, passkeys, and packages
 
 2. **[references/architecture-and-crates.md](references/architecture-and-crates.md)** — Repository layout, crate dependency DAG, and symbol map:
-   - Strictly unidirectional Rust crates: `mh-core` -> `mh-store` -> `mh-acp` -> `mh-switch` -> `mh-server`
-   - SQLite schema and migrations (`v1`–`v15`), REST routes and `/api/ws` events
+   - Rust crates flow from `mh-core` through `mh-store`, `mh-vfs`, `mh-acp`, and `mh-switch` to `mh-server`.
+   - SQLite schema and migrations (`v1`–`v20`), REST routes and `/api/ws` events
    - React 19 + TypeScript + Tailwind v4 + Zustand (`web/src/*`) and Electron launcher (`desktop/`)
 
 3. **[references/protocols-and-invariants.md](references/protocols-and-invariants.md)** — Mandatory architectural contracts (never violate):

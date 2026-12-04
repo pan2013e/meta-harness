@@ -15,7 +15,7 @@ import {
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
-import type { FsEntry } from "../../types/api";
+import type { FsEntry, SshProjectLocation, VfsDriverStatus } from "../../types/api";
 
 function stripOuterQuotes(raw: string): string {
   const s = raw.trim();
@@ -62,6 +62,7 @@ export function FolderPickerModal({
   onClose,
   onSelect,
   onClone,
+  onOpenSsh,
   initialMode = "open",
   purpose = "project",
 }: {
@@ -69,14 +70,22 @@ export function FolderPickerModal({
   purpose?: "project" | "skill";
   onSelect: (path: string, signal: AbortSignal) => Promise<void>;
   onClone?: (source: string, destination: string, signal: AbortSignal) => Promise<void>;
-  initialMode?: "open" | "clone";
+  onOpenSsh?: (location: SshProjectLocation, signal: AbortSignal) => Promise<void>;
+  initialMode?: "open" | "clone" | "ssh";
 }) {
   const projects = useAppStore((state) => state.projects);
   const pickingSkill = purpose === "skill";
-  const [mode, setMode] = useState(onClone && !pickingSkill ? initialMode : "open");
+  const [mode, setMode] = useState(() => pickingSkill ? "open" : initialMode === "ssh" && !onOpenSsh || initialMode === "clone" && !onClone ? "open" : initialMode);
   const cloning = mode === "clone";
-  const pickerTitle = pickingSkill ? "Select Skill Folder" : cloning ? "Clone Repository" : "Open Project Folder";
+  const remote = mode === "ssh";
+  const pickerTitle = pickingSkill ? "Select Skill Folder" : remote ? "Open SSH Repository" : cloning ? "Clone Repository" : "Open Project Folder";
   const cloneFormId = useId();
+  const [sshTarget, setSshTarget] = useState("");
+  const [sshPath, setSshPath] = useState("");
+  const [sshDriver, setSshDriver] = useState<VfsDriverStatus | null>(null);
+  const [sshError, setSshError] = useState("");
+  const location = { ssh_target: sshTarget.trim(), ssh_remote_path: sshPath.trim() };
+  const sshReady = Boolean(location.ssh_target && location.ssh_remote_path);
   const [repository, setRepository] = useState("");
   const [destinationDraft, setDestinationDraft] = useState<string | null>(null);
   const [cloneError, setCloneError] = useState("");
@@ -173,6 +182,22 @@ export function FolderPickerModal({
     });
   };
 
+  const showSshError = (error: unknown) => {
+    setSshDriver(null);
+    setSshError(error instanceof Error ? error.message : String(error));
+  };
+  const resetSshCheck = () => { setSshDriver(null); setSshError(""); };
+  const checkSsh = () => {
+    if (!sshReady) return;
+    resetSshCheck();
+    void submit(async (signal) => {
+      const result = await api.checkSshProject(location, signal);
+      if (signal.aborted) return;
+      setSshPath(result.ssh_remote_path);
+      setSshDriver(result.driver);
+    }, showSshError);
+  };
+
   const selectCloneDestination = (path: string) => {
     setDestinationDraft(path);
     setCloneError("");
@@ -224,7 +249,9 @@ export function FolderPickerModal({
             <div className="flex items-center gap-1">
               <h2 className="text-sm font-semibold text-ink">{pickerTitle}</h2>
               <HelpBubble topic={pickerTitle}>
-                {pickingSkill ? "Browse directories or paste the path to a skill folder." : cloning
+                {pickingSkill ? "Browse directories or paste the path to a skill folder." : remote
+                  ? "Connect using your existing OpenSSH configuration and host keys. Enter a Git repository path on the remote host."
+                  : cloning
                   ? "Browse to a parent folder to suggest a new checkout path, or select an empty folder to clone into it. Cloning continues if you close the picker."
                   : "Browse directories or paste the path to a local repository."}
               </HelpBubble>
@@ -240,7 +267,33 @@ export function FolderPickerModal({
           </button>
         </div>
 
-        <div className="p-4 space-y-3 overflow-y-auto">
+        {!pickingSkill && onOpenSsh && (
+          <div role="tablist" aria-label="Project location" className="flex gap-1 border-b border-line px-4 pt-2">
+            <button type="button" role="tab" aria-selected={!remote} disabled={submitting || creating}
+              className={`settings-button ${!remote ? "text-brand-ink" : ""}`} onClick={() => setMode("open")}>Local Folder</button>
+            <button type="button" role="tab" aria-selected={remote} disabled={submitting || creating}
+              className={`settings-button ${remote ? "text-brand-ink" : ""}`} onClick={() => setMode("ssh")}>Remote SSH</button>
+          </div>
+        )}
+        {remote ? (
+          <div role="tabpanel" aria-label="Remote SSH" className="grid gap-3 p-4 text-xs">
+            <label className="grid gap-1.5">
+              <span className="font-medium">SSH target</span>
+              <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
+                className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); }} />
+            </label>
+            <label className="grid gap-1.5">
+              <span className="font-medium">Remote repository path</span>
+              <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" spellCheck={false} autoCapitalize="off"
+                className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); }} />
+            </label>
+            <div><button type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test Connection &amp; Driver</button></div>
+            {sshError && <p role="alert" className="break-words text-neg">{sshError}</p>}
+            {sshDriver && <p role={sshDriver.available ? "status" : "alert"} className={sshDriver.available ? "text-pos" : "text-neg"}>
+              SSH connection verified. {sshDriver.detail}
+            </p>}
+          </div>
+        ) : <div className="p-4 space-y-3 overflow-y-auto">
           {/* Path Input + Go */}
           <div className="flex gap-2">
             <input
@@ -363,12 +416,12 @@ export function FolderPickerModal({
           )}
 
           {/* Recent Projects */}
-          {projects.length > 0 && (
+          {projects.some((project) => project.kind !== "ssh") && (
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="text-[10px] uppercase tracking-wider font-semibold text-ink-muted mr-1">
                 Recent:
               </span>
-              {projects.slice(0, 4).map((p) => (
+              {projects.filter((project) => project.kind !== "ssh").slice(0, 4).map((p) => (
                 <button
                   key={p.id}
                   type="button"
@@ -470,12 +523,12 @@ export function FolderPickerModal({
               })
             )}
           </div>
-        </div>
+        </div>}
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-line bg-elevated/50 flex items-center justify-between gap-3">
           <span className={`${cloning ? "hidden sm:block " : ""}truncate font-mono text-[11px] text-ink-muted`}>
-            {cloning ? (destination ? `Target: ${destination}` : "Use a new or empty folder")
+            {remote ? "" : cloning ? (destination ? `Target: ${destination}` : "Use a new or empty folder")
               : effectiveTarget ? `Target: ${effectiveTarget}` : "Select a folder above or paste path"}
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -489,8 +542,8 @@ export function FolderPickerModal({
             <button
               type={cloning ? "submit" : "button"}
               form={cloning ? cloneFormId : undefined}
-              disabled={(cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
-              onClick={cloning ? undefined : () => void submitPath(effectiveTarget)}
+              disabled={(remote ? !sshReady || sshDriver?.available === false : cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
+              onClick={remote ? () => { if (onOpenSsh) void submit((signal) => onOpenSsh(location, signal), showSshError); } : cloning ? undefined : () => void submitPath(effectiveTarget)}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}

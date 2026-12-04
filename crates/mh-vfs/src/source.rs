@@ -148,7 +148,7 @@ pub(crate) fn parse_tree(bytes: &[u8]) -> Result<RamTreeManifest, VfsError> {
     RamTreeManifest::new(entries)
 }
 
-struct Batch {
+pub(crate) struct Batch {
     child: Child,
     _tree: ProcessTreeGuard,
     input: ChildStdin,
@@ -156,7 +156,7 @@ struct Batch {
 }
 
 impl Batch {
-    fn new(mut command: Command) -> Result<Self, VfsError> {
+    pub(crate) fn new(mut command: Command) -> Result<Self, VfsError> {
         let mut child = command
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
@@ -178,7 +178,11 @@ impl Batch {
         })
     }
 
-    async fn fetch(&mut self, oid: &BlobId) -> Result<Vec<u8>, VfsError> {
+    pub(crate) fn running(&mut self) -> Result<bool, VfsError> {
+        Ok(self.child.try_wait()?.is_none())
+    }
+
+    pub(crate) async fn fetch(&mut self, oid: &BlobId) -> Result<Vec<u8>, VfsError> {
         self.input.write_all(oid.as_str().as_bytes()).await?;
         self.input.write_all(b"\n").await?;
         self.input.flush().await?;

@@ -251,7 +251,7 @@ async fn resolve_pty_cwd(
                 .switch
                 .validate_managed_path(&path)
                 .map_err(|e| (StatusCode::FORBIDDEN, e.to_string()))?;
-            if path.join(".git").is_file() {
+            if path.join(".git").is_file() || mh_acp::ssh_worktrees::lookup(&path).is_some() {
                 return Ok(path);
             }
             let branch = sess.integration_branch.as_deref().ok_or_else(|| {
@@ -435,7 +435,38 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         return;
     };
 
-    let cmd = build_utf8_shell_command(&cwd, container);
+    let remote_command = if let Some(remote) = mh_acp::ssh_worktrees::lookup(&cwd) {
+        let prepared = tokio::select! {
+            () = access.clone().expires() => { close_expired_socket(&mut initial.socket).await; return; }
+            result = tokio::time::timeout(Duration::from_secs(15), remote.prepare_command(std::path::Path::new(""), "exec sh +m -i", true)) => result,
+        };
+        match prepared {
+            Ok(Ok(command)) => Some(command),
+            result => {
+                let message = match result {
+                    Ok(Err(error)) => error.to_string(),
+                    _ => "The SSH worktree is busy. Try opening the shell again.".into(),
+                };
+                send_json(
+                    &mut initial.socket,
+                    json!({ "type": "error", "message": message }),
+                )
+                .await;
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let cmd = if let Some(remote) = &remote_command {
+        let mut cmd = CommandBuilder::new(&remote.program);
+        cmd.args(&remote.args);
+        cmd.cwd(dunce::simplified(&cwd));
+        cmd.env("TERM", "xterm-256color");
+        cmd
+    } else {
+        build_utf8_shell_command(&cwd, container)
+    };
     #[cfg(target_os = "linux")]
     let cmd = {
         let mut cmd = cmd;
@@ -668,6 +699,11 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         let _ = child.wait();
     })
     .await;
+    if let Some(remote) = remote_command
+        && let Err(error) = remote.finish(true).await
+    {
+        tracing::debug!(%error, "Could not finish the SSH Web Shell");
+    }
 }
 
 #[derive(Default)]

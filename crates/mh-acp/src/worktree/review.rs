@@ -26,6 +26,22 @@ pub async fn get_session_diff_summary(
     base_commit: Option<&str>,
     integration_branch: &str,
 ) -> Result<SessionDiffSummary, AcpError> {
+    if crate::ssh_worktrees::is_remote(project_root) {
+        return crate::ssh_worktrees::review_diff(
+            project_root,
+            worktree,
+            base_branch,
+            base_commit,
+            integration_branch,
+            false,
+        )
+        .await
+        .map(|report| SessionDiffSummary {
+            integration_branch: report.integration_branch,
+            ahead_commits: report.ahead_commits,
+            diff_stat: report.diff_stat,
+        });
+    }
     let review = Review::open(project_root, worktree, base_branch, base_commit).await?;
     review.summary(integration_branch).await
 }
@@ -37,6 +53,17 @@ pub async fn get_session_diff(
     base_commit: Option<&str>,
     integration_branch: &str,
 ) -> Result<SessionDiffReport, AcpError> {
+    if crate::ssh_worktrees::is_remote(project_root) {
+        return crate::ssh_worktrees::review_diff(
+            project_root,
+            worktree,
+            base_branch,
+            base_commit,
+            integration_branch,
+            true,
+        )
+        .await;
+    }
     let review = Review::open(project_root, worktree, base_branch, base_commit).await?;
     let (summary, (unified_diff, truncated), checkout) = tokio::try_join!(
         review.summary(integration_branch),

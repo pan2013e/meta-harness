@@ -9,6 +9,7 @@ pub mod mount;
 mod native_fuse;
 mod seed;
 pub mod source;
+pub mod ssh;
 pub mod upper;
 
 pub use cache::BlobCache;

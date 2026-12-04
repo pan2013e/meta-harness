@@ -136,7 +136,7 @@ interface AppState {
   theme: ThemeId;
   sidebarCollapsed: boolean;
   folderModalOpen: boolean;
-  projectPickerMode: "open" | "clone";
+  projectPickerMode: "open" | "clone" | "ssh";
   settingsOpen: boolean;
   settingsSection: SettingsSection;
   memoryModalOpen: boolean;
@@ -215,7 +215,7 @@ interface AppState {
 
   setTheme: (theme: ThemeId) => void;
   toggleSidebar: () => void;
-  setFolderModalOpen: (open: boolean, mode?: "open" | "clone") => void;
+  setFolderModalOpen: (open: boolean, mode?: "open" | "clone" | "ssh") => void;
   setSettingsOpen: (open: boolean) => void;
   setSettingsSection: (section: SettingsSection) => void;
   setMemoryModalOpen: (open: boolean) => void;
@@ -239,6 +239,7 @@ interface AppState {
   selectProject: (projectId: string | null, sessionId?: string | null, preload?: Pick<WorkspaceBootstrap, "sessions" | "chat">) => Promise<void>;
   createAndSelectProject: (rootPath: string, name?: string, signal?: AbortSignal) => Promise<void>;
   cloneAndSelectProject: (source: string, destination: string, signal?: AbortSignal) => Promise<void>;
+  openSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
   selectSession: (sessionId: string, preload?: ChatSnapshot) => Promise<void>;
@@ -904,6 +905,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     cloneAndSelectProject: async (source, destination, signal) => {
       const { project } = await api.cloneProject(source, destination, signal);
+      await openAddedProject(project, signal);
+    },
+
+    openSshProject: async (location, signal) => {
+      const { project } = await api.createSshProject(location, signal);
       await openAddedProject(project, signal);
     },
 

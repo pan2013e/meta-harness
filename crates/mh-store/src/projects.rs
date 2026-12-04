@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension, params};
 
-use mh_core::{Project, WorkspaceBackendKind};
+use mh_core::{Project, ProjectKind, WorkspaceBackendKind};
 
 use crate::{Store, StoreError, from_json_column, now_millis};
 
@@ -11,7 +11,7 @@ pub struct PatchProjectParams {
     pub workspace_backend: Option<WorkspaceBackendKind>,
 }
 
-const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend";
+const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend, kind, ssh_target, ssh_remote_path";
 
 impl Store {
     pub fn upsert_project(
@@ -25,7 +25,9 @@ impl Store {
 
         if let Some(existing) = conn
             .query_row(
-                &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE root_path = ?1"),
+                &format!(
+                    "SELECT {PROJECT_COLUMNS} FROM projects WHERE root_path = ?1 AND kind = 'local'"
+                ),
                 params![root_path],
                 map_project_row,
             )
@@ -62,7 +64,31 @@ impl Store {
             check_command: None,
             cow_seed_dirs: Vec::new(),
             workspace_backend: WorkspaceBackendKind::Native,
+            kind: ProjectKind::Local,
+            ssh_target: None,
+            ssh_remote_path: None,
         })
+    }
+
+    pub fn upsert_ssh_project(
+        &self,
+        name: &str,
+        root_path: &str,
+        target: &str,
+        remote_path: &str,
+    ) -> Result<Project, StoreError> {
+        let now = now_millis();
+        let id = format!("proj_{}", uuid::Uuid::new_v4().simple());
+        self.conn()?.query_row(
+            &format!("INSERT INTO projects
+                (id, name, root_path, is_git_repo, created_at, last_opened_at, workspace_backend, kind, ssh_target, ssh_remote_path)
+             VALUES (?1, ?2, ?3, 1, ?4, ?4, 'vfs', 'ssh', ?5, ?6)
+             ON CONFLICT (ssh_target, ssh_remote_path) WHERE kind = 'ssh' DO UPDATE SET
+                name = excluded.name, last_opened_at = excluded.last_opened_at, in_recents = 1
+             RETURNING {PROJECT_COLUMNS}"),
+            params![id, name, root_path, now, target, remote_path],
+            map_project_row,
+        ).map_err(Into::into)
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
@@ -179,6 +205,13 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         check_command: row.get(7)?,
         cow_seed_dirs: from_json_column(row.get_ref(8)?.as_str()?, 8)?,
         workspace_backend: WorkspaceBackendKind::parse(row.get_ref(9)?.as_str()?),
+        kind: if row.get_ref(10)?.as_str()? == "ssh" {
+            ProjectKind::Ssh
+        } else {
+            ProjectKind::Local
+        },
+        ssh_target: row.get(11)?,
+        ssh_remote_path: row.get(12)?,
     })
 }
 

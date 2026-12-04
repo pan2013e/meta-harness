@@ -16,6 +16,322 @@ use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 // watchdog latency set their own deadlines.
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
+    use mh_core::{Project, WsEvent};
+    use std::path::Path;
+
+    let (base, engine, server, temporary, paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let root = temporary.path().join("remote repository");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("conflict.txt"), "original").unwrap();
+    std::fs::write(root.join("tracked.txt"), "original tracked").unwrap();
+    std::fs::write(root.join("fixture-ssh-resolution"), "executor").unwrap();
+    std::fs::write(root.join("shared.bin"), b"before\0after\n").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let original = mh_acp::get_head_sha(&root).await.unwrap();
+    let branch = mh_acp::inspect_repo(&root).await.head_branch.unwrap();
+    let remote_path = dunce::simplified(&root)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let remote_path = if cfg!(windows) {
+        format!("/{}{}", &remote_path[..1], &remote_path[2..])
+    } else {
+        remote_path
+    };
+    std::fs::write(temporary.path().join(".ssh-fixture"), "").unwrap();
+    let target = format!(
+        "fixture-{}",
+        hex::encode(temporary.path().to_string_lossy().as_bytes())
+    );
+    let location = json!({"kind":"ssh", "ssh_target":target, "ssh_remote_path":remote_path});
+    let check = format!("{base}/api/projects/ssh-check");
+    let untrusted: Value = http
+        .post(&check)
+        .json(&json!({"ssh_target":"untrusted-fixture","ssh_remote_path":remote_path}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        untrusted["error"]
+            .as_str()
+            .unwrap()
+            .contains("Host key verification failed")
+    );
+
+    let attach = || {
+        http.post(format!("{base}/api/projects"))
+            .json(&location)
+            .send()
+    };
+    if !mh_acp::virtual_worktrees::probe_vfs_driver().available {
+        assert_eq!(
+            attach().await.unwrap().status(),
+            reqwest::StatusCode::CONFLICT
+        );
+        server.abort();
+        return;
+    }
+    let probe: Value = http
+        .post(check)
+        .json(&location)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(probe["driver"]["available"], true);
+    let attached: Value = attach()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project: Project = serde_json::from_value(attached["project"].clone()).unwrap();
+    assert_eq!(project.kind, mh_core::ProjectKind::Ssh);
+    let root_url = format!("{base}/api/projects/{}", project.id);
+    let created = http.post(format!("{root_url}/sessions")).json(&json!({"title":"SSH fixture","orchestrator_member":"codex","permission_policy":"full_access"})).send().await.unwrap();
+    let status = created.status();
+    let created: Value = created.json().await.unwrap();
+    assert!(status.is_success(), "{created}");
+    let session: mh_core::Session = serde_json::from_value(created["session"].clone()).unwrap();
+    let checkout = session
+        .integration_wt_path
+        .as_deref()
+        .map(Path::new)
+        .unwrap();
+    let root_local = Path::new(&project.root_path);
+    let integration = session.integration_branch.as_deref().unwrap();
+    let left = engine
+        .ensure_executor_checkout(&session, root_local, integration, "codex")
+        .await
+        .unwrap();
+    let right = engine
+        .ensure_executor_checkout(&session, root_local, integration, "claude")
+        .await
+        .unwrap();
+    let control = temporary.path().join("ssh-control.log");
+    assert_eq!(
+        std::fs::read_to_string(&control)
+            .unwrap()
+            .matches("ls-tree -r -z --long")
+            .count(),
+        1
+    );
+    let (left_blob, right_blob) = tokio::join!(
+        tokio::fs::read(left.path.join("shared.bin")),
+        tokio::fs::read(right.path.join("shared.bin"))
+    );
+    assert_eq!(left_blob.unwrap(), b"before\0after\n");
+    assert_eq!(right_blob.unwrap(), b"before\0after\n");
+    assert_eq!(
+        std::fs::read_to_string(temporary.path().join("ssh-blobs.log"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    assert!(
+        paths
+            .data_dir
+            .join("cache/ssh-manifests")
+            .join(&original)
+            .is_file()
+    );
+
+    engine
+        .config
+        .write()
+        .await
+        .git
+        .sync_idle_worktrees_after_merge = false;
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let mut events = engine.events_tx.subscribe();
+    let pending = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let id = session.id.clone();
+        async move {
+            engine
+                .execute_member_turn(
+                    &id,
+                    "parallel",
+                    task_for(
+                        "claude",
+                        r#"[MOCK:WRITE path="conflict.txt" content="claude edit"] [MOCK:ASK_USER]"#,
+                    ),
+                    TurnPurpose::Normal,
+                )
+                .await
+        }
+    });
+    let question = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.session_id == session.id
+                && message.kind == MessageKind::UserQuestion
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(right.path.join("conflict.txt")).unwrap(),
+        "claude edit"
+    );
+    assert_eq!(
+        std::fs::read_to_string(left.path.join("conflict.txt")).unwrap(),
+        "original"
+    );
+
+    let session_url = format!("{base}/api/sessions/{}", session.id);
+    let check_command =
+        "test -f .git && test $(cat tracked.txt) = returned && printf 'remote check passed'";
+    http.patch(&session_url)
+        .json(&json!({"check_command_override": check_command}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let codex = task_for(
+        "codex",
+        r#"[MOCK:WRITE path="conflict.txt" content="codex edit"] [MOCK:SH cmd="test -f .git && test $(cat conflict.txt | cut -c1-5) = codex && printf returned > tracked.txt"]"#,
+    );
+    tokio::time::timeout(
+        FIXTURE_TIMEOUT,
+        engine.execute_member_turn(&session.id, "clean", codex, TurnPurpose::Normal),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let remote_integration = root
+        .join(".meta-harness/worktrees")
+        .join(&session.id)
+        .join("_integration");
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("tracked.txt")).unwrap(),
+        "returned"
+    );
+    assert_eq!(
+        std::fs::read_to_string(remote_integration.join("conflict.txt")).unwrap(),
+        "codex edit"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("conflict.txt")).unwrap(),
+        "original"
+    );
+    let check = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::GitCheckUpdated { check, .. } = events.recv().await.unwrap()
+                && check.status != mh_core::GitCheckOutcome::Running
+            {
+                break check;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        check.status,
+        mh_core::GitCheckOutcome::Passed,
+        "{}",
+        check.output_excerpt
+    );
+    assert!(check.output_excerpt.contains("remote check passed"));
+
+    http.post(format!("{session_url}/questions/{}", question.id))
+        .json(&json!({"action":"decline"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, pending)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while std::fs::read_to_string(remote_integration.join("conflict.txt"))
+            .ok()
+            .as_deref()
+            != Some("executor resolved")
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        engine
+            .store
+            .list_messages(&session.id, None, 100)
+            .unwrap()
+            .iter()
+            .any(
+                |message| message.metadata["executor_conflict_resolution"].is_object()
+                    && message.content.contains("exited with 0")
+            )
+    );
+    assert_eq!(mh_acp::get_head_sha(&root).await.unwrap(), original);
+    let reviewed: Value = http
+        .get(format!("{session_url}/diff"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reviewed["diff"]["project_checkout"]["head_sha"], original);
+    assert!(
+        reviewed["diff"]["unified_diff"]
+            .as_str()
+            .unwrap()
+            .contains("executor resolved")
+    );
+    let response = http
+        .post(format!("{session_url}/promote"))
+        .json(&json!({"mode":"merge","expected_target_sha":original}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let promoted: Value = response.json().await.unwrap();
+    assert!(status.is_success(), "{promoted}");
+    assert_eq!(promoted["result"]["target_branch"], branch);
+    assert_eq!(
+        std::fs::read_to_string(root.join("conflict.txt")).unwrap(),
+        "executor resolved"
+    );
+    assert_eq!(
+        mh_acp::get_head_sha(&root).await.as_deref(),
+        promoted["result"]["new_head_sha"].as_str()
+    );
+    http.patch(&session_url)
+        .json(&json!({"archived":true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(!remote_integration.exists());
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
 fn task_for(target: &str, brief: &str) -> DispatchTaskSpec {
     DispatchTaskSpec {
         access: Default::default(),

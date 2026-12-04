@@ -11,7 +11,7 @@ use mh_acp::{
         ensure_integration_with_backend, ensure_member_with_backend, member_worktree_path,
     },
 };
-use mh_core::{IsolationMode, Session, WorkspaceBackendKind};
+use mh_core::{IsolationMode, Project, ProjectKind, Session, WorkspaceBackendKind};
 
 use crate::{SwitchEngine, SwitchError};
 
@@ -30,17 +30,66 @@ impl IdleMemberObserver for WorkspaceReaper {
 }
 
 impl SwitchEngine {
+    pub fn allow_ssh_projects(&self) -> Result<(), SwitchError> {
+        if self.remote_project_root.is_some()
+            && std::env::var_os("MH_ALLOW_REMOTE_SSH").as_deref() != Some("1".as_ref())
+        {
+            return Err(SwitchError::Validation(
+                "The container operator has disabled outbound SSH projects.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn project_workspace_root(&self, project: &Project) -> Result<PathBuf, SwitchError> {
+        if project.kind == ProjectKind::Local {
+            return self.project_directory(&project.root_path);
+        }
+        self.allow_ssh_projects()?;
+        let root = dunce::canonicalize(&project.root_path)?;
+        let parent = dunce::canonicalize(self.app_paths.workspaces_dir.join("ssh-projects"))?;
+        if root.parent() != Some(parent.as_path()) {
+            return Err(SwitchError::Validation(
+                "Invalid managed SSH project directory.".into(),
+            ));
+        }
+        let target = project
+            .ssh_target
+            .as_deref()
+            .ok_or_else(|| SwitchError::Validation("Missing SSH target.".into()))?;
+        let path = project
+            .ssh_remote_path
+            .as_deref()
+            .ok_or_else(|| SwitchError::Validation("Missing SSH repository path.".into()))?;
+        mh_acp::ssh_worktrees::register(
+            &root,
+            target,
+            path,
+            &self.self_exe,
+            &self.app_paths.data_dir,
+        )?;
+        Ok(root)
+    }
+
     pub fn workspace_backend_kind(
         &self,
         session: &Session,
     ) -> Result<WorkspaceBackendKind, SwitchError> {
-        if let Some(kind) = session.workspace_backend_override {
-            return Ok(kind);
+        let project = session
+            .project_id
+            .as_deref()
+            .map(|id| self.store.get_project(id))
+            .transpose()?;
+        if project
+            .as_ref()
+            .is_some_and(|project| project.kind == ProjectKind::Ssh)
+        {
+            return Ok(WorkspaceBackendKind::Vfs);
         }
-        Ok(match session.project_id.as_deref() {
-            Some(id) => self.store.get_project(id)?.workspace_backend,
-            None => WorkspaceBackendKind::Native,
-        })
+        Ok(session
+            .workspace_backend_override
+            .or_else(|| project.map(|project| project.workspace_backend))
+            .unwrap_or_default())
     }
 
     pub async fn vfs_options(
@@ -87,13 +136,15 @@ impl SwitchEngine {
         } else {
             root.to_owned()
         };
-        let (common, git_dir) =
-            if session.isolation_mode == IsolationMode::WorktreePerMember && !read_only {
-                let (common, git_dir) = mh_acp::worktree::scoped_git_directories(cwd).await?;
-                (Some(common), Some(git_dir))
-            } else {
-                (None, None)
-            };
+        let (common, git_dir) = if session.isolation_mode == IsolationMode::WorktreePerMember
+            && !read_only
+            && !mh_acp::ssh_worktrees::is_remote(root)
+        {
+            let (common, git_dir) = mh_acp::worktree::scoped_git_directories(cwd).await?;
+            (Some(common), Some(git_dir))
+        } else {
+            (None, None)
+        };
         let managed_refs =
             PathBuf::from("refs/heads/mh").join(mh_acp::sanitize_ref_component(&session.id));
         Ok(Some(mh_acp::FsIsolationPolicy {
@@ -149,6 +200,21 @@ impl SwitchEngine {
         let current = self.store.get_session(&session.id)?;
         if current.archived_at.is_some() {
             return Err(SwitchError::Cancelled);
+        }
+        if mh_acp::ssh_worktrees::is_remote(root) {
+            if let (Some(branch), Some(path)) =
+                (&current.integration_branch, &current.integration_wt_path)
+                && mh_acp::ssh_worktrees::lookup(Path::new(path)).is_some()
+            {
+                return Ok((branch.clone(), PathBuf::from(path)));
+            }
+            let checkout = mh_acp::ssh_worktrees::ensure_integration(
+                root,
+                &current.id,
+                &self.app_paths.data_dir,
+            )
+            .await?;
+            return Ok((checkout.branch, checkout.path));
         }
         let kind = self.workspace_backend_kind(&current)?;
         if let (Some(branch), Some(path)) =
@@ -210,6 +276,16 @@ impl SwitchEngine {
         handle: &str,
     ) -> Result<MemberWorktree, SwitchError> {
         self.validate_managed_path(&member_worktree_path(root, &session.id, handle))?;
+        if mh_acp::ssh_worktrees::is_remote(root) {
+            return Ok(mh_acp::ssh_worktrees::ensure_member(
+                root,
+                &session.id,
+                integration_branch,
+                handle,
+                &self.app_paths.data_dir,
+            )
+            .await?);
+        }
         let seeds = self.cow_seeds(session)?;
         let enabled = self.config.read().await.git.enable_os_cow_reflinks;
         let vfs = if self.workspace_backend_kind(session)? == WorkspaceBackendKind::Vfs {
@@ -278,6 +354,9 @@ impl SwitchEngine {
             return Ok(());
         }
         let root = self.resolve_session_repo_root(&session)?;
+        if mh_acp::ssh_worktrees::is_remote(&root) {
+            return Ok(());
+        }
         let Some(branch) = session.integration_branch.as_deref() else {
             return Ok(());
         };
@@ -344,6 +423,9 @@ impl SwitchEngine {
             {
                 let result = async {
                     let root = self.resolve_session_repo_root(&session)?;
+                    if mh_acp::ssh_worktrees::is_remote(&root) {
+                        return Ok(());
+                    }
                     dehydrate_merged_worktree(&root, Path::new(path), branch).await?;
                     Ok::<_, SwitchError>(())
                 }

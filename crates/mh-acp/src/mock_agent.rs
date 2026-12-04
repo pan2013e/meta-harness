@@ -535,6 +535,48 @@ async fn handle_prompt(
 
     let mut reply = format!("Completed on {model}:{effort}.");
 
+    if cwd.join("fixture-ssh-resolution").is_file()
+        && let Some((_, prompt)) =
+            directive_text.split_once("<executor_conflict_resolution>Merge `")
+        && let Some((branch, _)) = prompt.split_once('`')
+    {
+        let branch = mh_vfs::ssh::quote(branch);
+        let git = "git -c user.name=Fixture -c user.email=fixture@local";
+        let command = format!(
+            "{git} merge --no-edit {branch} || {{ printf 'executor resolved' > conflict.txt && git add -- conflict.txt && {git} commit --no-edit; }}"
+        );
+        let terminal = call_client(
+            &stdout,
+            &req_seq,
+            &pending_calls,
+            "terminal/create",
+            json!({"sessionId": sid, "command": command}),
+        )
+        .await;
+        if let Some(id) = terminal["result"]["terminalId"].as_str() {
+            let result = call_client(
+                &stdout,
+                &req_seq,
+                &pending_calls,
+                "terminal/wait_for_exit",
+                json!({"sessionId": sid, "terminalId": id}),
+            )
+            .await;
+            let _ = call_client(
+                &stdout,
+                &req_seq,
+                &pending_calls,
+                "terminal/release",
+                json!({"sessionId": sid, "terminalId": id}),
+            )
+            .await;
+            reply = format!(
+                "SSH executor resolution exited with {}.",
+                result["result"]["exitCode"]
+            );
+        }
+    }
+
     if directive_text.contains("[MOCK:SCOPE_PROBE]") {
         let denied = call_client(
             &stdout,

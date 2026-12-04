@@ -17,7 +17,7 @@ enum TrayEvent {
     Exit,
 }
 
-pub(super) fn run(cli: Cli, runtime: Runtime) -> anyhow::Result<()> {
+pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
     let mut event_loop = EventLoopBuilder::<TrayEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
     {
@@ -34,8 +34,10 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> anyhow::Result<()> {
     let menu = Menu::new();
     let open = MenuItem::new("Open Meta-Harness", false, None);
     let quit = MenuItem::new("Quit Meta-Harness", true, None);
-    menu.append_items(&[&open, &quit])?;
-    let icon = Icon::from_rgba(include_bytes!("../../../assets/tray.rgba").to_vec(), 32, 32)?;
+    menu.append_items(&[&open, &quit])
+        .map_err(std::io::Error::other)?;
+    let icon = Icon::from_rgba(include_bytes!("../../../assets/tray.rgba").to_vec(), 32, 32)
+        .map_err(std::io::Error::other)?;
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let (ready_tx, ready_rx) = oneshot::channel();
     let server_proxy = proxy.clone();
@@ -95,7 +97,10 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> anyhow::Result<()> {
         .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), server).await });
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     if let Some(error) = setup_error {
-        return Err(error.into());
+        return Err(std::io::Error::other(error));
     }
-    result??
+    result
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)?
+        .map_err(|error| std::io::Error::other(error.to_string()))
 }

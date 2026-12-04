@@ -370,6 +370,12 @@ impl WorkspaceBroker {
             .unwrap_or_else(|| self.ctx.member_worktree.clone());
 
         let cwd_inside = is_path_within(&cwd, &self.ctx.member_worktree);
+        let remote = crate::ssh_worktrees::lookup(&self.ctx.member_worktree);
+        if remote.is_some()
+            && (!cwd_inside || self.ctx.effective_scope.read().await.has_restrictions())
+        {
+            return Err(AcpError::PermissionDenied("SSH terminal commands require an unrestricted member and a directory inside its worktree.".into()));
+        }
         let auto_approved = self.ctx.permission_policy == PermissionPolicy::ApproveForMe
             && params.env.is_empty()
             && matches!(full_cmd.as_str(), "pwd" | "Get-Location" | "git --version");
@@ -415,18 +421,35 @@ impl WorkspaceBroker {
             .await?;
         }
 
-        let (prog, prog_args) = if params.args.is_empty() {
-            shell_command_invocation(&params.command)
-        } else {
-            (params.command.clone(), params.args.clone())
-        };
-
         let mut env: Vec<_> = params
             .env
             .into_iter()
             .map(|entry| (entry.name, entry.value))
             .collect();
-        env.extend(self.callbacks().await.terminal_environment());
+        let remote_command = if let Some(remote) = remote {
+            let relative = dunce::canonicalize(&cwd)?;
+            let root = dunce::canonicalize(&self.ctx.member_worktree)?;
+            let relative = relative.strip_prefix(&root).map_err(|_| {
+                AcpError::PermissionDenied("SSH command directory is outside its worktree.".into())
+            })?;
+            let script = crate::ssh_worktrees::terminal_script(
+                &params.command,
+                &params.args,
+                std::mem::take(&mut env),
+            )?;
+            Some(remote.prepare_command(relative, &script, false).await?)
+        } else {
+            env.extend(self.callbacks().await.terminal_environment());
+            None
+        };
+        let (prog, prog_args) = if let Some(remote) = &remote_command {
+            (remote.program.clone().into_os_string(), remote.args.clone())
+        } else if params.args.is_empty() {
+            let (program, args) = shell_command_invocation(&params.command);
+            (program.into(), args)
+        } else {
+            (params.command.into(), params.args)
+        };
         #[cfg(target_os = "linux")]
         let scope = self
             .scope
@@ -466,12 +489,13 @@ impl WorkspaceBroker {
         let terminal_id = format!("term_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let (stop, mut stop_requested) = watch::channel(false);
         let (exit, exit_code) = watch::channel(None);
+        let terminal_output = Arc::clone(&output_buf);
         tokio::spawn(async move {
-            let status = tokio::select! {
-                status = process.wait() => status,
+            let (status, cancelled) = tokio::select! {
+                status = process.wait() => (status, false),
                 _ = async { let _ = stop_requested.wait_for(|stop| *stop).await; } => {
                     process.stop();
-                    process.wait().await
+                    (process.wait().await, true)
                 }
             };
             drop(process);
@@ -481,7 +505,17 @@ impl WorkspaceBroker {
                 while readers.join_next().await.is_some() {}
             })
             .await;
-            let _ = exit.send(Some(status.unwrap_or(-1)));
+            let mut status = status.unwrap_or(-1);
+            if let Some(remote) = remote_command
+                && let Err(error) = remote.finish(cancelled).await
+            {
+                terminal_output
+                    .lock()
+                    .await
+                    .append(error.to_string().as_bytes());
+                status = -1;
+            }
+            let _ = exit.send(Some(status));
         });
         let term = Arc::new(ManagedTerminal {
             stop,

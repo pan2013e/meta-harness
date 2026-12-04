@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Validated local project workspace directory.
+/// A validated local directory or SSH repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
     #[serde(default = "initially_recent")]
@@ -18,6 +18,20 @@ pub struct Project {
     pub cow_seed_dirs: Vec<String>,
     #[serde(default)]
     pub workspace_backend: WorkspaceBackendKind,
+    #[serde(default)]
+    pub kind: ProjectKind,
+    #[serde(default)]
+    pub ssh_target: Option<String>,
+    #[serde(default)]
+    pub ssh_remote_path: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectKind {
+    #[default]
+    Local,
+    Ssh,
 }
 
 fn initially_recent() -> bool {

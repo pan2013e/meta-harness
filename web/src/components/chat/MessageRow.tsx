@@ -272,8 +272,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   if (message.kind === "permission_card") {
-    const prompt = message.metadata as unknown as PendingPermissionView;
-    return <PermissionInlineCard sessionId={message.session_id} prompt={prompt} />;
+    return isPendingPermissionView(message.metadata)
+      ? <PermissionInlineCard sessionId={message.session_id} prompt={message.metadata} />
+      : null;
   }
 
   if (message.kind === "user_question") {
@@ -432,6 +433,17 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   );
 });
 
+function isPendingPermissionView(value: unknown): value is PendingPermissionView {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.request_id === "string" &&
+    candidate.request_id.length > 0 &&
+    typeof candidate.member_handle === "string" &&
+    Array.isArray(candidate.options)
+  );
+}
+
 function PermissionInlineCard({
   sessionId,
   prompt,
@@ -445,9 +457,10 @@ function PermissionInlineCard({
   const setError = useAppStore((state) => state.setError);
   const resolvePermission = useAppStore((state) => state.resolvePermission);
   const [resolving, setResolving] = useState(false);
-  const allow = prompt.options.find((option) => option.kind === "allow_once");
-  const deny = prompt.options.find((option) => option.kind === "reject_once");
-  const patternOption = prompt.options.find((option) => option.kind === "allow_always");
+  const options = Array.isArray(prompt?.options) ? prompt.options : [];
+  const allow = options.find((option) => option.kind === "allow_once");
+  const deny = options.find((option) => option.kind === "reject_once");
+  const patternOption = options.find((option) => option.kind === "allow_always");
   const resolve = (optionId: string, pattern?: string) => {
     setResolving(true);
     void resolvePermission(sessionId, prompt.request_id, optionId, pattern)

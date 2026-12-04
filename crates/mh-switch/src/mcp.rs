@@ -55,6 +55,33 @@ impl SwitchToolScope {
     }
 }
 
+const SWITCH_TOOL_NAMES: &[&str] = &[
+    "chat_list_peers",
+    "chat_read_messages",
+    "chat_send_message",
+    "user_ask_question",
+    "session_read",
+    "peer_consult",
+    "trajectory_list",
+    "trajectory_read",
+    "memory_recall",
+    "memory_record_fact",
+    "quota_get_status",
+    "models_list_catalog",
+    "skill_list",
+    "skill_read",
+    "orchestrator_dispatch",
+    "memory_curate_job",
+    "whiteboard_list",
+    "whiteboard_read",
+    "whiteboard_mutate",
+    "whiteboard_create_board",
+];
+
+pub fn is_registered_switch_tool(name: &str) -> bool {
+    SWITCH_TOOL_NAMES.contains(&name)
+}
+
 pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
     list_switch_tools()
         .into_iter()
@@ -348,7 +375,10 @@ pub async fn execute_mcp_tool(
                 .require_active_mcp_turn(session_id, caller, None)
                 .await?,
         )
-    } else if matches!(tool_name, "trajectory_read" | "skill_list" | "skill_read") {
+    } else if matches!(
+        tool_name,
+        "trajectory_read" | "skill_list" | "skill_read" | "whiteboard_read"
+    ) {
         engine
             .require_active_mcp_turn(session_id, caller, None)
             .await
@@ -887,12 +917,19 @@ pub async fn execute_mcp_tool(
                 _ if group_id.is_some() || node_ids.is_some() => "full",
                 _ => "summary",
             };
-            let _ = engine.store.set_member_whiteboard_cursor(
-                session_id,
-                caller,
-                &board.summary.id,
-                board.summary.revision,
-            );
+            if let Some(turn) = active_turn.as_ref() {
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        engine.store.set_member_whiteboard_cursor(
+                            session_id,
+                            caller,
+                            &board.summary.id,
+                            board.summary.revision,
+                        )?;
+                        Ok(())
+                    })
+                    .await?;
+            }
             Ok(format_whiteboard_read_response(
                 &board,
                 detail,
@@ -916,12 +953,11 @@ pub async fn execute_mcp_tool(
                 .ok_or_else(|| SwitchError::Validation("missing `ops`".into()))?;
             let ops: Vec<WhiteboardMutationOp> = serde_json::from_value(raw_ops.clone())
                 .map_err(|e| SwitchError::Validation(format!("invalid whiteboard ops: {e}")))?;
-            let target = resolve_target_whiteboard(engine, &session, explicit_id, true)?
-                .ok_or_else(|| SwitchError::NotFound("whiteboard".into()))?;
-
             let mut outcome_slot = None;
             engine
                 .with_active_mcp_turn(session_id, caller, turn, || {
+                    let target = resolve_target_whiteboard(engine, &session, explicit_id, true)?
+                        .ok_or_else(|| SwitchError::NotFound("whiteboard".into()))?;
                     let outcome = engine
                         .store
                         .mutate_whiteboard(
@@ -1184,18 +1220,39 @@ fn format_whiteboard_read_response(
         filtered_nodes.iter().map(|n| n.id.as_str()).collect();
 
     const BUDGET_BYTES: usize = 16_384;
-    let mut used_bytes = 256usize;
+    let mut result = json!({
+        "board_id": board.summary.id,
+        "title": board.summary.title,
+        "revision": board.summary.revision,
+        "detail": detail,
+        "nodes": [],
+        "edges": [],
+        "truncated": true,
+        "total_nodes": filtered_nodes.len(),
+        "hint": "Response capped at 16 KiB. Filter by group_id or node_ids. Oversized cards are summarized."
+    });
+    if !board.summary.description.trim().is_empty() {
+        result["description"] = json!(board.summary.description);
+    }
+    let mut used_bytes = result.to_string().len();
+    let initial_bytes = used_bytes;
     let mut nodes_out = Vec::new();
     let mut truncated = false;
 
     for node in &filtered_nodes {
-        let encoded = if detail == "full" {
+        let mut encoded = if detail == "full" {
             encode_full_node(node)
         } else {
             encode_summary_node(node)
         };
-        let bytes = serde_json::to_vec(&encoded).map(|v| v.len()).unwrap_or(128);
-        if !nodes_out.is_empty() && used_bytes + bytes > BUDGET_BYTES {
+        let mut bytes = encoded.to_string().len() + 1;
+        if detail == "full" && initial_bytes + bytes > BUDGET_BYTES {
+            encoded = encode_summary_node(node);
+            encoded["detail"] = json!("summary");
+            bytes = encoded.to_string().len() + 1;
+            truncated = true;
+        }
+        if used_bytes + bytes > BUDGET_BYTES {
             truncated = true;
             break;
         }
@@ -1222,8 +1279,8 @@ fn format_whiteboard_read_response(
             obj.insert("direction".into(), json!(edge.direction));
         }
         let val = Value::Object(obj);
-        let bytes = serde_json::to_vec(&val).map(|v| v.len()).unwrap_or(64);
-        if !edges_out.is_empty() && used_bytes + bytes > BUDGET_BYTES {
+        let bytes = val.to_string().len() + 1;
+        if used_bytes + bytes > BUDGET_BYTES {
             truncated = true;
             break;
         }
@@ -1231,27 +1288,17 @@ fn format_whiteboard_read_response(
         edges_out.push(val);
     }
 
-    let mut result = serde_json::Map::new();
-    result.insert("board_id".into(), json!(board.summary.id));
-    result.insert("title".into(), json!(board.summary.title));
-    if !board.summary.description.trim().is_empty() {
-        result.insert("description".into(), json!(board.summary.description));
+    result["nodes"] = Value::Array(nodes_out);
+    result["edges"] = Value::Array(edges_out);
+    if !truncated {
+        let fields = result
+            .as_object_mut()
+            .expect("whiteboard response is an object");
+        for key in ["truncated", "total_nodes", "hint"] {
+            fields.remove(key);
+        }
     }
-    result.insert("revision".into(), json!(board.summary.revision));
-    result.insert("detail".into(), json!(detail));
-    result.insert("nodes".into(), Value::Array(nodes_out));
-    result.insert("edges".into(), Value::Array(edges_out));
-    if truncated {
-        result.insert("truncated".into(), json!(true));
-        result.insert("total_nodes".into(), json!(filtered_nodes.len()));
-        result.insert(
-            "hint".into(),
-            json!(
-                "Response exceeded 16 KiB; pass `group_id` or `node_ids` to read specific cards."
-            ),
-        );
-    }
-    Value::Object(result)
+    result
 }
 
 fn encode_summary_node(node: &WhiteboardNode) -> Value {
@@ -1330,5 +1377,26 @@ fn map_wb_err(error: mh_store::StoreError) -> SwitchError {
             SwitchError::Validation(msg)
         }
         other => SwitchError::Store(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn registered_switch_tool_matches_catalog() {
+        let tools = list_switch_tools();
+        let catalog_names: HashSet<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(catalog_names.len(), SWITCH_TOOL_NAMES.len());
+        for name in &catalog_names {
+            assert!(is_registered_switch_tool(name), "missing {name}");
+        }
+        assert!(!is_registered_switch_tool("not_a_switch_tool"));
     }
 }

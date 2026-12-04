@@ -90,8 +90,11 @@ impl Store {
                 )
                 .optional()?
             };
+            let existing = existing_id
+                .map(|id| read_whiteboard_in_conn(&tx, &id))
+                .transpose()?;
             tx.commit()?;
-            return existing_id.map(|id| self.get_whiteboard(&id)).transpose();
+            return Ok(existing);
         }
         let default_title = if project_id.is_some() {
             "Project Whiteboard"

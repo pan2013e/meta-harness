@@ -290,6 +290,7 @@ fn windows_proxy() -> Option<(String, String)> {
     }
     // SAFETY: the WinHTTP input/output struct contains only raw pointers and a BOOL.
     let mut config: WINHTTP_CURRENT_USER_IE_PROXY_CONFIG = unsafe { std::mem::zeroed() };
+    // SAFETY: `&mut config` is a valid, aligned pointer to a zero-initialized `WINHTTP_CURRENT_USER_IE_PROXY_CONFIG`.
     let result = unsafe { WinHttpGetIEProxyConfigForCurrentUser(&mut config) };
     let proxy = take_wide(config.lpszProxy);
     let bypass = take_wide(config.lpszProxyBypass);

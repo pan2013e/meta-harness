@@ -9139,6 +9139,9 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
     let (base, switch, _auth, server) = start_test_server(false).await;
     let http = reqwest::Client::new();
 
@@ -9177,6 +9180,17 @@ async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
     let list = list_res["whiteboards"].as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0]["is_default"].as_bool().unwrap());
+    let session_list: Value = http
+        .get(format!("{base}/api/sessions/{}/whiteboards", session.id))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session_list["whiteboards"], list_res["whiteboards"]);
 
     // Create a session-focused whiteboard
     let created: Value = http
@@ -9199,6 +9213,25 @@ async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
         Some(board_id.as_str())
     );
 
+    let ws_base = base.replacen("http://", "ws://", 1);
+    let mut viewers = Vec::new();
+    for _ in 0..2 {
+        let (mut viewer, _) = connect_async(format!("{ws_base}/api/ws?session_id={}", session.id))
+            .await
+            .unwrap();
+        viewer
+            .send(Message::text(r#"{"type":"ping"}"#))
+            .await
+            .unwrap();
+        let pong = tokio::time::timeout(FIXTURE_TIMEOUT, viewer.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(pong.to_text().unwrap(), r#"{"type":"pong"}"#);
+        viewers.push(viewer);
+    }
+
     // Mutate board
     let mutated: Value = http
         .post(format!("{base}/api/whiteboards/{board_id}/mutate"))
@@ -9218,6 +9251,17 @@ async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
         .unwrap();
     assert_eq!(mutated["whiteboard"]["revision"], 2);
     assert_eq!(mutated["whiteboard"]["node_count"], 2);
+    for viewer in &mut viewers {
+        let frame = tokio::time::timeout(FIXTURE_TIMEOUT, viewer.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let update: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(update["type"], "whiteboard.updated");
+        assert_eq!(update["board"], mutated["whiteboard"]);
+        assert_eq!(update["project_id"], proj.id);
+    }
 
     // Stale expected_revision yields HTTP 409 Conflict
     let conflict = http

@@ -167,14 +167,19 @@ function formatPercent(pct: number): string {
   return pct > 0 && pct < 1 ? "<1%" : Math.round(pct) + "%";
 }
 
-function quotaUsed(quota?: QuotaSnapshot): number | null {
-  if (!quota) return null;
-  if ((quota.rate_limited_until ?? 0) > Date.now()) return 100;
+function minRemainingQuotaPct(quota: QuotaSnapshot): number | null {
   const remaining = (quota.windows?.length
     ? quota.windows.map((window) => window.remaining_pct)
     : [quota.window_5h_remaining_pct, quota.weekly_remaining_pct]
   ).filter((value): value is number => value != null && Number.isFinite(value));
-  return remaining.length ? Math.max(0, Math.min(100, 100 - Math.min(...remaining))) : null;
+  return remaining.length ? Math.min(...remaining) : null;
+}
+
+function quotaUsed(quota?: QuotaSnapshot): number | null {
+  if (!quota) return null;
+  if ((quota.rate_limited_until ?? 0) > Date.now()) return 100;
+  const minPct = minRemainingQuotaPct(quota);
+  return minPct !== null ? Math.max(0, Math.min(100, 100 - minPct)) : null;
 }
 
 export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; author: string; sessionId: string };
@@ -423,10 +428,7 @@ export const Composer = memo(function Composer({
     if ((q.rate_limited_until ?? 0) > Math.max(quotaClock, Date.now())) {
       return "429";
     }
-    const minPct =
-      q.window_5h_remaining_pct !== null && q.weekly_remaining_pct !== null
-        ? Math.min(q.window_5h_remaining_pct, q.weekly_remaining_pct)
-        : (q.window_5h_remaining_pct ?? q.weekly_remaining_pct ?? null);
+    const minPct = minRemainingQuotaPct(q);
     return minPct !== null ? `${Math.round(minPct)}%` : null;
   };
 

@@ -991,11 +991,11 @@ pub async fn ensure_member_with_backend(
             }
             return Err(error);
         }
-        if exists {
-            let _ = sync_member_worktree(&wt_path, integration_branch).await;
+        if exists && let Err(error) = sync_member_worktree(&wt_path, integration_branch).await {
+            tracing::warn!(%error, path = %wt_path.display(), "failed to sync member worktree");
         }
-    } else {
-        let _ = sync_member_worktree(&wt_path, integration_branch).await;
+    } else if let Err(error) = sync_member_worktree(&wt_path, integration_branch).await {
+        tracing::warn!(%error, path = %wt_path.display(), "failed to sync member worktree");
     }
 
     Ok(MemberWorktree {
@@ -1037,9 +1037,17 @@ async fn add_worktree(
                 {
                     return Err(error);
                 }
-                crate::virtual_worktrees::unmount(path).await?;
-                git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
-                crate::virtual_worktrees::discard_new_backing(path).await?;
+                if let Err(rollback) = crate::virtual_worktrees::unmount(path).await {
+                    tracing::warn!(error = %rollback, path = %path.display(), "failed to unmount worktree during rollback");
+                }
+                if let Err(rollback) =
+                    git_change(root, &["worktree", "remove", "--force", path_arg]).await
+                {
+                    tracing::warn!(error = %rollback, path = %path.display(), "failed to remove git worktree during rollback");
+                }
+                if let Err(rollback) = crate::virtual_worktrees::discard_new_backing(path).await {
+                    tracing::warn!(error = %rollback, path = %path.display(), "failed to discard virtual backing during rollback");
+                }
                 return Err(error);
             }
             return Ok(());

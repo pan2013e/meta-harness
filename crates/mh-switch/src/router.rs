@@ -1570,13 +1570,20 @@ impl SwitchEngine {
             let engine = Arc::clone(self);
             let sid = session_id.to_string();
             let cid = chain_id.clone();
+            let target = task.target.clone();
             let context = TurnContext::UserMessage(user_msg.id.clone());
             let queued = chain_task.clone();
             tokio::spawn(async move {
                 let _task = queued;
-                let _ = engine
+                match engine
                     .execute_member_turn_with_context(&sid, &cid, task, purpose, context)
-                    .await;
+                    .await
+                {
+                    Ok(_) | Err(SwitchError::Cancelled) => {}
+                    Err(error) => {
+                        warn!(%error, session_id = %sid, chain_id = %cid, target = %target, "spawned user-message turn failed");
+                    }
+                }
             });
         }
 
@@ -2578,12 +2585,19 @@ impl SwitchEngine {
                 let engine = Arc::clone(self);
                 let sid = session_id.to_string();
                 let cid = chain_id.to_string();
+                let target = spec.target.clone();
                 let queued = task.clone();
                 tokio::spawn(async move {
                     let _task = queued;
-                    let _ = engine
+                    match engine
                         .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
-                        .await;
+                        .await
+                    {
+                        Ok(_) | Err(SwitchError::Cancelled) => {}
+                        Err(error) => {
+                            warn!(%error, session_id = %sid, chain_id = %cid, target = %target, "spawned dispatch turn failed");
+                        }
+                    }
                 });
             }
         }
@@ -2759,9 +2773,10 @@ impl SwitchEngine {
             let engine = Arc::clone(self);
             let session = session_id.to_owned();
             let chain = chain_id.to_owned();
+            let target = orchestrator.handle.clone();
             tokio::spawn(async move {
                 let _task = queued;
-                let _ = engine.execute_member_turn(
+                match engine.execute_member_turn(
                     &session, &chain,
                     DispatchTaskSpec {
                         access: Default::default(),
@@ -2769,7 +2784,12 @@ impl SwitchEngine {
                         task_brief: "Resolve the worktree merge conflict.".into(), mode: "parallel".into(),
                     },
                     TurnPurpose::ConflictResolution(conflict),
-                ).await;
+                ).await {
+                    Ok(_) | Err(SwitchError::Cancelled) => {}
+                    Err(error) => {
+                        warn!(%error, session_id = %session, chain_id = %chain, target = %target, "spawned conflict-resolution turn failed");
+                    }
+                }
             });
         } else if let Ok(message) = self.store.append_message(NewMessageParams {
             id: None, session_id: session_id.to_owned(), chain_id: chain_id.to_owned(),
@@ -3139,7 +3159,9 @@ impl SwitchEngine {
             let project_root = self.resolve_session_repo_root(&session)?;
             if session.project_id.is_none() && !project_root.join(".git").exists() {
                 tokio::fs::create_dir_all(&project_root).await?;
-                let _ = init_git_repo(&project_root).await;
+                if let Err(error) = init_git_repo(&project_root).await {
+                    warn!(%error, session_id = %session.id, path = %project_root.display(), "Could not initialize git repository for quick session");
+                }
             }
             let previous_cwd = member.worktree_path.clone();
             let adapter = self.supervisor.adapter_activity(&member.adapter_id).await;
@@ -3672,14 +3694,14 @@ impl SwitchEngine {
                         {
                             warn!(%error, "Could not link the read-only harness conversation");
                         }
-                    } else {
-                        let _ = self.store.update_member_runtime(
-                            session_id,
-                            &member.handle,
-                            new_acp_sid.as_deref(),
-                            work_branch.as_deref(),
-                            Some(dunce::simplified(&work_cwd).to_string_lossy().as_ref()),
-                        );
+                    } else if let Err(error) = self.store.update_member_runtime(
+                        session_id,
+                        &member.handle,
+                        new_acp_sid.as_deref(),
+                        work_branch.as_deref(),
+                        Some(dunce::simplified(&work_cwd).to_string_lossy().as_ref()),
+                    ) {
+                        warn!(%error, session_id = %session_id, member = %member.handle, "Could not update member runtime state");
                     }
                 }
             }
@@ -4073,19 +4095,25 @@ impl SwitchEngine {
 
             match prompt_res {
                 Ok((_, prompt_output)) => {
-                    if !temporary_checkout {
-                        let _ = self.store.advance_member_last_seen(
+                    if !temporary_checkout
+                        && let Err(error) = self.store.advance_member_last_seen(
                             session_id,
                             &member.handle,
                             max_seen_seq,
-                        );
+                        )
+                    {
+                        warn!(%error, session_id = %session_id, member = %member.handle, "Could not advance member last-seen cursor");
+                    }
+                    if !temporary_checkout {
                         for (board_id, board_rev) in wb_cursors {
-                            let _ = self.store.set_member_whiteboard_cursor(
+                            if let Err(error) = self.store.set_member_whiteboard_cursor(
                                 session_id,
                                 &member.handle,
                                 &board_id,
                                 board_rev,
-                            );
+                            ) {
+                                warn!(%error, session_id = %session_id, member = %member.handle, %board_id, "Could not advance member whiteboard cursor");
+                            }
                         }
                     }
                     let accounting = (visible_turn && !temporary_checkout).then(|| {
@@ -4129,14 +4157,16 @@ impl SwitchEngine {
                     } else {
                         get_head_sha(&work_cwd).await
                     };
-                    let _ = self.store.finish_trajectory(
+                    if let Err(error) = self.store.finish_trajectory(
                         &turn_id,
                         TurnStatus::Completed,
                         &summary_short,
                         &touched,
                         &DiffStat::default(),
                         head_sha.as_deref(),
-                    );
+                    ) {
+                        warn!(%error, %turn_id, session_id = %session_id, "Could not mark turn trajectory completed");
+                    }
 
                     stream_listener.finish_chat(None).await?;
 
@@ -5030,9 +5060,10 @@ impl SwitchEngine {
                 TurnPurpose::AgentDispatch => TurnPurpose::AgentDispatch,
                 _ => TurnPurpose::Normal,
             };
+            let target = next_task.target.clone();
             tokio::spawn(async move {
                 let _task = queued;
-                let _ = engine
+                match engine
                     .execute_member_turn_with_context(
                         &sid,
                         &cid,
@@ -5040,7 +5071,13 @@ impl SwitchEngine {
                         purpose,
                         TurnContext::Failover(inherited_access),
                     )
-                    .await;
+                    .await
+                {
+                    Ok(_) | Err(SwitchError::Cancelled) => {}
+                    Err(error) => {
+                        warn!(%error, session_id = %sid, chain_id = %cid, target = %target, "spawned failover turn failed");
+                    }
+                }
             });
         }
     }
@@ -5196,7 +5233,7 @@ impl SwitchEngine {
                             .ok()
                     })
                     .flatten()
-                    .map(|event| count(&truncate_chars(&event.payload.to_string(), 600)))
+                    .map(|event| count(&truncate_str(&event.payload.to_string(), 600)))
                     .sum::<u64>();
                 let (used_tokens, context_window) = reported.unwrap_or_else(|| {
                     (
@@ -5270,7 +5307,7 @@ impl SwitchEngine {
         }
         let recent = lines.join("\n");
         let summary = if recent.is_empty() {
-            truncate_chars(&session.working_summary, 1500)
+            truncate_str(&session.working_summary, 1500)
         } else {
             let start = recent
                 .char_indices()
@@ -5288,7 +5325,7 @@ impl SwitchEngine {
             } else {
                 format!(
                     "Earlier context: {}\n\n{}",
-                    truncate_chars(prior, 360),
+                    truncate_str(prior, 360),
                     recent
                 )
             }
@@ -5547,7 +5584,7 @@ fn clean_generated_title(raw: &str) -> Option<String> {
     if joined.is_empty() {
         None
     } else {
-        Some(truncate_chars(&joined, 60))
+        Some(truncate_str(&joined, 60))
     }
 }
 
@@ -5560,7 +5597,7 @@ fn fallback_title_from_prompt(raw: &str) -> String {
     if words.is_empty() {
         "Quick session".into()
     } else {
-        truncate_chars(&words.join(" "), 60)
+        truncate_str(&words.join(" "), 60)
     }
 }
 
@@ -5678,7 +5715,7 @@ fn build_whiteboard_context_block(
             let line = format!(
                 "- {} \"{}\" rev={} cards={} edges={}{}\n",
                 b.id,
-                truncate_chars(&b.title, 48),
+                truncate_str(&b.title, 48),
                 b.revision,
                 b.node_count,
                 b.edge_count,
@@ -5715,7 +5752,7 @@ fn build_whiteboard_context_block(
             .list_whiteboard_revisions(&b.id, 1)
             .ok()
             .and_then(|mut v| v.pop())
-            .map(|r| format!(" by {}: {}", r.actor_id, truncate_chars(&r.summary, 64)))
+            .map(|r| format!(" by {}: {}", r.actor_id, truncate_str(&r.summary, 64)))
             .unwrap_or_default();
         let active_tag = if active_id.as_deref() == Some(b.id.as_str()) {
             " [active]"
@@ -5725,7 +5762,7 @@ fn build_whiteboard_context_block(
         out.push_str(&format!(
             "- {} \"{}\" rev={}{}{}\n",
             b.id,
-            truncate_chars(&b.title, 48),
+            truncate_str(&b.title, 48),
             b.revision,
             rev_summary,
             active_tag
@@ -6911,13 +6948,33 @@ mod prompt_and_tool_scope_tests {
         assert!(node0.get("w").is_none());
         assert!(node0.get("h").is_none());
         assert_eq!(read_res["detail"], "summary");
-    }
-}
 
-fn truncate_chars(s: &str, max_chars: usize) -> String {
-    s.char_indices()
-        .nth(max_chars)
-        .map_or_else(|| s.to_owned(), |(end, _)| format!("{}...", &s[..end]))
+        crate::execute_mcp_tool(
+            &engine,
+            &session.id,
+            "claude",
+            "whiteboard_mutate",
+            json!({
+                "board_id": new_board_id,
+                "expected_revision": 2,
+                "ops": [{ "op": "update_node", "id": "n1", "body": "\nX".repeat(8 * 1024) }]
+            }),
+        )
+        .await
+        .unwrap();
+        let oversized = crate::execute_mcp_tool(
+            &engine,
+            &session.id,
+            "claude",
+            "whiteboard_read",
+            json!({ "board_id": new_board_id, "detail": "full", "node_ids": ["n1"] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(oversized["nodes"][0]["detail"], "summary");
+        assert_eq!(oversized["truncated"], true);
+        assert!(oversized.to_string().len() <= 16 * 1024);
+    }
 }
 
 fn validate_available_targets<'a>(
@@ -7022,10 +7079,7 @@ impl BrokerCallbacks for SwitchCallbacks {
             .map_err(|error| AcpError::PermissionDenied(error.to_string()))
     }
     fn may_auto_approve_switch_tool(&self, tool: &str) -> bool {
-        let is_registered = self.has_mcp_bridge
-            && crate::list_switch_tools()
-                .iter()
-                .any(|entry| entry["name"].as_str() == Some(tool));
+        let is_registered = self.has_mcp_bridge && crate::mcp::is_registered_switch_tool(tool);
         if !is_registered {
             return false;
         }
@@ -7296,14 +7350,16 @@ impl SwitchStreamListener {
         } else {
             (TurnStatus::Failed, MemberStatus::Error)
         };
-        let _ = engine.store.finish_trajectory(
+        if let Err(error) = engine.store.finish_trajectory(
             turn_id,
             turn_status,
             &error.to_string(),
             &[],
             &DiffStat::default(),
             None,
-        );
+        ) {
+            warn!(%error, %turn_id, session_id = %self.session_id, "Could not record failed turn trajectory");
+        }
         engine
             .set_member_status(&self.session_id, &self.member_handle, member_status, None)
             .await;

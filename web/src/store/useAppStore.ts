@@ -29,7 +29,6 @@ import type {
   SessionDiffReport,
   SessionDiffSummary,
   SessionMember,
-  ShellHistoryEntry,
   SkillSummary,
   StorageCleanupResult,
   StorageSummary,
@@ -208,9 +207,6 @@ interface AppState {
   sessionContext: SessionContextReport | null;
   hopPaused: HopPausedBanner | null;
 
-  shellHistory: Record<string, ShellHistoryEntry[]>;
-  shellCwd: Record<string, string>;
-
   messages: ChatMessage[];
   hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
@@ -329,8 +325,6 @@ interface AppState {
   deleteGlobalPersona: (handle: string) => Promise<void>;
   importSettings: (file: unknown) => Promise<void>;
   selectHarnessProfile: (id: string, profile: "default" | "separate") => Promise<void>;
-  runShellCommand: (sessionId: string, command: string) => Promise<void>;
-  clearShellHistory: (sessionId: string) => void;
   stopAll: () => Promise<void>;
   continueHopChain: (chainId: string) => Promise<void>;
   loadTurnEvents: (turnId: string) => Promise<void>;
@@ -425,6 +419,8 @@ export const useAppStore = create<AppState>((set, get) => {
   let diffRequest = 0;
   let memoryRequest = 0;
   let skillsRequest = 0;
+  let whiteboardListRequest = 0;
+  let whiteboardSelectionRequest = 0;
   let trajectoryRequest = 0;
   let catalogRequest = 0;
   let probeRefresh: Promise<void> | undefined;
@@ -467,6 +463,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const clearSession = (sessionLoading: AppState["sessionLoading"] = null, cached?: CachedChat) => {
     cacheActiveChat();
+    if (!get().activeProjectId) {
+      whiteboardListRequest++;
+      whiteboardSelectionRequest++;
+      set({ whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [], whiteboardLoading: false,
+        whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null });
+    }
     sessionRequest++;
     turnGeneration++;
     for (const { controller } of [...turnRequests.values(), ...turnCatchups.values()]) controller.abort();
@@ -487,6 +489,15 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const reportError = (error: unknown) =>
     reportInAppError(error);
+
+  const whiteboardInScope = (board: WhiteboardSummary, state = get()) =>
+    board.project_id != null
+      ? board.project_id === state.activeProjectId
+      : state.activeProjectId == null && board.session_id != null && board.session_id === state.activeSession?.id;
+
+  const newerWhiteboard = (candidate: WhiteboardSummary, current: WhiteboardSummary) =>
+    candidate.revision > current.revision ||
+    (candidate.revision === current.revision && candidate.updated_at >= current.updated_at);
 
   const turnRequestKey = (turnId: string) =>
     `${turnGeneration}:${turnWindowVersions.get(turnId) ?? 0}:${turnId}`;
@@ -697,6 +708,7 @@ export const useAppStore = create<AppState>((set, get) => {
     })]);
     const id = sessionLoad?.id ?? get().activeSession?.id;
     if (request === projectRequest && selected === sessionRequest && id) await get().selectSession(id);
+    if (request === projectRequest && get().activeWhiteboard) await get().loadWhiteboards();
   };
 
   return {
@@ -762,9 +774,6 @@ export const useAppStore = create<AppState>((set, get) => {
     sessionDiffStatus: "ready",
     sessionContext: null,
     hopPaused: null,
-
-    shellHistory: {},
-    shellCwd: {},
 
     messages: [],
     hasOlderMessages: false,
@@ -860,7 +869,7 @@ export const useAppStore = create<AppState>((set, get) => {
         await get().selectWhiteboard(nextId);
       }
       const board = get().activeWhiteboard;
-      if (!board) return;
+      if (!board || !whiteboardInScope(board) || (opts?.boardId && board.id !== opts.boardId)) return;
       const wide = typeof window !== "undefined" && window.innerWidth >= 1024;
       const canSplit = wide && (get().activeSession !== null || get().activeProjectId !== null);
       const useSplit = opts?.preferSplit === true ? canSplit : opts?.preferSplit === false ? false : canSplit && get().whiteboardSplitOpen;
@@ -911,6 +920,8 @@ export const useAppStore = create<AppState>((set, get) => {
     setWhiteboardSplitOpen: (open) => set({ whiteboardSplitOpen: open }),
     setWhiteboardSplitWidthPct: (pct) => set({ whiteboardSplitWidthPct: Math.min(68, Math.max(28, Math.round(pct))) }),
     loadWhiteboards: async (opts) => {
+      const request = ++whiteboardListRequest;
+      const selection = whiteboardSelectionRequest;
       const state = get();
       const includeArchived = opts?.includeArchived ?? state.whiteboardIncludeArchived;
       const pid = state.activeProjectId;
@@ -924,9 +935,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const res = pid
           ? await api.listProjectWhiteboards(pid, includeArchived)
           : await api.listSessionWhiteboards(sid!, includeArchived);
-        if (get().activeProjectId !== pid || (!pid && get().activeSession?.id !== sid)) return;
-        const list = res.whiteboards;
+        if (request !== whiteboardListRequest || get().activeProjectId !== pid || (!pid && get().activeSession?.id !== sid)) return;
+        const currentBoards = new Map(get().whiteboards.map((board) => [board.id, board]));
+        const list = res.whiteboards.map((board) => {
+          const current = currentBoards.get(board.id);
+          return current && !newerWhiteboard(board, current) ? current : board;
+        });
+        set({ whiteboards: list });
+        if (selection !== whiteboardSelectionRequest) return;
         const currentId = get().activeWhiteboard?.id;
+        const tab = get().workspaceTabs.find((tab) => tab.id === get().activeTabId);
+        if (tab?.kind === "whiteboard" && currentId === tab.boardId && !list.some((board) => board.id === currentId)) {
+          get().closeTab(tab.id);
+          return;
+        }
         const targetId = opts?.selectBoardId && list.some((b) => b.id === opts.selectBoardId)
           ? opts.selectBoardId
           : currentId && list.some((b) => b.id === currentId)
@@ -934,24 +956,30 @@ export const useAppStore = create<AppState>((set, get) => {
             : state.activeSession?.active_whiteboard_id && list.some((b) => b.id === state.activeSession?.active_whiteboard_id)
               ? state.activeSession.active_whiteboard_id
               : list[0]?.id ?? null;
-        set({ whiteboards: list });
         if (targetId) {
           await get().selectWhiteboard(targetId);
         } else {
           set({ activeWhiteboard: null, whiteboardRevisions: [] });
         }
       } catch (error) {
-        reportError(error);
+        if (request === whiteboardListRequest) reportError(error);
       } finally {
-        set({ whiteboardLoading: false });
+        if (request === whiteboardListRequest && selection === whiteboardSelectionRequest) {
+          set({ whiteboardLoading: false });
+        }
       }
     },
     selectWhiteboard: async (boardId) => {
+      const request = ++whiteboardSelectionRequest;
       set({ whiteboardLoading: true });
       try {
         const { whiteboard } = await api.getWhiteboard(boardId);
+        if (request !== whiteboardSelectionRequest || !whiteboardInScope(whiteboard)) return;
+        const current = get().activeWhiteboard;
+        if (current?.id === boardId && !newerWhiteboard(whiteboard, current)) return;
         set((s) => ({
           activeWhiteboard: whiteboard,
+          ...(s.activeWhiteboard?.id !== boardId ? { whiteboardRevisions: [], whiteboardHighlightedNodeIds: [] } : {}),
           whiteboards: s.whiteboards.some((b) => b.id === whiteboard.id)
             ? s.whiteboards.map((b) => (b.id === whiteboard.id ? whiteboard : b))
             : [whiteboard, ...s.whiteboards],
@@ -960,9 +988,9 @@ export const useAppStore = create<AppState>((set, get) => {
           ),
         }));
       } catch (error) {
-        reportError(error);
+        if (request === whiteboardSelectionRequest) reportError(error);
       } finally {
-        set({ whiteboardLoading: false });
+        if (request === whiteboardSelectionRequest) set({ whiteboardLoading: false });
       }
     },
     createWhiteboard: async (title, description = "", setActiveForSession = true) => {
@@ -972,9 +1000,14 @@ export const useAppStore = create<AppState>((set, get) => {
         ? await api.createSessionWhiteboard(activeSession.id, title, description, setActiveForSession)
         : await api.createProjectWhiteboard(activeProjectId!, title, description);
       const created = res.whiteboard;
+      if (!whiteboardInScope(created)) return null;
+      whiteboardSelectionRequest++;
       set((s) => ({
         whiteboards: [created, ...s.whiteboards.filter((b) => b.id !== created.id)],
         activeWhiteboard: created,
+        whiteboardLoading: false,
+        whiteboardRevisions: [],
+        whiteboardHighlightedNodeIds: [],
         ...(activeSession && setActiveForSession && s.activeSession?.id === activeSession.id
           ? { activeSession: { ...s.activeSession, active_whiteboard_id: created.id } }
           : {}),
@@ -986,8 +1019,9 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const res = await api.mutateWhiteboard(boardId, ops, currentRev);
         set((s) => ({
-          activeWhiteboard: s.activeWhiteboard?.id === boardId || !s.activeWhiteboard ? res.whiteboard : s.activeWhiteboard,
-          whiteboards: s.whiteboards.map((b) => (b.id === boardId ? res.whiteboard : b)),
+          activeWhiteboard: s.activeWhiteboard?.id === boardId && newerWhiteboard(res.whiteboard, s.activeWhiteboard)
+            ? res.whiteboard : s.activeWhiteboard,
+          whiteboards: s.whiteboards.map((b) => (b.id === boardId && newerWhiteboard(res.whiteboard, b) ? res.whiteboard : b)),
           whiteboardRevisions: s.whiteboardRevisions.length > 0 && s.whiteboardRevisions[0]?.board_id === boardId
             ? [res.revision_entry, ...s.whiteboardRevisions].slice(0, 50)
             : s.whiteboardRevisions,
@@ -996,7 +1030,7 @@ export const useAppStore = create<AppState>((set, get) => {
       } catch (error) {
         if (error instanceof Error && "status" in error && (error as { status?: number }).status === 409) {
           notifyInApp("Whiteboard updated concurrently — refreshed latest version.", "warning");
-          await get().selectWhiteboard(boardId);
+          if (get().activeWhiteboard?.id === boardId) await get().selectWhiteboard(boardId);
           return null;
         }
         throw error;
@@ -1019,10 +1053,10 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     deleteWhiteboard: async (boardId) => {
       await api.deleteWhiteboard(boardId);
+      get().closeTab(`whiteboard:${boardId}`);
       set((s) => ({
         whiteboards: s.whiteboards.filter((b) => b.id !== boardId),
         activeWhiteboard: s.activeWhiteboard?.id === boardId ? null : s.activeWhiteboard,
-        workspaceTabs: s.workspaceTabs.filter((t) => !(t.kind === "whiteboard" && t.boardId === boardId)),
         ...(s.activeSession?.active_whiteboard_id === boardId
           ? { activeSession: { ...s.activeSession, active_whiteboard_id: null } }
           : {}),
@@ -1031,14 +1065,17 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     loadWhiteboardRevisions: async (boardId) => {
       const { revisions } = await api.listWhiteboardRevisions(boardId);
-      set({ whiteboardRevisions: revisions });
+      if (get().activeWhiteboard?.id === boardId) set({ whiteboardRevisions: revisions });
     },
     restoreWhiteboardRevision: async (boardId, revision) => {
       const { whiteboard, revision_entry } = await api.restoreWhiteboardRevision(boardId, revision);
       set((s) => ({
-        activeWhiteboard: whiteboard,
-        whiteboards: s.whiteboards.map((b) => (b.id === boardId ? whiteboard : b)),
-        whiteboardRevisions: [revision_entry, ...s.whiteboardRevisions].slice(0, 50),
+        activeWhiteboard: s.activeWhiteboard?.id === boardId && newerWhiteboard(whiteboard, s.activeWhiteboard)
+          ? whiteboard : s.activeWhiteboard,
+        whiteboards: s.whiteboards.map((b) => (b.id === boardId && newerWhiteboard(whiteboard, b) ? whiteboard : b)),
+        whiteboardRevisions: s.activeWhiteboard?.id === boardId
+          ? [revision_entry, ...s.whiteboardRevisions].slice(0, 50)
+          : s.whiteboardRevisions,
       }));
       notifyInApp(`Restored whiteboard to revision ${revision}.`, "success");
     },
@@ -1090,6 +1127,7 @@ export const useAppStore = create<AppState>((set, get) => {
           await get().selectSession(tab.sessionId);
         }
         await get().selectWhiteboard(tab.boardId);
+        if (get().activeWhiteboard?.id === tab.boardId) set({ activeTabId: tab.id });
       }
     },
     closeTab: (tabId) => {
@@ -1731,34 +1769,6 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    runShellCommand: async (sessionId, command) => {
-      const trimmed = command.trim();
-      if (!trimmed) return;
-      const currentCwd =
-        get().shellCwd[sessionId] ?? get().activeSession?.integration_wt_path ?? undefined;
-      const res = await api.runSessionCommand(sessionId, trimmed, currentCwd);
-      const entry: ShellHistoryEntry = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        command: trimmed,
-        cwd: res.cwd,
-        exit_code: res.exit_code,
-        stdout: res.stdout,
-        stderr: res.stderr,
-      };
-      set((s) => ({
-        shellCwd: { ...s.shellCwd, [sessionId]: res.cwd },
-        shellHistory: {
-          ...s.shellHistory,
-          [sessionId]: [...(s.shellHistory[sessionId] ?? []), entry].slice(-80),
-        },
-      }));
-    },
-
-    clearShellHistory: (sessionId) =>
-      set((s) => ({
-        shellHistory: { ...s.shellHistory, [sessionId]: [] },
-      })),
-
     stopAll: async () => {
       const sid = get().activeSession?.id;
       if (!sid) return;
@@ -2183,35 +2193,32 @@ export const useAppStore = create<AppState>((set, get) => {
           break;
         }
         case "whiteboard.updated": {
-          const matchesOwner =
-            (ev.project_id !== null && ev.project_id === get().activeProjectId) ||
-            (ev.project_id === null && ev.session_id !== null && ev.session_id === activeSid);
-          if (matchesOwner) {
-            set((s) => {
-              const current = s.activeWhiteboard;
-              const shouldUpdateActive = current?.id === ev.board.id && ev.board.revision >= current.revision;
-              const nextFocusSeq = ev.actor_kind === "agent" && ev.changed_node_ids.length > 0
-                ? (s.whiteboardFocusRequest?.seq ?? 0) + 1
-                : null;
-              return {
-                whiteboards: s.whiteboards.some((b) => b.id === ev.board.id)
-                  ? s.whiteboards.map((b) => (b.id === ev.board.id && ev.board.revision >= b.revision ? ev.board : b))
-                  : [ev.board, ...s.whiteboards],
-                ...(shouldUpdateActive ? { activeWhiteboard: ev.board } : {}),
-                workspaceTabs: s.workspaceTabs.map((t) =>
-                  t.kind === "whiteboard" && t.boardId === ev.board.id ? { ...t, title: ev.board.title } : t
-                ),
-                ...(nextFocusSeq !== null ? { whiteboardHighlightedNodeIds: ev.changed_node_ids } : {}),
-              };
-            });
-            if (ev.actor_kind === "agent" && ev.changed_node_ids.length > 0) {
-              const updatedIds = ev.changed_node_ids;
-              window.setTimeout(() => {
-                set((s) => ({
-                  whiteboardHighlightedNodeIds: s.whiteboardHighlightedNodeIds.filter((id) => !updatedIds.includes(id)),
-                }));
-              }, 4200);
-            }
+          const state = get();
+          if (!whiteboardInScope(ev.board, state)) break;
+          const current = state.activeWhiteboard?.id === ev.board.id
+            ? state.activeWhiteboard : state.whiteboards.find((board) => board.id === ev.board.id);
+          if (current && !newerWhiteboard(ev.board, current)) break;
+          const isActive = state.activeWhiteboard?.id === ev.board.id;
+          const highlight = isActive && ev.actor_kind === "agent" && ev.changed_node_ids.length > 0;
+          const boards = state.whiteboards;
+          set({
+            whiteboards: ev.board.archived_at != null && !state.whiteboardIncludeArchived
+              ? boards.filter((board) => board.id !== ev.board.id)
+              : boards.some((board) => board.id === ev.board.id)
+                ? boards.map((board) => (board.id === ev.board.id ? ev.board : board))
+                : [ev.board, ...boards],
+            ...(isActive ? { activeWhiteboard: ev.board } : {}),
+            workspaceTabs: state.workspaceTabs.map((tab) =>
+              tab.kind === "whiteboard" && tab.boardId === ev.board.id ? { ...tab, title: ev.board.title } : tab
+            ),
+            ...(highlight ? { whiteboardHighlightedNodeIds: ev.changed_node_ids } : {}),
+          });
+          if (highlight) {
+            window.setTimeout(() => {
+              if (get().whiteboardHighlightedNodeIds === ev.changed_node_ids) {
+                set({ whiteboardHighlightedNodeIds: [] });
+              }
+            }, 4200);
           }
           break;
         }

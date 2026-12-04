@@ -74,15 +74,22 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   }, []);
 
   useEffect(() => {
-    if (boardId && activeWhiteboard?.id !== boardId) {
-      void selectWhiteboard(boardId);
-    } else if (!activeWhiteboard && whiteboards.length === 0 && (activeProjectId || activeSession)) {
+    if (!boardId && !activeWhiteboard && whiteboards.length === 0 && (activeProjectId || activeSession)) {
       void loadWhiteboards();
     }
-  }, [boardId, activeWhiteboard, whiteboards.length, activeProjectId, activeSession, selectWhiteboard, loadWhiteboards]);
+  }, [boardId, activeWhiteboard, whiteboards.length, activeProjectId, activeSession, loadWhiteboards]);
 
-  const board = activeWhiteboard;
+  const board = !boardId || activeWhiteboard?.id === boardId ? activeWhiteboard : null;
   const currentStacks = board ? (undoStacks[board.id] ?? { undo: [], redo: [] }) : { undo: [], redo: [] };
+
+  const handleCreateBoard = async (title: string) => {
+    try {
+      const created = await createWhiteboard(title, "", true);
+      if (created && boardId) await openWhiteboard({ boardId: created.id, preferSplit: false });
+    } catch (err) {
+      reportInAppError(err);
+    }
+  };
 
   const handleMutate = useCallback(
     async (ops: WhiteboardMutationOp[]) => {
@@ -214,15 +221,9 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
         searchQuery={searchQuery}
         revisions={whiteboardRevisions}
         revisionsLoading={revisionsLoading}
-        onSelectBoard={(id) => void selectWhiteboard(id)}
+        onSelectBoard={(id) => void (boardId ? openWhiteboard({ boardId: id, preferSplit: false }) : selectWhiteboard(id))}
         onToggleIncludeArchived={(inc) => void loadWhiteboards({ includeArchived: inc })}
-        onCreateBoard={async (title) => {
-          try {
-            await createWhiteboard(title, "", true);
-          } catch (err) {
-            reportInAppError(err);
-          }
-        }}
+        onCreateBoard={handleCreateBoard}
         onRenameBoard={async (id, title) => {
           try {
             await updateWhiteboardMeta(id, { title });
@@ -282,7 +283,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           </p>
           <button
             type="button"
-            onClick={() => void createWhiteboard("Project Whiteboard", "", true).catch(reportInAppError)}
+            onClick={() => void handleCreateBoard("Project Whiteboard")}
             className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-hover"
           >
             <Plus className="h-3.5 w-3.5" /> Create Whiteboard

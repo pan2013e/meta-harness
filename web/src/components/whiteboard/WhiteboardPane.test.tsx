@@ -144,12 +144,53 @@ describe("WhiteboardPane and integrations", () => {
       whiteboardHighlightedNodeIds: [],
       whiteboardFocusRequest: null,
       composerInsertRequest: null,
+      activeTabId: null,
+      workspaceTabs: [],
     });
   });
 
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it("opens the selected board in its own workspace tab", async () => {
+    const state = useAppStore.getState();
+    const other = makeBoard({ id: "wb_2", title: "Rollout Design" });
+    useAppStore.setState({ whiteboards: [...state.whiteboards, other] });
+    await state.openWhiteboardTab("wb_1");
+    const getBoard = vi.spyOn(api, "getWhiteboard").mockResolvedValue({ whiteboard: other });
+
+    render(<WhiteboardPane boardId="wb_1" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Auth Design/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Rollout Design/ }));
+
+    await waitFor(() => expect(useAppStore.getState().activeTabId).toBe("whiteboard:wb_2"));
+    expect(useAppStore.getState().activeWhiteboard?.id).toBe(other.id);
+    expect(getBoard).toHaveBeenCalledExactlyOnceWith(other.id);
+  });
+
+  it("keeps a newer live revision when a pending board read returns", async () => {
+    const state = useAppStore.getState();
+    let finishRead!: (value: { whiteboard: WhiteboardDetail }) => void;
+    const pending = new Promise<{ whiteboard: WhiteboardDetail }>((resolve) => { finishRead = resolve; });
+    vi.spyOn(api, "getWhiteboard").mockReturnValue(pending);
+    const selection = state.selectWhiteboard("wb_1");
+    const latest = makeBoard({ revision: 3 });
+    state.handleWsEvent({
+      type: "whiteboard.updated",
+      project_id: "proj_1",
+      session_id: null,
+      board: latest,
+      actor_kind: "user",
+      actor_id: "user",
+      changed_node_ids: [],
+      summary: "updated card",
+    });
+    finishRead({ whiteboard: makeBoard() });
+    await selection;
+
+    expect(useAppStore.getState().activeWhiteboard).toEqual(latest);
   });
 
   it("renders cards, toggles checklist items, adds cards, discusses in chat, and promotes facts", async () => {

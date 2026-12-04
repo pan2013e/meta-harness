@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep a virtual worktree's blob cache pinned until a background write finishes, including when the request is cancelled.
+- Harden SQLite concurrency and legacy JSON guards, offload blocking VFS/recovery/cache I/O from async worker threads, preserve original worktree rollback errors, document remaining `unsafe` blocks, and tighten frontend permission card and quota window handling.
+
 ### Collaborative Project Whiteboard
 
 - Added a shared **Project Whiteboard** workspace (and local board support for Quick Sessions) featuring an infinite pan-and-zoom canvas, Markdown notes, interactive task checklists with member assignees, clickable workspace code references, lazy-loaded Mermaid diagrams, group frames, and labeled connections.

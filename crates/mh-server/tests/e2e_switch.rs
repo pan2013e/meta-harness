@@ -1595,8 +1595,19 @@ async fn antigravity_model_diagnostic_fails_the_turn_and_retires_its_client() {
 
 #[tokio::test]
 async fn stop_all_releases_turn_waiting_for_a_busy_member() {
-    let (_base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
-    let session_id = "queued-cancellation";
+    let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Queued cancellation", "isolation_mode":"shared_cwd"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = created["session"]["id"].as_str().unwrap();
     let runtime = switch.runtime(session_id).await;
     let lock = Arc::new(tokio::sync::Mutex::new(()));
     runtime
@@ -1783,6 +1794,7 @@ async fn disabled_auto_merge_saves_executor_edits_on_its_branch() {
 
 #[tokio::test]
 async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
+    use mh_core::WsEvent;
     let (base, switch, server, _tmp, _paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     switch
@@ -1843,8 +1855,14 @@ async fn automatic_dispatch_cards_follow_pause_continue_and_stop() {
         if confirm_first {
             let id = result.unwrap();
             assert_eq!(status(), "awaiting_confirmation");
+            let mut events = switch.events_tx.subscribe();
             switch.cancel_all_in_session(session_id).await;
             assert_eq!(status(), "cancelled");
+            assert!((0..2).filter_map(|_| events.try_recv().ok()).any(|event| {
+                matches!(event, WsEvent::SwitchDispatchDecided {
+                    dispatch_id, status, ..
+                } if dispatch_id == id && status == "cancelled")
+            }));
             assert!(matches!(
                 switch.confirm_dispatch(session_id, &id).await,
                 Err(SwitchError::NotFound(_))
@@ -3024,6 +3042,462 @@ async fn wait_for_curated_executor(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn integration_writer_can_consult_readers_and_cancel_dropped_consults() {
+    use mh_core::{MemberStatus, TurnStatus, WsEvent};
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("consult-project");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let project = engine
+        .store
+        .upsert_project("Consult", root.to_str().unwrap(), true)
+        .unwrap();
+    let session: mh_core::Session = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({
+            "title":"Consult reservation", "orchestrator_member":"codex",
+            "members":[
+                {"handle":"codex","adapter_id":"codex"},
+                {"handle":"claude","adapter_id":"claude","read_only":true},
+                {"handle":"antigravity","adapter_id":"antigravity","read_only":true},
+                {"handle":"worker","adapter_id":"codex"},
+            ],
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .map(|response| serde_json::from_value(response["session"].clone()).unwrap())
+        .unwrap();
+    let sid = &session.id;
+    let integration = std::path::Path::new(session.integration_wt_path.as_ref().unwrap());
+    let temp_path = temp.path();
+    let writer_gate = temp_path.join("release-writer");
+    let reader_gate = temp_path.join("release-reader");
+    let start = |handle: &'static str, brief: String, purpose| {
+        let engine = Arc::clone(&engine);
+        let sid = sid.clone();
+        tokio::spawn(async move {
+            engine
+                .execute_member_turn(
+                    &sid,
+                    "consult-reservation",
+                    task_for(handle, &brief),
+                    purpose,
+                )
+                .await
+        })
+    };
+    let consult = |caller: &'static str, target: &'static str, question: String| {
+        let engine = Arc::clone(&engine);
+        let sid = sid.clone();
+        tokio::spawn(async move {
+            execute_mcp_tool(
+                &engine,
+                &sid,
+                caller,
+                "peer_consult",
+                json!({"target":target,"question":question}),
+            )
+            .await
+        })
+    };
+    let wait_for_prompt = |handle: &'static str| {
+        let engine = &engine;
+        async move {
+            tokio::time::timeout(FIXTURE_TIMEOUT, async {
+                loop {
+                    if let Some((MemberStatus::Thinking, Some(id))) =
+                        engine.get_member_statuses(sid).await.get(handle)
+                        && engine
+                            .store
+                            .read_trajectory_paginated(
+                                id,
+                                mh_core::TrajectoryDetailLevel::Full,
+                                0,
+                                16_384,
+                            )
+                            .unwrap()
+                            .events
+                            .iter()
+                            .any(|event| event.payload["text"] == "Continuing work")
+                    {
+                        break id.clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap()
+        }
+    };
+    let writer = start(
+        "codex",
+        format!(
+            "[MOCK:PROGRESS text=\"Writer started\"] [MOCK:SLEEP ms=\"60000\" until=\"{}\"]",
+            writer_gate.display()
+        ),
+        TurnPurpose::OrchestratorTriage,
+    );
+    wait_for_prompt("codex").await;
+    let runtime = engine.runtime(sid).await;
+    assert!(runtime.integration_checkout.try_read().is_err());
+
+    let mut events = engine.events_tx.subscribe();
+    let worker = start(
+        "worker",
+        r#"[MOCK:WRITE path="worker.txt" content="merge after the writer"]"#.to_owned(),
+        TurnPurpose::Normal,
+    );
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.sender_id == "worker"
+                && message.metadata["turn_complete"] == true
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!integration.join("worker.txt").exists());
+    let busy = tokio::time::timeout(
+        Duration::from_secs(4),
+        consult("codex", "worker", "Wait for the pending merge".into()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap_err();
+    assert!(busy.to_string().contains("chat_send_message"), "{busy}");
+
+    let reader = consult(
+        "codex",
+        "claude",
+        format!(
+            "[MOCK:PROGRESS text=\"Reader started\"] [MOCK:SLEEP ms=\"60000\" until=\"{}\"]",
+            reader_gate.display()
+        ),
+    );
+    let reader_turn = wait_for_prompt("claude").await;
+    let nested = tokio::time::timeout(
+        FIXTURE_TIMEOUT,
+        consult("claude", "antigravity", "Confirm the result".into()),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    assert!(
+        nested["answer"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert_eq!(
+        engine
+            .store
+            .get_trajectory(nested["turn_id"].as_str().unwrap())
+            .unwrap()
+            .worktree_branch,
+        session.integration_branch
+    );
+    assert!(runtime.integration_checkout.try_read().is_err());
+
+    reader.abort();
+    assert!(reader.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let statuses = engine.get_member_statuses(sid).await;
+            if engine.store.get_trajectory(&reader_turn).unwrap().status == TurnStatus::Cancelled
+                && matches!(statuses.get("codex"), Some((MemberStatus::Thinking, _)))
+                && matches!(statuses.get("claude"), Some((MemberStatus::Idle, _)))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut graph = runtime.wait_for_graph.lock().await;
+    graph.try_acquire_edge("claude", "codex").unwrap();
+    graph.release_edge("claude", "codex");
+    drop(graph);
+    assert!(
+        engine
+            .store
+            .list_messages(sid, None, 30)
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message.kind == MessageKind::ConsultThread
+                    && message.sender_id == "codex"
+                    && message.metadata["target"] == "claude"
+                    && message.metadata["consult_status"] == "Cancelled"
+            })
+    );
+
+    std::fs::write(writer_gate, "").unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, writer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(integration.join("worker.txt").exists());
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn stopping_an_active_curator_does_not_record_a_fallback_job() {
+    use mh_core::{MemberStatus, TurnStatus, WsEvent};
+
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("curation-cancel");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("fixture-hold-curation"), "").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Curation cancellation", root.to_str().unwrap(), true)
+        .unwrap();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Cancel curation","orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    engine.config.write().await.memory.curation_mode = "orchestrator_llm".into();
+    let mut events = engine.events_tx.subscribe();
+    let (source, _) = engine
+        .execute_member_turn(
+            sid,
+            "curation-cancel",
+            task_for("claude", "Complete an analysis for project memory"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+
+    let curator = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::TrajectoryEvent {
+                session_id,
+                turn_id,
+                event,
+            } = events.recv().await.unwrap()
+                && session_id == sid
+                && engine.store.get_trajectory(&turn_id).unwrap().member_handle == "codex"
+                && event.payload["text"] == "Continuing work"
+            {
+                break turn_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        engine.store.get_trajectory(&source).unwrap().status,
+        TurnStatus::Completed
+    );
+    assert_eq!(
+        engine.store.get_trajectory(&curator).unwrap().status,
+        TurnStatus::Running
+    );
+    assert!(!engine.store.has_job_for_turn(&source).unwrap());
+
+    engine.cancel_all_in_session(sid).await;
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::MemberStatusChanged {
+                session_id,
+                handle,
+                status: MemberStatus::Idle,
+                ..
+            } = events.recv().await.unwrap()
+                && session_id == sid
+                && handle == "codex"
+            {
+                break;
+            }
+        }
+        let runtime = engine.runtime(sid).await;
+        let lock = Arc::clone(&runtime.member_locks.lock().await["codex"]);
+        drop(lock.lock().await);
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        engine.store.get_trajectory(&curator).unwrap().status,
+        TurnStatus::Cancelled
+    );
+    assert!(!engine.store.has_job_for_turn(&source).unwrap());
+    assert!(
+        engine
+            .store
+            .recall_jobs(&project.id, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn read_only_orchestrator_preserves_dirty_integration_and_routes_its_handoff() {
+    use mh_core::{TurnStatus, WsEvent};
+
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("read-only-orchestrator");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("tracked.txt"), "committed\n").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Read-only orchestrator", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({
+            "title":"Read-only handoff",
+            "orchestrator_member":"codex",
+            "members":[
+                {"handle":"codex","adapter_id":"codex"},
+                {"handle":"claude","adapter_id":"claude","read_only":true}
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    http.patch(format!("{base}/api/sessions/{sid}"))
+        .json(&json!({"check_command_override":"echo unexpected check"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        engine
+            .store
+            .get_session(sid)
+            .unwrap()
+            .check_command_override
+            .as_deref(),
+        Some("echo unexpected check")
+    );
+    let integration =
+        std::path::Path::new(created["session"]["integration_wt_path"].as_str().unwrap());
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("git")
+            .args(args)
+            .current_dir(integration)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    let head = mh_acp::get_head_sha(integration).await.unwrap();
+    let tracked = integration.join("tracked.txt");
+    let untracked = integration.join("notes.txt");
+    std::fs::write(&tracked, "staged\n").unwrap();
+    git(&["add", "--", "tracked.txt"]);
+    std::fs::write(&tracked, "unstaged\n").unwrap();
+    std::fs::write(&untracked, "user notes\n").unwrap();
+    let before = git(&["status", "--porcelain=v1", "--untracked-files=all"]);
+    assert_eq!(before, b"MM tracked.txt\n?? notes.txt\n");
+
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let chain = "read-only-orchestrator";
+    let mut task = task_for(
+        "codex",
+        r#"[MOCK:WRITE path="tracked.txt" content="unexpected"] [MOCK:REPLY text="@claude Review whether the user's staged changes and unstaged notes are ready for the next integration step."]"#,
+    );
+    task.access.read_only = true;
+    let mut events = engine.events_tx.subscribe();
+    let (turn, _) = engine
+        .execute_member_turn(sid, chain, task, TurnPurpose::OrchestratorTriage)
+        .await
+        .unwrap();
+    let peer = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::MemoryJobCurated { job } = events.recv().await.unwrap()
+                && job.session_id.as_deref() == Some(sid)
+                && job.member_handle == "claude"
+            {
+                break engine
+                    .store
+                    .get_trajectory(job.turn_id.as_deref().unwrap())
+                    .unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(peer.status, TurnStatus::Completed);
+    assert!(
+        engine
+            .store
+            .list_messages(sid, None, 20)
+            .unwrap()
+            .iter()
+            .any(|message| {
+                message.chain_id == chain
+                    && message.turn_id.as_deref() == Some(peer.turn_id.as_str())
+            })
+    );
+
+    assert!(engine.store.has_job_for_turn(&turn).unwrap());
+    assert_eq!(
+        mh_acp::get_head_sha(integration).await.as_deref(),
+        Some(head.as_str())
+    );
+    assert_eq!(git(&["show", ":tracked.txt"]), b"staged\n");
+    assert_eq!(
+        git(&["status", "--porcelain=v1", "--untracked-files=all"]),
+        before
+    );
+    assert_eq!(std::fs::read(tracked).unwrap(), b"unstaged\n");
+    assert_eq!(std::fs::read(untracked).unwrap(), b"user notes\n");
+    assert!(
+        engine
+            .store
+            .get_session(sid)
+            .unwrap()
+            .last_check_status
+            .is_none()
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promote() {
     let (base_url, switch, _auth, srv) = start_test_server(false).await;
     let http = reqwest::Client::new();
@@ -3192,6 +3666,27 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
     )
     .await
     .unwrap();
+    assert!(
+        !switch
+            .store
+            .list_messages(&session_id, None, 100)
+            .unwrap()
+            .iter()
+            .any(|message| message.kind == MessageKind::ActivityPill),
+        "an idle bridge caller must not add an activity pill"
+    );
+    let read = format!(
+        r#"[MOCK:MCP tool="trajectory_read" args={{"turn_id":{codex_turn:?},"detail":"diffs"}}]"#
+    );
+    switch
+        .execute_member_turn(
+            &session_id,
+            "read-trajectory",
+            task_for("claude", &read),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
     let msgs_after_read = switch.store.list_messages(&session_id, None, 100).unwrap();
     assert!(
         msgs_after_read.iter().any(
@@ -3975,6 +4470,13 @@ async fn cancellation_fences_late_mcp_mutations_and_git_updates() {
         mh_acp::get_head_sha(&integration).await
     );
     assert!(
+        engine
+            .store
+            .recall_jobs(&project.id, None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
         !engine
             .store
             .list_messages(sid, None, 20)
@@ -4293,6 +4795,177 @@ async fn persona_scopes_disallow_broker_and_direct_writes() {
 }
 
 #[tokio::test]
+async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
+    use mh_core::{TurnStatus, WsEvent};
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("resume-scope");
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(root.join("web/allowed.txt"), "initial").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Resume scope", root.to_str().unwrap(), true)
+        .unwrap();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({
+            "title":"Resume and failover scope", "orchestrator_member":"codex",
+            "members":[{"handle":"codex","adapter_id":"codex"},{"handle":"claude","adapter_id":"claude"}],
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    engine
+        .execute_member_turn(
+            sid,
+            "warm",
+            task_for("claude", "Warm up the executor"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let executor = engine.store.get_member(sid, "claude").unwrap();
+    let integration =
+        std::path::Path::new(created["session"]["integration_wt_path"].as_str().unwrap());
+    let gate = temp.path().join("release-resume");
+    let mut task = task_for(
+        "claude",
+        &format!(
+            "[MOCK:PROGRESS text=\"Read-only work\"] [MOCK:SLEEP ms=\"60000\" until=\"{}\"] [MOCK:SCOPE_PROBE]",
+            gate.display()
+        ),
+    );
+    task.access.read_only = true;
+    task.access.writable_paths = vec!["web/**".into()];
+    task.access.read_only_paths = vec!["web/protected.txt".into()];
+    let expected_access = json!({
+        "read_only":true, "writable_paths":["web/**"], "read_only_paths":["web/protected.txt"]
+    });
+    let mut events = engine.events_tx.subscribe();
+    let original = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let sid = sid.to_owned();
+        async move {
+            engine
+                .execute_member_turn(&sid, "scoped", task, TurnPurpose::Normal)
+                .await
+        }
+    });
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.content == "Read-only work"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let during = engine.store.get_member(sid, "claude").unwrap();
+    assert_eq!(during.worktree_path, executor.worktree_path);
+    assert_eq!(during.worktree_branch, executor.worktree_branch);
+    assert_eq!(during.acp_session_id, executor.acp_session_id);
+    assert_eq!(
+        engine.store.list_harness_conversations(sid).unwrap().len(),
+        2
+    );
+    engine.cancel_all_in_session(sid).await;
+    assert!(matches!(
+        original.await.unwrap(),
+        Err(SwitchError::Cancelled)
+    ));
+    let cancelled = engine
+        .store
+        .list_messages(sid, None, 30)
+        .unwrap()
+        .into_iter()
+        .find(|message| message.chain_id == "scoped" && message.metadata["cancelled"] == true)
+        .unwrap();
+    assert_eq!(cancelled.metadata["resume_access"], expected_access);
+    std::fs::write(gate, "").unwrap();
+    let resumed = engine.resume_turn(sid, &cancelled.id).await.unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::MemoryJobCurated { job } = events.recv().await.unwrap()
+                && job.member_handle == "claude"
+                && job.curated_summary.contains("Web write: false")
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let reply = engine
+        .store
+        .list_messages(sid, None, 30)
+        .unwrap()
+        .into_iter()
+        .find(|message| {
+            message.chain_id == resumed.chain_id && message.content.contains("Web write: false")
+        })
+        .unwrap();
+    assert_eq!(reply.metadata["resume_access"], expected_access);
+    assert_eq!(
+        engine
+            .store
+            .get_trajectory(reply.turn_id.as_deref().unwrap())
+            .unwrap()
+            .status,
+        TurnStatus::Completed
+    );
+    assert_eq!(
+        engine
+            .store
+            .get_member(sid, "claude")
+            .unwrap()
+            .worktree_path,
+        executor.worktree_path
+    );
+
+    let mut limited = task_for("codex", "[MOCK:429]");
+    limited.access.read_only = true;
+    limited.access.writable_paths = vec!["web/**".into()];
+    limited.access.read_only_paths = vec!["web/protected.txt".into()];
+    assert!(matches!(
+        engine
+            .execute_member_turn(sid, "failover-scoped", limited, TurnPurpose::AgentDispatch)
+            .await,
+        Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_))),
+    ));
+    let fallback = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.chain_id == "failover-scoped"
+                && message.sender_id == "claude"
+                && message.metadata["error_reason"] == "rate_limited"
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fallback.metadata["resume_access"], expected_access);
+    assert_eq!(
+        engine
+            .store
+            .get_trajectory(fallback.turn_id.as_deref().unwrap())
+            .unwrap()
+            .worktree_branch,
+        created["session"]["integration_branch"]
+            .as_str()
+            .map(str::to_owned),
+    );
+    assert_eq!(
+        std::fs::read_to_string(integration.join("web/allowed.txt")).unwrap(),
+        "initial"
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn configured_post_merge_checks_gate_idle_sync_and_accept_a_fix_request() {
     use mh_core::{GitCheckOutcome, WsEvent};
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
@@ -4447,10 +5120,19 @@ async fn conflict_resolution_starts_with_the_executor_and_falls_back_when_needed
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     engine.config.write().await.memory.curation_mode = "deterministic".into();
+    engine
+        .config
+        .write()
+        .await
+        .switch
+        .max_agent_hops_per_user_turn = 1;
     for mode in ["executor", "orchestrator", "unresolved"] {
         let root = temp.path().join(mode);
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("fixture-resolution-mode"), mode).unwrap();
+        if mode == "orchestrator" {
+            std::fs::write(root.join("fixture-rate-limit-resolution"), "").unwrap();
+        }
         std::fs::write(root.join("conflict.txt"), "original").unwrap();
         init_git_repo(&root).await.unwrap();
         let project = engine
@@ -4584,11 +5266,51 @@ async fn conflict_resolution_starts_with_the_executor_and_falls_back_when_needed
             .await
             .unwrap();
             assert_eq!(notice.metadata["target"], "claude");
+            assert!(
+                engine
+                    .store
+                    .list_messages(sid, None, 30)
+                    .unwrap()
+                    .iter()
+                    .any(|message| {
+                        message.metadata["error_reason"] == "merge_unresolved"
+                            && message
+                                .content
+                                .contains("The executor finished without merging")
+                    })
+            );
             assert_eq!(
                 std::fs::read_to_string(integration.join("conflict.txt")).unwrap(),
                 "integrated edits"
             );
         } else {
+            if mode == "orchestrator" {
+                let pending = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+                    loop {
+                        if let WsEvent::SwitchHopLimitPaused {
+                            session_id,
+                            pending_targets,
+                            ..
+                        } = events.recv().await.unwrap()
+                            && session_id == sid
+                        {
+                            break pending_targets;
+                        }
+                    }
+                })
+                .await
+                .unwrap();
+                assert_eq!(pending, ["codex"]);
+                assert!(
+                    !engine
+                        .store
+                        .list_messages(sid, None, 30)
+                        .unwrap()
+                        .iter()
+                        .any(|message| { message.metadata["failover_from"] == "claude" })
+                );
+                engine.continue_chain(sid, "conflicting", 1).await.unwrap();
+            }
             let expected = format!("{mode} resolved");
             tokio::time::timeout(FIXTURE_TIMEOUT, async {
                 loop {
@@ -5799,6 +6521,50 @@ async fn e2e_skills_builtin_install_mcp_access_and_slash_preload() {
         msgs.iter()
             .any(|m| m.sender_id == "codex" && m.content.contains("Rust Crate Dependency DAG")),
         "expected skill_read result to include architecture-and-crates content"
+    );
+
+    // Model stale member status after a prompt closes while its activity is still displayed.
+    use mh_core::MemberStatus;
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if matches!(
+                switch.get_member_statuses(&sid).await.get("codex"),
+                Some((MemberStatus::Idle, _))
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let runtime = switch.runtime(&sid).await;
+    runtime.member_statuses.write().await.insert(
+        "codex".into(),
+        (MemberStatus::Thinking, Some(turn_id.to_owned())),
+    );
+    let detail = execute_mcp_tool(
+        &switch,
+        &sid,
+        "codex",
+        "skill_read",
+        json!({"skill":"custom-audit"}),
+    )
+    .await
+    .unwrap();
+    runtime
+        .member_statuses
+        .write()
+        .await
+        .insert("codex".into(), (MemberStatus::Idle, None));
+    assert_eq!(detail["skill"]["id"], "custom-audit");
+    assert!(
+        !switch
+            .store
+            .list_trajectory_events(turn_id)
+            .unwrap()
+            .iter()
+            .any(|event| event.payload["skill_id"] == "custom-audit")
     );
 
     // The slash command routes to @claude and records the skill on that turn as well.

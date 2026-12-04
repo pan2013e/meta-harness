@@ -274,6 +274,11 @@ pub async fn execute_mcp_tool(
                 .require_active_mcp_turn(session_id, caller, None)
                 .await?,
         )
+    } else if matches!(tool_name, "trajectory_read" | "skill_list" | "skill_read") {
+        engine
+            .require_active_mcp_turn(session_id, caller, None)
+            .await
+            .ok()
     } else {
         None
     };
@@ -465,32 +470,39 @@ pub async fn execute_mcp_tool(
                 .read_trajectory_paginated(turn_id, detail, page, 16_384)?;
 
             // Emit subtle inline activity pill when reading a peer's trajectory
-            if res.trajectory.member_handle != caller {
-                let pill = engine.store.append_message(NewMessageParams {
-                    id: None,
-                    session_id: session_id.to_string(),
-                    chain_id: engine.active_chain_for_member(session_id, caller).await,
-                    parent_msg_id: None,
-                    sender_kind: SenderKind::System,
-                    sender_id: caller.to_string(),
-                    recipients: vec![res.trajectory.member_handle.clone()],
-                    kind: MessageKind::ActivityPill,
-                    content: format!(
-                        "@{} read @{}'s trajectory ({})",
-                        caller, res.trajectory.member_handle, detail_str
-                    ),
-                    turn_id: Some(turn_id.to_string()),
-                    metadata: json!({
-                        "reader": caller,
-                        "owner": res.trajectory.member_handle,
-                        "detail": detail_str,
-                        "page": page,
-                    }),
-                })?;
-                let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
-                    session_id: session_id.to_string(),
-                    message: pill,
-                });
+            if res.trajectory.member_handle != caller
+                && let Some(turn) = &active_turn
+            {
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        let pill = engine.store.append_message(NewMessageParams {
+                            id: None,
+                            session_id: session_id.to_string(),
+                            chain_id: turn.chain_id.clone(),
+                            parent_msg_id: None,
+                            sender_kind: SenderKind::System,
+                            sender_id: caller.to_string(),
+                            recipients: vec![res.trajectory.member_handle.clone()],
+                            kind: MessageKind::ActivityPill,
+                            content: format!(
+                                "@{} read @{}'s trajectory ({})",
+                                caller, res.trajectory.member_handle, detail_str
+                            ),
+                            turn_id: Some(turn_id.to_string()),
+                            metadata: json!({
+                                "reader": caller,
+                                "owner": res.trajectory.member_handle,
+                                "detail": detail_str,
+                                "page": page,
+                            }),
+                        })?;
+                        let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
+                            session_id: session_id.to_string(),
+                            message: pill,
+                        });
+                        Ok(())
+                    })
+                    .await?;
             }
 
             Ok(json!({
@@ -584,7 +596,13 @@ pub async fn execute_mcp_tool(
                 .and_then(|m| m.worktree_path)
                 .map(std::path::PathBuf::from);
             let skills: Vec<mh_core::SkillSummary> = engine
-                .list_session_skills(&session, member_wt.as_deref())?
+                .list_session_skills(
+                    &session,
+                    active_turn
+                        .as_ref()
+                        .map(|turn| turn.workspace.as_path())
+                        .or(member_wt.as_deref()),
+                )?
                 .into_iter()
                 .filter(|s| s.enabled)
                 .collect();
@@ -605,13 +623,20 @@ pub async fn execute_mcp_tool(
                 .map(std::path::PathBuf::from);
             let detail = engine.resolve_enabled_skill_read(
                 &session,
-                member_wt.as_deref(),
+                active_turn
+                    .as_ref()
+                    .map(|turn| turn.workspace.as_path())
+                    .or(member_wt.as_deref()),
                 skill_id,
                 rel_path,
             )?;
-            let statuses = engine.get_member_statuses(session_id).await;
-            if let Some(turn_id) = statuses.get(caller).and_then(|(_, tid)| tid.as_deref()) {
-                engine.record_skill_use(session_id, turn_id, &detail.skill);
+            if let Some(turn) = &active_turn {
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        engine.record_skill_use(session_id, &turn.turn_id, &detail.skill);
+                        Ok(())
+                    })
+                    .await?;
             }
             Ok(json!({
                 "skill": detail.skill,

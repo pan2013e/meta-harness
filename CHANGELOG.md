@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Let read-only reviewers work concurrently and keep their executor assignments. Cancel interrupted peer consultations, close finished chat streams to late replies, and reconcile paused dispatches after restart.
+- Keep task permissions on resume and quota failover. Preserve existing local edits and merge ancestry when enforcing write scopes. Use read-only prompts for routing and session titles.
+- Pause the inactivity timer while an ACP terminal waits for exit. Restrict container post-merge checks and worker file access, filter additional provider credentials, and confine dependency seeds to their own directories.
+- Handle partial final blocks and sparse files on ReFS, and clean up incomplete native clones before falling back to Git.
 - Scope agent tool catalogs to the active turn and workspace. Preserve longer peer handoffs in prompt context and give agents a way to retrieve full messages when previews are clipped.
 - Recover interrupted turns and dispatch confirmations after a restart. Time out silent harnesses while keeping approval, question, and consult waits open. Reject late switch actions from stopped turns.
 - Use native copy-on-write for eligible Git worktrees and optionally seed large dependency directories. Remove idle clean checkouts and restore them at the same paths when needed.

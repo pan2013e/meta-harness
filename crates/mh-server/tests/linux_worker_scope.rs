@@ -119,13 +119,14 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
     let policy = FsIsolationPolicy {
         read_only_workspace: true,
         workspace_root: workspace.clone(),
+        workspace_boundaries: Vec::new(),
         writable_worktree: None,
         git_common_dir: None,
         allowed_profile_dir: Some(mine.clone()),
         data_dir: data.clone(),
         worktree_git_dir: None,
         branch_refs_dir: None,
-        branch_logs_dir: None,
+        branch_log_file: None,
     };
     let mut worker = scope.spawn_with_policy(
         "/bin/sh".as_ref(),
@@ -163,4 +164,145 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
         "profile"
     );
     assert!(!workspace.join("blocked").exists());
+}
+
+#[tokio::test]
+async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() {
+    use mh_acp::FsIsolationPolicy;
+
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let profile = tempfile::tempdir_in("/tmp").unwrap();
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fixture.path().join("projects");
+    let current = root.join("current");
+    let sibling = root.join("sibling");
+    let data = fixture.path().join("data");
+    for dir in [&current, &sibling, &data] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    for dir in [&current, &sibling, &data] {
+        std::fs::write(dir.join("marker"), "fixture").unwrap();
+    }
+
+    let policy = FsIsolationPolicy {
+        read_only_workspace: true,
+        workspace_root: current.clone(),
+        workspace_boundaries: vec![root],
+        writable_worktree: None,
+        git_common_dir: None,
+        allowed_profile_dir: Some(profile.path().into()),
+        data_dir: data.clone(),
+        worktree_git_dir: None,
+        branch_refs_dir: None,
+        branch_log_file: None,
+    };
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    let scope = WorkerScope::start(executable).unwrap();
+    let mut worker = scope.spawn_with_policy(
+        "/bin/sh".as_ref(),
+        vec![
+            "-c".into(),
+            "set -e; cat marker; touch \"$1\" \"$2\"; if cat \"$3\" || cat \"$4\"; then exit 1; fi".into(),
+            "fixture".into(),
+            profile.path().join("profile").to_string_lossy().into_owned(),
+            scratch.path().join("temp").to_string_lossy().into_owned(),
+            data.join("marker").to_string_lossy().into_owned(),
+            sibling.join("marker").to_string_lossy().into_owned(),
+        ],
+        current,
+        &[],
+        Some(&policy),
+    ).await.unwrap();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let (_, _, status) = tokio::try_join!(
+        worker.stdout.read_to_string(&mut stdout),
+        worker.stderr.read_to_string(&mut stderr),
+        worker.child.wait(),
+    )
+    .unwrap();
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(stdout, "fixture");
+    assert!(profile.path().join("profile").is_file());
+    assert!(scratch.path().join("temp").is_file());
+    assert_eq!(stderr.matches("Permission denied").count(), 2);
+}
+
+#[tokio::test]
+async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state() {
+    use mh_acp::{FsIsolationPolicy, run_post_merge_check, worktree::*};
+
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let projects = fixture.path().join("projects");
+    let project = projects.join("current");
+    let sibling = projects.join("sibling");
+    let data = fixture.path().join("data");
+    for dir in [&project, &sibling, &data] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("marker"), "fixture").unwrap();
+    }
+    init_git_repo(&project).await.unwrap();
+    let integration = create_session_integration_worktree(&project, "s_current")
+        .await
+        .unwrap();
+    let another = create_session_integration_worktree(&project, "s_other")
+        .await
+        .unwrap();
+    let (common, git_dir) = scoped_git_directories(&integration.path).await.unwrap();
+    let ref_path = scoped_git_branch(&integration.path).await.unwrap();
+    let reflog = common.join("logs").join(&ref_path);
+    let other_ref = common.join("refs/heads").join(&another.branch);
+    let other_log = common.join("logs/refs/heads").join(&another.branch);
+    let policy = FsIsolationPolicy {
+        read_only_workspace: false,
+        workspace_root: integration.path.clone(),
+        workspace_boundaries: vec![projects],
+        writable_worktree: Some(integration.path.clone()),
+        git_common_dir: Some(common.clone()),
+        allowed_profile_dir: None,
+        data_dir: data.clone(),
+        worktree_git_dir: Some(git_dir),
+        branch_refs_dir: ref_path.parent().map(|path| common.join(path)),
+        branch_log_file: Some(reflog.clone()),
+    };
+    let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    let command = format!(
+        "set -e; export LC_ALL=C; git status --short; touch generated; \
+         git -c maintenance.auto=false -c gc.auto=0 -c user.name=Fixture \
+             -c user.email=fixture@local commit --allow-empty -m check; \
+         if cat {} || cat {}; then exit 1; fi; \
+         if printf forbidden >> {} || printf forbidden >> {}; then exit 2; fi",
+        quote(&sibling.join("marker")),
+        quote(&data.join("marker")),
+        quote(&other_ref),
+        quote(&other_log),
+    );
+    let (code, output) = run_post_merge_check(
+        &integration.path,
+        &command,
+        Some((Path::new(env!("CARGO_BIN_EXE_meta-harness")), &policy)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0, "{output}");
+    for path in [
+        sibling.join("marker"),
+        data.join("marker"),
+        other_ref,
+        other_log,
+    ] {
+        assert!(
+            output
+                .lines()
+                .any(|line| line.contains(path.to_str().unwrap())
+                    && line.contains("Permission denied")),
+            "{output}"
+        );
+    }
+    assert!(integration.path.join("generated").is_file());
+    assert!(
+        std::fs::read_to_string(reflog)
+            .unwrap()
+            .contains("commit: check")
+    );
 }

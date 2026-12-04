@@ -18,6 +18,19 @@ fn invalid() -> io::Error {
     )
 }
 
+pub(crate) fn valid_name(name: &OsStr) -> bool {
+    #[cfg(windows)]
+    {
+        let name = name.to_string_lossy();
+        !name.contains(':') && !name.ends_with(['.', ' '])
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        true
+    }
+}
+
 fn parent(path: &Path, create: bool) -> io::Result<(Dir, &OsStr)> {
     if !path.is_absolute() {
         return Err(invalid());
@@ -33,8 +46,7 @@ fn parent(path: &Path, create: bool) -> io::Result<(Dir, &OsStr)> {
         let Component::Normal(name) = part else {
             return Err(invalid());
         };
-        #[cfg(windows)]
-        if name.to_string_lossy().contains(':') {
+        if !valid_name(name) {
             return Err(invalid());
         }
         if parts.peek().is_none() {
@@ -108,6 +120,26 @@ pub fn symlink(target: &Path, path: &Path) -> io::Result<()> {
     dir.symlink(target, name)
 }
 
+#[cfg(windows)]
+pub fn symlink(target: &Path, path: &Path, directory: bool) -> io::Result<()> {
+    let (dir, name) = parent(path, true)?;
+    if directory {
+        dir.symlink_dir(target, name)
+    } else {
+        dir.symlink_file(target, name)
+    }
+}
+
+pub fn read_link(path: &Path) -> io::Result<std::path::PathBuf> {
+    let (dir, name) = parent(path, false)?;
+    dir.read_link_contents(name)
+}
+
+pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
+    let (dir, name) = parent(path, false)?;
+    dir.remove_dir(name)
+}
+
 #[cfg(target_os = "macos")]
 pub fn clone_file(source: &File, path: &Path) -> io::Result<()> {
     use std::{
@@ -164,6 +196,28 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn parent_rejects_trailing_dot_and_space_in_each_component() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let dir = dunce::canonicalize(dir).unwrap();
+        for name in [
+            "outer./file.txt",
+            "outer /file.txt",
+            "file.txt.",
+            "file.txt ",
+        ] {
+            assert_eq!(
+                write(&dir.join(name), b"denied").unwrap_err().kind(),
+                io::ErrorKind::InvalidInput,
+                "{name}"
+            );
+        }
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
     #[test]
     fn authorized_regular_files_can_be_created_and_replaced() {
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());

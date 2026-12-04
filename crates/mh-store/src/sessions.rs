@@ -440,6 +440,20 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn link_harness_conversation(
+        &self,
+        session_id: &str,
+        adapter_id: &str,
+        acp_session_id: &str,
+    ) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "INSERT OR IGNORE INTO session_harness_conversations
+                 (session_id, adapter_id, acp_session_id) VALUES (?1, ?2, ?3)",
+            params![session_id, adapter_id, acp_session_id],
+        )?;
+        Ok(())
+    }
+
     pub fn vacuum(&self) -> Result<(), StoreError> {
         let conn = self.conn()?;
         let free_pages: u64 = conn.query_row("PRAGMA freelist_count", [], |row| row.get(0))?;

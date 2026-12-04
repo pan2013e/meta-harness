@@ -95,9 +95,10 @@ impl EffectiveAccessScope {
     pub fn allows_write(&self, relative: &Path) -> Result<(), ScopeViolation> {
         if self.read_only
             || relative.as_os_str().is_empty()
-            || !relative
-                .components()
-                .all(|part| matches!(part, Component::Normal(_)))
+            || !relative.components().all(|part| match part {
+                Component::Normal(name) => crate::scoped_file::valid_name(name),
+                _ => false,
+            })
             || self.denied.is_match(relative)
             || (!self.member_writable.is_empty() && !self.member_writable.is_match(relative))
             || (!self.task_writable.is_empty() && !self.task_writable.is_match(relative))
@@ -136,7 +137,7 @@ fn glob(pattern: &str) -> Result<globset::Glob, ScopeViolation> {
     }
     GlobBuilder::new(pattern)
         .literal_separator(true)
-        .case_insensitive(cfg!(windows))
+        .case_insensitive(cfg!(any(windows, target_os = "macos")))
         .build()
         .map_err(|_| ScopeViolation::InvalidGlob(pattern.into()))
 }
@@ -154,6 +155,36 @@ fn compile<'a>(patterns: impl IntoIterator<Item = &'a String>) -> Result<GlobSet
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn workspace_globs_ignore_case_in_allow_and_deny_lists() {
+        let scope = EffectiveAccessScope::resolve(
+            &AccessScopeSpec {
+                writable_paths: vec!["Web/**".into()],
+                read_only_paths: vec!["WEB/private/**".into()],
+                ..Default::default()
+            },
+            &AccessScopeSpec::default(),
+        )
+        .unwrap();
+        assert!(scope.allows_write(Path::new("web/public.txt")).is_ok());
+        assert!(scope.allows_write(Path::new("web/Private/readme")).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_normalized_aliases_are_rejected_even_without_globs() {
+        let scope = EffectiveAccessScope::default();
+        for path in [
+            "outer./file.txt",
+            "outer /file.txt",
+            "file.txt.",
+            "file.txt ",
+        ] {
+            assert!(scope.allows_write(Path::new(path)).is_err(), "{path}");
+        }
+    }
+
     #[test]
     fn allow_lists_intersect_and_read_only_patterns_take_precedence() {
         let scope = EffectiveAccessScope::resolve(

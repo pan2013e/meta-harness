@@ -131,35 +131,71 @@ impl SwitchEngine {
         let Some(boundary) = &self.remote_project_root else {
             return Ok(None);
         };
-        let workspace_root = if root.starts_with(boundary) {
-            boundary.clone()
-        } else {
-            root.to_owned()
+        let mut policy = mh_acp::FsIsolationPolicy {
+            read_only_workspace: read_only,
+            workspace_root: root.to_owned(),
+            workspace_boundaries: vec![boundary.clone(), self.app_paths.workspaces_dir.clone()],
+            writable_worktree: (!read_only).then(|| cwd.to_owned()),
+            branch_refs_dir: None,
+            branch_log_file: None,
+            git_common_dir: None,
+            allowed_profile_dir: None,
+            data_dir: self.app_paths.data_dir.clone(),
+            worktree_git_dir: None,
         };
-        let (common, git_dir) = if session.isolation_mode == IsolationMode::WorktreePerMember
+        if session.isolation_mode == IsolationMode::WorktreePerMember
             && !read_only
             && !mh_acp::ssh_worktrees::is_remote(root)
         {
             let (common, git_dir) = mh_acp::worktree::scoped_git_directories(cwd).await?;
-            (Some(common), Some(git_dir))
-        } else {
-            (None, None)
-        };
-        let managed_refs =
-            PathBuf::from("refs/heads/mh").join(mh_acp::sanitize_ref_component(&session.id));
-        Ok(Some(mh_acp::FsIsolationPolicy {
-            read_only_workspace: read_only,
-            workspace_root,
-            writable_worktree: (!read_only).then(|| cwd.to_owned()),
-            branch_refs_dir: common.as_ref().map(|dir| dir.join(&managed_refs)),
-            branch_logs_dir: common
-                .as_ref()
-                .map(|dir| dir.join("logs").join(&managed_refs)),
-            git_common_dir: common,
-            allowed_profile_dir: None,
-            data_dir: self.app_paths.data_dir.clone(),
-            worktree_git_dir: git_dir,
-        }))
+            let branch = mh_acp::worktree::scoped_git_branch(cwd).await?;
+            let managed_refs =
+                PathBuf::from("refs/heads/mh").join(mh_acp::sanitize_ref_component(&session.id));
+            if branch.parent() != Some(managed_refs.as_path()) {
+                return Err(SwitchError::Validation(
+                    "The worker checkout must be on a branch managed by its session.".into(),
+                ));
+            }
+            let refs = common.join(managed_refs);
+            let logs = common.join("logs").join(&branch);
+            self.validate_managed_path(&refs)?;
+            self.validate_managed_path(&logs)?;
+            let logs_parent = logs
+                .parent()
+                .ok_or_else(|| SwitchError::Validation("Invalid worktree reflog path.".into()))?;
+            // Git creates a lock next to the branch ref and then renames it. The
+            // ref directory must support those operations, while Git only appends
+            // to an existing reflog.
+            tokio::fs::create_dir_all(&refs).await?;
+            tokio::fs::create_dir_all(logs_parent).await?;
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&logs)
+                .await?;
+            policy.git_common_dir = Some(common);
+            policy.worktree_git_dir = Some(git_dir);
+            policy.branch_refs_dir = Some(refs);
+            policy.branch_log_file = Some(logs);
+        }
+        Ok(Some(policy))
+    }
+
+    pub(crate) async fn post_merge_fs_policy(
+        &self,
+        session: &Session,
+        cwd: &Path,
+    ) -> Result<Option<mh_acp::FsIsolationPolicy>, SwitchError> {
+        if self.remote_project_root.is_none() {
+            return Ok(None);
+        }
+        let root = self.resolve_session_repo_root(session)?;
+        let mut policy = self.worker_fs_policy(session, &root, cwd, false).await?;
+        if let Some(policy) = &mut policy {
+            policy.workspace_boundaries.push(root);
+            policy.workspace_root = cwd.to_owned();
+        }
+        Ok(policy)
     }
 
     pub fn set_open_shell_check(
@@ -436,5 +472,106 @@ impl SwitchEngine {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mh_acp::{
+        AcpSupervisor, QuotaTracker,
+        worktree::{create_session_integration_worktree, init_git_repo, scoped_git_directories},
+    };
+    use mh_core::{AppConfig, AppPaths, PermissionPolicy};
+    use mh_store::{CreateSessionParams, Store};
+
+    #[tokio::test]
+    async fn remote_workers_scope_git_writes_to_the_session_and_prepare_the_active_reflog() {
+        let fixture = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(fixture.path()).unwrap();
+        let boundary = base.join("projects");
+        let root = boundary.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        init_git_repo(&root).await.unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(["config", "core.logAllRefUpdates", "false"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let integration = create_session_integration_worktree(&root, "session")
+            .await
+            .unwrap();
+        let sibling = create_session_integration_worktree(&root, "sibling")
+            .await
+            .unwrap();
+        let (common, git_dir) = scoped_git_directories(&integration.path).await.unwrap();
+        let active_log = common.join("logs/refs/heads").join(&integration.branch);
+        let sibling_log = common.join("logs/refs/heads").join(&sibling.branch);
+        assert!(!active_log.exists());
+        let store = Store::open_in_memory().unwrap();
+        let project = store
+            .upsert_project("project", root.to_str().unwrap(), true)
+            .unwrap();
+        let session = store
+            .create_session(CreateSessionParams {
+                id: Some("session".into()),
+                project_id: Some(project.id),
+                title: "Session".into(),
+                base_branch: integration.base_branch,
+                base_commit_sha: Some(integration.base_commit_sha),
+                integration_branch: Some(integration.branch),
+                integration_wt_path: Some(integration.path.to_string_lossy().into_owned()),
+                isolation_mode: IsolationMode::WorktreePerMember,
+                orchestrator_member: None,
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: PermissionPolicy::RequireApproval,
+            })
+            .unwrap();
+        let switch = SwitchEngine::new_with_workspace_root(
+            AppConfig::default(),
+            store,
+            AcpSupervisor::new(300),
+            Arc::new(QuotaTracker::new()),
+            PathBuf::new(),
+            String::new(),
+            String::new(),
+            AppPaths {
+                config_dir: base.join("config"),
+                data_dir: base.join("data"),
+                workspaces_dir: base.join("standalone"),
+            },
+            Some(boundary.clone()),
+        );
+
+        let worker = switch
+            .worker_fs_policy(&session, &root, &integration.path, false)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(worker.workspace_root, root);
+        assert!(worker.workspace_boundaries.contains(&boundary));
+        assert_eq!(
+            worker.branch_refs_dir,
+            Some(common.join("refs/heads/mh/session"))
+        );
+        assert_eq!(worker.branch_log_file.as_ref(), Some(&active_log));
+        assert_ne!(worker.branch_log_file.as_ref(), Some(&sibling_log));
+        assert_eq!(worker.git_common_dir, Some(common));
+        assert_eq!(worker.worktree_git_dir, Some(git_dir));
+        assert!(active_log.is_file());
+        assert!(!sibling_log.exists());
+
+        let check = switch
+            .post_merge_fs_policy(&session, &integration.path)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(check.workspace_root, integration.path);
+        assert_eq!(check.writable_worktree, Some(integration.path));
+        assert!(check.workspace_boundaries.contains(&root));
     }
 }

@@ -129,7 +129,19 @@ impl SwitchEngine {
             self.publish_git_check(&check)?;
         }
         // No Git lock or workspace-edit reservation is held while the check runs.
-        let outcome = run_post_merge_check(&check.checkout, &check.command).await;
+        let session = self.store.get_session(&check.session_id)?;
+        let outcome = match self.post_merge_fs_policy(&session, &check.checkout).await {
+            Ok(policy) => run_post_merge_check(
+                &check.checkout,
+                &check.command,
+                policy
+                    .as_ref()
+                    .map(|policy| (self.self_exe.as_path(), policy)),
+            )
+            .await
+            .map_err(SwitchError::from),
+            Err(error) => Err(error),
+        };
         let (status, summary, output) = match outcome {
             Ok((0, output)) => (
                 GitCheckOutcome::Passed,

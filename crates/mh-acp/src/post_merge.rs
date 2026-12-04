@@ -2,17 +2,25 @@ use std::{io, path::Path, time::Duration};
 
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::{AcpError, platform::shell_command_invocation, worker_process};
+use crate::{AcpError, FsIsolationPolicy, platform::shell_command_invocation, worker_process};
 
 const OUTPUT_LIMIT: usize = 256 * 1024;
 
-pub async fn run_post_merge_check(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
-    tokio::time::timeout(Duration::from_secs(600), run(cwd, command))
+pub async fn run_post_merge_check(
+    cwd: &Path,
+    command: &str,
+    isolation: Option<(&Path, &FsIsolationPolicy)>,
+) -> Result<(i32, String), AcpError> {
+    tokio::time::timeout(Duration::from_secs(600), run(cwd, command, isolation))
         .await
         .map_err(|_| AcpError::Timeout("Post-merge check exceeded 10 minutes.".into()))?
 }
 
-async fn run(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
+async fn run(
+    cwd: &Path,
+    command: &str,
+    isolation: Option<(&Path, &FsIsolationPolicy)>,
+) -> Result<(i32, String), AcpError> {
     let remote_command = if let Some(remote) = crate::ssh_worktrees::lookup(cwd) {
         let script = crate::ssh_worktrees::terminal_script(command, &[], [])?;
         Some(
@@ -32,9 +40,21 @@ async fn run(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
         (program, args)
     };
     #[cfg(target_os = "linux")]
-    let scope = crate::signal_scope::workers_scoped()
-        .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
-        .transpose()?;
+    let scope = match isolation {
+        Some((launcher, _)) => Some(crate::worker_scope::WorkerScope::start(launcher)?),
+        None if crate::signal_scope::workers_scoped() => {
+            return Err(AcpError::PermissionDenied(
+                "The remote post-merge check has no filesystem scope.".into(),
+            ));
+        }
+        None => None,
+    };
+    #[cfg(not(target_os = "linux"))]
+    if isolation.is_some() {
+        return Err(AcpError::PermissionDenied(
+            "Remote post-merge checks require Linux filesystem isolation.".into(),
+        ));
+    }
     let mut worker = worker_process::spawn(
         program.as_os_str(),
         args,
@@ -44,7 +64,11 @@ async fn run(cwd: &Path, command: &str) -> Result<(i32, String), AcpError> {
         #[cfg(target_os = "linux")]
         scope.as_ref(),
         #[cfg(target_os = "linux")]
-        None,
+        // SSH executes the check on the registered host. The OpenSSH transport
+        // needs its local configuration and sign-in to reach that host.
+        isolation
+            .filter(|_| remote_command.is_none())
+            .map(|(_, policy)| policy),
     )
     .await?;
     let (status, out, err) =

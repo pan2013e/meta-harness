@@ -267,7 +267,9 @@ async fn handle_prompt(
         .and_then(|body| body.strip_suffix("</memory_curation_request>"));
     // The completed job's brief and reply are evidence for curation. Both can
     // contain mock commands that already ran in the original turn.
-    let directive_text = if curation.is_some() {
+    let directive_text = if curation.is_some() && cwd.join("fixture-hold-curation").is_file() {
+        r#"[MOCK:CURATE] [MOCK:PROGRESS text="Curator waiting"] [MOCK:SLEEP ms="60000"]"#
+    } else if curation.is_some() {
         "[MOCK:CURATE]"
     } else {
         &task
@@ -390,7 +392,10 @@ async fn handle_prompt(
         .await;
     }
 
-    if directive_text.contains("[MOCK:429]") {
+    if directive_text.contains("[MOCK:429]")
+        || (directive_text.contains("<executor_conflict_resolution>")
+            && cwd.join("fixture-rate-limit-resolution").is_file())
+    {
         if let Some(id) = id {
             write_json(
                 &stdout,

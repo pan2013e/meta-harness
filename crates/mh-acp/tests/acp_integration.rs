@@ -7,7 +7,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use mh_acp::{
     AcpError, AcpSupervisor, BrokerCallbacks, MemberSpawnSpec, PermissionResolution,
-    TurnStreamListener,
+    TurnStreamListener, supervisor::EphemeralPrompt,
 };
 use mh_core::{
     AdapterConfig, AppConfig, DiscoveredConfigOption, PendingPermissionView, PermissionPolicy,
@@ -83,6 +83,30 @@ fn mock_adapter_config() -> AdapterConfig {
         command: env!("CARGO_BIN_EXE_mock-acp-agent").into(),
         args: Vec::new(),
         ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let supervisor = AcpSupervisor::new(300);
+    let adapter = mock_adapter_config();
+    for (read_only, file) in [(true, "blocked.txt"), (false, "allowed.txt")] {
+        supervisor
+            .run_ephemeral_prompt(
+                &adapter,
+                EphemeralPrompt {
+                    cwd: tmp.path(),
+                    effort: None,
+                    prompt_text: &format!("[MOCK:WRITE path=\"{file}\" content=\"test\"]"),
+                    timeout: Duration::from_secs(10),
+                    read_only,
+                    fs_isolation: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(tmp.path().join(file).exists(), !read_only);
     }
 }
 

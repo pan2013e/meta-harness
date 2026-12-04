@@ -59,6 +59,12 @@ impl WaitForGraph {
         self.edges.clear();
     }
 
+    pub fn has_pending_consult(&self, caller: &str) -> bool {
+        self.edges
+            .get(caller)
+            .is_some_and(|targets| !targets.is_empty())
+    }
+
     fn find_path(&self, start: &str, goal: &str) -> Option<Vec<String>> {
         let mut visited = HashSet::new();
         let mut stack = vec![start.to_string()];

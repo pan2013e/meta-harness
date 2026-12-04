@@ -2803,7 +2803,7 @@ async fn promote_session_changes(
     let runtime = state.switch.runtime(&session_id).await;
     let _lifecycle = runtime.lifecycle_lock.lock().await;
     let (_checkout, _merge) = tokio::time::timeout(Duration::from_secs(5), async {
-        let checkout = runtime.integration_checkout.read().await;
+        let checkout = runtime.integration_checkout.write().await;
         (checkout, runtime.git_merge_lock.lock().await)
     })
     .await

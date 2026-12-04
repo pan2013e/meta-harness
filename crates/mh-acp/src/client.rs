@@ -1004,7 +1004,17 @@ impl AcpClient {
                 Err(e) => Err(AcpError::Json(e)),
             },
             "terminal/wait_for_exit" => match serde_json::from_value(params) {
-                Ok(p) => self.broker.handle_terminal_wait_for_exit(p).await,
+                Ok(p) => {
+                    let activity = self
+                        .active_stream
+                        .lock()
+                        .await
+                        .as_ref()
+                        .map(|stream| Arc::clone(&stream.activity));
+                    self.broker
+                        .handle_terminal_wait_for_exit(p, activity.as_ref())
+                        .await
+                }
                 Err(e) => Err(AcpError::Json(e)),
             },
             "terminal/kill" => match serde_json::from_value(params) {

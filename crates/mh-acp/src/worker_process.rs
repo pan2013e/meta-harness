@@ -17,11 +17,19 @@ const SENSITIVE_CREDENTIALS: &[&str] = &[
     "GITHUB_TOKEN",
     "GH_TOKEN",
     "GITLAB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_API_KEY",
+    "GEMINI_API_KEY",
     "OPENAI_API_KEY",
+    "CODEX_API_KEY",
     "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "CARGO_REGISTRY_TOKEN",
 ];
 
 pub(crate) fn strip_ambient_credentials(command: &mut std::process::Command) {
@@ -153,6 +161,18 @@ mod tests {
         let keys: std::collections::HashMap<_, _> = cmd.get_envs().collect();
         assert_eq!(keys[OsStr::new("MH_DESKTOP_TOKEN")], None);
         assert_eq!(keys[OsStr::new("GITHUB_TOKEN")], None);
+        for name in [
+            "CODEX_API_KEY",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "NPM_TOKEN",
+            "NODE_AUTH_TOKEN",
+            "CARGO_REGISTRY_TOKEN",
+        ] {
+            assert_eq!(keys.get(OsStr::new(name)), Some(&None), "{name}");
+        }
         assert_eq!(
             keys[OsStr::new("MH_BRIDGE_TOKEN")],
             Some(OsStr::new("bridge"))

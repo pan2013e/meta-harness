@@ -13,13 +13,13 @@ use mh_core::{
     QuestionResponse, TrajectoryEventKind, is_path_within, normalize_for_create,
 };
 
-use crate::AcpError;
 use crate::platform::shell_command_invocation;
 use crate::protocol::{
     FsReadTextFileParams, FsWriteTextFileParams, RequestPermissionParams, SWITCH_MCP_SERVER_NAME,
     TerminalCreateParams, TerminalIdParams, parse_permission_options,
 };
 use crate::worker_process::{self, WorkerIo};
+use crate::{AcpError, TurnActivity};
 
 #[derive(Debug, Clone)]
 pub enum PermissionResolution {
@@ -564,8 +564,10 @@ impl WorkspaceBroker {
     pub async fn handle_terminal_wait_for_exit(
         &self,
         params: TerminalIdParams,
+        activity: Option<&Arc<TurnActivity>>,
     ) -> Result<Value, AcpError> {
         let term = self.get_terminal(&params.terminal_id).await?;
+        let _pause = activity.map(TurnActivity::pause);
         let code = term.wait_for_exit().await?;
 
         if let Some(turn_id) = self.ctx.active_turn_id.read().await.clone() {
@@ -652,21 +654,22 @@ impl WorkspaceBroker {
             .unwrap_or("Approve tool execution")
             .to_string();
 
-        if matches!(kind, "edit" | "write" | "fs")
-            && self.ctx.effective_scope.read().await.has_restrictions()
-        {
+        let write_kind = matches!(kind, "edit" | "write" | "fs" | "delete" | "move");
+        if write_kind && self.ctx.effective_scope.read().await.has_restrictions() {
             let paths = tool_call_paths(&params.tool_call);
-            if paths.is_empty() {
-                return Err(AcpError::PermissionDenied(
-                    "A scoped write request must name the files it edits. Ask @orchestrator if a shared change is needed.".into(),
-                ));
-            }
+            let mut affected = std::collections::HashSet::with_capacity(paths.len());
             for path in paths {
                 let target = mh_core::normalize_for_create(&resolve_member_path(
                     &self.ctx.member_worktree,
                     path,
                 ))?;
                 self.check_file_write(&target).await?;
+                affected.insert(target);
+            }
+            if affected.is_empty() || (kind == "move" && affected.len() < 2) {
+                return Err(AcpError::PermissionDenied(
+                    "A scoped write request must name every affected path. Ask @orchestrator if a shared change is needed.".into(),
+                ));
             }
         }
 
@@ -969,11 +972,25 @@ fn tool_call_paths(tool_call: &Value) -> Vec<&str> {
             else {
                 return Vec::new();
             };
-            paths.push(path);
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
         }
     }
     if let Some(input) = tool_call.get("rawInput") {
-        for key in ["path", "file_path"] {
+        let keys: &[_] = if tool_call["kind"] == "move" {
+            &[
+                "path",
+                "file_path",
+                "source",
+                "destination",
+                "old_path",
+                "new_path",
+            ]
+        } else {
+            &["path", "file_path"]
+        };
+        for key in keys {
             if let Some(path) = input
                 .get(key)
                 .and_then(Value::as_str)
@@ -1078,7 +1095,7 @@ mod tests {
         };
         assert_eq!(
             broker
-                .handle_terminal_wait_for_exit(id.clone())
+                .handle_terminal_wait_for_exit(id.clone(), None)
                 .await
                 .unwrap()["exitCode"],
             0
@@ -1086,6 +1103,70 @@ mod tests {
         let final_output = broker.handle_terminal_output(id).await.unwrap();
         assert_eq!(final_output["output"], "789\n");
         assert_eq!(final_output["truncated"], true);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn terminal_wait_pauses_the_turn_watchdog_until_exit() {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+            time::Duration,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                effective_scope: Default::default(),
+                fs_isolation: None,
+                session_id: "s1".into(),
+                member_handle: "mock".into(),
+                project_root: tmp.path().into(),
+                member_worktree: tmp.path().into(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::FullAccess,
+                active_turn_id: Default::default(),
+                rules: Default::default(),
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+        let (exit, exit_code) = watch::channel(None);
+        broker.terminals.lock().await.insert(
+            "term_1".into(),
+            Arc::new(ManagedTerminal {
+                stop: watch::channel(false).0,
+                output: Default::default(),
+                exit_code,
+            }),
+        );
+        let activity = Arc::new(TurnActivity::default());
+        let timeout = Duration::from_secs(2);
+        let mut watchdog = std::pin::pin!(activity.wait_until_stalled(timeout));
+        let mut wait = std::pin::pin!(broker.handle_terminal_wait_for_exit(
+            TerminalIdParams {
+                session_id: "s1".into(),
+                terminal_id: "term_1".into(),
+            },
+            Some(&activity),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(watchdog.as_mut().poll(&mut cx).is_pending());
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        tokio::time::advance(timeout * 2).await;
+        assert!(watchdog.as_mut().poll(&mut cx).is_pending());
+
+        exit.send_replace(Some(0));
+        let Poll::Ready(Ok(result)) = wait.as_mut().poll(&mut cx) else {
+            panic!("terminal did not report its exit status");
+        };
+        assert_eq!(result["exitCode"], 0);
+        assert!(watchdog.as_mut().poll(&mut cx).is_pending());
+        tokio::time::advance(timeout).await;
+        assert!(watchdog.as_mut().poll(&mut cx).is_ready());
     }
 
     struct TestCallbacks {
@@ -1124,6 +1205,80 @@ mod tests {
 
         async fn record_skill_read(&self, _turn_id: &str, target: &Path) {
             self.skill_reads.lock().await.push(target.to_path_buf());
+        }
+    }
+
+    #[tokio::test]
+    async fn delete_and_move_permissions_check_every_path_in_full_access_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scope = |read_only| {
+            mh_core::EffectiveAccessScope::resolve(
+                &mh_core::AccessScopeSpec {
+                    read_only,
+                    writable_paths: vec!["allowed/**".into()],
+                    ..Default::default()
+                },
+                &Default::default(),
+            )
+            .unwrap()
+        };
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                effective_scope: Arc::new(RwLock::new(scope(false))),
+                fs_isolation: None,
+                session_id: "s1".into(),
+                member_handle: "mock".into(),
+                project_root: tmp.path().into(),
+                member_worktree: tmp.path().into(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::FullAccess,
+                active_turn_id: Default::default(),
+                rules: Default::default(),
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+        let request = |kind: &str, paths: &[&str]| RequestPermissionParams {
+            session_id: "s1".into(),
+            tool_call: json!({
+                "kind": kind,
+                "locations": paths.iter().map(|path| json!({"path": path})).collect::<Vec<_>>(),
+            }),
+            options: vec![json!({"optionId": "once", "kind": "allow_once"})],
+        };
+        for (kind, paths, allowed) in [
+            ("delete", vec!["allowed/a"], true),
+            ("delete", vec!["denied/a"], false),
+            ("move", vec!["allowed/a", "allowed/b"], true),
+            ("move", vec!["allowed/a", "denied/b"], false),
+            ("move", vec!["denied/a", "allowed/b"], false),
+            ("move", vec!["allowed/a"], false),
+            ("move", vec!["allowed/a", "allowed/./a"], false),
+        ] {
+            let result = broker
+                .handle_request_permission(request(kind, &paths))
+                .await;
+            if allowed {
+                assert_eq!(result.unwrap()["outcome"]["optionId"], "once");
+            } else {
+                assert!(matches!(result, Err(AcpError::PermissionDenied(_))));
+            }
+        }
+        *broker.ctx.effective_scope.write().await = scope(true);
+        for (kind, paths) in [
+            ("delete", vec!["allowed/a"]),
+            ("move", vec!["allowed/a", "allowed/b"]),
+        ] {
+            assert!(matches!(
+                broker
+                    .handle_request_permission(request(kind, &paths))
+                    .await,
+                Err(AcpError::PermissionDenied(_))
+            ));
         }
     }
 
@@ -1278,7 +1433,7 @@ mod tests {
             session_id: "s1".into(),
             terminal_id: terminal["terminalId"].as_str().unwrap().into(),
         };
-        let wait = broker.handle_terminal_wait_for_exit(request.clone());
+        let wait = broker.handle_terminal_wait_for_exit(request.clone(), None);
         let stop = async {
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             broker.handle_terminal_kill(request).await

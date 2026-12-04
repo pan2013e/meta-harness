@@ -545,26 +545,6 @@ impl RemoteWorktree {
         self.workspace.dirty_paths().iter().any(safe_delta)
     }
 
-    pub(crate) async fn revert_out_of_scope(
-        &self,
-        scope: &mh_core::EffectiveAccessScope,
-    ) -> Result<Vec<PathBuf>, AcpError> {
-        let blocked = self
-            .workspace
-            .dirty_paths()
-            .into_iter()
-            .filter(|path| scope.allows_write(path.as_path()).is_err())
-            .collect::<Vec<_>>();
-        self.workspace
-            .discard_changes(&blocked)
-            .await
-            .map_err(vfs_error)?;
-        Ok(blocked
-            .into_iter()
-            .map(|path| path.as_path().to_owned())
-            .collect())
-    }
-
     pub(crate) async fn commit(
         &self,
         local: &Path,

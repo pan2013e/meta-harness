@@ -8,6 +8,8 @@ The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, 
 
 Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Worker launches strip ambient provider and service credentials. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`.
 
+For a writable linked checkout, Git needs to create and rename lock files beside its branch ref. The writable ref directory therefore covers branches in that session. The branch reflog grant covers the active branch's file. Repository-wide maintenance that needs to lock shared packed refs can fail inside a worker.
+
 > [!CAUTION]
 > **Exposing a remote coding workspace to the public Internet carries real risk.** Meta-Harness is built as a **single-owner workspace**, not a multi-tenant service. Before publishing it on a public hostname, review this section and the [Web security audit](SECURITY-AUDIT.md).
 
@@ -138,7 +140,7 @@ To set a RAM guard for the backend process, add `MH_MAX_BACKEND_MEMORY_MIB=512` 
 
 After restarting the container, interrupted streaming replies offer **Resume**. Dispatch cards awaiting confirmation keep their actions. The backend waits for the user's decision before starting recovered work.
 
-Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run in the container’s integration checkout. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
+Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
 Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 

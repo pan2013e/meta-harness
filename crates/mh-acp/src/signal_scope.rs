@@ -86,8 +86,15 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         .as_deref()
         .and_then(|path| mh_core::normalize_path(path).ok());
     let mut protected = vec![data.clone(), workspace.clone()];
+    for boundary in &policy.workspace_boundaries {
+        protected.push(mh_core::normalize_for_create(boundary)?);
+    }
+    let temporary_roots = [Path::new("/tmp"), Path::new("/var/tmp")];
     if let Some(profile_parent) = profile.as_deref().and_then(Path::parent)
         && profile_parent.parent().is_some()
+        && !temporary_roots
+            .iter()
+            .any(|temp| mh_core::normalize_path(temp).is_ok_and(|temp| temp == profile_parent))
     {
         protected.push(profile_parent.to_path_buf());
     }
@@ -96,8 +103,8 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     ] {
         grant_if_present(&ruleset, Path::new(path), READ, &protected)?;
     }
-    for path in ["/tmp", "/var/tmp"] {
-        grant_if_present(&ruleset, Path::new(path), READ | WRITE, &protected)?;
+    for path in temporary_roots {
+        grant_if_present(&ruleset, path, READ | WRITE, &protected)?;
     }
     grant_if_present(&ruleset, Path::new("/dev/null"), READ | WRITE, &protected)?;
     grant_if_present(&ruleset, &workspace, READ, std::slice::from_ref(&data))?;
@@ -111,15 +118,15 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         grant_if_present(&ruleset, profile, READ | WRITE, exclude)?;
     }
     if !policy.read_only_workspace {
-        let mut candidates = vec![
+        let candidates = [
             policy.writable_worktree.clone(),
             policy.worktree_git_dir.clone(),
             policy.branch_refs_dir.clone(),
-            policy.branch_logs_dir.clone(),
+            policy
+                .git_common_dir
+                .as_ref()
+                .map(|dir| dir.join("objects")),
         ];
-        if let Some(common) = &policy.git_common_dir {
-            candidates.push(Some(common.join("objects")));
-        }
         for candidate in candidates.into_iter().flatten() {
             grant_if_present(
                 &ruleset,
@@ -128,6 +135,17 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
                 std::slice::from_ref(&data),
             )?;
         }
+        if let Some(reflog) = &policy.branch_log_file {
+            grant_if_present(
+                &ruleset,
+                reflog,
+                READ | LANDLOCK_ACCESS_FS_WRITE_FILE,
+                std::slice::from_ref(&data),
+            )?;
+        }
+    }
+    if let Some(common) = &policy.git_common_dir {
+        grant_if_present(&ruleset, common, READ, std::slice::from_ref(&data))?;
     }
     Ok(ruleset)
 }

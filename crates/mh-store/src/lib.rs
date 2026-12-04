@@ -232,6 +232,14 @@ mod tests {
             )
             .unwrap();
         let pending = append(MessageKind::DispatchCard, json!({"status":"pending"}));
+        let paused = append(MessageKind::DispatchCard, json!({"status":"paused"}));
+        let forked = append(
+            MessageKind::DispatchCard,
+            json!({
+                "dispatch_id":"forked", "status":"awaiting_confirmation", "forked_history":true,
+                "dispatches":[{"target":"claude","task_brief":"Verify","mode":"parallel"}],
+            }),
+        );
         let awaiting = append(
             MessageKind::DispatchCard,
             json!({
@@ -245,7 +253,7 @@ mod tests {
             StartupReconciliation {
                 failed_turns: 1,
                 interrupted_messages: 1,
-                failed_dispatches: 1,
+                failed_dispatches: 2,
             }
         );
         assert_eq!(
@@ -267,6 +275,16 @@ mod tests {
             "failed"
         );
         assert_eq!(
+            store.get_message(&paused.id).unwrap().metadata["status"],
+            "failed"
+        );
+        assert!(
+            store
+                .take_awaiting_dispatch(&session.id, "forked", "pending")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
             store.get_message(&awaiting.id).unwrap().metadata["status"],
             "awaiting_confirmation"
         );
@@ -282,6 +300,16 @@ mod tests {
                 .take_awaiting_dispatch(&session.id, "awaiting", "cancelled")
                 .unwrap()
                 .is_none()
+        );
+        assert!(
+            store
+                .cancel_awaiting_dispatches(&session.id)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.get_message(&forked.id).unwrap().metadata["status"],
+            "awaiting_confirmation",
         );
     }
     use mh_core::{

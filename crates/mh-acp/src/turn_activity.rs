@@ -76,3 +76,62 @@ impl Drop for ActivityPause {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[tokio::test(start_paused = true)]
+    async fn nested_pauses_restart_the_timeout_after_the_last_drop() {
+        let activity = Arc::new(TurnActivity::default());
+        let first = activity.pause();
+        let second = activity.pause();
+        let mut watchdog = std::pin::pin!(activity.wait_until_stalled(TIMEOUT));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+
+        drop(first);
+        tokio::time::advance(TIMEOUT * 2).await;
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+
+        drop(second);
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+        tokio::time::advance(TIMEOUT - Duration::from_millis(1)).await;
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unused_resume_notification_cannot_end_a_later_pause() {
+        let activity = Arc::new(TurnActivity::default());
+        drop(activity.pause());
+        let held = activity.pause();
+        let mut watchdog = std::pin::pin!(activity.wait_until_stalled(TIMEOUT));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+        tokio::time::advance(TIMEOUT * 2).await;
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+        drop(held);
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+        tokio::time::advance(TIMEOUT).await;
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Ready(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn zero_timeout_keeps_the_watchdog_disabled() {
+        let activity = Arc::new(TurnActivity::default());
+        let mut watchdog = std::pin::pin!(activity.wait_until_stalled(Duration::ZERO));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+        drop(activity.pause());
+        tokio::time::advance(TIMEOUT * 2).await;
+        assert_eq!(watchdog.as_mut().poll(&mut cx), Poll::Pending);
+    }
+}

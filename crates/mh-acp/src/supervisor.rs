@@ -46,6 +46,15 @@ pub struct MemberSpawnSpec {
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
 }
 
+pub struct EphemeralPrompt<'a> {
+    pub cwd: &'a Path,
+    pub effort: Option<&'a str>,
+    pub prompt_text: &'a str,
+    pub timeout: Duration,
+    pub read_only: bool,
+    pub fs_isolation: Option<crate::FsIsolationPolicy>,
+}
+
 pub struct ManagedMemberClient {
     pub client: Arc<AcpClient>,
     pub active_turn_id: Arc<RwLock<Option<String>>>,
@@ -578,14 +587,17 @@ impl AcpSupervisor {
     pub async fn run_ephemeral_prompt(
         &self,
         adapter: &AdapterConfig,
-        cwd: &Path,
-        effort: Option<&str>,
-        prompt_text: &str,
-        timeout_dur: Duration,
-        mut fs_isolation: Option<crate::FsIsolationPolicy>,
+        prompt: EphemeralPrompt<'_>,
     ) -> Result<String, AcpError> {
+        let EphemeralPrompt {
+            cwd,
+            effort,
+            prompt_text,
+            timeout,
+            read_only,
+            mut fs_isolation,
+        } = prompt;
         let (command, mut args) = resolve_adapter_command(adapter)?;
-        let read_only = fs_isolation.is_some();
         crate::approval::apply_launch_mode(
             &command,
             &mut args,
@@ -599,6 +611,7 @@ impl AcpSupervisor {
             .collect();
         crate::profile::apply_profile(adapter, &command, &mut args, &mut extra_env).await?;
         if let Some(policy) = &mut fs_isolation {
+            policy.read_only_workspace |= read_only;
             policy.allowed_profile_dir =
                 crate::profile::worker_profile_dir(adapter, &command, &extra_env);
         }
@@ -641,7 +654,7 @@ impl AcpSupervisor {
         )
         .await?;
         let listener = Arc::new(NoopStreamListener);
-        let res = tokio::time::timeout(timeout_dur, async {
+        let res = tokio::time::timeout(timeout, async {
             client.initialize().await?;
             client.new_session(cwd, Vec::new()).await?;
             if read_only

@@ -954,7 +954,7 @@ fn seed_worktree(root: &Path, preferred: Option<&Path>, target: &Path, seeds: &[
             && mh_core::scoped_file::create_dir_all(parent).is_ok()
             && let Ok(temp) = tempfile::tempdir_in(parent)
             && matches!(
-                cow::try_cow_clone_tree_within(&source, temp.path(), &[], root),
+                cow::try_cow_clone_tree(&source, temp.path(), &[]),
                 CowCloneResult::Cloned
             )
             && !dest.exists()
@@ -1204,123 +1204,14 @@ pub async fn scoped_git_directories(path: &Path) -> Result<(PathBuf, PathBuf), A
     Ok((dunce::canonicalize(common)?, dunce::canonicalize(git)?))
 }
 
-pub async fn revert_out_of_scope(
-    cwd: &Path,
-    baseline: &str,
-    scope: &mh_core::EffectiveAccessScope,
-) -> Result<Vec<PathBuf>, AcpError> {
-    if let Some(remote) = crate::ssh_worktrees::lookup(cwd) {
-        return remote.revert_out_of_scope(scope).await;
-    }
-    use std::collections::BTreeSet;
-    let mut blocked = BTreeSet::new();
-    let status = git_output(
-        cwd,
-        &[
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--no-renames",
-        ],
-    )
-    .await?;
-    if !status.status.success() {
-        return Err(AcpError::Git(
-            String::from_utf8_lossy(&status.stderr).into_owned(),
-        ));
-    }
-    for entry in status
-        .stdout
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let path = entry
-            .get(3..)
-            .ok_or_else(|| AcpError::Git("Git reported an invalid status path.".into()))?;
-        let path = raw_git_path(path)?;
-        if scope.allows_write(&path).is_err() {
-            blocked.insert(path);
-        }
-    }
-    let head = git_value(cwd, &["rev-parse", "HEAD"]).await?;
-    if head != baseline {
-        let committed = git_output(
-            cwd,
-            &["diff", "--no-renames", "--name-only", "-z", baseline, &head],
-        )
-        .await?;
-        if !committed.status.success() {
-            return Err(AcpError::Git(
-                String::from_utf8_lossy(&committed.stderr).into_owned(),
-            ));
-        }
-        for entry in committed
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter(|entry| !entry.is_empty())
-        {
-            let path = raw_git_path(entry)?;
-            if scope.allows_write(&path).is_err() {
-                blocked.insert(path);
-            }
-        }
-    }
-    if blocked.is_empty() {
-        return Ok(Vec::new());
-    }
-    let tracked = git_output(cwd, &["ls-tree", "-r", "--name-only", "-z", baseline]).await?;
-    if !tracked.status.success() {
-        return Err(AcpError::Git(
-            String::from_utf8_lossy(&tracked.stderr).into_owned(),
-        ));
-    }
-    let baseline_paths = tracked
-        .stdout
-        .split(|&byte| byte == 0)
-        .filter(|entry| !entry.is_empty())
-        .map(raw_git_path)
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    if head != baseline {
-        git_change(cwd, &["reset", "--soft", baseline]).await?;
-    }
-    for path in &blocked {
-        let args = if baseline_paths.contains(path) {
-            vec![
-                "--literal-pathspecs",
-                "restore",
-                "--source",
-                baseline,
-                "--staged",
-                "--worktree",
-                "--",
-            ]
-        } else {
-            vec![
-                "--literal-pathspecs",
-                "rm",
-                "--cached",
-                "-f",
-                "--ignore-unmatch",
-                "--",
-            ]
-        };
-        let output = workspace_git(cwd, &args).arg(path).output().await?;
-        if !output.status.success() {
-            return Err(AcpError::Git(
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ));
-        }
-        if !baseline_paths.contains(path) {
-            match mh_core::scoped_file::remove_file(&cwd.join(path)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-    Ok(blocked.into_iter().collect())
+pub async fn scoped_git_branch(path: &Path) -> Result<PathBuf, AcpError> {
+    git_value(path, &["symbolic-ref", "HEAD"])
+        .await
+        .map(PathBuf::from)
 }
+
+mod scope;
+pub use scope::{ScopedWorkspaceBaseline, capture_scoped_workspace, revert_out_of_scope};
 
 fn raw_git_path(input: &[u8]) -> Result<PathBuf, AcpError> {
     #[cfg(unix)]
@@ -1535,8 +1426,14 @@ async fn git_with_stdin(
     args: &[&str],
     input: &[u8],
 ) -> Result<std::process::Output, AcpError> {
+    git_command_with_stdin(workspace_git(path, args), input).await
+}
+
+async fn git_command_with_stdin(
+    mut command: tokio::process::Command,
+    input: &[u8],
+) -> Result<std::process::Output, AcpError> {
     use tokio::io::AsyncWriteExt;
-    let mut command = workspace_git(path, args);
     crate::platform::prepare_isolated_command(&mut command);
     command
         .stdin(std::process::Stdio::piped())

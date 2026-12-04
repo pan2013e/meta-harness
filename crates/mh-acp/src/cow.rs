@@ -52,6 +52,15 @@ fn clone_entry(source: &Path, dest: &Path) -> io::Result<()> {
     fs::set_permissions(dest, file.metadata()?.permissions())
 }
 
+fn is_worktree_metadata(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => {
+            name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".meta-harness")
+        }
+        _ => false,
+    })
+}
+
 pub(crate) fn available_on(root: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -74,12 +83,11 @@ pub(crate) fn available_on(root: &Path) -> bool {
 /// Clone exactly the tracked paths selected by Git into a fresh checkout.
 pub(crate) fn try_cow_clone_paths(src: &Path, dst: &Path, paths: &[PathBuf]) -> CowCloneResult {
     let result = paths.iter().try_for_each(|path| {
-        if path.components().any(|part| match part {
-            Component::Normal(name) => {
-                name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case(".meta-harness")
-            }
-            _ => true,
-        }) {
+        if is_worktree_metadata(path)
+            || path
+                .components()
+                .any(|part| !matches!(part, Component::Normal(_)))
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "unsafe tracked clone path",
@@ -92,47 +100,40 @@ pub(crate) fn try_cow_clone_paths(src: &Path, dst: &Path, paths: &[PathBuf]) -> 
 
 /// Clone a seed tree into an empty staging directory. Follow no directory links.
 pub fn try_cow_clone_tree(src_root: &Path, dst_root: &Path, skip_rel: &[&str]) -> CowCloneResult {
-    try_cow_clone_tree_within(src_root, dst_root, skip_rel, src_root)
-}
-
-pub(crate) fn try_cow_clone_tree_within(
-    src_root: &Path,
-    dst_root: &Path,
-    skip_rel: &[&str],
-    allowed_root: &Path,
-) -> CowCloneResult {
-    fn clone_directory(
-        src: &Path,
-        dst: &Path,
-        rel: &Path,
-        skips: &[&str],
-        allowed: &Path,
-    ) -> io::Result<()> {
+    fn clone_directory(src: &Path, dst: &Path, rel: &Path, skips: &[&str]) -> io::Result<()> {
         let dir = src.join(rel);
-        if !dir.starts_with(allowed) || dunce::canonicalize(&dir)? != dir {
+        if dunce::canonicalize(&dir)? != dir {
             return Ok(());
         }
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
             let path = rel.join(&name);
-            if name.eq_ignore_ascii_case(".git")
-                || name.eq_ignore_ascii_case(".meta-harness")
-                || skips.iter().any(|skip| path == Path::new(skip))
-            {
+            if is_worktree_metadata(&path) || skips.iter().any(|skip| path == Path::new(skip)) {
                 continue;
             }
             let ty = entry.file_type()?;
             if ty.is_dir() {
                 scoped_file::create_dir_all(&dst.join(&path))?;
-                clone_directory(src, dst, &path, skips, allowed)?;
+                clone_directory(src, dst, &path, skips)?;
             } else if ty.is_symlink() {
                 #[cfg(unix)]
                 if let Ok(target) = dunce::canonicalize(entry.path())
-                    && target.starts_with(allowed)
+                    && let Ok(relative_target) = target.strip_prefix(src)
+                    && !is_worktree_metadata(relative_target)
                 {
                     let link = fs::read_link(entry.path())?;
-                    if !link.is_absolute() {
+                    let mut relative = rel.to_path_buf();
+                    let contained = link.components().all(|part| match part {
+                        Component::Normal(name) => {
+                            relative.push(name);
+                            true
+                        }
+                        Component::CurDir => true,
+                        Component::ParentDir => relative.pop(),
+                        _ => false,
+                    });
+                    if contained && !is_worktree_metadata(&link) {
                         scoped_file::symlink(&link, &dst.join(&path))?;
                     }
                 }
@@ -145,9 +146,8 @@ pub(crate) fn try_cow_clone_tree_within(
     let result = (|| {
         let source = dunce::canonicalize(src_root)?;
         let dest = dunce::canonicalize(dst_root)?;
-        let allowed = dunce::canonicalize(allowed_root)?;
-        if !source.starts_with(&allowed)
-            || dest.starts_with(&source)
+        if dest.starts_with(&source)
+            || dst_root.symlink_metadata()?.is_symlink()
             || src_root.symlink_metadata()?.is_symlink()
         {
             return Err(io::Error::new(
@@ -155,23 +155,46 @@ pub(crate) fn try_cow_clone_tree_within(
                 "overlapping or linked seed directories",
             ));
         }
-        clone_directory(&source, &dest, Path::new(""), skip_rel, &allowed)
+        clone_directory(&source, &dest, Path::new(""), skip_rel)
     })();
     result.into()
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn clone_into_new_file(dest: &Path, clone: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
+    let target = scoped_file::create_new(dest)?;
+    let result = clone(&target);
+    drop(target);
+    if result.is_err() {
+        match scoped_file::remove_file(dest) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    result
 }
 
 #[cfg(target_os = "linux")]
 fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
     use std::os::fd::AsRawFd;
-    let target = scoped_file::create_new(dest)?;
-    const FICLONE: libc::c_ulong = 0x4004_9409;
-    // SAFETY: FICLONE takes an open destination fd and a source fd as an
-    // integer argument. Both descriptors are owned throughout the ioctl.
-    if unsafe { libc::ioctl(target.as_raw_fd(), FICLONE, source.as_raw_fd()) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    const FICLONE: libc::Ioctl = libc::FICLONE;
+    clone_into_new_file(dest, |target| {
+        // SAFETY: Both descriptors are live. FICLONE reads the source descriptor
+        // from ioctl's unsigned-long variadic argument.
+        if unsafe {
+            libc::ioctl(
+                target.as_raw_fd(),
+                FICLONE,
+                source.as_raw_fd() as libc::c_ulong,
+            )
+        } == 0
+        {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -208,24 +231,10 @@ fn block_clone_supported(file: &File) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
-    use std::{
-        io::{Seek, SeekFrom},
-        os::windows::{ffi::OsStrExt, io::AsRawHandle},
-        ptr,
-    };
-    use windows_sys::Win32::{
-        Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW},
-        System::{
-            IO::DeviceIoControl,
-            Ioctl::{DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE},
-        },
-    };
-    if !block_clone_supported(source)? {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    let mut target = scoped_file::create_new(dest)?;
-    let path = dest
+fn cluster_size(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceW, GetVolumePathNameW};
+    let path = path
         .as_os_str()
         .encode_wide()
         .chain([0])
@@ -251,51 +260,97 @@ fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
     {
         return Err(io::Error::last_os_error());
     }
-    let cluster = u64::from(sectors) * u64::from(bytes);
-    if cluster == 0 || cluster > (1 << 30) {
-        return Err(io::ErrorKind::Unsupported.into());
-    }
-    let len = source.metadata()?.len();
-    let aligned = len / cluster * cluster;
-    target.set_len(len)?;
-    let limit = (1 << 30) / cluster * cluster;
-    let mut offset = 0;
-    while offset < aligned {
-        let count = (aligned - offset).min(limit);
-        let start = i64::try_from(offset).map_err(io::Error::other)?;
-        let extents = DUPLICATE_EXTENTS_DATA {
-            FileHandle: source.as_raw_handle(),
-            SourceFileOffset: start,
-            TargetFileOffset: start,
-            ByteCount: i64::try_from(count).map_err(io::Error::other)?,
-        };
-        let mut returned = 0;
-        // SAFETY: Both files are live, the initialized input structure has the
-        // specified byte size and there is no output buffer or overlapped I/O.
-        if unsafe {
-            DeviceIoControl(
-                target.as_raw_handle(),
-                FSCTL_DUPLICATE_EXTENTS_TO_FILE,
-                (&raw const extents).cast(),
-                size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
-                ptr::null_mut(),
-                0,
-                &mut returned,
-                ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        offset += count;
-    }
-    if aligned != len {
-        let mut reader = source;
-        reader.seek(SeekFrom::Start(aligned))?;
-        target.seek(SeekFrom::Start(aligned))?;
-        io::copy(&mut reader, &mut target)?;
+    Ok(u64::from(sectors) * u64::from(bytes))
+}
+
+#[cfg(windows)]
+fn mark_sparse(file: &File) -> io::Result<()> {
+    use std::{os::windows::io::AsRawHandle, ptr};
+    use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::FSCTL_SET_SPARSE};
+    let mut returned = 0;
+    // SAFETY: The live file handle supports synchronous I/O. The optional
+    // input is omitted to enable sparse allocation.
+    if unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            0,
+            &mut returned,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
+    use std::{
+        os::windows::{fs::MetadataExt, io::AsRawHandle},
+        ptr,
+    };
+    use windows_sys::Win32::{
+        Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE,
+        System::{
+            IO::DeviceIoControl,
+            Ioctl::{DUPLICATE_EXTENTS_DATA, FSCTL_DUPLICATE_EXTENTS_TO_FILE},
+        },
+    };
+    if !block_clone_supported(source)? {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let metadata = source.metadata()?;
+    let len = metadata.len();
+    clone_into_new_file(dest, |target| {
+        let cluster = cluster_size(dest)?;
+        if cluster == 0 || cluster > (1 << 30) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let aligned = len
+            .checked_next_multiple_of(cluster)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        let limit = (1 << 30) / cluster * cluster;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0 {
+            mark_sparse(target)?;
+        }
+        target.set_len(len)?;
+        let mut returned = 0;
+        let mut offset = 0;
+        while offset < aligned {
+            let count = (aligned - offset).min(limit);
+            let start = i64::try_from(offset).map_err(io::Error::other)?;
+            let extents = DUPLICATE_EXTENTS_DATA {
+                FileHandle: source.as_raw_handle(),
+                SourceFileOffset: start,
+                TargetFileOffset: start,
+                ByteCount: i64::try_from(count).map_err(io::Error::other)?,
+            };
+            // SAFETY: Both files are live, the initialized input structure has the
+            // specified byte size and there is no output buffer or overlapped I/O.
+            if unsafe {
+                DeviceIoControl(
+                    target.as_raw_handle(),
+                    FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                    (&raw const extents).cast(),
+                    size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
+                    ptr::null_mut(),
+                    0,
+                    &mut returned,
+                    ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            offset += count;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -306,6 +361,99 @@ fn native_clone(_source: &File, _dest: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_ioctl_unlinks_only_a_new_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let target = dunce::canonicalize(root.path()).unwrap().join("target");
+        let source = File::open("/dev/null").unwrap();
+        assert!(native_clone(&source, &target).is_err());
+        assert!(!target.exists());
+        fs::write(&target, "existing").unwrap();
+        let error = native_clone(&source, &target).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_seed_only_copies_links_that_stay_inside_it_and_outside_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("seed");
+        let dest = root.path().join("dest");
+        for path in [
+            "seed/nested",
+            "seed/visible",
+            "seed/.git",
+            "seed/.meta-harness",
+            "external",
+            "dest",
+        ] {
+            fs::create_dir_all(root.path().join(path)).unwrap();
+        }
+        for (target, link) in [
+            ("../visible", "nested/good"),
+            ("../../external", "nested/external"),
+            ("../../seed/visible", "nested/leaves-and-reenters"),
+            (".git", "git-link"),
+            (".meta-harness", "meta-link"),
+        ] {
+            std::os::unix::fs::symlink(target, source.join(link)).unwrap();
+        }
+        assert!(matches!(
+            try_cow_clone_tree(&source, &dest, &[]),
+            CowCloneResult::Cloned
+        ));
+        assert_eq!(
+            fs::read_link(dest.join("nested/good")).unwrap(),
+            Path::new("../visible")
+        );
+        for path in [
+            "nested/external",
+            "nested/leaves-and-reenters",
+            "git-link",
+            "meta-link",
+            ".git",
+            ".meta-harness",
+        ] {
+            assert!(fs::symlink_metadata(dest.join(path)).is_err(), "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sparse_clone_keeps_holes_and_exact_partial_cluster_length() {
+        use std::{
+            io::{Seek, SeekFrom, Write},
+            os::windows::fs::MetadataExt,
+        };
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_SPARSE_FILE;
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let source_path = root.join("source");
+        let mut source = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&source_path)
+            .unwrap();
+        if !block_clone_supported(&source).unwrap() {
+            return;
+        }
+        mark_sparse(&source).unwrap();
+        let cluster = cluster_size(&source_path).unwrap();
+        source.write_all(b"start").unwrap();
+        source.seek(SeekFrom::Start(cluster * 3)).unwrap();
+        source.write_all(b"end").unwrap();
+        let target = root.join("new_parent").join("target");
+        native_clone(&source, &target).unwrap();
+        let info = fs::metadata(&target).unwrap();
+        assert_ne!(info.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE, 0);
+        assert_eq!(info.len(), cluster * 3 + 3);
+        assert_eq!(fs::read(&target).unwrap(), fs::read(source_path).unwrap());
+    }
+
     #[test]
     fn clone_uses_shared_extents_when_supported_and_preserves_source_writes() {
         let root = tempfile::tempdir().unwrap();
@@ -313,7 +461,7 @@ mod tests {
         let target = root.path().join("dst");
         fs::create_dir(&source).unwrap();
         fs::create_dir(&target).unwrap();
-        let fixture = vec![42; 128 * 1024];
+        let fixture = vec![42; 128 * 1024 + 17];
         fs::write(source.join("file"), &fixture).unwrap();
         match try_cow_clone_tree(&source, &target, &[]) {
             CowCloneResult::Cloned => {
@@ -322,7 +470,8 @@ mod tests {
                 assert_eq!(fs::read(source.join("file")).unwrap(), fixture);
             }
             CowCloneResult::Unsupported => {
-                assert_eq!(fs::read(source.join("file")).unwrap(), fixture)
+                assert_eq!(fs::read(source.join("file")).unwrap(), fixture);
+                assert!(!target.join("file").exists());
             }
             CowCloneResult::Failed(error) => {
                 panic!("native clone returned an unexpected error: {error}")

@@ -42,7 +42,10 @@ pub(crate) fn reconcile_interrupted_messages(
         "UPDATE messages
          SET metadata_json = json_set(metadata_json, '$.status', 'failed')
          WHERE kind = 'dispatch_card' AND
-             CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.status') = 'pending' END",
+             CASE WHEN json_valid(metadata_json) THEN
+                 json_extract(metadata_json, '$.status') IN ('pending', 'paused')
+                 AND json_extract(metadata_json, '$.forked_history') IS NOT 1
+             END",
         [],
     )?;
     Ok((interrupted, failed_dispatches))
@@ -68,6 +71,7 @@ impl Store {
                      AND CASE WHEN json_valid(metadata_json) THEN
                          json_extract(metadata_json, '$.dispatch_id') = ?2
                          AND json_extract(metadata_json, '$.status') = 'awaiting_confirmation'
+                         AND json_extract(metadata_json, '$.forked_history') IS NOT 1
                      END
                      ORDER BY seq DESC LIMIT 1
                  )
@@ -96,7 +100,10 @@ impl Store {
         let mut stmt = conn.prepare(
             "UPDATE messages SET metadata_json = json_set(metadata_json, '$.status', 'cancelled')
              WHERE session_id = ?1 AND kind = 'dispatch_card' AND
-                 CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.status') = 'awaiting_confirmation' END
+                 CASE WHEN json_valid(metadata_json) THEN
+                     json_extract(metadata_json, '$.status') = 'awaiting_confirmation'
+                     AND json_extract(metadata_json, '$.forked_history') IS NOT 1
+                 END
              RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind,
                        sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at",
         )?;

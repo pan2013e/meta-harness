@@ -8,6 +8,7 @@ import {
   Copy,
   Crown,
   GitCommitHorizontal,
+  LayoutTemplate,
   Play,
   Quote,
   Send,
@@ -162,6 +163,25 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
 
   if (message.kind === "activity_pill") {
     if (typeof message.metadata.skill_id === "string") return null;
+    const isWhiteboard = message.metadata.kind === "whiteboard_update" && typeof message.metadata.board_id === "string";
+    if (isWhiteboard) {
+      const boardId = String(message.metadata.board_id);
+      const changedNodeIds = Array.isArray(message.metadata.changed_node_ids)
+        ? message.metadata.changed_node_ids.filter((id): id is string => typeof id === "string")
+        : [];
+      return (
+        <div className="px-6 py-1 flex items-center justify-center">
+          <button
+            type="button"
+            onClick={() => void useAppStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds, preferSplit: true })}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
+          >
+            <LayoutTemplate className="w-3 h-3 text-brand-ink shrink-0" />
+            <span>{message.content}</span>
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="px-6 py-1 flex items-center justify-center">
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-muted">

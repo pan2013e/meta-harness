@@ -12,6 +12,7 @@ pub mod scoped_file;
 pub mod skills;
 pub mod tokens;
 pub mod trajectory_activity;
+pub mod whiteboard;
 
 pub use access::{AccessScopeSpec, EffectiveAccessScope, ScopeViolation};
 pub use chat_image::{
@@ -31,5 +32,6 @@ pub use paths::{
 };
 pub use skills::*;
 pub use tokens::{TokenizerFamily, context_window_for_model, estimate_tokens};
+pub use whiteboard::*;
 mod questions;
 pub use questions::{Question, QuestionAction, QuestionField, QuestionFieldKind, QuestionResponse};

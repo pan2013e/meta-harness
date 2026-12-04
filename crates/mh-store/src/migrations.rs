@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 20;
+pub const LATEST_SCHEMA_VERSION: i64 = 21;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -487,6 +487,52 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 21 && latest_version >= 21 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE sessions ADD COLUMN active_whiteboard_id TEXT DEFAULT NULL;
+             CREATE TABLE whiteboards (
+                 id              TEXT PRIMARY KEY,
+                 project_id      TEXT REFERENCES projects(id) ON DELETE CASCADE,
+                 session_id      TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+                 title           TEXT NOT NULL,
+                 description     TEXT NOT NULL DEFAULT '',
+                 is_default      INTEGER NOT NULL DEFAULT 0,
+                 revision        INTEGER NOT NULL DEFAULT 1,
+                 document_json   TEXT NOT NULL DEFAULT '{\"nodes\":[],\"edges\":[]}',
+                 archived_at     INTEGER DEFAULT NULL,
+                 created_by      TEXT NOT NULL DEFAULT 'user',
+                 updated_by      TEXT NOT NULL DEFAULT 'user',
+                 created_at      INTEGER NOT NULL,
+                 updated_at      INTEGER NOT NULL,
+                 CHECK ((project_id IS NOT NULL AND session_id IS NULL) OR (project_id IS NULL AND session_id IS NOT NULL))
+             );
+             CREATE INDEX idx_whiteboards_project ON whiteboards (project_id, archived_at, updated_at DESC);
+             CREATE INDEX idx_whiteboards_session ON whiteboards (session_id, archived_at, updated_at DESC);
+             CREATE TABLE whiteboard_revisions (
+                 id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+                 board_id              TEXT NOT NULL REFERENCES whiteboards(id) ON DELETE CASCADE,
+                 revision              INTEGER NOT NULL,
+                 actor_kind            TEXT NOT NULL,
+                 actor_id              TEXT NOT NULL,
+                 summary               TEXT NOT NULL DEFAULT '',
+                 changed_node_ids_json TEXT NOT NULL DEFAULT '[]',
+                 snapshot_json         TEXT NOT NULL,
+                 created_at            INTEGER NOT NULL,
+                 UNIQUE(board_id, revision)
+             );
+             CREATE INDEX idx_whiteboard_revisions_board ON whiteboard_revisions (board_id, revision DESC);
+             CREATE TABLE member_whiteboard_cursors (
+                 session_id         TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 member_handle      TEXT NOT NULL,
+                 board_id           TEXT NOT NULL REFERENCES whiteboards(id) ON DELETE CASCADE,
+                 last_seen_revision INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (session_id, member_handle, board_id)
+             );
+             INSERT INTO schema_migrations (version) VALUES (21);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -495,6 +541,29 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn v21_adds_whiteboards_and_active_whiteboard_column() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v20.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 20).unwrap();
+            conn.execute_batch(
+                "INSERT INTO projects (id,name,root_path,created_at,last_opened_at) VALUES ('p','Proj','/proj',1,2);
+                 INSERT INTO sessions (id,project_id,title,created_at,updated_at) VALUES ('s','p','Sess',1,2);",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let sess = store.get_session("s").unwrap();
+        assert_eq!(sess.active_whiteboard_id, None);
+        assert_eq!(
+            store.list_whiteboards(Some("p"), None, true).unwrap().len(),
+            0
+        );
+        assert_eq!(store.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+    }
 
     #[test]
     fn v20_preserves_local_projects_and_records_ssh_coordinates() {

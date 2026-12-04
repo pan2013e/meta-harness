@@ -10,6 +10,7 @@ pub mod sessions;
 pub mod settings;
 pub mod skills;
 pub mod trajectories;
+pub mod whiteboards;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::{collections::HashMap, path::Path};
@@ -25,6 +26,9 @@ pub use sessions::{CreateSessionParams, PatchSessionParams, UpsertMemberParams};
 pub use skills::SkillStateRow;
 pub use trajectories::{
     PaginatedTrajectoryRead, StartTrajectoryParams, TrajectoryCursor, TrajectoryEventPage,
+};
+pub use whiteboards::{
+    CreateWhiteboardParams, UpdateWhiteboardMetaParams, export_whiteboard_markdown,
 };
 
 #[derive(Clone)]

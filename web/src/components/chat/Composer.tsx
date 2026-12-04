@@ -69,6 +69,7 @@ const SLASH_ITEMS: Array<{
   { command: "diff", kind: "action", desc: "Open cumulative diff viewer" },
   { command: "shell", kind: "action", desc: "Toggle WebShell PTY terminal" },
   { command: "memory", kind: "action", desc: "Open project memory" },
+  { command: "whiteboard", kind: "action", desc: "Open project whiteboard" },
   { command: "new", kind: "action", desc: "Start a new session" },
   { command: "archive", kind: "action", desc: "Archive current session" },
 ];
@@ -219,6 +220,8 @@ export const Composer = memo(function Composer({
     setDiffModalOpen,
     openShellTab,
     setMemoryModalOpen,
+    toggleWhiteboardWorkspace,
+    composerInsertRequest,
     setError,
   } = useAppStore(useShallow((state) => ({
     activeSession: state.activeSession,
@@ -249,6 +252,8 @@ export const Composer = memo(function Composer({
     setDiffModalOpen: state.setDiffModalOpen,
     openShellTab: state.openShellTab,
     setMemoryModalOpen: state.setMemoryModalOpen,
+    toggleWhiteboardWorkspace: state.toggleWhiteboardWorkspace,
+    composerInsertRequest: state.composerInsertRequest,
     setError: state.setError,
   })));
 
@@ -275,6 +280,7 @@ export const Composer = memo(function Composer({
   const [draftEstimate, setDraftEstimate] = useState<{ text: string; model: string | null; tokens: number } | null>(null);
   const [contextMemberHandle, setContextMemberHandle] = useState<string | null>(null);
   const editorRef = useRef<MentionEditorHandle | null>(null);
+  const lastInsertSeqRef = useRef(0);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuId = useId();
   const options = useContextMenu("Composer options");
@@ -313,6 +319,14 @@ export const Composer = memo(function Composer({
       editorRef.current?.focus();
     }
   }, [draftKey, draftPreset, onConsumePreset, setText, updateComposerDraft]);
+
+  useEffect(() => {
+    if (!composerInsertRequest || composerInsertRequest.seq <= lastInsertSeqRef.current) return;
+    lastInsertSeqRef.current = composerInsertRequest.seq;
+    const prefix = text.trim().length > 0 ? `${text.trimEnd()}\n` : "";
+    setText(`${prefix}${composerInsertRequest.text}`);
+    editorRef.current?.focus();
+  }, [composerInsertRequest, setText, text]);
 
   const readyProbes = useMemo(
     () => probes.filter((p) => chatAdapterAvailable(p, remoteAccess)),
@@ -505,7 +519,7 @@ export const Composer = memo(function Composer({
   const sessionAction = compactMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
   const canSend = Boolean(raw || images.length) && !sending && !sessionLoading && !workspaceLoadError && (sessionAction
     ? activeSession !== null
-    : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/new");
+    : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/whiteboard" || lowerRaw === "/new");
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
   const roster = activeSession ? members : availableMembers;
   const routingHandles = useMemo(() => new Set(roster.map((member) => member.handle.toLowerCase())), [roster]);
@@ -747,6 +761,11 @@ export const Composer = memo(function Composer({
     if (lowerRaw === "/memory") {
       setText("");
       setMemoryModalOpen(true);
+      return;
+    }
+    if (lowerRaw === "/whiteboard") {
+      setText("");
+      void toggleWhiteboardWorkspace();
       return;
     }
     if (lowerRaw === "/new") {

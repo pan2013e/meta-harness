@@ -5,8 +5,13 @@
 - Preserve virtual checkouts and their backing when mount rollback cannot remove them. Allow a skill uninstall to finish on retry after its files have already been removed.
 
 - Keep a virtual worktree's blob cache pinned until a background write finishes, including when the request is cancelled.
-
 - Harden SQLite concurrency and legacy JSON guards, offload blocking VFS/recovery/cache I/O from async worker threads, preserve original worktree rollback errors, document remaining `unsafe` blocks, and tighten frontend permission card and quota window handling.
+
+### Collaborative Project Whiteboard
+
+- Added a shared **Project Whiteboard** workspace (and local board support for Quick Sessions) featuring an infinite pan-and-zoom canvas, Markdown notes, interactive task checklists with member assignees, clickable workspace code references, lazy-loaded Mermaid diagrams, group frames, and labeled connections.
+- Added token-conscious whiteboard MCP tools (`whiteboard_list`, `whiteboard_read` without coordinate bloat, `whiteboard_mutate` with semantic collision-free placement and human-card lock protection, and orchestrator-only `whiteboard_create_board`), injecting zero tokens when boards are empty or unchanged since a member's previous turn.
+- Added SQLite persistence with append-only revision history and restore, Markdown and JSON export, on-demand promotion of cards to Project Facts, a resizable desktop split pane alongside Group Chat, clickable chat update pills, and `/whiteboard`.
 
 ## 1.0.0
 

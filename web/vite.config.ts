@@ -5,6 +5,8 @@ import { gzipSync } from "node:zlib";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+const mermaidBundle = /^assets\/(mermaid\.core|elk|cynefin)-/;
+
 export default defineConfig({
   html: { cspNonce: "MH_DOCUMENT_NONCE" },
   plugins: [react(), tailwindcss(), {
@@ -12,16 +14,33 @@ export default defineConfig({
     apply: "build",
     async writeBundle({ dir }, bundle) {
       if (!dir) return;
+      const startup = new Set<string>();
+      const scanStartup = (name: string) => {
+        const chunk = bundle[name];
+        if (chunk?.type !== "chunk" || startup.has(name)) return;
+        startup.add(name);
+        for (const dependency of chunk.imports) scanStartup(dependency);
+      };
+      for (const output of Object.values(bundle)) {
+        if (output.type === "chunk" && output.isEntry) scanStartup(output.fileName);
+      }
       // Vite finishes rewriting dynamic-import preload maps and CSS in generateBundle.
       for (const name of Object.keys(bundle)) {
         if (!/\.(js|css)$/.test(name)) continue;
         const file = join(dir, name);
         const source = await readFile(file);
+        const output = bundle[name];
+        if (output.type === "chunk" && source.length > 500_000
+          && (startup.has(name) || !mermaidBundle.test(name))) {
+          this.warn(`${name} exceeds the 500 kB JavaScript chunk budget.`);
+        }
         if (source.length >= 4096) await writeFile(file + ".gz", gzipSync(source));
       }
     },
   }],
   build: {
+    // Allow Mermaid's prebuilt lazy bundles while enforcing the normal limit on other chunks.
+    chunkSizeWarningLimit: 1600,
     rollupOptions: {
       output: {
         onlyExplicitManualChunks: true,

@@ -35,6 +35,10 @@ import type {
   ThemeId,
   TrajectoryEvent,
   TurnTrajectory,
+  WhiteboardDetail,
+  WhiteboardMutationOp,
+  WhiteboardRevisionEntry,
+  WhiteboardSummary,
   WsEvent,
 } from "../types/api";
 
@@ -223,6 +227,17 @@ interface AppState {
   memoryJobs: EpisodicJob[];
   memoryFacts: ProjectFact[];
 
+  whiteboards: WhiteboardSummary[];
+  activeWhiteboard: WhiteboardDetail | null;
+  whiteboardRevisions: WhiteboardRevisionEntry[];
+  whiteboardLoading: boolean;
+  whiteboardIncludeArchived: boolean;
+  whiteboardSplitOpen: boolean;
+  whiteboardSplitWidthPct: number;
+  whiteboardHighlightedNodeIds: string[];
+  whiteboardFocusRequest: { boardId: string; nodeIds: string[]; seq: number } | null;
+  composerInsertRequest: { text: string; seq: number } | null;
+
   storageSummary: StorageSummary | null;
   storageLoading: boolean;
   skills: SkillSummary[];
@@ -242,6 +257,23 @@ interface AppState {
   openWebTab: (address: string) => void;
   openPortPreviewTab: (sessionId: string, port: number, path: string) => void;
   openShellTab: () => void;
+  openWhiteboardTab: (boardId?: string) => Promise<void>;
+  openWhiteboard: (opts?: { boardId?: string; focusNodeIds?: string[]; preferSplit?: boolean }) => Promise<void>;
+  toggleWhiteboardWorkspace: () => Promise<void>;
+  setWhiteboardSplitOpen: (open: boolean) => void;
+  setWhiteboardSplitWidthPct: (pct: number) => void;
+  loadWhiteboards: (opts?: { includeArchived?: boolean; selectBoardId?: string }) => Promise<void>;
+  selectWhiteboard: (boardId: string) => Promise<void>;
+  createWhiteboard: (title: string, description?: string, setActiveForSession?: boolean) => Promise<WhiteboardDetail | null>;
+  mutateWhiteboard: (boardId: string, ops: WhiteboardMutationOp[], expectedRevision?: number) => Promise<WhiteboardDetail | null>;
+  updateWhiteboardMeta: (boardId: string, patch: { title?: string; description?: string; archived?: boolean }) => Promise<void>;
+  deleteWhiteboard: (boardId: string) => Promise<void>;
+  loadWhiteboardRevisions: (boardId: string) => Promise<void>;
+  restoreWhiteboardRevision: (boardId: string, revision: number) => Promise<void>;
+  promoteWhiteboardCardToFact: (boardId: string, nodeId: string, category?: string, summary?: string) => Promise<ProjectFact | null>;
+  setSessionActiveWhiteboard: (boardId: string | null) => Promise<void>;
+  insertComposerText: (text: string) => void;
+  clearWhiteboardHighlight: () => void;
   openSessionTab: (sessionId: string) => Promise<void>;
   activateTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => void;
@@ -355,6 +387,7 @@ export type WorkspaceTab =
   | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string }
   | { kind: "web"; id: string; url: string; title: string }
   | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
+  | { kind: "whiteboard"; id: string; boardId: string; projectId: string | null; sessionId: string | null; title: string }
   | { kind: "draft"; id: string; projectId: string | null; title: string }
   | {
       kind: "shell";
@@ -386,6 +419,8 @@ export const useAppStore = create<AppState>((set, get) => {
   let diffRequest = 0;
   let memoryRequest = 0;
   let skillsRequest = 0;
+  let whiteboardListRequest = 0;
+  let whiteboardSelectionRequest = 0;
   let trajectoryRequest = 0;
   let catalogRequest = 0;
   let probeRefresh: Promise<void> | undefined;
@@ -428,6 +463,12 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const clearSession = (sessionLoading: AppState["sessionLoading"] = null, cached?: CachedChat) => {
     cacheActiveChat();
+    if (!get().activeProjectId) {
+      whiteboardListRequest++;
+      whiteboardSelectionRequest++;
+      set({ whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [], whiteboardLoading: false,
+        whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null });
+    }
     sessionRequest++;
     turnGeneration++;
     for (const { controller } of [...turnRequests.values(), ...turnCatchups.values()]) controller.abort();
@@ -448,6 +489,15 @@ export const useAppStore = create<AppState>((set, get) => {
 
   const reportError = (error: unknown) =>
     reportInAppError(error);
+
+  const whiteboardInScope = (board: WhiteboardSummary, state = get()) =>
+    board.project_id != null
+      ? board.project_id === state.activeProjectId
+      : state.activeProjectId == null && board.session_id != null && board.session_id === state.activeSession?.id;
+
+  const newerWhiteboard = (candidate: WhiteboardSummary, current: WhiteboardSummary) =>
+    candidate.revision > current.revision ||
+    (candidate.revision === current.revision && candidate.updated_at >= current.updated_at);
 
   const turnRequestKey = (turnId: string) =>
     `${turnGeneration}:${turnWindowVersions.get(turnId) ?? 0}:${turnId}`;
@@ -647,7 +697,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const rows = await latestList(project);
       if (request !== projectRequest) return;
       const ids = new Set(rows.map(s => s.id));
-      for (const tab of visibleTabs) if ("sessionId" in tab && "projectId" in tab && tab.projectId === project) previous.push(tab.sessionId);
+      for (const tab of visibleTabs) if ("sessionId" in tab && tab.sessionId && "projectId" in tab && tab.projectId === project) previous.push(tab.sessionId);
       for (const id of new Set(previous)) if (!ids.has(id)) dropSession(id);
       if (project === get().activeProjectId) set({ sessions: rows });
       for (const session of rows) {
@@ -658,6 +708,7 @@ export const useAppStore = create<AppState>((set, get) => {
     })]);
     const id = sessionLoad?.id ?? get().activeSession?.id;
     if (request === projectRequest && selected === sessionRequest && id) await get().selectSession(id);
+    if (request === projectRequest && get().activeWhiteboard) await get().loadWhiteboards();
   };
 
   return {
@@ -740,6 +791,16 @@ export const useAppStore = create<AppState>((set, get) => {
 
     memoryJobs: [],
     memoryFacts: [],
+    whiteboards: [],
+    activeWhiteboard: null,
+    whiteboardRevisions: [],
+    whiteboardLoading: false,
+    whiteboardIncludeArchived: false,
+    whiteboardSplitOpen: false,
+    whiteboardSplitWidthPct: 46,
+    whiteboardHighlightedNodeIds: [],
+    whiteboardFocusRequest: null,
+    composerInsertRequest: null,
     storageSummary: null,
     storageLoading: false,
     skills: [],
@@ -794,6 +855,252 @@ export const useAppStore = create<AppState>((set, get) => {
         members,
       });
     },
+    openWhiteboardTab: async (boardId) => {
+      await get().openWhiteboard({ boardId, preferSplit: false });
+    },
+    openWhiteboard: async (opts) => {
+      const state = get();
+      const targetId = opts?.boardId ?? state.activeWhiteboard?.id ?? state.activeSession?.active_whiteboard_id ?? state.whiteboards[0]?.id;
+      if (!targetId) {
+        await get().loadWhiteboards();
+      }
+      const nextId = opts?.boardId ?? get().activeWhiteboard?.id ?? get().activeSession?.active_whiteboard_id ?? get().whiteboards[0]?.id;
+      if (nextId && get().activeWhiteboard?.id !== nextId) {
+        await get().selectWhiteboard(nextId);
+      }
+      const board = get().activeWhiteboard;
+      if (!board || !whiteboardInScope(board) || (opts?.boardId && board.id !== opts.boardId)) return;
+      const wide = typeof window !== "undefined" && window.innerWidth >= 1024;
+      const canSplit = wide && (get().activeSession !== null || get().activeProjectId !== null);
+      const useSplit = opts?.preferSplit === true ? canSplit : opts?.preferSplit === false ? false : canSplit && get().whiteboardSplitOpen;
+      if (useSplit) {
+        const active = get().workspaceTabs.find((t) => t.id === get().activeTabId);
+        if (active && active.kind !== "session" && active.kind !== "draft" && get().activeSession) {
+          showSessionTab(get().activeSession!);
+        }
+        set({ whiteboardSplitOpen: true });
+      } else {
+        set({ whiteboardSplitOpen: false });
+        showTab({
+          id: `whiteboard:${board.id}`,
+          kind: "whiteboard",
+          boardId: board.id,
+          projectId: board.project_id ?? null,
+          sessionId: board.session_id ?? null,
+          title: board.title,
+        });
+      }
+      if (opts?.focusNodeIds?.length) {
+        const seq = (get().whiteboardFocusRequest?.seq ?? 0) + 1;
+        set({
+          whiteboardFocusRequest: { boardId: board.id, nodeIds: opts.focusNodeIds, seq },
+          whiteboardHighlightedNodeIds: opts.focusNodeIds,
+        });
+        window.setTimeout(() => {
+          if (get().whiteboardFocusRequest?.seq === seq) {
+            set({ whiteboardHighlightedNodeIds: [] });
+          }
+        }, 4200);
+      }
+    },
+    toggleWhiteboardWorkspace: async () => {
+      const state = get();
+      const wide = typeof window !== "undefined" && window.innerWidth >= 1024;
+      if (!state.activeWhiteboard && state.whiteboards.length === 0) {
+        await get().loadWhiteboards();
+      } else if (!state.activeWhiteboard && state.whiteboards[0]) {
+        await get().selectWhiteboard(state.whiteboards[0].id);
+      }
+      if (wide) {
+        set((s) => ({ whiteboardSplitOpen: !s.whiteboardSplitOpen }));
+      } else {
+        await get().openWhiteboard({ preferSplit: false });
+      }
+    },
+    setWhiteboardSplitOpen: (open) => set({ whiteboardSplitOpen: open }),
+    setWhiteboardSplitWidthPct: (pct) => set({ whiteboardSplitWidthPct: Math.min(68, Math.max(28, Math.round(pct))) }),
+    loadWhiteboards: async (opts) => {
+      const request = ++whiteboardListRequest;
+      const selection = whiteboardSelectionRequest;
+      const state = get();
+      const includeArchived = opts?.includeArchived ?? state.whiteboardIncludeArchived;
+      const pid = state.activeProjectId;
+      const sid = state.activeSession?.id ?? null;
+      if (!pid && !sid) {
+        set({ whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [], whiteboardLoading: false });
+        return;
+      }
+      set({ whiteboardLoading: true, whiteboardIncludeArchived: includeArchived });
+      try {
+        const res = pid
+          ? await api.listProjectWhiteboards(pid, includeArchived)
+          : await api.listSessionWhiteboards(sid!, includeArchived);
+        if (request !== whiteboardListRequest || get().activeProjectId !== pid || (!pid && get().activeSession?.id !== sid)) return;
+        const currentBoards = new Map(get().whiteboards.map((board) => [board.id, board]));
+        const list = res.whiteboards.map((board) => {
+          const current = currentBoards.get(board.id);
+          return current && !newerWhiteboard(board, current) ? current : board;
+        });
+        set({ whiteboards: list });
+        if (selection !== whiteboardSelectionRequest) return;
+        const currentId = get().activeWhiteboard?.id;
+        const tab = get().workspaceTabs.find((tab) => tab.id === get().activeTabId);
+        if (tab?.kind === "whiteboard" && currentId === tab.boardId && !list.some((board) => board.id === currentId)) {
+          get().closeTab(tab.id);
+          return;
+        }
+        const targetId = opts?.selectBoardId && list.some((b) => b.id === opts.selectBoardId)
+          ? opts.selectBoardId
+          : currentId && list.some((b) => b.id === currentId)
+            ? currentId
+            : state.activeSession?.active_whiteboard_id && list.some((b) => b.id === state.activeSession?.active_whiteboard_id)
+              ? state.activeSession.active_whiteboard_id
+              : list[0]?.id ?? null;
+        if (targetId) {
+          await get().selectWhiteboard(targetId);
+        } else {
+          set({ activeWhiteboard: null, whiteboardRevisions: [] });
+        }
+      } catch (error) {
+        if (request === whiteboardListRequest) reportError(error);
+      } finally {
+        if (request === whiteboardListRequest && selection === whiteboardSelectionRequest) {
+          set({ whiteboardLoading: false });
+        }
+      }
+    },
+    selectWhiteboard: async (boardId) => {
+      const request = ++whiteboardSelectionRequest;
+      set({ whiteboardLoading: true });
+      try {
+        const { whiteboard } = await api.getWhiteboard(boardId);
+        if (request !== whiteboardSelectionRequest || !whiteboardInScope(whiteboard)) return;
+        const current = get().activeWhiteboard;
+        if (current?.id === boardId && !newerWhiteboard(whiteboard, current)) return;
+        set((s) => ({
+          activeWhiteboard: whiteboard,
+          ...(s.activeWhiteboard?.id !== boardId ? { whiteboardRevisions: [], whiteboardHighlightedNodeIds: [] } : {}),
+          whiteboards: s.whiteboards.some((b) => b.id === whiteboard.id)
+            ? s.whiteboards.map((b) => (b.id === whiteboard.id ? whiteboard : b))
+            : [whiteboard, ...s.whiteboards],
+          workspaceTabs: s.workspaceTabs.map((t) =>
+            t.kind === "whiteboard" && t.boardId === whiteboard.id ? { ...t, title: whiteboard.title } : t
+          ),
+        }));
+      } catch (error) {
+        if (request === whiteboardSelectionRequest) reportError(error);
+      } finally {
+        if (request === whiteboardSelectionRequest) set({ whiteboardLoading: false });
+      }
+    },
+    createWhiteboard: async (title, description = "", setActiveForSession = true) => {
+      const { activeProjectId, activeSession } = get();
+      if (!activeProjectId && !activeSession) return null;
+      const res = activeSession
+        ? await api.createSessionWhiteboard(activeSession.id, title, description, setActiveForSession)
+        : await api.createProjectWhiteboard(activeProjectId!, title, description);
+      const created = res.whiteboard;
+      if (!whiteboardInScope(created)) return null;
+      whiteboardSelectionRequest++;
+      set((s) => ({
+        whiteboards: [created, ...s.whiteboards.filter((b) => b.id !== created.id)],
+        activeWhiteboard: created,
+        whiteboardLoading: false,
+        whiteboardRevisions: [],
+        whiteboardHighlightedNodeIds: [],
+        ...(activeSession && setActiveForSession && s.activeSession?.id === activeSession.id
+          ? { activeSession: { ...s.activeSession, active_whiteboard_id: created.id } }
+          : {}),
+      }));
+      return created;
+    },
+    mutateWhiteboard: async (boardId, ops, expectedRevision) => {
+      const currentRev = expectedRevision ?? (get().activeWhiteboard?.id === boardId ? get().activeWhiteboard?.revision : undefined);
+      try {
+        const res = await api.mutateWhiteboard(boardId, ops, currentRev);
+        set((s) => ({
+          activeWhiteboard: s.activeWhiteboard?.id === boardId && newerWhiteboard(res.whiteboard, s.activeWhiteboard)
+            ? res.whiteboard : s.activeWhiteboard,
+          whiteboards: s.whiteboards.map((b) => (b.id === boardId && newerWhiteboard(res.whiteboard, b) ? res.whiteboard : b)),
+          whiteboardRevisions: s.whiteboardRevisions.length > 0 && s.whiteboardRevisions[0]?.board_id === boardId
+            ? [res.revision_entry, ...s.whiteboardRevisions].slice(0, 50)
+            : s.whiteboardRevisions,
+        }));
+        return res.whiteboard;
+      } catch (error) {
+        if (error instanceof Error && "status" in error && (error as { status?: number }).status === 409) {
+          notifyInApp("Whiteboard updated concurrently — refreshed latest version.", "warning");
+          if (get().activeWhiteboard?.id === boardId) await get().selectWhiteboard(boardId);
+          return null;
+        }
+        throw error;
+      }
+    },
+    updateWhiteboardMeta: async (boardId, patch) => {
+      const { whiteboard } = await api.patchWhiteboard(boardId, patch);
+      set((s) => ({
+        whiteboards: s.whiteboardIncludeArchived || whiteboard.archived_at == null
+          ? s.whiteboards.map((b) => (b.id === boardId ? whiteboard : b))
+          : s.whiteboards.filter((b) => b.id !== boardId),
+        activeWhiteboard: s.activeWhiteboard?.id === boardId ? whiteboard : s.activeWhiteboard,
+        workspaceTabs: s.workspaceTabs.map((t) =>
+          t.kind === "whiteboard" && t.boardId === boardId ? { ...t, title: whiteboard.title } : t
+        ),
+      }));
+      if (patch.archived && get().activeWhiteboard?.id === boardId && !get().whiteboardIncludeArchived) {
+        await get().loadWhiteboards();
+      }
+    },
+    deleteWhiteboard: async (boardId) => {
+      await api.deleteWhiteboard(boardId);
+      get().closeTab(`whiteboard:${boardId}`);
+      set((s) => ({
+        whiteboards: s.whiteboards.filter((b) => b.id !== boardId),
+        activeWhiteboard: s.activeWhiteboard?.id === boardId ? null : s.activeWhiteboard,
+        ...(s.activeSession?.active_whiteboard_id === boardId
+          ? { activeSession: { ...s.activeSession, active_whiteboard_id: null } }
+          : {}),
+      }));
+      await get().loadWhiteboards();
+    },
+    loadWhiteboardRevisions: async (boardId) => {
+      const { revisions } = await api.listWhiteboardRevisions(boardId);
+      if (get().activeWhiteboard?.id === boardId) set({ whiteboardRevisions: revisions });
+    },
+    restoreWhiteboardRevision: async (boardId, revision) => {
+      const { whiteboard, revision_entry } = await api.restoreWhiteboardRevision(boardId, revision);
+      set((s) => ({
+        activeWhiteboard: s.activeWhiteboard?.id === boardId && newerWhiteboard(whiteboard, s.activeWhiteboard)
+          ? whiteboard : s.activeWhiteboard,
+        whiteboards: s.whiteboards.map((b) => (b.id === boardId && newerWhiteboard(whiteboard, b) ? whiteboard : b)),
+        whiteboardRevisions: s.activeWhiteboard?.id === boardId
+          ? [revision_entry, ...s.whiteboardRevisions].slice(0, 50)
+          : s.whiteboardRevisions,
+      }));
+      notifyInApp(`Restored whiteboard to revision ${revision}.`, "success");
+    },
+    promoteWhiteboardCardToFact: async (boardId, nodeId, category, summary) => {
+      const { fact } = await api.promoteWhiteboardNodeToFact(boardId, nodeId, { category, summary });
+      get().handleWsEvent({ type: "memory.fact_updated", fact });
+      notifyInApp("Saved to Project Memory facts.", "success");
+      return fact;
+    },
+    setSessionActiveWhiteboard: async (boardId) => {
+      const sid = get().activeSession?.id;
+      if (!sid) return;
+      const { session } = await api.patchSession(sid, { active_whiteboard_id: boardId });
+      set((s) => ({
+        sessions: s.sessions.map((item) => (item.id === session.id ? session : item)),
+        activeSession: s.activeSession?.id === session.id ? session : s.activeSession,
+      }));
+      notifyInApp(boardId ? "Focused board for this session." : "Cleared session board focus.", "success");
+    },
+    insertComposerText: (text) => {
+      set((s) => ({
+        composerInsertRequest: { text, seq: (s.composerInsertRequest?.seq ?? 0) + 1 },
+      }));
+    },
+    clearWhiteboardHighlight: () => set({ whiteboardHighlightedNodeIds: [] }),
     openSessionTab: async (sessionId) => {
       const active = get().activeSession;
       if (active?.id === sessionId) {
@@ -812,6 +1119,15 @@ export const useAppStore = create<AppState>((set, get) => {
       } else if (tab.kind === "draft") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, null);
         else get().startSessionDraft();
+      } else if (tab.kind === "whiteboard") {
+        set({ whiteboardSplitOpen: false });
+        if (tab.projectId && get().activeProjectId !== tab.projectId) {
+          await get().selectProject(tab.projectId);
+        } else if (!tab.projectId && tab.sessionId && get().activeSession?.id !== tab.sessionId) {
+          await get().selectSession(tab.sessionId);
+        }
+        await get().selectWhiteboard(tab.boardId);
+        if (get().activeWhiteboard?.id === tab.boardId) set({ activeTabId: tab.id });
       }
     },
     closeTab: (tabId) => {
@@ -979,12 +1295,13 @@ export const useAppStore = create<AppState>((set, get) => {
       const selection = sessionRequest;
       const tabId = sessionId ? `session:${sessionId}` : null;
       set({ activeProjectId: projectId, activeTabId: tabId,
-        sessions: [], memoryJobs: [], memoryFacts: [], skills: [], skillsLoading: true });
+        sessions: [], memoryJobs: [], memoryFacts: [], whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [], skills: [], skillsLoading: true });
       void get().refreshSkills().catch(() => undefined);
       if (projectId) {
         void get().refreshMemory().catch((error: unknown) => {
           if (request === projectRequest) reportError(error);
         });
+        void get().loadWhiteboards().catch(() => undefined);
       }
       try {
         const visible = preload ? visibleSessions(projectId, preload.sessions) : await latestList(projectId);
@@ -1121,6 +1438,9 @@ export const useAppStore = create<AppState>((set, get) => {
         }).catch(() => undefined);
         if (!detail.context && (!reuseDetails || !cached.sessionContext)) void get().refreshSessionContext();
         if (!reuseDetails || !cached.sessionDiffSummary || get().diffModalOpen) void get().refreshSessionDiff(!get().diffModalOpen);
+        if (!detail.session.project_id || detail.session.active_whiteboard_id) {
+          void get().loadWhiteboards({ selectBoardId: detail.session.active_whiteboard_id ?? undefined });
+        }
         for (const event of load.events) get().handleWsEvent(event);
       } catch (error) {
         if (request === sessionRequest) {
@@ -1139,6 +1459,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const projectId = get().activeProjectId;
       const id = projectId ? `draft:${projectId}` : "draft:quick";
       clearSession();
+      if (!projectId) {
+        set({ whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [] });
+      }
       showTab({ kind: "draft", id, projectId, title: "New session" });
     },
 
@@ -1866,6 +2189,45 @@ export const useAppStore = create<AppState>((set, get) => {
           if (ev.session_id === activeSid) {
             contextRequest++;
             set({ sessionContext: ev.report });
+          }
+          break;
+        }
+        case "whiteboard.updated": {
+          const state = get();
+          if (!whiteboardInScope(ev.board, state)) break;
+          const current = state.activeWhiteboard?.id === ev.board.id
+            ? state.activeWhiteboard : state.whiteboards.find((board) => board.id === ev.board.id);
+          if (current && !newerWhiteboard(ev.board, current)) break;
+          const isActive = state.activeWhiteboard?.id === ev.board.id;
+          const highlight = isActive && ev.actor_kind === "agent" && ev.changed_node_ids.length > 0;
+          const boards = state.whiteboards;
+          set({
+            whiteboards: ev.board.archived_at != null && !state.whiteboardIncludeArchived
+              ? boards.filter((board) => board.id !== ev.board.id)
+              : boards.some((board) => board.id === ev.board.id)
+                ? boards.map((board) => (board.id === ev.board.id ? ev.board : board))
+                : [ev.board, ...boards],
+            ...(isActive ? { activeWhiteboard: ev.board } : {}),
+            workspaceTabs: state.workspaceTabs.map((tab) =>
+              tab.kind === "whiteboard" && tab.boardId === ev.board.id ? { ...tab, title: ev.board.title } : tab
+            ),
+            ...(highlight ? { whiteboardHighlightedNodeIds: ev.changed_node_ids } : {}),
+          });
+          if (highlight) {
+            window.setTimeout(() => {
+              if (get().whiteboardHighlightedNodeIds === ev.changed_node_ids) {
+                set({ whiteboardHighlightedNodeIds: [] });
+              }
+            }, 4200);
+          }
+          break;
+        }
+        case "whiteboard.list_changed": {
+          const matchesOwner =
+            (ev.project_id !== null && ev.project_id === get().activeProjectId) ||
+            (ev.project_id === null && ev.session_id !== null && ev.session_id === activeSid);
+          if (matchesOwner) {
+            void get().loadWhiteboards();
           }
           break;
         }

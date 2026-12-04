@@ -1,14 +1,16 @@
 import { DownloadLink } from "./FileDownload";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, Loader2, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { ApiError, loadPortPreview, sessionFileUrl, type PortPreviewOpenResult } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
 import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
 
+const WhiteboardPane = lazy(() => import("../whiteboard/WhiteboardPane").then((m) => ({ default: m.WhiteboardPane })));
+
 const warmTerminal = () => { void preloadTerminal().catch(() => undefined); };
-const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, port: Globe, shell: Terminal };
+const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, port: Globe, shell: Terminal, whiteboard: LayoutTemplate };
 const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-md p-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink sm:px-2";
 
 function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
@@ -111,8 +113,10 @@ export function WorkspaceTabs({ children, navigation }: {
   navigation?: { collapsed: boolean; toggle: () => void };
 }) {
   const {
-    tabs, activeId, activateTab, closeTab, openShellTab, activeSession, sessionLoading,
+    tabs, activeId, activateTab, closeTab, openShellTab, activeProjectId, activeSession, sessionLoading,
     pendingTitle, projectName, members, orchestrator, sessionDiff, memoryCount,
+    whiteboardSplitOpen, whiteboardSplitWidthPct, setWhiteboardSplitWidthPct,
+    toggleWhiteboardWorkspace, activeWhiteboard, whiteboards,
     setSettingsOpen, setMemoryModalOpen, setDiffModalOpen, dockedCollapsed, toggleSidebar,
   } = useAppStore(useShallow((state) => ({
     tabs: state.workspaceTabs,
@@ -120,6 +124,7 @@ export function WorkspaceTabs({ children, navigation }: {
     activateTab: state.activateTab,
     closeTab: state.closeTab,
     openShellTab: state.openShellTab,
+    activeProjectId: state.activeProjectId,
     activeSession: state.activeSession,
     sessionLoading: state.sessionLoading,
     pendingTitle: state.sessions.find(({ id }) => id === state.sessionLoading?.sessionId)?.title,
@@ -130,6 +135,12 @@ export function WorkspaceTabs({ children, navigation }: {
       state.probes.some((probe) => probe.adapter_id === member.adapter_id && chatAdapterAvailable(probe, state.remoteAccess))),
     sessionDiff: state.sessionDiffSummary,
     memoryCount: state.memoryJobs.length + state.memoryFacts.length,
+    whiteboardSplitOpen: state.whiteboardSplitOpen,
+    whiteboardSplitWidthPct: state.whiteboardSplitWidthPct,
+    setWhiteboardSplitWidthPct: state.setWhiteboardSplitWidthPct,
+    toggleWhiteboardWorkspace: state.toggleWhiteboardWorkspace,
+    activeWhiteboard: state.activeWhiteboard,
+    whiteboards: state.whiteboards,
     setSettingsOpen: state.setSettingsOpen,
     setMemoryModalOpen: state.setMemoryModalOpen,
     setDiffModalOpen: state.setDiffModalOpen,
@@ -138,11 +149,21 @@ export function WorkspaceTabs({ children, navigation }: {
   })));
   const active = tabs.find(({ id }) => id === activeId);
   const [portRefresh, setPortRefresh] = useState<{ id: string; request: number } | null>(null);
+  const [wideViewport, setWideViewport] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const selectedTab = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const onResize = () => setWideViewport(window.innerWidth >= 1024);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   useEffect(() => {
     selectedTab.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active?.id]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
+  const showWhiteboardButton = activeProjectId != null || activeSession != null;
+  const whiteboardCardCount = activeWhiteboard?.node_count ?? whiteboards[0]?.node_count ?? 0;
+  const showSplit = chatVisible && whiteboardSplitOpen && wideViewport && showWhiteboardButton;
   const collapsed = navigation?.collapsed ?? dockedCollapsed;
   const stat = sessionDiff?.diff_stat;
   const showDiff = activeSession?.isolation_mode === "worktree_per_member" &&
@@ -236,6 +257,14 @@ export function WorkspaceTabs({ children, navigation }: {
               {memoryCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{memoryCount}</span>}
             </button>
           )}
+          {showWhiteboardButton && (
+            <button type="button" aria-label="Whiteboard" aria-pressed={showSplit} title="Toggle Project Whiteboard"
+              className={`${actionClass} ${showSplit ? "bg-brand-soft text-brand-ink" : ""}`}
+              onClick={() => void toggleWhiteboardWorkspace()}>
+              <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Whiteboard</span>
+              {whiteboardCardCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{whiteboardCardCount}</span>}
+            </button>
+          )}
         </>}
         {active?.kind === "shell" && (
           <button type="button" aria-label="Return to chat" title="Return to chat (Ctrl+`)" className={actionClass}
@@ -267,13 +296,59 @@ export function WorkspaceTabs({ children, navigation }: {
         )}
       </div>
     </header>
-    <div hidden={!chatVisible} className={chatVisible ? "flex min-h-0 flex-1" : "hidden"}>{children}</div>
+    <div ref={splitContainerRef} hidden={!chatVisible} className={chatVisible ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+      {showSplit && (
+        <>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize whiteboard pane"
+            onPointerDown={(event) => {
+              event.preventDefault();
+              const container = splitContainerRef.current;
+              if (!container) return;
+              const target = event.currentTarget;
+              target.setPointerCapture(event.pointerId);
+              const onMove = (moveEvent: PointerEvent) => {
+                const rect = container.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                const pct = ((rect.right - moveEvent.clientX) / rect.width) * 100;
+                setWhiteboardSplitWidthPct(pct);
+              };
+              const onUp = () => {
+                target.removeEventListener("pointermove", onMove);
+                target.removeEventListener("pointerup", onUp);
+                target.removeEventListener("pointercancel", onUp);
+              };
+              target.addEventListener("pointermove", onMove);
+              target.addEventListener("pointerup", onUp);
+              target.addEventListener("pointercancel", onUp);
+            }}
+            className="w-1.5 shrink-0 cursor-col-resize bg-line/40 transition-colors hover:bg-brand/60"
+          />
+          <aside
+            style={{ width: `${whiteboardSplitWidthPct}%` }}
+            className="flex min-h-0 min-w-[320px] shrink-0 flex-col border-l border-line"
+          >
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading whiteboard…</div>}>
+              <WhiteboardPane mode="split" />
+            </Suspense>
+          </aside>
+        </>
+      )}
+    </div>
     {tabs.map((tab) => {
       if (tab.kind === "session" || tab.kind === "draft") return null;
       const visible = tab.id === activeId;
       return (
         <section key={tab.id} className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
           {tab.kind === "file" && <FilePreview sessionId={tab.sessionId} path={tab.path} />}
+          {tab.kind === "whiteboard" && (
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading whiteboard…</div>}>
+              <WhiteboardPane mode="tab" boardId={tab.boardId} />
+            </Suspense>
+          )}
           {tab.kind === "port" && <PortPreview {...tab} visible={visible}
             refreshRequest={portRefresh?.id === tab.id ? portRefresh.request : 0} />}
           {tab.kind === "web" && (

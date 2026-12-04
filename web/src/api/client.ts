@@ -47,6 +47,10 @@ import type {
   StorageSummary,
   TrajectoryEvent,
   TurnTrajectory,
+  WhiteboardDetail,
+  WhiteboardMutationOp,
+  WhiteboardRevisionEntry,
+  WhiteboardSummary,
   WsEvent,
 } from "../types/api";
 
@@ -585,6 +589,7 @@ export const api = {
       guidance_mode?: Session["guidance_mode"];
       check_command_override?: string | null;
       workspace_backend_override?: WorkspaceBackend | null;
+      active_whiteboard_id?: string | null;
     }
   ) =>
     apiFetch<{ session: Session; harness_warnings?: string[] }>(
@@ -783,6 +788,88 @@ export const api = {
     apiFetch<{ deleted: boolean }>(
       `/api/memory/jobs/${encodeURIComponent(jobId)}`,
       { method: "DELETE" }
+    ),
+
+  listProjectWhiteboards: (projectId: string, includeArchived = false) =>
+    apiFetch<{ whiteboards: WhiteboardSummary[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/whiteboards${includeArchived ? "?include_archived=true" : ""}`
+    ),
+  createProjectWhiteboard: (projectId: string, title: string, description = "") =>
+    apiFetch<{ whiteboard: WhiteboardDetail }>(
+      `/api/projects/${encodeURIComponent(projectId)}/whiteboards`,
+      { method: "POST", body: JSON.stringify({ title, description }) }
+    ),
+  listSessionWhiteboards: (sessionId: string, includeArchived = false) =>
+    apiFetch<{ whiteboards: WhiteboardSummary[]; active_whiteboard_id?: string | null }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/whiteboards${includeArchived ? "?include_archived=true" : ""}`
+    ),
+  createSessionWhiteboard: (sessionId: string, title: string, description = "", setActive = true) =>
+    apiFetch<{ whiteboard: WhiteboardDetail }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/whiteboards`,
+      { method: "POST", body: JSON.stringify({ title, description, set_active: setActive }) }
+    ),
+  getWhiteboard: (boardId: string, signal?: AbortSignal) =>
+    apiFetch<{ whiteboard: WhiteboardDetail }>(`/api/whiteboards/${encodeURIComponent(boardId)}`, { signal }),
+  patchWhiteboard: (
+    boardId: string,
+    payload: { title?: string; description?: string; archived?: boolean }
+  ) =>
+    apiFetch<{ whiteboard: WhiteboardDetail }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}`,
+      { method: "PATCH", body: JSON.stringify(payload) }
+    ),
+  deleteWhiteboard: (boardId: string) =>
+    apiFetch<{ deleted: boolean; board: WhiteboardSummary }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}`,
+      { method: "DELETE" }
+    ),
+  mutateWhiteboard: (
+    boardId: string,
+    ops: WhiteboardMutationOp[],
+    expectedRevision?: number
+  ) =>
+    apiFetch<{
+      whiteboard: WhiteboardDetail;
+      revision_entry: WhiteboardRevisionEntry;
+      added_node_ids: string[];
+      added_edge_ids: string[];
+    }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}/mutate`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+          ops,
+        }),
+      }
+    ),
+  listWhiteboardRevisions: (boardId: string, limit = 50) =>
+    apiFetch<{ revisions: WhiteboardRevisionEntry[] }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}/revisions?limit=${limit}`
+    ),
+  restoreWhiteboardRevision: (boardId: string, revision: number) =>
+    apiFetch<{ whiteboard: WhiteboardDetail; revision_entry: WhiteboardRevisionEntry }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}/restore`,
+      { method: "POST", body: JSON.stringify({ revision }) }
+    ),
+  exportWhiteboardUrl: (boardId: string, format: "markdown" | "json") =>
+    `/api/whiteboards/${encodeURIComponent(boardId)}/export?format=${format}`,
+  exportWhiteboardText: async (boardId: string, format: "markdown" | "json"): Promise<string> => {
+    const res = await fetch(
+      `/api/whiteboards/${encodeURIComponent(boardId)}/export?format=${format}`,
+      { credentials: "same-origin" }
+    );
+    if (!res.ok) throw new ApiError(`Export failed (${res.status})`, res.status);
+    return res.text();
+  },
+  promoteWhiteboardNodeToFact: (
+    boardId: string,
+    nodeId: string,
+    payload: { category?: string; summary?: string } = {}
+  ) =>
+    apiFetch<{ fact: ProjectFact }>(
+      `/api/whiteboards/${encodeURIComponent(boardId)}/nodes/${encodeURIComponent(nodeId)}/promote-fact`,
+      { method: "POST", body: JSON.stringify(payload) }
     ),
 };
 

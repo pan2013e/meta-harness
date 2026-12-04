@@ -552,17 +552,14 @@ pub async fn update_adapter_quota(
     AxumPath(adapter_id): AxumPath<String>,
     Json(body): Json<UpdateQuotaRequest>,
 ) -> ApiResult<Value> {
-    let (provider, default_opt_in) = {
-        let config = state.switch.config.read().await;
-        let adapter = config
-            .adapters
-            .get(&adapter_id)
-            .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "unknown adapter"))?;
-        (
-            adapter.quota_provider.clone(),
-            adapter.exact_quota_probe_opt_in,
-        )
-    };
+    // Keep concurrent partial patches serialized through persistence and runtime configuration.
+    let config = state.switch.config.write().await;
+    let adapter = config
+        .adapters
+        .get(&adapter_id)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "unknown adapter"))?;
+    let provider = adapter.quota_provider.clone();
+    let default_opt_in = adapter.exact_quota_probe_opt_in;
     let prev = state
         .switch
         .store
@@ -597,6 +594,7 @@ pub async fn update_adapter_quota(
     if body.clear_rate_limit.unwrap_or(false) {
         state.switch.quota.clear_rate_limit(&adapter_id).await;
     }
+    drop(config);
     let snap = state.switch.quota.snapshot(&adapter_id, &provider).await;
     let _ = state.switch.events_tx.send(mh_core::WsEvent::QuotaUpdated {
         snapshot: snap.clone(),

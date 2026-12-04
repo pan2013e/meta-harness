@@ -743,7 +743,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn virtual_replacement_is_visible_through_an_existing_winfsp_mount() {
-        if !probe_vfs_driver().available {
+        if !probe_vfs_driver().available_for_test().unwrap() {
             return;
         }
         let temp = tempfile::tempdir().unwrap();

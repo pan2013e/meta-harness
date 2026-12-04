@@ -101,7 +101,10 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
             .json(&location)
             .send()
     };
-    if !mh_acp::virtual_worktrees::probe_vfs_driver().available {
+    if !mh_acp::virtual_worktrees::probe_vfs_driver()
+        .available_for_test()
+        .unwrap()
+    {
         assert_eq!(
             attach().await.unwrap().status(),
             reqwest::StatusCode::CONFLICT
@@ -634,7 +637,10 @@ async fn ssh_checkout_round_trips_large_files_and_reconciles_interleaved_changes
     use mh_core::Session;
     use std::path::Path;
 
-    if !mh_acp::virtual_worktrees::probe_vfs_driver().available {
+    if !mh_acp::virtual_worktrees::probe_vfs_driver()
+        .available_for_test()
+        .unwrap()
+    {
         return;
     }
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
@@ -5859,7 +5865,11 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
         .json()
         .await
         .unwrap();
-    if status["status"]["available"] != true {
+    let available = mh_acp::virtual_worktrees::probe_vfs_driver()
+        .available_for_test()
+        .unwrap();
+    assert_eq!(status["status"]["available"], available);
+    if !available {
         assert!(
             status["status"]["detail"]
                 .as_str()

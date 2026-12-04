@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Require a real Linux FUSE mount and a loopback OpenSSH round trip in CI. Add a manual release checklist for live harnesses, native packages, containers, and Beta workspace testing.
+- Open SSH repositories initialized without Git templates, where the repository's `info` directory may be missing.
 - Close affected Web Shells before archiving a chat, deleting a session or project, or removing a member. Cleanup waits for shell exit and SSH synchronization.
 - Show a compact live activity summary in collapsed turns. Expand a turn to fetch its steps, then load older steps as needed. Session exports retain the full history.
 - Reclaim completed routing chains and idle session runtimes while preserving queued work, pending decisions, and active shells.

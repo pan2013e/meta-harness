@@ -826,7 +826,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
     async fn virtual_detached_archive_and_switched_delete_retain_their_state() {
         use crate::virtual_worktrees::{VfsWorktreeOptions, probe_vfs_driver};
-        if !probe_vfs_driver().available {
+        if !probe_vfs_driver().available_for_test().unwrap() {
             return;
         }
         let temp = tempfile::tempdir().unwrap();

@@ -1680,7 +1680,7 @@ mod tests {
             WorkspaceBackend, create_integration_with_backend, discard_new_integration_worktree,
         };
         use crate::virtual_worktrees::{VfsWorktreeOptions, probe_vfs_driver, workspace};
-        if !probe_vfs_driver().available {
+        if !probe_vfs_driver().available_for_test().unwrap() {
             return;
         }
         let temp = tempfile::tempdir().unwrap();

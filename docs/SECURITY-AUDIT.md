@@ -1,5 +1,9 @@
 # Security audit
 
+## 0.30.1 · Native Linux integration coverage
+
+Linux CI requires a working FUSE mount and a real OpenSSH client/server round trip. The SSH test uses temporary host and client identities, a loopback listener, and an isolated repository. It checks host-key rejection, binary transfer, and worktree teardown. The deterministic server fixtures remain in the suite. Real provider sign-ins, platform packaging, and deployment checks belong to the [manual release checklist](RELEASE-CHECKLIST.md).
+
 ## 0.30.0 · Session lifetime and bounded activity
 
 The three operational findings from the 0.24.0 review are addressed below. Earlier sections describe the code and evidence available at the time of each review.

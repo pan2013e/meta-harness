@@ -50,7 +50,8 @@ Meta-Harness supports deterministic integration testing without external AI subs
   - `[MOCK:ORCH_AUTO]`, `[MOCK:CURATE]`, `[MOCK:SLEEP ms=... until="..."]`, `[MOCK:429]`, `[MOCK:CHILD_UPDATE]` — Cover quota-aware dispatch, memory curation, `<250 ms` cancellation, 429 failover, and child-session filtering.
 - See `crates/mh-server/tests/e2e_switch.rs` and `crates/mh-acp/tests/acp_integration.rs` for full end-to-end fixtures.
 - Server integration tests launch the mock agent and bridge from `mh-test-fixture`. Release builds package only the `meta-harness` executable and enforce the startup privilege check.
-- SSH integration tests use the fixture's local SSH shim and a temporary Git repository. Run on a host with a working virtual filesystem driver to exercise the full mount, delta sync, merge, and promotion flow. `MH_SSH_BIN` can select that shim for test binaries.
+- The server's offline SSH tests use a local shim and a temporary Git repository. `MH_SSH_BIN` can select that shim for test binaries. Linux CI also runs a real loopback OpenSSH server with temporary identities, strict host-key checking, and a real FUSE mount.
+- To require the native Linux paths locally, install FUSE 3 and OpenSSH client and server tools. Run the normal workspace tests as a non-root user with `MH_REQUIRE_LINUX_FUSE=1` and `MH_REQUIRE_LOOPBACK_SSH=1`. The fixture starts its own loopback listener. A system-wide SSH service is unnecessary. The strict flags make missing prerequisites fail the run.
 - For native mount changes, verify the driver is present before interpreting a green test run. Without a driver, the smoke test exercises the unavailable-driver response. With a driver, also run the local virtual checkout and SSH cases in `e2e_switch` to cover Git discovery, the shell, and teardown.
 
 ---

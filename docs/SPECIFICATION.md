@@ -391,6 +391,8 @@ The build writes `dist/store/meta-harness-store-windows-x64.appx` on x64. Micros
 
 #### Publishing a release
 
+Complete the [manual release checklist](RELEASE-CHECKLIST.md) on the cumulative candidate and record the owner's decision before tagging.
+
 Run **Release build** from the `vMAJOR.MINOR.PATCH` tag with publishing enabled. It attaches the unsigned Apple Silicon disk image to the GitHub release and publishes a versioned Docker image for Linux ARM64 and AMD64 to GHCR. The image contains the Compose files, host update helper and deployment guide. A release resolves exact CLI and ACP driver versions from npm and Google’s Linux manifests once for both architectures. Publication requires a matching, nonempty versioned changelog section and an empty Unreleased section. [Release build workflow](https://github.com/pan2013e/meta-harness/actions/workflows/release-build.yml) · [Remote deployment](REMOTE.md)
 
 Submit the matching Windows AppX version to Partner Center. Once the Store listing is public, set the repository Actions variable `MH_STORE_PRODUCT_ID` to the 12-character public listing ID and make the listing available in the US market for catalog discovery. The [Store package workflow](https://github.com/pan2013e/meta-harness/actions/workflows/store-release-asset.yml) checks every six hours and can run manually. Its download job uses the public catalog client from the [Store package upload action](https://github.com/JasonWei512/Upload-Microsoft-Store-MSIX-Package-to-GitHub-Release). A separate Windows job checks the package identity, architecture, version, and signature before attaching it to the matching GitHub release.

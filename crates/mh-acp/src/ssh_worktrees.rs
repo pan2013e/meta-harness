@@ -16,6 +16,9 @@ use crate::{
     virtual_worktrees::{self, vfs_error},
 };
 
+#[cfg(all(test, target_os = "linux"))]
+mod loopback_tests;
+
 #[derive(Clone)]
 struct RemotePath {
     source: Arc<SshRemoteSource>,
@@ -468,7 +471,31 @@ async fn mount_checkout(
     let path = format!("{managed}/{name}");
     let git = git(&repo.path);
     let configure = format!(
-        "set -e\ncd {}\n{} \nexclude=$({git} rev-parse --path-format=absolute --git-path info/exclude)\nif ! grep -Fqx '.meta-harness/' \"$exclude\" 2>/dev/null; then printf '\\n.meta-harness/\\n' >> \"$exclude\"; fi\nif [ ! -L {path} ] && [ -f {dot_git} ]; then\n  test \"$({git} -C {path} symbolic-ref --quiet HEAD)\" = {reference}\nelse\n  if {git} show-ref --verify --quiet {reference}; then\n    {git} worktree add --quiet {path} {branch}\n  else\n    {git} worktree add --quiet -b {branch} {path} {base}\n  fi\nfi\n{git} -C {path} rev-parse --verify HEAD",
+        r#"set -e
+cd {}
+{}
+exclude=$({git} rev-parse --path-format=absolute --git-path info/exclude)
+info=${{exclude%/*}}
+if [ ! -e "$info" ] && [ ! -L "$info" ]; then
+  mkdir "$info" || [ -d "$info" ]
+fi
+if [ ! -d "$info" ] || [ -L "$info" ] || [ -L "$exclude" ] || {{ [ -e "$exclude" ] && [ ! -f "$exclude" ]; }}; then
+  printf 'Expected a Git info directory and a regular exclude file.\n' >&2
+  exit 125
+fi
+if [ ! -f "$exclude" ] || ! grep -Fqx '.meta-harness/' "$exclude"; then
+  printf '\n.meta-harness/\n' >> "$exclude"
+fi
+if [ ! -L {path} ] && [ -f {dot_git} ]; then
+  test "$({git} -C {path} symbolic-ref --quiet HEAD)" = {reference}
+else
+  if {git} show-ref --verify --quiet {reference}; then
+    {git} worktree add --quiet {path} {branch}
+  else
+    {git} worktree add --quiet -b {branch} {path} {base}
+  fi
+fi
+{git} -C {path} rev-parse --verify HEAD"#,
         quote(&repo.path),
         safe_directories(
             &format!(

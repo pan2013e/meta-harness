@@ -4956,6 +4956,28 @@ async fn hibernated_executor_reopens_the_same_checkout_and_acp_session() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
+    async fn git_config(cwd: &std::path::Path, args: &[&str]) -> std::process::Output {
+        let mut git = tokio::process::Command::new(which::which("git").unwrap());
+        mh_acp::prepare_isolated_command(&mut git);
+        let child = git
+            .current_dir(cwd)
+            .arg("config")
+            .args(args)
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let _tree = mh_acp::ProcessTreeGuard::attach(&child);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     let status: Value = http
@@ -4981,6 +5003,7 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("tracked.txt"), "primary").unwrap();
     init_git_repo(&root).await.unwrap();
+    git_config(&root, &["--local", "fsmonitor.allowRemote", "false"]).await;
     let project = engine
         .store
         .upsert_project("VFS", root.to_str().unwrap(), true)
@@ -5010,6 +5033,17 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
     let checkout =
         std::path::PathBuf::from(created["session"]["integration_wt_path"].as_str().unwrap());
     assert!(mh_acp::virtual_worktrees::workspace(&checkout).is_some());
+    let checkout_config =
+        git_config(&checkout, &["--worktree", "--get", "fsmonitor.allowRemote"]).await;
+    assert_eq!(
+        String::from_utf8_lossy(&checkout_config.stdout).trim(),
+        "true"
+    );
+    let project_config = git_config(&root, &["--local", "--get", "fsmonitor.allowRemote"]).await;
+    assert_eq!(
+        String::from_utf8_lossy(&project_config.stdout).trim(),
+        "false"
+    );
     let (hook, capability) = mh_acp::virtual_worktrees::monitor_hook(&checkout).unwrap();
     let mount_id = hook.split_whitespace().last().unwrap();
     let monitor = format!("{base}/internal/vfs/{mount_id}");
@@ -5052,6 +5086,7 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
     assert!(result.stdout.is_empty(), "{:?}", result.stdout);
     assert!(trace.contains("vfs-fsmonitor"), "{trace}");
     assert!(!trace.contains("failed to run"), "{trace}");
+    assert!(!trace.contains("incompatible with fsmonitor"), "{trace}");
 
     {
         use futures_util::{SinkExt, StreamExt};

@@ -482,6 +482,13 @@ pub(crate) async fn mount_existing(
         // Worktree-local configuration leaves the user's primary checkout and
         // any native worktree's fsmonitor setting independent.
         git_change(repo, &["config", "extensions.worktreeConfig", "true"]).await?;
+        // Git classifies FUSE as remote on Linux and applies that check even
+        // to hooks. This checkout's hook reads our authenticated loopback journal.
+        git_change(
+            &path,
+            &["config", "--worktree", "fsmonitor.allowRemote", "true"],
+        )
+        .await?;
         git_change(&path, &["config", "--worktree", "core.fsmonitor", &hook]).await?;
         git_change(&path, &["reset", "--quiet", "HEAD"]).await?;
         Ok::<_, AcpError>(())

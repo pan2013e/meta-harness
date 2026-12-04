@@ -2,24 +2,31 @@
 
 ## Unreleased
 
-- Apply container file restrictions to brokered operations, including Full access requests. Isolate each writable checkout's Git ref and keep rollback snapshots in private app storage.
-- Carry persona and task restrictions across quota failover. Keep temporary read-only reviews separate from an executor's first writable checkout and ignore activity after a turn closes.
-- Restore protected ignored files and directory replacements during scoped rollback. Improve Windows virtual mount recovery, Linux rename tracking, and synchronization of directories created on the SSH host.
-- Move **New global persona** into the section header and make the selected folder location easier to see. Prevent accidental text selection on controls in the browser and desktop app while keeping messages, code, and editable text selectable.
-- Restore virtual mountpoints on teardown, track file timestamps for incremental builds, and reclaim displaced overlay files. Local virtual Web Shells can use Git's filesystem monitor.
-- Keep SSH Web Shells open while agents work. Run session commands on the SSH host, sync large files and new non-ignored files, and separate SSH diagnostics from file contents.
-- Open the SSH picker without browsing local folders. Submit it with Enter, show the applicable workspace backend choices, and report shared blob cache usage in Storage & Data.
-- Let read-only reviewers work concurrently and keep their executor assignments. Cancel interrupted peer consultations, close finished chat streams to late replies, and reconcile paused dispatches after restart.
-- Keep task permissions on resume and quota failover. Preserve existing local edits and merge ancestry when enforcing write scopes. Use read-only prompts for routing and session titles.
-- Pause the inactivity timer while an ACP terminal waits for exit. Restrict container post-merge checks and worker file access, filter additional provider credentials, and confine dependency seeds to their own directories.
-- Handle partial final blocks and sparse files on ReFS, and clean up incomplete native clones before falling back to Git.
-- Scope agent tool catalogs to the active turn and workspace. Preserve longer peer handoffs in prompt context and give agents a way to retrieve full messages when previews are clipped.
-- Recover interrupted turns and dispatch confirmations after a restart. Time out silent harnesses while keeping approval, question, and consult waits open. Reject late switch actions from stopped turns.
-- Use native copy-on-write for eligible Git worktrees and optionally seed large dependency directories. Remove idle clean checkouts and restore them at the same paths when needed.
-- Give executors the first attempt to resolve integration conflicts. Run configurable post-merge checks with a Fix action for failures.
-- Configure read-only personas and workspace-relative write scopes for members and dispatches. Read-only turns reuse the integration checkout. Linux container workers receive filesystem restrictions, and worker processes drop ambient credentials.
-- Offer opt-in virtual Git worktrees backed by a shared Git blob cache and sparse copy-on-write edits. The Git fsmonitor bridge reports dirty paths over authenticated loopback.
-- Open SSH Git repositories with local ACP harnesses. Sync edits before remote terminal and check commands, and review and promote Git changes on the SSH host.
+## 0.28.6
+
+### Workspaces and Git
+
+- Open an SSH Git repository from **Remote SSH**. Harnesses and sign-in stay local. Commands, checks, review, and promotion use linked worktrees on the SSH host. You can leave Web Shell open while agents work.
+- Choose virtual worktrees to fetch Git file contents on demand. Check shared blob cache usage in **Storage & Data**. Virtual mounts support file timestamps, Git change tracking, and recovery of interrupted Windows checkouts.
+- Keep the Git filesystem monitor working when Git identifies a local virtual mount as remote. The setting applies only to that worktree and takes effect on its next mount.
+- Native worktrees can use copy-on-write and seed selected dependency directories. Idle clean checkouts can release disk space and reopen at their original paths.
+- Executors get the first attempt at resolving their own merge conflicts. Configure a post-merge check and use **Fix** to follow up on failures.
+
+### Agents and permissions
+
+- Give personas and dispatches read-only access or restrict writes by path. Read-only reviews can run together. Resume and quota failover retain the original restrictions.
+- Preserve existing edits, protected ignored files, and merge history when enforcing write scopes. Container workers use separate Git ref directories, and the file broker enforces container restrictions even in Full access mode.
+- Recover interrupted turns and pending dispatch confirmations after restart. Cancel interrupted peer consultations and ignore late updates from closed turns.
+- Detect silent harnesses while allowing long terminal commands, approvals, questions, and consultations to finish. Keep longer peer handoffs in context and provide links to retrieve clipped messages.
+
+### Interface
+
+- Create personas from the **Global Personas** header. Switch between local folders and SSH with the keyboard. Interface labels resist accidental selection while messages, code, and editable text remain selectable.
+
+### Upgrade notes
+
+- Native worktrees remain the default. Virtual and SSH workspaces need a local filesystem driver. Container operators must explicitly enable outbound SSH.
+- Writable linked checkouts in the container require Git's files ref backend. Existing session branch names remain usable as aliases. See the [remote deployment guide](https://github.com/pan2013e/meta-harness/blob/v0.28.6/docs/REMOTE.md) for permissions and storage considerations.
 
 ## 0.24.1
 

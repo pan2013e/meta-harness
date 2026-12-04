@@ -25,7 +25,7 @@ Treat this work as a review of specific controls and regressions. It does not es
 
 ### Container dependency inventory
 
-The [0.32.1 packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/47378821767) built both images and ran the application and development checks. Its inventory reported the following package records matching published advisories.
+The [0.32.2 packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/47385850766) built both images and ran the application and development checks after the final review fixes. Its inventory reported the following package records matching published advisories.
 
 | Architecture | Image records with matches | Bundled npm records with matches |
 | --- | ---: | ---: |

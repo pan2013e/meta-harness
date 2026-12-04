@@ -4,7 +4,7 @@ Use this checklist to record manual release coverage for the cumulative candidat
 
 Record the commit, version, date, tester, OS and architecture, driver and CLI versions, and evidence for each result. Mark each item passed, failed, blocked, or waived by the owner. Keep pairing links, credentials, private paths, and conversation contents out of shared notes.
 
-For 1.0.0 the owner waived the manual soak and authorized publication after automated verification and release review. Unchecked items remain unverified. Virtual worktrees and SSH workspaces retain their Beta labels.
+For 1.0.0 the owner waived the manual soak and authorized publication after automated verification and release review, including the [documented third-party advisory matches](SECURITY-AUDIT.md#container-dependency-inventory). The [candidate CI run](https://github.com/pan2013e/meta-harness/actions/runs/47385838804) and [packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/47385850766) record automated coverage. This checklist makes no claim of manual verification for unchecked items. Virtual worktrees and SSH workspaces retain their Beta labels.
 
 ## Candidate and CI
 
@@ -69,5 +69,5 @@ Use owner-approved accounts and a small task budget. Repeat all three steps for 
 ## Owner sign-off and publication
 
 - [ ] Resolve failures and document any blocked coverage before deciding whether to release. Check the user guide, API compatibility notes, installation instructions, and upgrade notes against the tested candidate.
-- [ ] Only after owner sign-off, prepare the final version and move all **Unreleased** notes into its changelog section, including the workspace changes from the earlier checkpoint. Repeat verification, compare the final package and harness versions with the tested builds, and follow [publishing a release](SPECIFICATION.md#publishing-a-release).
+- [ ] Only after owner sign-off, prepare the final version and move all **Unreleased** notes into its changelog section. Repeat verification, compare the final package and harness versions with the tested builds, and follow [publishing a release](SPECIFICATION.md#publishing-a-release).
 - [ ] After publication, verify the public DMG digest, both GHCR architectures and revision labels, and Store certification status. Once Microsoft publishes, verify the signed Windows package is attached to the matching GitHub release.

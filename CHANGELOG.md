@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bundle the FUSE mount helper and an opt-in Compose override for Docker virtual and SSH workspaces.
+
 ## 0.28.6
 
 ### Workspaces and Git

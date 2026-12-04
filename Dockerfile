@@ -17,7 +17,7 @@ RUN node scripts/build.mjs --cli-only
 FROM node AS runtime
 ARG EXTRA_APT_PACKAGES=""
 RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y --no-install-recommends \
-    bash bind9-dnsutils bubblewrap build-essential ca-certificates cmake curl file git \
+    bash bind9-dnsutils bubblewrap build-essential ca-certificates cmake curl file fuse3 git \
     iproute2 iputils-ping jq less libsecret-1-0 lsof net-tools netcat-openbsd openssh-client openssl \
     pipx pkg-config procps psmisc python3 python3-venv ripgrep rsync tar unzip xz-utils zip \
     ${EXTRA_APT_PACKAGES} && bwrap --version && rm -rf /var/lib/apt/lists/*
@@ -29,7 +29,7 @@ RUN case "$(dpkg --print-architecture)" in \
     echo "$sha  /tmp/pixi.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/pixi.tar.gz -C /usr/local/bin pixi && rm /tmp/pixi.tar.gz
 COPY deploy/packages.json /etc/meta-harness/packages.json
-COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml /usr/local/share/meta-harness/deployment/
+COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml compose.fuse.yaml /usr/local/share/meta-harness/deployment/
 COPY deploy/packages.json /usr/local/share/meta-harness/deployment/deploy/
 COPY deploy/tailscale/serve.json /usr/local/share/meta-harness/deployment/deploy/tailscale/
 COPY scripts/share-workspace.mjs scripts/update-container.mjs /usr/local/share/meta-harness/deployment/scripts/

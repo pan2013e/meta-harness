@@ -1,0 +1,7 @@
+services:
+  app:
+    devices:
+      - /dev/fuse:/dev/fuse:rw
+    cap_add: [SYS_ADMIN]
+    # The setuid fusermount3 helper needs to acquire the mount capability.
+    security_opt: !reset []

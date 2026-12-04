@@ -18,6 +18,7 @@ docker rm "$container" >/dev/null
 container=""
 test -s "$deployment/deploy/packages.json"
 test -s "$deployment/deploy/tailscale/serve.json"
+test -s "$deployment/compose.fuse.yaml"
 test -s "$deployment/scripts/share-workspace.mjs"
 test -s "$deployment/scripts/update-container.mjs"
 test -s "$deployment/docs/REMOTE.md"
@@ -27,6 +28,7 @@ test -s "$deployment/docs/REMOTE.md"
   docker compose -f compose.yaml config --quiet
   docker compose -f compose.yaml -f compose.loopback.yaml config --quiet
   docker compose -f compose.yaml -f compose.tailscale.yaml config --quiet
+  docker compose -f compose.yaml -f compose.loopback.yaml -f compose.fuse.yaml config --quiet
 )
 
 start() {
@@ -41,6 +43,7 @@ start() {
 start --tmpfs /etc/meta-harness:mode=0755
 docker exec "$container" uv --version
 docker exec "$container" uvx --version
+docker exec "$container" test -u /usr/bin/fusermount3
 docker exec "$container" sh -ec '
   for binary in dig file ip ss ping lsof netstat nc ps pstree rsync xz zip; do
     command -v "$binary"

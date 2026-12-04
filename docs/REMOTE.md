@@ -148,7 +148,19 @@ After restarting the container, interrupted streaming replies offer **Resume**. 
 
 Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
-Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
+### Enable virtual worktrees in Docker
+
+The Docker image includes `fusermount3`. On a Docker host with `/dev/fuse`, start the deployment with the bundled opt-in override.
+
+```sh
+docker compose -f compose.yaml -f compose.fuse.yaml up -d
+```
+
+For a loopback deployment, add `compose.loopback.yaml` before `compose.fuse.yaml` and include `--profile share`. You can also add `compose.fuse.yaml` to the end of the deployment's `COMPOSE_FILE` setting so future updates use the same files.
+
+The override gives `app` access to `/dev/fuse` and adds `SYS_ADMIN`. It clears the app's default `no-new-privileges` option so the setuid mount helper can acquire that capability. Use this mode for a trusted single-owner deployment.
+
+Choose **Virtual** in the workspace backend controls. Native worktrees remain the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 
 ### Connect to a Git repository over SSH
 
@@ -156,7 +168,7 @@ The **Remote SSH** project option opens Git repositories through OpenSSH from th
 
 For brokered SSH terminals and remote post-merge checks, the local OpenSSH process receives read access to the container user's `$HOME/.ssh`. This grant applies only to the transport. Keep the files OpenSSH needs under that directory.
 
-Expose `/dev/fuse` to the backend and grant the container permission to mount FUSE before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
+Include the [FUSE Compose override](#enable-virtual-worktrees-in-docker) before opening an SSH project. The SSH host needs a POSIX shell and Git. Enable SSH terminal allocation for Web Shell. The app runs harnesses on the backend, while terminal commands and checks run in linked worktrees on the SSH host. Browser preview ports still refer to the backend container’s loopback interface.
 
 An open SSH Web Shell shares its remote checkout with session commands and Git operations. Avoid editing the same file in both places at once. Sync includes newly created files unless Git ignores them. Add build outputs to the remote repository's ignore rules if you want them to stay on the SSH host.
 

@@ -8360,7 +8360,7 @@ async fn brokered_agent_commands_receive_the_effective_preview_ports() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn e2e_skills_builtin_install_mcp_access_and_slash_preload() {
-    let (base_url, switch, srv, _tmp, _paths) = start_test_server_with_paths().await;
+    let (base_url, switch, srv, _tmp, paths) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
 
     // 1. Preinstalled Meta-Harness Docs skill is automatically present and enabled
@@ -8729,12 +8729,44 @@ async fn e2e_skills_builtin_install_mcp_access_and_slash_preload() {
     .unwrap_err();
     assert!(matches!(err, SwitchError::Validation(_)));
 
-    http.delete(format!("{base_url}/api/skills/custom-audit"))
+    let database = rusqlite::Connection::open(paths.db_path()).unwrap();
+    database
+        .execute_batch(
+            "CREATE TRIGGER fixture_deny_skill_state_delete BEFORE DELETE ON skill_states
+             WHEN OLD.state_key = 'custom-audit' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    let uninstall = || http.delete(format!("{base_url}/api/skills/custom-audit"));
+    let failed = uninstall().send().await.unwrap();
+    assert_eq!(failed.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!paths.skills_dir().join("custom-audit").exists());
+    assert!(
+        switch
+            .store
+            .get_skill_state("custom-audit")
+            .unwrap()
+            .is_some()
+    );
+    database
+        .execute_batch("DROP TRIGGER fixture_deny_skill_state_delete;")
+        .unwrap();
+    uninstall()
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
+    assert!(
+        switch
+            .store
+            .get_skill_state("custom-audit")
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        uninstall().send().await.unwrap().status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
 
     switch.supervisor.shutdown_all().await;
     srv.abort();

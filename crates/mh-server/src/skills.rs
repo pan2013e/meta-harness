@@ -395,28 +395,41 @@ pub async fn delete_skill(
 
     let root = state.switch.app_paths.skills_dir();
     let target = root.join(&slug);
-    if !target.exists() {
-        return Err(err_resp(
-            StatusCode::NOT_FOUND,
-            format!("Installed skill '{slug}' not found (repo-local skills are managed in git)."),
-        ));
+    let store = &state.switch.store;
+    match tokio::fs::symlink_metadata(&target).await {
+        Ok(meta) if meta.is_dir() && !meta.is_symlink() && is_path_within(&target, &root) => {
+            tokio::fs::remove_dir_all(&target)
+                .await
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+        Ok(_) => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Invalid installed skill directory.",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            if store
+                .get_skill_state(&slug)
+                .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+                .is_none()
+            {
+                return Err(err_resp(
+                    StatusCode::NOT_FOUND,
+                    format!(
+                        "Installed skill '{slug}' not found (repo-local skills are managed in git)."
+                    ),
+                ));
+            }
+        }
+        Err(error) => {
+            return Err(err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                error.to_string(),
+            ));
+        }
     }
-    if !is_path_within(&target, &root)
-        || tokio::fs::symlink_metadata(&target)
-            .await
-            .is_ok_and(|meta| meta.file_type().is_symlink())
-    {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "Invalid installed skill directory.",
-        ));
-    }
-    tokio::fs::remove_dir_all(&target)
-        .await
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    state
-        .switch
-        .store
+    store
         .delete_skill_state(&slug)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "deleted": true })))

@@ -207,7 +207,12 @@ export function SkillsSettings() {
 
   const handleUninstall = async (id: string) => {
     await runAction(async () => {
-      await api.deleteSkill(id);
+      try {
+        await api.deleteSkill(id);
+      } catch (error) {
+        await refreshSkills().catch(() => undefined);
+        throw error;
+      }
       setConfirmUninstallId(null);
       if (expandedId === id) {
         setExpandedId(null);

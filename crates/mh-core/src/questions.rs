@@ -123,7 +123,9 @@ impl Question {
             }
             let minimum = field["minimum"].as_f64();
             let maximum = field["maximum"].as_f64();
-            if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
+            if matches!(kind, QuestionFieldKind::Number | QuestionFieldKind::Integer)
+                && minimum.zip(maximum).is_some_and(|(min, max)| min > max)
+            {
                 return Err("The form's numeric range limits cannot be satisfied.".into());
             }
             let mut input = QuestionField {
@@ -236,6 +238,8 @@ mod tests {
             "properties": {
                 "env": {
                     "type": "string",
+                    "minimum": 10,
+                    "maximum": 2,
                     "oneOf": [
                         { "const": "dev", "title": "Development" },
                         { "const": "prod", "title": "Production" }

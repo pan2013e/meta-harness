@@ -35,6 +35,14 @@ jobs:
         working-directory: web
       - run: npm run build
         working-directory: web
+      - name: Check the Docker deployment bundle
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          deployment=$(mktemp -d)
+          trap 'rm -rf -- "$deployment"' EXIT
+          docker buildx build --target deployment --output "type=local,dest=$deployment" .
+          bash scripts/test-deployment-compose.sh "$deployment"
       - name: Prepare Linux FUSE and loopback SSH tests
         if: runner.os == 'Linux'
         shell: bash

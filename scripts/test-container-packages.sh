@@ -16,18 +16,7 @@ container=$(docker create "$image")
 docker cp "$container:/usr/local/share/meta-harness/deployment/." "$deployment/"
 docker rm "$container" >/dev/null
 container=""
-test -s "$deployment/deploy/packages.json"
-test -s "$deployment/deploy/tailscale/serve.json"
-test -s "$deployment/scripts/share-workspace.mjs"
-test -s "$deployment/scripts/update-container.mjs"
-test -s "$deployment/docs/REMOTE.md"
-(
-  cd "$deployment"
-  export MH_IMAGE="$image"
-  docker compose -f compose.yaml config --quiet
-  docker compose -f compose.yaml -f compose.loopback.yaml config --quiet
-  docker compose -f compose.yaml -f compose.tailscale.yaml config --quiet
-)
+MH_IMAGE="$image" bash scripts/test-deployment-compose.sh "$deployment"
 
 start() {
   container=$(docker run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \
@@ -41,6 +30,7 @@ start() {
 start --tmpfs /etc/meta-harness:mode=0755
 docker exec "$container" uv --version
 docker exec "$container" uvx --version
+docker exec "$container" test -u /usr/bin/fusermount3
 docker exec "$container" sh -ec '
   for binary in dig file ip ss ping lsof netstat nc ps pstree rsync xz zip; do
     command -v "$binary"

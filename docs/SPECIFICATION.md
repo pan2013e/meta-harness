@@ -111,6 +111,8 @@ sequenceDiagram
 
 The virtual backend requires WinFsp on Windows, FUSE-T on macOS, or an accessible `/dev/fuse` and mount helper on Linux. Linux containers also need permission to mount FUSE. SSH workspaces use the same local driver and require OpenSSH, a remote POSIX shell and Git, and explicit `MH_ALLOW_REMOTE_SSH=1` in containers. Web Shell also requires SSH terminal allocation.
 
+The standard Docker deployment uses native Git worktrees. The image bundles `fusermount3` and the opt-in `compose.fuse.yaml` override for virtual and SSH worktrees. Preserve the deployment's transport and other local overrides when enabling FUSE. The Docker host must expose `/dev/fuse` and allow the mount under its security policy. Apply any required confined AppArmor profile in the final override. [Enable virtual worktrees in Docker](REMOTE.md#enable-virtual-worktrees-in-docker)
+
 On Windows, WinFsp creates the directory mountpoint. For a local linked checkout, Meta-Harness saves the backing `.git` pointer, exposes it through the virtual filesystem, and restores it when the mount closes. The mount uses the current user's ownership so Git can discover the worktree. Brokered access to registered Windows mounts resolves paths within the virtual workspace because ordinary Windows directory traversal can fail at the mount boundary.
 
 If mount startup fails, cleanup waits for the driver to release the checkout. An unfinished teardown keeps the path reserved. Recovery checks saved pointers against the repository's worktree records and limits stale registration cleanup to the affected session. Session file previews retain their own path restrictions.
@@ -371,7 +373,7 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 
 Capture full screenshots in `docs/media/` from the current UI at a minimum of 2880 × 1800 pixels. A 1440 × 900 CSS viewport at 2× device scale keeps text and controls readable. The README walkthrough uses the same scale with short transitions and pauses to read each result.
 
-Run `node scripts/build.mjs` for local Electron packaging and `node scripts/build.mjs --cli-only` for a standalone build. The build generates the frontend assets and third-party notices before embedding them in the Rust executable. CI runs the version check first, then web checks and the web build, then Rust format, lint, and tests across Windows, macOS, and Linux. The Linux job requires a working FUSE mount and tests against an ephemeral loopback OpenSSH server.
+Run `node scripts/build.mjs` for local Electron packaging and `node scripts/build.mjs --cli-only` for a standalone build. The build generates the frontend assets and third-party notices before embedding them in the Rust executable. CI runs the version check first, then web checks and the web build, then Rust format, lint, and tests across Windows, macOS, and Linux. The Linux job checks the exported Docker deployment bundle and Compose configurations. Its runtime tests require a working FUSE mount and use an ephemeral loopback OpenSSH server.
 
 On Windows MSVC targets, the [Cargo configuration](../.cargo/config.toml) selects the static C runtime to match the C++ tokenizer dependency. Keep that setting when supplying custom Rust flags. Windows GNU builds use their own toolchain defaults.
 

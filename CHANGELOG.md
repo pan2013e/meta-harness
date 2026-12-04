@@ -8,7 +8,8 @@
 - Save a private SQLite snapshot before upgrading an existing database schema. Keep the five most recent verified migration backups separately from disposable caches. The database filesystem must support hard links for upgrades. Allow space for a snapshot.
 - Export a local diagnostics report with bounded operational events and selected status fields. The export omits raw logs, conversation content, credentials, environment variables, and host paths.
 - Require a real Linux FUSE mount and a loopback OpenSSH round trip in CI. Add a manual release checklist for live harnesses, native packages, containers, and Beta workspace testing.
-- Align the Windows MSVC build with the tokenizer's static C runtime.
+- Align the Windows MSVC build with the tokenizer's static C runtime and record npm install-script choices for the pinned web build dependencies.
+- Bundle the FUSE mount helper and an opt-in Compose override for Docker virtual and SSH workspaces. Verify the deployment files in CI and document how to retain existing network and AppArmor settings.
 
 ### Sessions and client compatibility
 

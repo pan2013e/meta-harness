@@ -1,9 +1,24 @@
 # Security audit
 
+## Current deployment boundaries
+
+The deployment and permission descriptions here reflect the current implementation. The release notes and dated reviews below preserve the evidence from the versions they describe. [Remote deployment guide](REMOTE.md) · [Manual release checklist](RELEASE-CHECKLIST.md)
+
+| Area | Current behavior |
+| --- | --- |
+| Owner access | Native access binds to loopback. Native CLI deployments can use tokenless access, so local accounts that can reach the listener share its trust boundary. Electron uses a token-protected loopback backend. Remote deployments require an isolated Linux container and owner authentication. All paired devices represent the same owner. The owner's Web Shell can access the container account's files and runs with Landlock signal restrictions. |
+| Container deployment | Base Compose serves HTTPS on a host loopback port and uses a read-only root filesystem, dropped capabilities, and `no-new-privileges`. The loopback and Tailscale overrides remove the published port. Public browser access uses HTTPS. The operator controls proxy trust, host updates, certificates, mounts, and backups. The shipped Compose files omit `/dev/fuse` access. |
+| Worker and SSH scope | Linux Landlock limits container workers and their brokered terminals. Turn paths and approved scopes still apply in Full access mode. Writable local linked checkouts use private Git state, with verified publication against the expected previous branch revision. SSH workspaces use system OpenSSH in batch mode with strict host-key checking. Container SSH requires operator opt-in and a working local FUSE mount. Remote commands execute with the SSH account's permissions, and an ACP member's SSH terminal requires an unrestricted writable turn. |
+| Lifecycle and recovery | Archive and deletion close the affected terminals and wait for exit and SSH synchronization before removing worktrees. The shell wait has a ten-second limit. Cleanup keeps the checkout when safe shutdown or preservation cannot be confirmed. Detached or switched Git work is recovered separately from the session branch. Recovery refs and copies can contain private files or unpromoted work. |
+| Previews | Workspace file requests enforce canonical path containment and check directory handles to reject substituted links. HTML preview grants bind the host, session, entry file, and originating login. Port previews are available in remote Docker for allowed loopback ports. The signed port grant binds the host, session, port, and originating login. Both grant types have a 30-minute maximum lifetime and use sandboxed documents. Port HTTP streams and WebSockets recheck the grant at least every ten seconds while active. |
+| State and support exports | SQLite migration snapshots include committed WAL changes and require verification before migration. Rotation keeps the five most recent verified backups associated with the database. Cache cleanup preserves the snapshots. Backups, recovery copies, and settings exports can contain private state. Diagnostics provide selected status fields and up to 500 predefined process events with `Cache-Control: no-store`. The owner chooses whether to share the downloaded file. |
+
+The disposable loopback SSH fixture and native FUSE jobs exercise integration behavior in Linux CI. Live vendor sign-ins, packaged desktop builds, and an operator's proxy and network configuration require their own verification. [Verification scope](RELEASE-CHECKLIST.md)
+
 ## 0.31.0 · Upgrade and support data
 
 - A migration snapshot contains private database records. Treat it like the live database, including when copying it off the machine. Restoring an older database can also restore older authentication state.
-- Diagnostics use the workspace's owner access checks. Ordinary native loopback access remains available without pairing. The export accepts only selected status fields and predefined operational events. Free-form logs, credentials, environment variables, chat and trajectory bodies, filesystem paths, SSH targets, and proxy hostnames are excluded.
+- Diagnostics use the workspace's owner access checks. Native CLI deployments can still use tokenless loopback access. The export accepts only selected status fields and predefined operational events. Free-form logs, credentials, environment variables, chat and trajectory bodies, filesystem paths, SSH targets, and proxy hostnames are excluded.
 - Diagnostics are generated on request with `Cache-Control: no-store`. The user chooses whether to share the downloaded file. Review version, platform, timing, and usage counts before posting it publicly.
 
 ## 0.30.1 · Native Linux integration coverage
@@ -12,7 +27,7 @@ Linux CI requires a working FUSE mount and a real OpenSSH client/server round tr
 
 ## 0.30.0 · Session lifetime and bounded activity
 
-The three operational findings from the 0.24.0 review are addressed below. Earlier sections describe the code and evidence available at the time of each review.
+The three operational findings from the 0.24.0 review are addressed below. The dated reviews retain the evidence available at the time of each review.
 
 | Area | Resolution | Remaining behavior |
 | --- | --- | --- |
@@ -26,7 +41,7 @@ None of the three lifecycle findings above remain open. This is a focused update
 
 ## 0.29.0 · Worker Git state and recovery
 
-The current workspace has six crates, including `mh-vfs`. The dated reviews below describe the versions they examined. This update covers the changes to checkout handling and permissions. It does not refresh historical dependency scan results.
+This release had six crates, including `mh-vfs`. The update covered checkout handling and permissions. The dependency scan results below remain tied to their original review dates.
 
 - **Container workers.** A writable local linked checkout uses private Git refs, index, and objects. The host checks the expected checkout and branch, validates the accepted snapshot, imports objects, and updates the branch only if its prior revision still matches. The shared object directory is read-only to the worker. See the [decision record](adr/0001-private-worker-git-state.md).
 - **Recovery.** A registered path can establish which checkout needs recovery. It cannot authorize an ordinary commit to a detached or unexpected branch. Preserve off-branch work separately and stop cleanup when preservation cannot be verified.
@@ -37,7 +52,7 @@ The regression suite exercises private commits, packed and loose objects, interr
 
 ## December 4, 2026 · 0.24.0 source review
 
-Scope includes the five Rust crates, the React client and its REST and WebSocket traffic, the Electron launcher, the container and deployment scripts, and the CI and release workflows. The review traced authentication and access revocation, ACP permissions and subprocess ownership, worktree and preview file access, SQLite storage, and the packaging and update paths. The Rust and TypeScript review checked request ownership across asynchronous boundaries, lifecycle cleanup, bounded I/O, state and rendering costs, and prompt assembly. The source baseline was `daa0272`.
+The recorded scope included the five Rust crates, the React client and its REST and WebSocket traffic, the Electron launcher, the container and deployment scripts, and the CI and release workflows. The review traced authentication and access revocation, ACP permissions and subprocess ownership, worktree and preview file access, SQLite storage, and the packaging and update paths. The Rust and TypeScript review checked request ownership across asynchronous boundaries, lifecycle cleanup, bounded I/O, state and rendering costs, and prompt assembly. The source baseline was `daa0272`.
 
 | Area | Finding | Change |
 | --- | --- | --- |
@@ -61,7 +76,7 @@ The three lifecycle findings from this review are tracked in the 0.30.0 update a
 
 ## December 2, 2026 · 0.18.2 release audit
 
-Reviewed December 2, 2026. The scope is the native CLI's browser interface and the Linux container's remote browser interface, including their shared Rust service, embedded frontend, ACP broker, WebSockets and release inputs.
+This historical review covered the native CLI's browser interface and the Linux container's remote browser interface, including their shared Rust service, embedded frontend, ACP broker, WebSockets, and release inputs.
 
 ### Who is trusted
 

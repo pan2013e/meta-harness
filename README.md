@@ -18,7 +18,7 @@ Launch Meta-Harness from a standard user account. [GitHub Releases](https://gith
 
 Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code configurations use npm ACP adapters, so have Node.js and `npx` available when using those launchers. Antigravity runs `agy acp` with `gemini --acp` as its fallback. [Example adapter configuration](configs/harnesses.example.toml)
 
-Native Git worktrees are the default. **Virtual worktrees (Beta)** fetch file contents on demand. **SSH workspaces (Beta)** run your harnesses locally while Git and workspace commands run on the SSH host. Both options need a filesystem driver on the backend machine (WinFsp, FUSE-T, or Linux FUSE). See [workspace setup](docs/USAGE.md#1-workspaces--projects-vs-quick-sessions).
+Native Git worktrees are the default. **Virtual worktrees (Beta)** fetch file contents on demand. **SSH workspaces (Beta)** keep harnesses and sign-in on the Meta-Harness backend while Git and workspace commands run on the SSH host. Both options need a filesystem driver on the backend machine (WinFsp, FUSE-T, or Linux FUSE). See [workspace setup](docs/USAGE.md#1-workspaces-projects-vs-quick-sessions).
 
 ### Install on Apple Silicon
 
@@ -38,7 +38,9 @@ These steps approve only this app. See [Apple's guide to opening downloaded apps
 ## Public web access
 
 > [!WARNING]
-> **Single-owner workspace — review before exposing publicly.** Meta-Harness is designed for a single trusted owner, not multi-tenant sharing. Any paired browser or bearer token gets interactive shell access, workspace read/write access, and the container's runtime account (`node`), including SQLite history and signed-in harness credentials. Prefer [Tailnet-only access](docs/REMOTE.md#tailnet-only-access) or an authenticating reverse proxy over exposing the sign-in screen directly to the public Internet. If you publish it over HTTPS, keep pairing URLs private, avoid mounting sensitive host folders into `/workspace`, keep **Require approval** enabled for untrusted repositories, update the container image regularly, and review the [web security audit](docs/SECURITY-AUDIT.md) (including bundled third-party OS, Python, npm, and vendor CLI toolchains).
+> **Give access only to the workspace owner.** A paired browser or app bearer token can use an interactive shell as the container's runtime account (`node`). That includes access to workspace files, SQLite history, and signed-in harness credentials.
+>
+> Prefer [Tailnet-only access](docs/REMOTE.md#tailnet-only-access) or an authenticating reverse proxy. If you publish the app over HTTPS, keep pairing URLs private, avoid mounting sensitive host folders into `/workspace`, keep **Require approval** enabled for untrusted repositories, and update the image regularly. Review the [web security audit](docs/SECURITY-AUDIT.md) for deployment limits and third-party dependencies.
 
 Pull the versioned multi-architecture image from GHCR. The image includes the Compose files, update helper, and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. The Docker host or VM needs Landlock signal scoping (ABI 6, introduced in Linux 6.12). Pair once with the printed pairing token, then add a passkey or manage signed-in devices in **Settings → Authentication** (**Log out** is available there and in the bottom-left **Workspace** menu). The image includes Codex, Claude Code, Antigravity, their ACP launchers, Bubblewrap, Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
 
@@ -56,6 +58,12 @@ Set `MH_MAX_BACKEND_MEMORY_MIB` before launch or pass `--max-backend-memory-mib`
 Use the tabs in the header to switch between a chat, its previews, and its shell.
 
 The [usage guide](docs/USAGE.md) covers approvals, follow-up questions, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
+
+### Upgrades and support
+
+Back up your projects and app data before upgrading. When the database schema changes, Meta-Harness also saves a [private SQLite snapshot](docs/USAGE.md#database-upgrade-backups). Keep enough free space for that copy on a filesystem that supports hard links.
+
+To report a problem, reproduce it and choose **Settings → About → Export diagnostics** before restarting. Review the [diagnostics report](docs/USAGE.md#sharing-a-diagnostics-report) before sharing it. Keep settings exports, pairing links, and database backups private.
 
 ## Build from source
 
@@ -83,4 +91,5 @@ Open `http://127.0.0.1:4410` to use the built frontend. For hot reload, leave th
 
 - [Technical specification and API reference](docs/SPECIFICATION.md) *(developers)*
 - [Engineering contract and verification gates](AGENTS.md) *(contributors and coding agents)*
+- [Manual release checklist](docs/RELEASE-CHECKLIST.md)
 - [Changelog](CHANGELOG.md)

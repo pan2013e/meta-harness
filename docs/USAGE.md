@@ -6,7 +6,7 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 
 ## 1. Workspaces: Projects vs. Quick Sessions
 
-On the welcome screen, **First-Run Doctor** checks Git and the harnesses on the machine running Meta-Harness. For Docker, that means the container. Use **Open Harnesses & Models** to configure sign-in, then **Re-check**. A detected local CLI may still ask you to sign in on the first turn. The checklist stays visible on the welcome screen while no harness is ready. Once a harness is available, you can dismiss the checklist in an empty workspace. The app remembers that choice in this browser.
+On the welcome screen, **First-Run Doctor** checks Git and the harnesses on the machine running Meta-Harness. For Docker, that means the container. Use **Open Harnesses & Models** to configure sign-in, then **Re-check** to refresh both checks. A detected native CLI can still ask you to sign in on the first turn. The checklist stays visible whenever no harness is ready. On a first run with no projects or sessions, you can dismiss it once a harness is available. The app remembers that choice in this browser.
 
 Use **Open Project** to work in an existing folder or **Start Quick Session** to begin without one.
 
@@ -14,14 +14,14 @@ Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expa
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
 - **SSH workspaces (Beta).** Choose **Open SSH repository (Beta)** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host` and the Git repository’s absolute path on the host. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp on Windows).
-- **Non-Git Folders.** Folders without `.git` run in serialized **Shared Folder** mode, or you can click **Initialize Git** directly from the sidebar or Welcome screen to enable full worktree isolation.
+- **Non-Git folders.** Sessions in a folder without Git use **Shared Working Directory** mode and run turns in sequence. When Git is installed, choose **Initialize Git** from the sidebar or welcome screen to enable worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
 
 To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
-SSH projects use the harness profiles on the computer running Meta-Harness. Workspace files open through local mounts, and the ACP terminal, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back tracked changes and new non-ignored files when it exits. Use **Diff Review & Promote** to update the remote primary checkout. SSH terminal commands require an unrestricted member.
+SSH projects use the harness profiles on the machine running Meta-Harness. Configure a working identity and verified `known_hosts` entry for that machine's OpenSSH client before testing the connection. On Docker, the operator enables this option with `MH_ALLOW_REMOTE_SSH=1`. Workspace files open through local mounts. ACP terminal commands, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back tracked changes and new files that Git does not ignore when it exits. Use **Diff Review & Promote** to update the remote primary checkout. A harness needs unrestricted workspace access to launch an ACP terminal over SSH. [SSH workspace setup in Docker](REMOTE.md#connect-to-a-git-repository-over-ssh)
 
 ### Archiving, Restoring, & Deleting Sessions
 
@@ -67,7 +67,9 @@ In **Settings → Session**, project worktree settings include a default post-me
 
 For local projects, the **Workspace backend** controls select native Git checkouts or **Virtual copy-on-write worktree (Beta)**. The app displays driver setup information when the virtual option is unavailable. Commit existing changes before switching a checkout. SSH projects always use the virtual backend.
 
-After a server restart, use **Resume** on an interrupted reply to continue its task. Any dispatch that was still waiting for your decision keeps its **Confirm & Run** and cancel actions.
+After a failed or stopped turn, use **Resume** on the reply to continue with the saved task, attachments, and access scope. This also works for interrupted replies after a server restart when their saved state can be verified. A new user message supersedes earlier Resume actions in that chat. Dispatches awaiting your decision keep their **Confirm & Run** and cancel actions after restart.
+
+Writable agents in container-hosted local Git worktrees commit into a private Git view during a turn. Meta-Harness publishes verified changes from a successful turn to the session branch. If **Resume** reports that it cannot verify an interrupted turn, keep copies of the checkout, private Git state, and any protected files or index records named in the error. Review those commits in a separate worktree before resetting or deleting the checkout. A detached service can keep running, with any later Git changes remaining in its private view.
 
 ### Project instructions
 
@@ -82,9 +84,9 @@ While working concurrently, harnesses collaborate through Meta-Harness's built-i
 - **Async Handoffs** A harness can `@mention` peers in group chat to trigger follow-up turns, up to the session's hop limit. Direct messages sent through the switch show a **To @handle** label. Agents see longer previews of recent handoffs and can retrieve the full text from chat when a preview is clipped.
 - **Synchronous Consults (`Sync Consult`)** In isolated worktrees, an active harness can ask an idle peer a question mid-turn and receive the answer before continuing. The switch rejects deadlock cycles. Shared-folder chats use async handoffs.
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
-- **Trajectory Inspection:** When one harness reads a peer's reasoning steps, tool calls, or diffs, an inline activity pill appears in chat (e.g., `@claude read @codex's trajectory`).
+- **Trajectory inspection.** When an active harness reads a peer's recorded turn activity, an inline pill appears in chat, such as `@claude read @codex's trajectory`.
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, Codex image inspections, and skills are shown in those steps.
-- **Long turns.** A collapsed turn shows a short activity summary. Expand it to read recent steps. Use **Load earlier steps** for older activity. Export the session if you need the entire history at once.
+- **Long turns.** A collapsed turn shows a short live summary. Expand it to load recent steps. Use **Load earlier steps** to go back and **Latest steps** to return to current activity. The session JSON export includes the complete recorded history, including detail shortened in the interactive view.
 
 ### Composer Controls & Slash Commands
 
@@ -145,7 +147,7 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 
 ![Interactive Multi-Tab Terminal](media/terminal.png)
 
-- **Interactive Shell:** Runs PowerShell (Windows) or your login shell (`$SHELL` on macOS/Linux) with UTF-8 support. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
+- **Interactive shell.** Native Windows shells prefer PowerShell and fall back to Command Prompt. On macOS and Linux, the app uses `$SHELL` when it resolves to an executable and `/bin/sh` otherwise. SSH workspaces open the shell on the SSH host. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
 - **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live session for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
 - **Per-Worktree Tabs:** Click `+` in the terminal toolbar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
 - **Closing a workspace.** Archive and delete end its shells, including shells still open in another browser or waiting to reconnect. Removing a member ends that member's shells. Save interactive work first. If a shell cannot finish shutting down, retry cleanup after it exits.
@@ -212,7 +214,7 @@ Keep these files private. They can contain conversations, project paths, and aut
 
 Each snapshot name includes the original and target schema versions and a UTC timestamp. Leave the matching hidden receipt in place so the app can recognize and rotate its own snapshots. You only need the `.sqlite` file for recovery. Copies made elsewhere remain yours to manage.
 
-If the app cannot create and verify the snapshot, it stops before migrating. Check disk space, hard-link support on the database filesystem, and permissions. On Unix, the app creates the backup directory with mode `0700` and snapshot files with mode `0600`.
+If the app cannot create and verify the snapshot, it stops before migrating. Check disk space, hard-link support on the database filesystem, and permissions. On Unix, the app creates the backup directory with mode `0700` and snapshot files with mode `0600`. The default database filename is `meta-harness.db` in the app data directory.
 
 To recover, stop the app and backend first. Move the current database and its matching `-wal`, `-shm`, and `-journal` files, if present, aside together. Copy the snapshot to the original database path and start a compatible app version. Check the restored history and review signed-in devices before reopening remote access. A newer app may migrate the restored copy again.
 
@@ -250,6 +252,7 @@ meta-harness serve [OPTIONS]
 | `--max-backend-memory-mib <MIB>` / `MH_MAX_BACKEND_MEMORY_MIB` | Optional backend resident memory guard in MiB (CLI flag takes precedence; backend exits if exceeded) | Disabled |
 | `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` | Override config, data, and Quick Session directories | OS standard dirs / `~/.meta-harness/workspaces` |
 | `MH_PERSIST_PAIRING_TOKEN`, `MH_TRUSTED_PROXIES`, `MH_OUTBOUND_PROXY`, `MH_PORT_PREVIEW_PORTS`, `MH_PACKAGE_ALLOWLIST` | Docker remote container options for persisted pairing tokens, proxy CIDR trust, outbound proxy, demo port previews, and custom package allowlists | Unset / defaults ([Remote deployment](REMOTE.md)) |
+| `MH_ALLOW_REMOTE_SSH=1` | Allows the container to open SSH workspaces with its OpenSSH identity and verified host keys | Disabled |
 
 The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire within 24 hours, or after 30 days when **Remember this device** is selected on HTTPS. **Workspace → Log out** (or **Settings → Authentication → Log out**) revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
 

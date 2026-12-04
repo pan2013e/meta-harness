@@ -6,9 +6,12 @@ Record the commit, version, date, tester, OS and architecture, driver and CLI ve
 
 ## Candidate and CI
 
-- [ ] Verify the candidate's commit and version in **About** or the authenticated health response. Check the same commit on Windows, macOS, and Linux CI.
+- [ ] For the first stable release, start the soak with the cumulative **0.31.1** candidate or its verified successor. Record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades. Keep virtual worktrees and SSH workspaces marked **Beta** pending the evidence below.
+- [ ] Verify the version in **About** or the authenticated health response. Match the displayed short commit, when available, to the full build revision. For container builds, use the image revision label or the source checkout used for the build. Check that revision on Windows, macOS, and Linux CI.
 - [ ] Confirm the version check, web typecheck, tests, production build, Rust formatting, Clippy with warnings denied, and workspace tests passed in that order.
 - [ ] Inspect the Ubuntu job. Both required driver flags must be enabled. Confirm an actual FUSE mount and a real loopback OpenSSH round trip ran, including host-key rejection, a large binary, promotion, and teardown.
+
+Build test packages from that revision. The **Release build** workflow with **Publish** unchecked saves the Mac disk image and container audit reports as workflow artifacts. It does not push the test images to GHCR. Build the images locally for the Docker checks and record the resolved harness versions. Follow the [Windows packaging instructions](SPECIFICATION.md#74-build-and-versioning) for the AppX.
 
 ## Live harnesses
 
@@ -48,18 +51,19 @@ Use owner-approved accounts and a small task budget. Repeat all three steps for 
 
 ### Linux Docker
 
-- [ ] Test the candidate container on AMD64 and ARM64. Follow the [deployment guide](REMOTE.md). Record the image digest and verify the version after a restart with persistent storage.
+- [ ] Test the candidate container on AMD64 and ARM64. Follow the [deployment guide](REMOTE.md) with the local candidate image selected. Record the image ID or digest and verify the version after a restart with persistent storage.
 - [ ] Pair over HTTPS, enroll a passkey, sign out, and sign back in with it. Revoke a second login and confirm its shell and preview access end.
 - [ ] Verify Landlock ABI 6 or newer. In the disposable project, confirm a worker can commit privately, a successful turn integrates, and stopping a turn leaves the public branch unchanged. Confirm the server can still stop worker processes.
 - [ ] Start a demo on an enabled loopback port and open it from chat. Stop it, reopen the tab, restart it, and retry. Verify a disabled port remains unavailable.
 
 ### Beta workspaces
 
-- [ ] On each supported backend OS, try virtual worktrees and an SSH repository on a real test host. Record host OS, filesystem, and OpenSSH version. Verify a changed host key is refused. Exercise large binary and new-file sync, a shell open during another command, review, promotion, and cleanup. Confirm harness sign-in stays on the backend.
+- [ ] On each supported backend OS, try virtual worktrees and an SSH repository on a real test host. Use a Linux host with working FUSE for the Linux check. The default Compose deployment omits the FUSE device. Record the backend and remote host OS, filesystem, and OpenSSH version.
+- [ ] Verify a changed host key is refused. Exercise large binary and new-file sync, a shell open during another command, review, promotion, and cleanup. Confirm harness sign-in stays on the backend.
 - [ ] Record soak duration, failures, recovery steps, and any lost or duplicated work. Keep each feature marked **Beta** unless its own cross-platform evidence supports graduation.
 
 ## Owner sign-off and publication
 
 - [ ] Resolve failures and document any blocked coverage before deciding whether to release. Check the user guide, API compatibility notes, installation instructions, and upgrade notes against the tested candidate.
-- [ ] Only after owner sign-off, prepare the final version and changelog, repeat verification, and follow [publishing a release](SPECIFICATION.md#publishing-a-release).
+- [ ] Only after owner sign-off, prepare the final version and move all **Unreleased** notes into its changelog section, including the workspace changes from the earlier checkpoint. Repeat verification, compare the final package and harness versions with the tested builds, and follow [publishing a release](SPECIFICATION.md#publishing-a-release).
 - [ ] After publication, verify the public DMG digest, both GHCR architectures and revision labels, and Store certification status. Once Microsoft publishes, verify the signed Windows package is attached to the matching GitHub release.

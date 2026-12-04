@@ -2,21 +2,27 @@
 
 ## Unreleased
 
+### Setup and upgrades
+
 - Check Git, harness readiness, and workspace setup from the first-run screen. Add installation steps for the unsigned Apple Silicon app.
-- Save a private SQLite snapshot before upgrading an existing database schema. Keep the five most recent migration backups separately from disposable caches.
+- Save a private SQLite snapshot before upgrading an existing database schema. Keep the five most recent verified migration backups separately from disposable caches. The database filesystem must support hard links for upgrades. Allow space for a snapshot.
 - Export a local diagnostics report with bounded operational events and selected status fields. The export omits raw logs, conversation content, credentials, environment variables, and host paths.
 - Require a real Linux FUSE mount and a loopback OpenSSH round trip in CI. Add a manual release checklist for live harnesses, native packages, containers, and Beta workspace testing.
+- Align the Windows MSVC build with the tokenizer's static C runtime.
+
+### Sessions and client compatibility
+
 - Open SSH repositories initialized without Git templates, where the repository's `info` directory may be missing.
 - Close affected Web Shells before archiving a chat, deleting a session or project, or removing a member. Cleanup waits for shell exit and SSH synchronization.
 - Show a compact live activity summary in collapsed turns. Expand a turn to fetch its steps, then load older steps as needed. Session exports retain the full history.
 - Reclaim completed routing chains and idle session runtimes while preserving queued work, pending decisions, and active shells.
-- **API change.** Trajectory detail reads now return a bounded page by default. Clients that need complete histories must follow the cursors. WebSocket clients must subscribe to the turns whose detailed events they need.
+- **API change.** Trajectory detail reads default to the latest 150 events. Page backward with `before_id` and catch up with `after_id`. WebSocket clients must subscribe to receive detailed events and restore their subscriptions after reconnecting. The existing single-turn subscription still works.
 
-## 0.29.0
+### Workspace changes from the 0.29.0 checkpoint
 
 - Mark virtual worktrees and SSH workspaces as **Beta**. Native Git worktrees remain the default.
 - Put **Refresh** beside the **Skills** heading and keep the directory path and installation actions readable on small screens.
-- Show the port and a retry action when a workspace preview cannot reach a stopped demo.
+- Show the port and a retry action when a workspace preview cannot reach a stopped demo. Direct requests keep gateway errors and preserve the demo's own HTTP status when it responds.
 - Give writable container workers private Git state. The broker verifies successful work before updating a session branch. Shared Git objects remain read-only to workers.
 - Check the checkout's Git metadata before saving a turn. Preserve detached and switched-branch work separately during cleanup and stop if recovery cannot be verified.
 - Handle incomplete tool permission requests and file replacements during scoped rollback more conservatively.

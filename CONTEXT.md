@@ -14,7 +14,7 @@ Meta-Harness coordinates several coding agents in one project. Each session has 
 
 **Executor checkout** holds one member's edits before integration. A temporary read-only review uses the integration checkout and leaves the executor assignment unchanged.
 
-**Private Git view** gives a container worker its own pending Git history and staging area. Other participants see a new session revision only after the broker verifies and accepts it.
+**Private Git view** gives a container worker its own pending Git history and staging area in a local linked checkout. The checkout files stay live. The session branch advances only after the broker verifies and accepts the worker's snapshot.
 
 **Recovered work** is work preserved separately when a checkout no longer points to its expected branch. The owner decides whether to incorporate it.
 

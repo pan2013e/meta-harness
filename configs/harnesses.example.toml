@@ -1,6 +1,9 @@
 # Example Harness & Switch Configuration for Meta-Harness
-# Copy to `configs/harnesses.local.toml` or `%APPDATA%/meta-harness/harnesses.toml` to customize.
-# All adapters inherit the user's local login/subscription environment by default.
+# Use --config to select a file explicitly. Otherwise the server takes the first file found
+# at configs/harnesses.local.toml or harnesses.toml in the Meta-Harness OS config directory.
+# MH_CONFIG_DIR overrides that OS config directory.
+# Built-in adapters use their regular CLI profiles by default. Worker launches remove known
+# ambient credentials. Use a CLI sign-in or configure a dedicated profile where supported.
 
 [server]
 bind = "127.0.0.1:4410"
@@ -12,12 +15,14 @@ max_agent_hops_per_user_turn = 6
 peer_consult_timeout_secs = 180
 idle_process_ttl_secs = 900
 stream_inactivity_timeout_secs = 300
+# Set stream_inactivity_timeout_secs to 0 to disable the inactivity watchdog.
 # Require approval permits workspace edits and asks before external access and unapproved shell commands.
 default_permission_policy = "require_approval" # "require_approval" | "approve_for_me" | "full_access"
 
 [git]
 enable_os_cow_reflinks = true
 dehydrate_idle_executors = true
+# Set idle_integration_ttl_hours to 0 to keep idle integration checkouts.
 idle_integration_ttl_hours = 72
 # Git projects use isolated worktrees by default. "shared_cwd" edits the selected folder directly.
 isolation_mode = "worktree_per_member"
@@ -26,13 +31,15 @@ auto_merge_clean_turns = true
 sync_idle_worktrees_after_merge = true
 
 [memory]
-# Lightweight Orchestrator LLM curation pass after completed jobs (folded into merge/synthesis turns when active)
+# Project jobs can use the orchestrator for memory curation and fall back to deterministic records.
 curation_mode = "orchestrator_llm" # "orchestrator_llm" | "deterministic_only"
 
 # -----------------------------------------------------------------------------
 # Harness Adapters (Shared CLI Driver + Shared Subscription Quota Pool)
-# Multiple session members/personas (e.g. Orchestrator `@claude` + Executor `@claude`
-# or `@codex-reviewer`) can reference the same adapter and share its quota bucket.
+# Multiple personas can reference the same adapter and share its quota bucket.
+# Partial built-in tables inherit unspecified fields. Arrays replace defaults in full.
+# If you change a built-in command, set its args and fallback_commands explicitly when needed.
+# Relative profile_dir values resolve from the Meta-Harness data directory.
 # -----------------------------------------------------------------------------
 
 [adapters.codex]
@@ -40,7 +47,7 @@ curation_mode = "orchestrator_llm" # "orchestrator_llm" | "deterministic_only"
 display_name = "Codex"
 accent_color = "#10a37f"
 enabled = true
-# Speaks ACP over stdio while reusing ~/.codex user subscription login
+# Speaks ACP over stdio using the selected Codex CLI profile.
 command = "npx"
 args = ["-y", "@agentclientprotocol/codex-acp"]
 quota_provider = "codex_local"
@@ -56,7 +63,7 @@ context_window_tier = "large"
 display_name = "Claude Code"
 accent_color = "#d97757"
 enabled = true
-# Speaks ACP over stdio while reusing ~/.claude Pro/Max subscription login
+# Speaks ACP over stdio using the selected Claude Code CLI profile.
 command = "npx"
 args = ["-y", "@agentclientprotocol/claude-agent-acp"]
 quota_provider = "claude_local"

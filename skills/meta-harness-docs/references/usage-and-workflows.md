@@ -2,16 +2,17 @@
 
 ## 1. Workspaces: Git Projects, Shared Folders, & Quick Sessions
 
-Use **First-Run Doctor** on the welcome screen to check Git and harness availability on the backend. Open **Harnesses & Models** for sign-in and choose **Re-check** after setup.
+Use **First-Run Doctor** to check Git and harness availability on the machine running Meta-Harness. Open **Harnesses & Models** for sign-in and choose **Re-check** after setup. The welcome screen always shows the checklist while no harness is ready. An empty first-run workspace offers **Dismiss** once a harness is available. **Open Project** opens the folder picker and **Start Quick Session** creates a draft.
 
 Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. Participants without ACP fork support start fresh native conversations from the copied chat. **Settings → Session → Direct guidance** selects queueing or targeted interruption for messages with leading mentions.
 
 - **Git-backed projects:** Open the repository or linked-worktree root from the sidebar. Desktop uses a native folder picker; the browser UI browses folders on the server and can create new child folders directly (`POST /api/fs/mkdir`). **Clone repository** (`POST /api/projects/clone`) clones a Git URL into a new or empty directory and opens it as a project. Projects can be removed from recents (`DELETE /api/projects/{id}/recent`) without deleting their transcripts. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
-- **Non-Git Folders:** Offer an **Initialize Git** button in the sidebar/Welcome screen or run in **Shared Folder** mode with turns serialized on one session lock.
+- **Non-Git folders.** **Shared Working Directory** mode serializes turns in the selected folder. Use **Initialize Git** in the sidebar or welcome screen to enable isolated worktrees when Git is installed.
 - **Quick Sessions:** Leave **Quick Sessions** selected in the project dropdown to work outside any repository. Checkouts live under `~/.meta-harness/workspaces/<session_id>` (overridable via `MH_WORKSPACE_DIR`), initialized with Git when it is installed.
 - **Session menu:** Right-click a session for **Rename**, **Archive**, **Delete**, **Export**, and **Copy Session ID**. Pasting an ID links to the session by title while preserving the ID in the message.
-  - **Archive** checkpoints dirty edits, removes on-disk worktree directories to reclaim disk space, and retains chat history + `mh/<session_id>/*` branches under **Archived (N)**.
+  - **Archive** closes shells, checkpoints dirty edits, and removes the managed checkout directories. Git branches and chat history remain under **Archived (N)**.
   - Open an archived chat to read its transcript. **Restore** recreates the integration worktree.
+  - Keep recovery refs and file locations from cleanup notices. Work from a separate checkout to inspect a recovered commit or to apply a stash at the indicated revision. Run SSH Git recovery commands on the SSH host.
   - On Codex App Server and compatible Claude Code ACP adapters, archiving/restoring/deleting also synchronizes linked native CLI conversations. Antigravity archive and restore keep native history. Deletion cleans linked conversation IDs in their original profiles.
 
 ---
@@ -24,32 +25,32 @@ Use **Pin** in the session menu to keep a chat at the top of its project. **Fork
 | :--- | :--- |
 | Unmentioned prompt *(e.g. `Refactor auth.ts`)* | Sent to the session **Orchestrator** (`orchestrator_member`) with `<orchestrator_telemetry>` containing live quota headroom, discovered models/efforts, FTS5 **Project Memory** matches, and `<available_skills>`. |
 | `@codex <task>` | Routed directly to `@codex` in its isolated executor worktree. |
-| `@codex @claude <task>` | Dispatched to both `@codex` and `@claude` in parallel across separate worktrees; clean edits auto-merge into integration. |
-| `@codex say hello to @antigravity` | Leading mention targets `@codex`; body mentions remain part of the instruction for agent-to-agent handoffs. |
+| `@codex @claude <task>` | Runs both agents in parallel in an isolated Git session. Clean edits integrate automatically when enabled. |
+| `@codex say hello to @antigravity` | The leading mention routes to `@codex`. Codex sees `@antigravity` in the instruction and can hand off. |
 | `Ask @codex to greet @antigravity` | Separated inline mentions trigger a short hidden low-effort orchestrator disambiguation pass constrained to those candidate handles. |
 | `@orchestrator ...` / `@all ...` | `@orchestrator` takes precedence; `@all` broadcasts to all available non-orchestrator-only members. |
 | `@handle[model:effort]` | Inline model/reasoning override syntax (e.g. `@codex[gpt-5.4:high]`). |
 
 ### MCP Collaboration Tools (`meta-harness-switch`)
 
-The bridge lists tools for the caller's current turn. The configured orchestrator gets executor tools when assigned an executor turn. Shared-folder sessions use `chat_send_message` for handoffs. Project memory tools are available in project sessions.
+The bridge lists tools for the caller's current turn. The configured orchestrator gets executor tools when assigned an executor turn. Shared-folder sessions use `chat_send_message` for handoffs. Project memory tools require a project session. Tool calls that mutate state require a matching active turn.
 
-Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`:
+The ACP session setup supplies `meta-harness mcp-bridge` to supported sessions.
 
 - **All members:**
   - `chat_list_peers` — Member handles, roles, states, models, and worktree branches.
   - `chat_read_messages` — Paginated read of recent group-chat messages.
   - `session_read` — Read a transcript by ID once the user has shared that ID in the requesting chat.
   - `user_ask_question` — Ask one task question with optional choices and wait for an answer. The user can answer, decline, or cancel. Active harnesses can also use standard ACP session forms. Resolved questions appear under **Question for you** in the turn's steps.
-  - `chat_send_message` — Post a group-chat message and asynchronously wake `@to` recipients (consumes 1 hop).
+  - `chat_send_message` posts `content` to chat and can queue follow-up turns through the optional `to` array. Agent-triggered routing spends from the chain's hop budget.
   - `peer_consult` — Ask an idle peer a question synchronously mid-turn (`target`, `question`, optional `context_turn_id`). Chat shows a collapsible **Sync Consult** thread. If the target is busy and waiting could block the checkout, use `chat_send_message` to queue the question.
-  - `trajectory_list` & `trajectory_read` — Inspect peer turn summaries, tool calls, diffs, or full paginated events (`16 KiB/page`). Emits an inline `ActivityPill` (`@a read @b's trajectory`).
+  - `trajectory_list` returns recent turn summaries for the current session. `trajectory_read` accepts `turn_id`, optional `detail` (`summary`, `tool_calls`, `diffs`, or `full`), and optional zero-based `page`, with a 16 KiB page budget. Reading a peer's recorded turn during an active turn emits an inline activity pill.
   - `memory_recall` & `memory_record_fact` — Search historical jobs and current project facts. Revise an agent-authored fact in place using its `fact_id` and `expected_updated_at` from recall.
   - `quota_get_status` — Inspect adapter 5h/weekly quota windows and cooldowns.
   - `skill_list` & `skill_read` — List enabled skills and read `SKILL.md` / reference files with zero permission prompts.
 - **Orchestrator additional tools:**
   - `models_list_catalog` — Live discovered ACP `configOptions` + static adapter strengths/latency tiers.
-  - `orchestrator_dispatch` — Dispatch 1+ parallel or sequential tasks with explicit `target`, `model`, `effort`, and `task_brief` (auto-approved during orchestrator turns; honors `confirm_before_dispatch` when enabled via API).
+  - `orchestrator_dispatch` accepts a `rationale` and `dispatches`. Each task specifies `target` and `task_brief`. Optional fields cover model, effort, parallel or sequential mode, and workspace access. When `confirm_before_dispatch` is enabled, a user decision gates execution.
   - `memory_curate_job` — Persist curated high-signal summaries + optional `project_fact` entries.
 
 ---
@@ -63,7 +64,7 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
   - **Built-in action pills (amber):** `/compact`, `/diff`, `/shell`, `/memory`, `/new`, `/archive`.
   - **Skill pills:** Typing `/` lists enabled skills (e.g. `/meta-harness-docs`). Selecting one preloads `SKILL.md` and records the skill in the turn's expandable steps.
 - **Model, effort, and context:** The composer supports per-recipient overrides and forwards the browser's IANA time zone to turns. Local GPT, Gemini, and Claude tokenizers estimate the component breakdown and draft; context usage also reports Meta-Harness overhead and unattributed provider context alongside ACP-reported totals and windows. Start a message with `/compact` to save a short summary and reset ACP sessions. Follow it with text or an attachment to continue from the summary. Harnesses manage their own automatic compaction.
-- **Turn recovery** Resume continues a failed or cancelled turn with its saved task, attachments, and task access restrictions. A newer user message supersedes earlier Resume actions. Codex transport recovery appears in turn steps.
+- **Turn recovery.** Resume continues a failed or cancelled turn with its saved task, attachments, and access restrictions. A newer user message supersedes earlier Resume actions. Codex transport recovery appears in turn steps. In container-hosted local Git worktrees, preserve the checkout and private Git state named in a recovery error before resetting anything.
 - **Approval Modes & Shortcuts:**
   - **Require approval** (`require_approval`, default) permits workspace edits and asks for external access and unapproved shell commands. A direct command and its exact arguments can be approved for the session within the workspace when there is no custom environment.
   - **Approve for me** (`approve_for_me`) uses native automatic review where available and can prompt when needed.
@@ -77,9 +78,9 @@ Injected into every `session/new` / `session/load` via `meta-harness mcp-bridge`
 - **Worktree settings** Configure project seed directories and the project or session post-merge command in **Settings → Session**. A failed check offers **Fix**. Clean and integrated executors can hibernate on disk and recreate their checkouts at the same path.
 - **Workspace access** Edit global persona or session member settings to mark a turn read-only or specify writable and protected relative globs. Dispatch tasks can narrow those permissions. Ask the orchestrator for changes to shared paths outside your scope. If chat reports a skipped automatic checkpoint, review the edits in the assigned checkout alongside the changes that were already there.
 - **Virtual worktrees (Beta)** Select the workspace backend in project or session settings. Standalone Quick Sessions choose their backend directly. Virtual checkouts need a host filesystem driver and keep shared cached blobs pinned while mounted. See **Storage & Data** for the shared blob cache size.
-- **Turn steps** Expand a turn to load its recent activity. Use **Load earlier steps** to page back and **Latest steps** to return to the current activity. A collapsed turn keeps a short live summary. Export the session for complete history.
+- **Turn steps.** Expand a turn to load its recent activity. Use **Load earlier steps** to page back and **Latest steps** to return to the current activity. Collapsed turns keep a short live summary. Session exports include the complete recorded events. Browser clients use bounded REST pages and per-turn WebSocket subscriptions. See [the trajectory protocol](protocols-and-invariants.md#trajectory-rest-and-websocket-contract).
 - **Shell lifetime** Save interactive work before archiving or deleting a session. Those actions end its shells, including disconnected ones. Removing a member closes shells for that member's checkout.
-- **SSH workspaces (Beta)** Choose **Remote SSH** in the folder picker and enter an SSH alias or `user@host` and an absolute Git repository path. Press Enter to submit the form. Local ACP harnesses read and edit mounted files. Session commands, ACP terminals, Web Shell, post-merge checks, and promotion use the remote repository. You can leave the shell open while agents work. Synchronization brings back tracked edits and new files that Git does not ignore.
+- **SSH workspaces (Beta).** Choose **Remote SSH** in the folder picker. Enter an OpenSSH alias or `user@host` and an absolute Git repository path. Use **Test Connection & Driver** to check the working identity, verified host key, repository, and local driver. The Docker operator enables access with `MH_ALLOW_REMOTE_SSH=1`. ACP harnesses read and edit mounted files on the Meta-Harness host. Session commands, ACP terminals, Web Shell, post-merge checks, and promotion use the remote repository. Leave a Web Shell open while agents work. Synchronization brings back tracked edits and new files that Git does not ignore while preserving newer overlapping local edits.
 - **Running a local demo:** On the same machine as a bare CLI or desktop GUI, listen on loopback and share the usual localhost URL. In remote Docker, read `MH_PORT_PREVIEW_PORTS` from your process environment, for example with `printenv MH_PORT_PREVIEW_PORTS`. It contains comma-separated ports and inclusive ranges after reserved ports have been removed. Pick an unused port from that list and listen on container loopback. Post the ordinary URL, such as `http://localhost:9999/`, and Meta-Harness opens the authenticated preview in a sandboxed workspace tab. An empty value means no preview ports are enabled. Prefer relative assets and routing that works below a URL prefix.
 - **Stopping a Docker demo:** A detached process can outlive ACP worker hibernation and remains in the launching member's signal scope. Keep track of your demo process so you can stop it when the user asks, even in a later turn.
 - **Keeping a Docker demo responsive:** Give its detached process independent standard streams. Redirect stdin from `/dev/null` and stdout and stderr to a log outside the served directory. Check HTTP from inside the container with `curl --noproxy '*'` before sharing a preview and when a listening process returns an empty response.
@@ -101,8 +102,8 @@ Open **Workspace → Settings** from the bottom-left sidebar (the **Workspace** 
 - **Authentication** *(remote container)*: Name, enroll (within a 5-minute owner-verification window), and list passkeys for the current HTTPS origin, verify with a passkey or pairing token to remove one, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session.
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 default tools from the image catalog, or an explicit `MH_PACKAGE_ALLOWLIST` override) via Pixi into the persistent container volume.
 - **Storage & Data:** Itemized disk usage breakdown, **Clear Caches & Orphans**, **Delete Archived Sessions**, and versioned JSON Settings export/import (including edited active-profile harness config files).
-- **About** shows the app version, build commit, licenses, and update checks. **Export diagnostics** saves selected status fields and recent operational event codes. Review the file before sharing. Keep settings exports and database backups private.
-- Before migrating an older database schema, the app saves a self-contained SQLite snapshot in the adjacent `backups/` directory. Storage totals count the five retained backups with the database. Clearing caches preserves them.
+- **About** shows the app version, build commit, licenses, and update checks. **Export diagnostics** saves `meta-harness-diagnostics.json` with allowlisted status fields and recent operational event codes. Review the file before sharing. Keep settings exports and database backups private.
+- Before migrating an older database schema, the app saves a self-contained SQLite snapshot in the `backups/` directory beside `meta-harness.db`. Storage totals count up to five retained migration backups with the database. Clearing caches preserves them.
 
 ### CLI & Environment Overrides
 - Run as a standard user. Both app entry points refuse Unix root and elevated Windows launches.

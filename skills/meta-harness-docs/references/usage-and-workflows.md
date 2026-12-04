@@ -2,6 +2,8 @@
 
 ## 1. Workspaces: Git Projects, Shared Folders, & Quick Sessions
 
+Use **First-Run Doctor** on the welcome screen to check Git and harness availability on the backend. Open **Harnesses & Models** for sign-in and choose **Re-check** after setup.
+
 Use **Pin** in the session menu to keep a chat at the top of its project. **Fork chat** copies the transcript, worktrees, and native contexts of an idle Git-backed project chat. Participants without ACP fork support start fresh native conversations from the copied chat. **Settings → Session → Direct guidance** selects queueing or targeted interruption for messages with leading mentions.
 
 - **Git-backed projects:** Open the repository or linked-worktree root from the sidebar. Desktop uses a native folder picker; the browser UI browses folders on the server and can create new child folders directly (`POST /api/fs/mkdir`). **Clone repository** (`POST /api/projects/clone`) clones a Git URL into a new or empty directory and opens it as a project. Projects can be removed from recents (`DELETE /api/projects/{id}/recent`) without deleting their transcripts. Each session branches into `mh/<session_id>/integration` under `<repo>/.meta-harness/worktrees/<session_id>/_integration`. Executor worktrees are created on demand.
@@ -99,7 +101,8 @@ Open **Workspace → Settings** from the bottom-left sidebar (the **Workspace** 
 - **Authentication** *(remote container)*: Name, enroll (within a 5-minute owner-verification window), and list passkeys for the current HTTPS origin, verify with a passkey or pairing token to remove one, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session.
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 default tools from the image catalog, or an explicit `MH_PACKAGE_ALLOWLIST` override) via Pixi into the persistent container volume.
 - **Storage & Data:** Itemized disk usage breakdown, **Clear Caches & Orphans**, **Delete Archived Sessions**, and versioned JSON Settings export/import (including edited active-profile harness config files).
-- **About:** App version, six-character build commit, paged license and third-party notices, and release/image update checks.
+- **About** shows the app version, build commit, licenses, and update checks. **Export diagnostics** saves selected status fields and recent operational event codes. Review the file before sharing. Keep settings exports and database backups private.
+- Before migrating an older database schema, the app saves a self-contained SQLite snapshot in the adjacent `backups/` directory. Storage totals count the five retained backups with the database. Clearing caches preserves them.
 
 ### CLI & Environment Overrides
 - Run as a standard user. Both app entry points refuse Unix root and elevated Windows launches.

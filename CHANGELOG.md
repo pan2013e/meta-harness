@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Check Git, harness readiness, and workspace setup from the first-run screen. Add installation steps for the unsigned Apple Silicon app.
+- Save a private SQLite snapshot before upgrading an existing database schema. Keep the five most recent migration backups separately from disposable caches.
+- Export a local diagnostics report with bounded operational events and selected status fields. The export omits raw logs, conversation content, credentials, environment variables, and host paths.
 - Require a real Linux FUSE mount and a loopback OpenSSH round trip in CI. Add a manual release checklist for live harnesses, native packages, containers, and Beta workspace testing.
 - Open SSH repositories initialized without Git templates, where the repository's `info` directory may be missing.
 - Close affected Web Shells before archiving a chat, deleting a session or project, or removing a member. Cleanup waits for shell exit and SSH synchronization.

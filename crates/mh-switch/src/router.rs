@@ -931,6 +931,10 @@ impl SwitchEngine {
             .cloned()
     }
 
+    pub async fn runtime_count(&self) -> usize {
+        self.runtimes.lock().await.len()
+    }
+
     pub async fn runtime(&self, session_id: &str) -> Result<Arc<SessionRuntime>, SwitchError> {
         loop {
             let generation = self.runtime_generation.load(Ordering::Acquire);

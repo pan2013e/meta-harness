@@ -1,4 +1,6 @@
 pub mod auth;
+pub mod diagnostics;
+mod git_status;
 mod harness_config;
 pub mod harness_jobs;
 pub mod mcp_bridge;
@@ -68,7 +70,9 @@ pub fn build_router(state: AppState) -> Router {
                 let Some(engine) = runtime_engine.upgrade() else {
                     break;
                 };
-                engine.reap_idle_runtimes().await;
+                if engine.reap_idle_runtimes().await > 0 {
+                    diagnostics::record(diagnostics::EventCode::IdleRuntimesReclaimed);
+                }
             }
         });
         runtime.spawn(async move {
@@ -86,6 +90,7 @@ pub fn build_router(state: AppState) -> Router {
                     .dehydrate_idle_integrations(|id| terminals.has_session_pty(id))
                     .await
                 {
+                    diagnostics::record(diagnostics::EventCode::WorkspaceMaintenanceFailed);
                     tracing::warn!(%error, "Integration dehydration scan failed");
                 }
             }
@@ -98,6 +103,7 @@ pub fn build_router(state: AppState) -> Router {
             get(port_preview::open),
         )
         .route("/api/health", get(routes::health))
+        .route(diagnostics::PATH, get(diagnostics::export))
         .route("/api/vfs/status", get(routes::vfs_status))
         .route(
             "/api/ping",

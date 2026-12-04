@@ -42,16 +42,9 @@ impl SwitchEngine {
     }
 
     pub fn project_workspace_root(&self, project: &Project) -> Result<PathBuf, SwitchError> {
+        let root = self.project_local_storage_root(project)?;
         if project.kind == ProjectKind::Local {
-            return self.project_directory(&project.root_path);
-        }
-        self.allow_ssh_projects()?;
-        let root = dunce::canonicalize(&project.root_path)?;
-        let parent = dunce::canonicalize(self.app_paths.workspaces_dir.join("ssh-projects"))?;
-        if root.parent() != Some(parent.as_path()) {
-            return Err(SwitchError::Validation(
-                "Invalid managed SSH project directory.".into(),
-            ));
+            return Ok(root);
         }
         let target = project
             .ssh_target
@@ -68,6 +61,21 @@ impl SwitchEngine {
             &self.self_exe,
             &self.app_paths.data_dir,
         )?;
+        Ok(root)
+    }
+
+    pub fn project_local_storage_root(&self, project: &Project) -> Result<PathBuf, SwitchError> {
+        if project.kind == ProjectKind::Local {
+            return self.project_directory(&project.root_path);
+        }
+        self.allow_ssh_projects()?;
+        let root = dunce::canonicalize(&project.root_path)?;
+        let parent = dunce::canonicalize(self.app_paths.workspaces_dir.join("ssh-projects"))?;
+        if root.parent() != Some(parent.as_path()) {
+            return Err(SwitchError::Validation(
+                "Invalid managed SSH project directory.".into(),
+            ));
+        }
         Ok(root)
     }
 

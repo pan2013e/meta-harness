@@ -26,6 +26,9 @@ Use owner-approved accounts and a small task budget. Repeat all three steps for 
 
 ## Session and recovery
 
+- [ ] Start with an empty profile. Check that the setup card explains missing Git and harnesses, opens the right settings, and refreshes after sign-in. Try project and Quick Session creation.
+- [ ] Upgrade a disposable older database with committed changes still in the WAL. Verify the backup opens independently, retains those changes, and survives cache cleanup. Restart without another migration and check that no duplicate backup appears.
+- [ ] Export diagnostics. Inspect the JSON for useful status and absence of private text, paths, hostnames, and credentials. Use only synthetic markers when testing redaction.
 - [ ] Run two executors and a read-only review. Confirm clean edits integrate, the reviewer cannot change protected paths, and the primary checkout stays unchanged until promotion. Exercise a conflict, a failing post-merge check, **Fix**, and promotion.
 - [ ] Stop a turn during a consultation. Restart the backend and explicitly resume. Check the recovered work, pending dispatch decisions, and absence of duplicate integration.
 - [ ] Expand two long turns, load older steps, disconnect and reconnect, then compare the visible history with a full export. Confirm collapsed cards still show activity.

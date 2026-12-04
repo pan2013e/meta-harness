@@ -11,7 +11,7 @@ In the `pulse-api` demo, Codex asks Claude which HTTP status to return when a de
 | Platform | How to start |
 | --- | --- |
 | Windows x64 | Install the desktop app from the [Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC). You can also install the signed AppX from a GitHub release once it is attached. |
-| Apple Silicon Mac | Download `meta-harness-desktop-macos-arm64.dmg`, open it, and drag Meta-Harness into Applications. The published disk image is unsigned. |
+| Apple Silicon Mac | Download the unsigned ARM64 disk image and follow the [Mac installation and Gatekeeper steps](#install-on-apple-silicon). |
 | Docker on Linux ARM64 or AMD64 | Pull the versioned image from GHCR and copy its Compose files. [Remote deployment](docs/REMOTE.md) |
 
 Launch Meta-Harness from a standard user account. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases)
@@ -19,6 +19,21 @@ Launch Meta-Harness from a standard user account. [GitHub Releases](https://gith
 Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code configurations use npm ACP adapters, so have Node.js and `npx` available when using those launchers. Antigravity runs `agy acp` with `gemini --acp` as its fallback. [Example adapter configuration](configs/harnesses.example.toml)
 
 Native Git worktrees are the default. **Virtual worktrees (Beta)** fetch file contents on demand. **SSH workspaces (Beta)** run your harnesses locally while Git and workspace commands run on the SSH host. Both options need a filesystem driver on the backend machine (WinFsp, FUSE-T, or Linux FUSE). See [workspace setup](docs/USAGE.md#1-workspaces--projects-vs-quick-sessions).
+
+### Install on Apple Silicon
+
+The Mac build is unsigned and has no Apple notarization. Download `meta-harness-desktop-macos-arm64.dmg` from the [official releases](https://github.com/pan2013e/meta-harness/releases). If you saved it in Downloads, check its SHA-256 in Terminal.
+
+```sh
+shasum -a 256 "$HOME/Downloads/meta-harness-desktop-macos-arm64.dmg"
+```
+
+1. Compare the result with the digest for that exact release asset. Stop if it differs. A matching digest verifies the download, but Apple has not reviewed the app.
+2. Open the disk image, drag **Meta-Harness** into **Applications**, eject the image, and try opening the installed app.
+3. If macOS says it cannot verify the developer and you trust this release, dismiss the message. Open **System Settings → Privacy & Security**, scroll to **Security**, and choose **Open Anyway** for Meta-Harness. Confirm the app name and authenticate if prompted. If the option has disappeared, try opening the app again first.
+4. Launch normally from Applications on later runs. If macOS reports malware or damage, stop and check the download. On a managed Mac, follow your administrator's installation policy.
+
+These steps approve only this app. See [Apple's guide to opening downloaded apps](https://support.apple.com/en-us/102445).
 
 ## Public web access
 
@@ -31,7 +46,7 @@ Set `MH_MAX_BACKEND_MEMORY_MIB` before launch or pass `--max-backend-memory-mib`
 
 ## Your first chat
 
-1. Open **Workspace → Settings → Harnesses & Models** in the bottom-left sidebar and check that your harness appears. This is also where you can choose a model, check usage, or sign in with a separate profile.
+1. On the welcome screen, use **First-Run Doctor** to check Git and harness availability. Open **Harnesses & Models** to configure a profile, then choose **Re-check**. You can return to the same settings through **Workspace → Settings**.
 2. Select **Open** in the sidebar to choose a project, or choose **Quick Sessions** for a scratch workspace. A folder without Git can use a shared working directory, where agents take turns editing the same files.
 3. Send a message such as `@codex explain how this project starts`. A leading list such as `@codex @claude` addresses both agents. Leave off the handles to let the session orchestrator answer or delegate. **New** starts a draft and the chat appears in the sidebar after your first send.
 4. Open a reply’s turn steps to inspect tool calls, follow a file link to preview the result, or use **Shell** to try it. When a Git project session has changes, open the diff in the header. If someone else has committed to the base branch, the review shows its current commit alongside your session’s starting commit. Promote by merge or squash, or apply an unstaged patch to the checked-out base branch. [Working alongside another agent](docs/USAGE.md#when-another-agent-works-directly-on-the-base-branch)

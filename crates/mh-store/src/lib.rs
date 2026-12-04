@@ -1,3 +1,4 @@
+mod backups;
 mod devices;
 pub mod error;
 pub mod memory;
@@ -15,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::Connection;
 
+pub use backups::BackupInventory;
 pub use devices::DeviceLogin;
 pub use error::StoreError;
 pub use memory::{AdapterQuotaPref, RecordEpisodicJobParams};
@@ -28,6 +30,7 @@ pub use trajectories::{
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    database_path: Option<Arc<Path>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -56,15 +59,34 @@ impl Store {
             path.file_name()
                 .ok_or_else(|| std::io::Error::other("Missing database name"))?,
         );
+        let _startup_lock = backups::lock_startup(&path)?;
         #[cfg(unix)]
         private_database_files(&path)?;
         let conn = Connection::open_with_flags(
-            path,
+            &path,
             rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        let current = migrations::schema_version(&conn)?;
+        let latest = migrations::LATEST_SCHEMA_VERSION;
+        let migrating = current > 0 && current < latest;
+        let backups = backups::Backups::for_database(&path)?;
+        if migrating {
+            backups.save(&conn, current, latest).map_err(|error| {
+                StoreError::Conflict(format!("Could not save the SQLite backup before migration from schema {current} to {latest}. {error}"))
+            })?;
+            if migrations::schema_version(&conn)? != current {
+                return Err(StoreError::Conflict(
+                    "SQLite schema changed during backup. Retry opening the database.".into(),
+                ));
+            }
+        }
         migrations::apply_migrations(&conn)?;
+        if migrating {
+            backups.rotate()?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            database_path: Some(path.into()),
         })
     }
 
@@ -73,7 +95,20 @@ impl Store {
         migrations::apply_migrations(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            database_path: None,
         })
+    }
+
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        let conn = self.conn()?;
+        migrations::schema_version(&conn)
+    }
+
+    pub fn backup_inventory(&self) -> Result<BackupInventory, StoreError> {
+        match self.database_path.as_deref() {
+            Some(path) => backups::Backups::for_database(path)?.inventory(),
+            None => Ok(BackupInventory::default()),
+        }
     }
 
     pub(crate) fn conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {

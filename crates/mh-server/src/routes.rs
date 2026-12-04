@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -55,11 +56,27 @@ fn map_switch_err(err: SwitchError) -> (StatusCode, Json<Value>) {
     }
 }
 
-pub async fn health(State(state): State<AppState>, request: axum::extract::Request) -> Json<Value> {
+#[derive(Debug, Deserialize)]
+pub struct HealthQuery {
+    #[serde(default)]
+    refresh_git: bool,
+}
+
+pub async fn health(
+    State(state): State<AppState>,
+    Query(query): Query<HealthQuery>,
+    request: axum::extract::Request,
+) -> Json<Value> {
     if !state.auth.authenticated(&request) {
         return Json(json!({ "status": "ok" }));
     }
-    let active_procs = state.switch.supervisor.active_process_count().await;
+    let (active_procs, git) = tokio::join!(state.switch.supervisor.active_process_count(), async {
+        if query.refresh_git {
+            crate::git_status::refresh().await
+        } else {
+            crate::git_status::status().await
+        }
+    });
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
@@ -69,6 +86,8 @@ pub async fn health(State(state): State<AppState>, request: axum::extract::Reque
         "active_subprocesses": active_procs,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
+        "git_available": git.git_available,
+        "git_version": git.git_version,
     }))
 }
 
@@ -654,9 +673,13 @@ pub(crate) async fn workspace_bootstrap(
     )
     .await?;
     let cfg = state.switch.config.read().await.clone();
-    let probes = state.switch.supervisor.adapter_probe_status(&cfg).await;
+    let (probes, git) = tokio::join!(
+        state.switch.supervisor.adapter_probe_status(&cfg),
+        crate::git_status::status()
+    );
     Ok(
-        json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes}),
+        json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes,
+            "git_available": git.git_available, "git_version": git.git_version}),
     )
 }
 
@@ -3512,40 +3535,36 @@ fn storage_link(metadata: &std::fs::Metadata) -> bool {
     }
 }
 
-async fn dir_size_bytes(root: PathBuf) -> u64 {
-    tokio::task::spawn_blocking(move || {
-        let mut total = 0u64;
-        if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !storage_link(&m)) {
-            return 0;
+fn dir_size_bytes(root: PathBuf) -> u64 {
+    let mut total = 0u64;
+    if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir() && !storage_link(&m)) {
+        return 0;
+    }
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        if dir.file_name().is_some_and(|name| {
+            name == "_integration" || name.to_string_lossy().starts_with("_exec_")
+        }) && mh_acp::virtual_worktrees::workspace(&dir).is_some()
+        {
+            continue;
         }
-        let mut stack = vec![root];
-        while let Some(dir) = stack.pop() {
-            if dir.file_name().is_some_and(|name| {
-                name == "_integration" || name.to_string_lossy().starts_with("_exec_")
-            }) && mh_acp::virtual_worktrees::workspace(&dir).is_some()
-            {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            // DirEntry supplies metadata from the enumeration on Windows.
+            let Ok(meta) = entry.metadata() else { continue };
+            if storage_link(&meta) {
                 continue;
             }
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in rd.flatten() {
-                // DirEntry supplies metadata from the enumeration on Windows.
-                let Ok(meta) = entry.metadata() else { continue };
-                if storage_link(&meta) {
-                    continue;
-                }
-                if meta.is_dir() {
-                    stack.push(entry.path());
-                } else if meta.is_file() {
-                    total = total.saturating_add(meta.len());
-                }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                total = total.saturating_add(meta.len());
             }
         }
-        total
-    })
-    .await
-    .unwrap_or(0)
+    }
+    total
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3578,6 +3597,16 @@ impl StorageScan {
 }
 
 async fn compute_storage_summary(
+    switch: &Arc<mh_switch::SwitchEngine>,
+    scan: StorageScan,
+) -> Result<StorageSummary, mh_store::StoreError> {
+    let switch = Arc::clone(switch);
+    tokio::task::spawn_blocking(move || scan_storage(&switch, scan))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn scan_storage(
     switch: &mh_switch::SwitchEngine,
     scan: StorageScan,
 ) -> Result<StorageSummary, mh_store::StoreError> {
@@ -3588,10 +3617,11 @@ async fn compute_storage_summary(
         PathBuf::from(format!("{}-wal", db_path.display())),
         PathBuf::from(format!("{}-shm", db_path.display())),
     ] {
-        if let Ok(meta) = tokio::fs::metadata(&candidate).await {
+        if let Ok(meta) = std::fs::metadata(&candidate) {
             database_bytes = database_bytes.saturating_add(meta.len());
         }
     }
+    database_bytes = database_bytes.saturating_add(switch.store.backup_inventory()?.bytes);
     let projects = switch.store.list_projects()?;
     let sessions = switch.store.session_archive_states()?;
     let mut active_worktrees_bytes = 0u64;
@@ -3608,7 +3638,7 @@ async fn compute_storage_summary(
         .filter_map(|project| {
             Some((
                 switch
-                    .project_workspace_root(project)
+                    .project_local_storage_root(project)
                     .ok()?
                     .join(".meta-harness/worktrees"),
                 false,
@@ -3616,16 +3646,17 @@ async fn compute_storage_summary(
         })
         .chain(std::iter::once((ws_root.clone(), true)));
     for (root, standalone) in roots {
-        let Ok(mut rd) = tokio::fs::read_dir(&root).await else {
+        let Ok(rd) = std::fs::read_dir(&root) else {
             continue;
         };
-        while let Some(entry) = rd.next_entry().await? {
+        for entry in rd {
+            let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
             let state = sessions.get(name.as_ref()).copied();
             if !scan.includes(state)
                 || (state.is_none() && !is_managed_workspace_name(&name, standalone))
-                || !entry.file_type().await.is_ok_and(|kind| kind.is_dir())
+                || !entry.file_type().is_ok_and(|kind| kind.is_dir())
             {
                 continue;
             }
@@ -3633,7 +3664,7 @@ async fn compute_storage_summary(
             if !is_path_within(&path, &root) {
                 continue;
             }
-            let bytes = dir_size_bytes(path).await;
+            let bytes = dir_size_bytes(path);
             match state {
                 Some(false) if standalone => {
                     standalone_count += 1;
@@ -3654,7 +3685,7 @@ async fn compute_storage_summary(
     if scan != StorageScan::Archived {
         for sub in ["cache", "logs"] {
             cache_and_orphans_bytes = cache_and_orphans_bytes
-                .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)).await);
+                .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)));
         }
     }
 
@@ -3666,7 +3697,7 @@ async fn compute_storage_summary(
     let blob_cache_bytes = if scan == StorageScan::Archived {
         0
     } else {
-        dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs")).await
+        dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs"))
     };
 
     Ok(StorageSummary {
@@ -3690,8 +3721,14 @@ async fn compute_storage_summary(
     })
 }
 
+pub(crate) async fn storage_summary(
+    switch: &Arc<mh_switch::SwitchEngine>,
+) -> Result<StorageSummary, mh_store::StoreError> {
+    compute_storage_summary(switch, StorageScan::All).await
+}
+
 pub async fn get_storage_handler(State(state): State<AppState>) -> ApiResult<Value> {
-    let storage = compute_storage_summary(&state.switch, StorageScan::All)
+    let storage = storage_summary(&state.switch)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(json!({ "storage": storage })))

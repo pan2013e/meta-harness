@@ -6,6 +6,10 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 
 ## 1. Workspaces: Projects vs. Quick Sessions
 
+On the welcome screen, **First-Run Doctor** checks Git and the harnesses on the machine running Meta-Harness. For Docker, that means the container. Use **Open Harnesses & Models** to configure sign-in, then **Re-check**. A detected local CLI may still ask you to sign in on the first turn. The checklist stays visible on the welcome screen while no harness is ready. Once a harness is available, you can dismiss the checklist in an empty workspace. The app remembers that choice in this browser.
+
+Use **Open Project** to work in an existing folder or **Start Quick Session** to begin without one.
+
 Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
@@ -193,6 +197,26 @@ Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** me
 ### Session settings
 
 ![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
+
+### Sharing a diagnostics report
+
+Choose **Workspace → Settings → About → Export diagnostics** to save `meta-harness-diagnostics.json`. The report includes platform and version details, Git and harness availability, driver and proxy status, memory and storage counts, and recent operational events. The backend keeps up to 500 of these events in memory. Restarting clears that history.
+
+Review the file before attaching it to an issue. The app does not upload it. The report excludes conversation text, raw logs, paths, hostnames, and credentials. A settings export or a database backup can contain sensitive records. Keep those files private.
+
+### Database upgrade backups
+
+Before upgrading an existing database schema, Meta-Harness creates a self-contained SQLite snapshot in the `backups` directory beside the database. It includes committed changes that are still in SQLite's write-ahead log. Creating a fresh database or restarting at the current schema does not trigger a backup.
+
+Keep these files private. They can contain conversations, project paths, and authentication records. The app retains the five most recent migration backups for that database. **Storage & Data** counts them with the database, and clearing caches leaves them alone. Allow enough free space for a snapshot before upgrading.
+
+Each snapshot name includes the original and target schema versions and a UTC timestamp. Leave the matching hidden receipt in place so the app can recognize and rotate its own snapshots. You only need the `.sqlite` file for recovery. Copies made elsewhere remain yours to manage.
+
+If the app cannot create and verify the snapshot, it stops before migrating. Check disk space, hard-link support on the database filesystem, and permissions. On Unix, the app creates the backup directory with mode `0700` and snapshot files with mode `0600`.
+
+To recover, stop the app and backend first. Move the current database and its matching `-wal`, `-shm`, and `-journal` files, if present, aside together. Copy the snapshot to the original database path and start a compatible app version. Check the restored history and review signed-in devices before reopening remote access. A newer app may migrate the restored copy again.
+
+These snapshots cover the database only. Keep separate backups of repositories, unpromoted work, configuration, and provider profiles. A settings export alone cannot restore session history.
 
 ### Disk use in large repositories
 

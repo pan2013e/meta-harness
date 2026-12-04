@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   DiscoveredConfigOption,
   EpisodicJob,
+  GitStatus,
   GlobalPersona,
   MemberStatus,
   MessageOptions,
@@ -156,6 +157,7 @@ interface AppState {
   startupFailed: boolean;
   startupPhase: "connecting" | "detecting";
   startupTasks: StartupTask[];
+  gitStatus: GitStatus | null;
 
   theme: ThemeId;
   sidebarCollapsed: boolean;
@@ -308,6 +310,7 @@ interface AppState {
   toggleSkill: (id: string, enabled: boolean) => Promise<void>;
   refreshQuotas: () => Promise<void>;
   refreshHarnessProbes: () => Promise<void>;
+  refreshGitStatus: () => Promise<void>;
   refreshQuotasLive: () => Promise<void>;
   handleWsEvent: (ev: WsEvent) => void;
 }
@@ -672,6 +675,7 @@ export const useAppStore = create<AppState>((set, get) => {
     startupFailed: false,
     startupPhase: "connecting",
     startupTasks: [],
+    gitStatus: null,
 
     theme: getInitialTheme(),
     sidebarCollapsed: false,
@@ -929,6 +933,9 @@ export const useAppStore = create<AppState>((set, get) => {
           authRequired: auth.required,
           authenticated: true,
           bootstrapping: false,
+          gitStatus: typeof workspace?.git_available === "boolean"
+            ? { git_available: workspace.git_available, git_version: workspace.git_version ?? null }
+            : null,
           startupTasks: probeRes.probes.some((probe) => probe.installed)
             ? ["workspace", "models", "quota"]
             : ["workspace"],
@@ -1585,6 +1592,12 @@ export const useAppStore = create<AppState>((set, get) => {
         if (catalog === catalogRequest) set({ probes });
       }).finally(() => { probeRefresh = undefined; });
       return probeRefresh;
+    },
+
+    refreshGitStatus: async () => {
+      const { git_available, git_version } = await api.refreshGitStatus();
+      if (typeof git_available !== "boolean") throw new Error("Git status is unavailable.");
+      set({ gitStatus: { git_available, git_version: git_version ?? null } });
     },
 
     refreshQuotasLive: async () => {

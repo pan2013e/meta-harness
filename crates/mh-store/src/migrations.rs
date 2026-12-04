@@ -171,11 +171,33 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
-    apply_migrations_through(conn, 20)
+pub const LATEST_SCHEMA_VERSION: i64 = 20;
+
+pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
+    let has_migrations: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_master
+         WHERE type = 'table' AND name = 'schema_migrations' COLLATE NOCASE)",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_migrations {
+        return Ok(0);
+    }
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM main.schema_migrations",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
-fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<(), StoreError> {
+pub fn apply_migrations(conn: &Connection) -> Result<(), StoreError> {
+    apply_migrations_through(conn, LATEST_SCHEMA_VERSION)
+}
+
+pub(crate) fn apply_migrations_through(
+    conn: &Connection,
+    latest_version: i64,
+) -> Result<(), StoreError> {
     configure_connection(conn)?;
     conn.execute_batch(MIGRATION_V1)?;
     conn.execute(
@@ -187,13 +209,7 @@ fn apply_migrations_through(conn: &Connection, latest_version: i64) -> Result<()
         "INSERT OR IGNORE INTO schema_migrations (version) VALUES (2)",
         [],
     )?;
-    let current_ver: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
+    let current_ver = schema_version(conn)?;
     if current_ver < 3 {
         conn.execute_batch(
             "PRAGMA foreign_keys = OFF;

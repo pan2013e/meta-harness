@@ -3655,6 +3655,28 @@ async fn lan_auth_guard_enforces_bearer_token() {
     assert!(bootstrap["workspace"]["projects"].is_array());
     assert!(bootstrap["workspace"]["sessions"].is_array());
     assert!(bootstrap["workspace"]["probes"].is_array());
+    let health_url = format!("{base_url}/api/health?refresh_git=true");
+    let guest_health = http.get(&health_url).send().await.unwrap();
+    assert_eq!(guest_health.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        guest_health.json::<Value>().await.unwrap(),
+        json!({"status":"ok"})
+    );
+    let owner_health: Value = http
+        .get(&health_url)
+        .header(reqwest::header::COOKIE, session_cookie)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for result in [&owner_health, &bootstrap["workspace"]] {
+        assert!(result["git_available"].is_boolean());
+        assert!(result["git_version"].is_string() || result["git_version"].is_null());
+    }
     let blocked_origin = http
         .get(&projects_url)
         .header(reqwest::header::COOKIE, session_cookie)
@@ -7206,6 +7228,62 @@ async fn archive_and_delete_wait_for_the_canceled_turn_to_release_its_worktree()
     )
     .await;
     assert!(!checkout.exists());
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn storage_reports_migration_backups_and_cache_cleanup_keeps_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = AppPaths {
+        config_dir: tmp.path().join("config"),
+        data_dir: tmp.path().join("data"),
+        workspaces_dir: tmp.path().join("workspaces"),
+    };
+    std::fs::create_dir(&paths.data_dir).unwrap();
+    let db_path = paths.db_path();
+    let legacy = rusqlite::Connection::open(&db_path).unwrap();
+    legacy.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES (1);").unwrap();
+    drop(legacy);
+    let store = Store::open(&db_path).unwrap();
+    let inventory = store.backup_inventory().unwrap();
+    assert_eq!(inventory.count, 1);
+    let (base, engine, server) = serve_test_store(paths.clone(), store).await;
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("{base}/api/storage"))
+        .send()
+        .await
+        .unwrap();
+    let stats = successful_ssh_json(response).await;
+    let live_database_bytes = || {
+        ["", "-wal", "-shm"]
+            .iter()
+            .filter_map(|suffix| {
+                let mut path = db_path.as_os_str().to_owned();
+                path.push(suffix);
+                std::fs::metadata(path).ok().map(|meta| meta.len())
+            })
+            .sum::<u64>()
+    };
+    assert_eq!(
+        stats["storage"]["database_bytes"],
+        live_database_bytes() + inventory.bytes
+    );
+    let cleaned = successful_ssh_json(
+        client
+            .post(format!("{base}/api/storage/cleanup"))
+            .json(&json!({ "action": "clear_caches" }))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        cleaned["storage"]["database_bytes"],
+        live_database_bytes() + inventory.bytes
+    );
+    assert_eq!(engine.store.backup_inventory().unwrap(), inventory);
     engine.supervisor.shutdown_all().await;
     server.abort();
 }

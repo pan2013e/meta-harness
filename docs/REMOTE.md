@@ -186,6 +186,8 @@ Copy the upstream certificate with `docker compose -f compose.yaml cp app:/home/
 
 Use **Settings → About → Check for image update** to compare the running Meta-Harness version with the latest stable release and its GHCR image for the running architecture. **Check CLI version** in Harnesses & Models reports installed and published agent versions. The web UI offers version checks for image-supplied binaries. Replace the container on the Docker host to install the new versions.
 
+Before replacing the container, back up the persistent volumes. A database upgrade also creates a [private migration snapshot](USAGE.md#database-upgrade-backups) beside the database. Rolling the image back does not roll back the database. If you need help, save [diagnostics](USAGE.md#sharing-a-diagnostics-report) before restarting so the report includes recent events.
+
 If you use the Mutagen helper and are upgrading from v0.18.2, use the manual procedure below to refresh `compose.yaml` from the new image. The updated Compose file gives the helper its own home directory.
 
 Finish active work, back up your deployment settings, and run the following on the host from the deployment directory. Substitute the version reported in Settings. The helper requires Node.js, pulls and verifies the selected image, reuses the running project's Compose files and named volumes, recreates the app and any active share helper, and checks startup before updating `MH_IMAGE` in `.env`. If startup fails, it attempts to restore the previously running image. Existing PTY connections end during replacement.

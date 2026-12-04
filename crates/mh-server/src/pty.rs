@@ -176,6 +176,13 @@ impl Default for PtySessions {
 }
 
 impl PtySessions {
+    pub(crate) fn active_count(&self) -> Option<usize> {
+        self.registry
+            .lock()
+            .ok()
+            .map(|registry| registry.terminals.len())
+    }
+
     pub(crate) fn has_session_pty(&self, session_id: &str) -> bool {
         self.registry.try_lock().map_or(true, |registry| {
             registry
@@ -780,6 +787,7 @@ async fn finish_shell(
         })
         .and(remote);
     if let Err(error) = &result {
+        crate::diagnostics::record(crate::diagnostics::EventCode::WebShellCleanupFailed);
         tracing::warn!(error = %error.message, "Could not confirm Web Shell cleanup");
     }
     registration.complete(result);

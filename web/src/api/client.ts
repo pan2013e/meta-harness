@@ -11,6 +11,7 @@ import type {
   DiscoveredConfigOption,
   EpisodicJob,
   FsEntry,
+  GitStatus,
   GlobalPersona,
   HarnessCliVersion,
   HarnessOperation,
@@ -78,7 +79,7 @@ export interface TrajectoryPage {
   total_events?: number;
 }
 
-export interface WorkspaceBootstrap {
+export interface WorkspaceBootstrap extends Partial<GitStatus> {
   projects: Project[];
   project_id: string | null;
   sessions: Session[];
@@ -96,7 +97,7 @@ export interface GitSkillUpdate {
 
 export interface HarnessConfigDocument { path: string; content: string; revision: string }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function apiRequest(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type") && init?.body) {
     headers.set("Content-Type", "application/json");
@@ -116,7 +117,12 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(msg, resp.status, Number(resp.headers.get("Retry-After")) || 0);
   }
-  return (await resp.json()) as T;
+  return resp;
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await apiRequest(path, init);
+  return (await response.json()) as T;
 }
 
 function encodeFilePath(relPath: string): string {
@@ -271,6 +277,8 @@ export const api = {
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { method: "POST" }),
   buildInfo: (signal?: AbortSignal) =>
     apiFetch<{ version: string; commit: string | null; release_build: boolean; deployment?: "native_cli" | "desktop" | "container" }>("/api/health", { signal }),
+  refreshGitStatus: () => apiFetch<GitStatus>("/api/health?refresh_git=true", { cache: "no-store" }),
+  exportDiagnostics: async () => (await apiRequest("/api/diagnostics", { cache: "no-store" })).blob(),
   checkForUpdate: (kind: "cli" | "desktop" | "container") =>
     apiFetch<AppUpdateCheck>(`/api/update?kind=${kind}`),
   estimateDraftTokens: (text: string, model: string | null, signal: AbortSignal) =>

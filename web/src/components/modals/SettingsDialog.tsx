@@ -26,6 +26,7 @@ import {
 import { api } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type SettingsSection } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
+import { saveGeneratedFile } from "../common/FileDownload";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
@@ -75,6 +76,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
+  const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
@@ -83,6 +85,17 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
   const [showUninstalled, setShowUninstalled] = useState(false);
   const [buildInfo, setBuildInfo] = useState<Awaited<ReturnType<typeof api.buildInfo>> | null>(null);
+
+  const exportDiagnostics = async () => {
+    setExportingDiagnostics(true);
+    try {
+      await saveGeneratedFile("meta-harness-diagnostics.json", api.exportDiagnostics);
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      setExportingDiagnostics(false);
+    }
+  };
 
   const [personaHandle, setPersonaHandle] = useState("codex-reviewer");
   const [personaAdapter, setPersonaAdapter] = useState("codex");
@@ -378,6 +391,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </div>
                 {remote ? <AboutUpdates container /> : (window.metaHarnessDesktop?.windowsStore ||
                   (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || window.metaHarnessDesktop))) && <AboutUpdates />}
+                <div className="space-y-2 border-t border-line pt-4">
+                  <h3 className="font-medium">Diagnostics</h3>
+                  <p className="text-xs text-ink-muted">Download system and app status to include in a support report.</p>
+                  <button type="button" className="settings-button" disabled={exportingDiagnostics}
+                    onClick={() => void exportDiagnostics()}>
+                    {exportingDiagnostics ? "Preparing diagnostics…" : "Export diagnostics"}
+                  </button>
+                </div>
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Licenses</h3>
                   <button type="button" className="settings-button" onClick={() => setShowLicenses(true)}>Third-party license notices</button>

@@ -1,5 +1,11 @@
 # Security audit
 
+## 0.31.0 · Upgrade and support data
+
+- A migration snapshot contains private database records. Treat it like the live database, including when copying it off the machine. Restoring an older database can also restore older authentication state.
+- Diagnostics use the workspace's owner access checks. Ordinary native loopback access remains available without pairing. The export accepts only selected status fields and predefined operational events. Free-form logs, credentials, environment variables, chat and trajectory bodies, filesystem paths, SSH targets, and proxy hostnames are excluded.
+- Diagnostics are generated on request with `Cache-Control: no-store`. The user chooses whether to share the downloaded file. Review version, platform, timing, and usage counts before posting it publicly.
+
 ## 0.30.1 · Native Linux integration coverage
 
 Linux CI requires a working FUSE mount and a real OpenSSH client/server round trip. The SSH test uses temporary host and client identities, a loopback listener, and an isolated repository. It checks host-key rejection, binary transfer, and worktree teardown. The deterministic server fixtures remain in the suite. Real provider sign-ins, platform packaging, and deployment checks belong to the [manual release checklist](RELEASE-CHECKLIST.md).

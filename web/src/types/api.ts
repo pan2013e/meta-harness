@@ -414,6 +414,11 @@ export interface ShellHistoryEntry {
   stderr: string;
 }
 
+export interface GitStatus {
+  git_available: boolean;
+  git_version: string | null;
+}
+
 export interface AdapterProbeStatus {
   adapter_id: string;
   display_name: string;

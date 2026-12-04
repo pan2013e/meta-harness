@@ -7,6 +7,7 @@ import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 import { formatCreditsDisplay, QuotaMeter, QuotaSnapshotSummary } from "./components/common/Badges";
 import { DiffViewer, parseUnifiedDiff } from "./components/common/DiffViewer";
 import { ChatPane } from "./components/chat/ChatPane";
+import { DOCTOR_DISMISSAL_KEY } from "./components/chat/FirstRunDoctor";
 import { InputContextMenu } from "./components/common/InputContextMenu";
 import { Composer } from "./components/chat/Composer";
 import { MentionEditor, serializeMentionDom } from "./components/chat/MentionEditor";
@@ -1010,6 +1011,7 @@ describe("Startup and file previews", () => {
     const auth = vi.spyOn(api, "authStatus").mockResolvedValue({
       required: true, authenticated: true, workspace: {
         projects: [], project_id: null, sessions: [session], adapters: { adapters: {} }, probes: [],
+        git_available: true, git_version: "2.55.0",
         chat: { session, members: [], messages: [], statuses: {}, permission_rules: [], pending_permissions: [] },
       },
     });
@@ -1022,6 +1024,7 @@ describe("Startup and file previews", () => {
     await useAppStore.getState().init();
     expect(auth).toHaveBeenCalledExactlyOnceWith(true);
     expect(useAppStore.getState().activeSession?.id).toBe(session.id);
+    expect(useAppStore.getState().gitStatus).toEqual({ git_available: true, git_version: "2.55.0" });
     expect(projects).not.toHaveBeenCalled();
     expect(sessions).not.toHaveBeenCalled();
     expect(chat).not.toHaveBeenCalled();
@@ -1108,6 +1111,87 @@ describe("Startup and file previews", () => {
     expect(frame.getAttribute("src")).toBe("/preview/fixture/fixture-grant/site/index.html");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
   });
+});
+
+describe("First-Run Doctor", () => {
+  const installed = {
+    adapter_id: "codex", display_name: "Codex", accent_color: "#10a37f", installed: true,
+    resolved_command: "/fixture/codex", auth_detected: false, auth_hint: "Sign in", strengths: [],
+  };
+
+  it("keeps setup visible without a ready harness, with settings and workspace actions", async () => {
+    localStorage.setItem(DOCTOR_DISMISSAL_KEY, "1");
+    try {
+      useAppStore.setState({
+        sessions: [testSession], remoteAccess: true, probes: [installed],
+        gitStatus: { git_available: false, git_version: null },
+      });
+      render(<ChatPane />);
+      const doctor = within(screen.getByRole("region", { name: "First-Run Doctor" }));
+      expect(doctor.getByText(/Git is unavailable.*Shared Working Directory/)).toBeTruthy();
+      expect(doctor.getByText(/Sign in to use/)).toBeTruthy();
+      expect(doctor.queryByRole("button", { name: "Dismiss" })).toBeNull();
+      fireEvent.click(doctor.getByRole("button", { name: "Open Harnesses & Models" }));
+      expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "harnesses" });
+      await act(async () => { fireEvent.click(doctor.getByRole("button", { name: "Open Project" })); });
+      expect(useAppStore.getState()).toMatchObject({ folderModalOpen: true, projectPickerMode: "open" });
+      fireEvent.click(doctor.getByRole("button", { name: "Start Quick Session" }));
+      expect(useAppStore.getState()).toMatchObject({ activeSession: null, activeTabId: "draft:quick" });
+      expect(useAppStore.getState().workspaceTabs).toContainEqual(expect.objectContaining({ kind: "draft", projectId: null }));
+    } finally {
+      localStorage.removeItem(DOCTOR_DISMISSAL_KEY);
+    }
+  });
+
+  it("re-checks Git and harness readiness and remembers a safe first-run dismissal", async () => {
+    useAppStore.setState({ remoteAccess: true, probes: [] });
+    const probe = vi.spyOn(api, "probeAdapters").mockResolvedValue({ probes: [{ ...installed, auth_detected: true }] });
+    const git = vi.spyOn(api, "refreshGitStatus").mockResolvedValue({ git_available: true, git_version: "2.55.0" });
+    const view = render(<ChatPane />);
+    const doctor = within(screen.getByRole("region", { name: "First-Run Doctor" }));
+    expect(doctor.getByText("No harness CLI detected.")).toBeTruthy();
+    await act(async () => { fireEvent.click(doctor.getByRole("button", { name: "Re-check" })); });
+    expect(probe).toHaveBeenCalledOnce();
+    expect(git).toHaveBeenCalledOnce();
+    expect(doctor.getByText("Git 2.55.0 detected")).toBeTruthy();
+    expect(doctor.getByText(/Signed in/)).toBeTruthy();
+    try {
+      fireEvent.click(doctor.getByRole("button", { name: "Dismiss" }));
+      expect(localStorage.getItem(DOCTOR_DISMISSAL_KEY)).toBe("1");
+      expect(screen.queryByRole("region", { name: "First-Run Doctor" })).toBeNull();
+      view.unmount();
+      render(<ChatPane />);
+      expect(screen.queryByRole("region", { name: "First-Run Doctor" })).toBeNull();
+      act(() => useAppStore.setState({ probes: [] }));
+      expect(screen.getByRole("region", { name: "First-Run Doctor" })).toBeTruthy();
+    } finally {
+      localStorage.removeItem(DOCTOR_DISMISSAL_KEY);
+    }
+  });
+});
+
+it("downloads the authenticated diagnostics response through Settings About", async () => {
+  useAppStore.setState({ settingsSection: "about" });
+  vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.31.0", commit: null, release_build: false });
+  const bundle = new Blob(["{}"], { type: "application/json" });
+  const readBlob = vi.fn().mockResolvedValue(bundle);
+  const fetch = vi.fn().mockResolvedValue({ ok: true, blob: readBlob });
+  vi.stubGlobal("fetch", fetch);
+  const createUrl = vi.fn().mockReturnValue("blob:diagnostics-fixture");
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = createUrl;
+    static revokeObjectURL = vi.fn();
+  });
+  const download = vi.fn();
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    download(this.download, this.href);
+  });
+  render(<SettingsDialog onClose={() => {}} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Export diagnostics" })); });
+  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/diagnostics", expect.objectContaining({ credentials: "same-origin", cache: "no-store" }));
+  expect(readBlob).toHaveBeenCalledOnce();
+  expect(createUrl).toHaveBeenCalledExactlyOnceWith(bundle);
+  expect(download).toHaveBeenCalledExactlyOnceWith("meta-harness-diagnostics.json", "blob:diagnostics-fixture");
 });
 
 describe("Session navigation", () => {

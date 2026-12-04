@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Bundle the FUSE mount helper and an opt-in Compose override for Docker virtual and SSH workspaces.
+- Include the override in the Docker build context, preserve existing network overlays, and document host-specific AppArmor requirements.
+- Align Windows MSVC runtime linkage and record npm install-script choices for the pinned web build dependencies.
 
 ## 0.28.6
 

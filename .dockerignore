@@ -26,6 +26,7 @@ web/public/third-party-licenses.txt
 !compose.yaml
 !compose.loopback.yaml
 !compose.tailscale.yaml
+!compose.fuse.yaml
 !deploy/tailscale/
 !deploy/tailscale/serve.json
 !docs/

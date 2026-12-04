@@ -16,20 +16,7 @@ container=$(docker create "$image")
 docker cp "$container:/usr/local/share/meta-harness/deployment/." "$deployment/"
 docker rm "$container" >/dev/null
 container=""
-test -s "$deployment/deploy/packages.json"
-test -s "$deployment/deploy/tailscale/serve.json"
-test -s "$deployment/compose.fuse.yaml"
-test -s "$deployment/scripts/share-workspace.mjs"
-test -s "$deployment/scripts/update-container.mjs"
-test -s "$deployment/docs/REMOTE.md"
-(
-  cd "$deployment"
-  export MH_IMAGE="$image"
-  docker compose -f compose.yaml config --quiet
-  docker compose -f compose.yaml -f compose.loopback.yaml config --quiet
-  docker compose -f compose.yaml -f compose.tailscale.yaml config --quiet
-  docker compose -f compose.yaml -f compose.loopback.yaml -f compose.fuse.yaml config --quiet
-)
+MH_IMAGE="$image" bash scripts/test-deployment-compose.sh "$deployment"
 
 start() {
   container=$(docker run -d --init --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges \

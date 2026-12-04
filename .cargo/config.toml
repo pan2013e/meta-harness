@@ -1,0 +1,4 @@
+[target.'cfg(all(target_os = "windows", target_env = "msvc"))']
+# esaxx-rs builds its C++ code with /MT. Match its CRT in Rust and in native
+# dependencies that read Cargo's crt-static target feature.
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,6 +1,13 @@
 ARG BASE_REGISTRY=docker.io/library
 FROM ${BASE_REGISTRY}/node:24-trixie-slim AS node
 
+FROM scratch AS deployment
+COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml compose.fuse.yaml /
+COPY deploy/packages.json /deploy/
+COPY deploy/tailscale/serve.json /deploy/tailscale/
+COPY scripts/share-workspace.mjs scripts/update-container.mjs /scripts/
+COPY docs/REMOTE.md /docs/
+
 FROM ${BASE_REGISTRY}/rust:trixie AS backend
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
@@ -29,11 +36,7 @@ RUN case "$(dpkg --print-architecture)" in \
     echo "$sha  /tmp/pixi.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/pixi.tar.gz -C /usr/local/bin pixi && rm /tmp/pixi.tar.gz
 COPY deploy/packages.json /etc/meta-harness/packages.json
-COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml compose.fuse.yaml /usr/local/share/meta-harness/deployment/
-COPY deploy/packages.json /usr/local/share/meta-harness/deployment/deploy/
-COPY deploy/tailscale/serve.json /usr/local/share/meta-harness/deployment/deploy/tailscale/
-COPY scripts/share-workspace.mjs scripts/update-container.mjs /usr/local/share/meta-harness/deployment/scripts/
-COPY docs/REMOTE.md /usr/local/share/meta-harness/deployment/docs/
+COPY --from=deployment / /usr/local/share/meta-harness/deployment/
 ARG UV_VERSION=0.13.12
 ARG UV_AMD64_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
 ARG UV_ARM64_SHA256=33566e9a9736a658745e843cae59e9d749c46b370ec1a96394a1bbae4cfc64bc

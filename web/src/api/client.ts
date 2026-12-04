@@ -733,11 +733,6 @@ export const api = {
     ),
   getSessionDiffSummary: (sessionId: string) =>
     apiFetch<{ diff: SessionDiffSummary | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff?summary=true`),
-  runSessionCommand: (sessionId: string, command: string, cwd?: string) =>
-    apiFetch<{ cwd: string; exit_code: number; stdout: string; stderr: string }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/run-command`,
-      { method: "POST", body: JSON.stringify({ command, ...(cwd ? { cwd } : {}) }) }
-    ),
   promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string) =>
     apiFetch<{
       result: { mode: PromoteMode; target_branch: string; summary: string };

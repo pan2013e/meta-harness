@@ -48,8 +48,9 @@ pub struct ProcessTreeGuard {
     pgid: Option<i32>,
 }
 
-// SAFETY: On Windows, the owned Win32 Job Object handle is synchronized by external owner ownership
-// and only closed on Drop or terminated via TerminateJobObject.
+// SAFETY: On Windows, the owned Win32 Job Object handle is synchronized by external owner
+// ownership and only closed on Drop or terminated via TerminateJobObject. `&ProcessTreeGuard`
+// exposes no shared access to `self.job` (all operations require `&mut self` or `Drop`).
 #[cfg(windows)]
 unsafe impl Send for ProcessTreeGuard {}
 #[cfg(windows)]
@@ -109,7 +110,9 @@ impl ProcessTreeGuard {
     #[cfg(unix)]
     pub fn attach_process_group(pid: Option<u32>) -> Self {
         Self {
-            pgid: pid.map(|id| id as i32),
+            pgid: pid
+                .and_then(|id| i32::try_from(id).ok())
+                .filter(|&id| id > 0),
         }
     }
 

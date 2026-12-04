@@ -29,7 +29,6 @@ import type {
   SessionDiffReport,
   SessionDiffSummary,
   SessionMember,
-  ShellHistoryEntry,
   SkillSummary,
   StorageCleanupResult,
   StorageSummary,
@@ -204,9 +203,6 @@ interface AppState {
   sessionContext: SessionContextReport | null;
   hopPaused: HopPausedBanner | null;
 
-  shellHistory: Record<string, ShellHistoryEntry[]>;
-  shellCwd: Record<string, string>;
-
   messages: ChatMessage[];
   hasOlderMessages: boolean;
   loadingOlderMessages: boolean;
@@ -297,8 +293,6 @@ interface AppState {
   deleteGlobalPersona: (handle: string) => Promise<void>;
   importSettings: (file: unknown) => Promise<void>;
   selectHarnessProfile: (id: string, profile: "default" | "separate") => Promise<void>;
-  runShellCommand: (sessionId: string, command: string) => Promise<void>;
-  clearShellHistory: (sessionId: string) => void;
   stopAll: () => Promise<void>;
   continueHopChain: (chainId: string) => Promise<void>;
   loadTurnEvents: (turnId: string) => Promise<void>;
@@ -729,9 +723,6 @@ export const useAppStore = create<AppState>((set, get) => {
     sessionDiffStatus: "ready",
     sessionContext: null,
     hopPaused: null,
-
-    shellHistory: {},
-    shellCwd: {},
 
     messages: [],
     hasOlderMessages: false,
@@ -1454,34 +1445,6 @@ export const useAppStore = create<AppState>((set, get) => {
         if (selection === sessionRequest) set({ loadingOlderMessages: false });
       }
     },
-
-    runShellCommand: async (sessionId, command) => {
-      const trimmed = command.trim();
-      if (!trimmed) return;
-      const currentCwd =
-        get().shellCwd[sessionId] ?? get().activeSession?.integration_wt_path ?? undefined;
-      const res = await api.runSessionCommand(sessionId, trimmed, currentCwd);
-      const entry: ShellHistoryEntry = {
-        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        command: trimmed,
-        cwd: res.cwd,
-        exit_code: res.exit_code,
-        stdout: res.stdout,
-        stderr: res.stderr,
-      };
-      set((s) => ({
-        shellCwd: { ...s.shellCwd, [sessionId]: res.cwd },
-        shellHistory: {
-          ...s.shellHistory,
-          [sessionId]: [...(s.shellHistory[sessionId] ?? []), entry].slice(-80),
-        },
-      }));
-    },
-
-    clearShellHistory: (sessionId) =>
-      set((s) => ({
-        shellHistory: { ...s.shellHistory, [sessionId]: [] },
-      })),
 
     stopAll: async () => {
       const sid = get().activeSession?.id;

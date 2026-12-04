@@ -121,6 +121,13 @@ impl Question {
             if min_length.is_some_and(|min| min > max_length.unwrap_or(4_000).min(4_000)) {
                 return Err("The form's text length limits cannot be satisfied.".into());
             }
+            let minimum = field["minimum"].as_f64();
+            let maximum = field["maximum"].as_f64();
+            if matches!(kind, QuestionFieldKind::Number | QuestionFieldKind::Integer)
+                && minimum.zip(maximum).is_some_and(|(min, max)| min > max)
+            {
+                return Err("The form's numeric range limits cannot be satisfied.".into());
+            }
             let mut input = QuestionField {
                 key: key.clone(),
                 label: field["title"]
@@ -137,8 +144,8 @@ impl Question {
                 choices,
                 min_length,
                 max_length,
-                minimum: field["minimum"].as_f64(),
-                maximum: field["maximum"].as_f64(),
+                minimum,
+                maximum,
                 default: None,
             };
             input.default = field
@@ -198,5 +205,105 @@ impl QuestionField {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn from_form_rejects_impossible_bounds_and_filters_invalid_defaults() {
+        let bad_len = json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "minLength": 10, "maxLength": 5 }
+            }
+        });
+        assert!(Question::from_form("Choose", &bad_len).is_err());
+
+        let bad_range = json!({
+            "type": "object",
+            "properties": {
+                "count": { "type": "integer", "minimum": 10, "maximum": 2 }
+            }
+        });
+        assert!(Question::from_form("Choose", &bad_range).is_err());
+
+        let valid = json!({
+            "type": "object",
+            "required": ["env"],
+            "properties": {
+                "env": {
+                    "type": "string",
+                    "minimum": 10,
+                    "maximum": 2,
+                    "oneOf": [
+                        { "const": "dev", "title": "Development" },
+                        { "const": "prod", "title": "Production" }
+                    ],
+                    "default": "staging"
+                },
+                "retries": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 5,
+                    "default": 3
+                }
+            }
+        });
+        let q = Question::from_form("Deploy config", &valid).unwrap();
+        let env = q.fields.iter().find(|f| f.key == "env").unwrap();
+        assert!(env.required);
+        assert_eq!(env.choices.len(), 2);
+        assert_eq!(env.default, None);
+        let retries = q.fields.iter().find(|f| f.key == "retries").unwrap();
+        assert_eq!(retries.default, Some(json!(3)));
+    }
+
+    #[test]
+    fn validate_enforces_required_bounds_and_non_accept_clears_content() {
+        let schema = json!({
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+                "mode": { "type": "string", "enum": ["fast", "safe"] },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 10 }
+            }
+        });
+        let q = Question::from_form("Settings", &schema).unwrap();
+
+        let mut missing_required = QuestionResponse {
+            action: QuestionAction::Accept,
+            content: Some(BTreeMap::new()),
+        };
+        assert!(q.validate(&mut missing_required).is_err());
+
+        let mut bad_fraction = QuestionResponse {
+            action: QuestionAction::Accept,
+            content: Some(BTreeMap::from([
+                ("mode".into(), json!("fast")),
+                ("limit".into(), json!(2.5)),
+            ])),
+        };
+        assert!(q.validate(&mut bad_fraction).is_err());
+
+        let mut out_of_range = QuestionResponse {
+            action: QuestionAction::Accept,
+            content: Some(BTreeMap::from([
+                ("mode".into(), json!("fast")),
+                ("limit".into(), json!(20)),
+            ])),
+        };
+        assert!(q.validate(&mut out_of_range).is_err());
+
+        let mut declined = QuestionResponse {
+            action: QuestionAction::Decline,
+            content: Some(BTreeMap::from([("mode".into(), json!("fast"))])),
+        };
+        q.validate(&mut declined).unwrap();
+        assert_eq!(declined.content, None);
     }
 }

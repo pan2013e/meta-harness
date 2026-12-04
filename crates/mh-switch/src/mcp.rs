@@ -48,6 +48,29 @@ impl SwitchToolScope {
     }
 }
 
+const SWITCH_TOOL_NAMES: &[&str] = &[
+    "chat_list_peers",
+    "chat_read_messages",
+    "chat_send_message",
+    "user_ask_question",
+    "session_read",
+    "peer_consult",
+    "trajectory_list",
+    "trajectory_read",
+    "memory_recall",
+    "memory_record_fact",
+    "quota_get_status",
+    "models_list_catalog",
+    "skill_list",
+    "skill_read",
+    "orchestrator_dispatch",
+    "memory_curate_job",
+];
+
+pub fn is_registered_switch_tool(name: &str) -> bool {
+    SWITCH_TOOL_NAMES.contains(&name)
+}
+
 pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
     list_switch_tools()
         .into_iter()
@@ -768,5 +791,26 @@ pub async fn execute_mcp_tool(
         other => Err(SwitchError::Validation(format!(
             "unknown switch MCP tool: {other}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn registered_switch_tool_matches_catalog() {
+        let tools = list_switch_tools();
+        let catalog_names: HashSet<&str> = tools
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(catalog_names.len(), SWITCH_TOOL_NAMES.len());
+        for name in &catalog_names {
+            assert!(is_registered_switch_tool(name), "missing {name}");
+        }
+        assert!(!is_registered_switch_tool("not_a_switch_tool"));
     }
 }

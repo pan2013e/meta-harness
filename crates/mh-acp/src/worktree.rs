@@ -797,7 +797,7 @@ async fn setup_integration_worktree(
         .await
         {
             if !branch_exists
-                && crate::virtual_worktrees::ensure_native_mount_idle(&wt_path).is_ok()
+                && can_rollback_new_worktree_branch(&wt_path).await
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base_sha]).await
             {
@@ -981,7 +981,7 @@ pub async fn ensure_member_with_backend(
         .await
         {
             if let Some(base) = branch_base
-                && crate::virtual_worktrees::ensure_native_mount_idle(&wt_path).is_ok()
+                && can_rollback_new_worktree_branch(&wt_path).await
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base]).await
             {
@@ -991,17 +991,41 @@ pub async fn ensure_member_with_backend(
             }
             return Err(error);
         }
-        if exists {
-            let _ = sync_member_worktree(&wt_path, integration_branch).await;
+        if exists && let Err(error) = sync_member_worktree(&wt_path, integration_branch).await {
+            tracing::warn!(%error, path = %wt_path.display(), "failed to sync member worktree");
         }
-    } else {
-        let _ = sync_member_worktree(&wt_path, integration_branch).await;
+    } else if let Err(error) = sync_member_worktree(&wt_path, integration_branch).await {
+        tracing::warn!(%error, path = %wt_path.display(), "failed to sync member worktree");
     }
 
     Ok(MemberWorktree {
         branch,
         path: dunce::canonicalize(&wt_path).unwrap_or(wt_path),
     })
+}
+
+async fn can_rollback_new_worktree_branch(path: &Path) -> bool {
+    crate::virtual_worktrees::ensure_native_mount_idle(path).is_ok()
+        && !crate::virtual_worktrees::any_mounted_under(path)
+        && !crate::virtual_worktrees::has_virtual_backing(path)
+        && tokio::fs::symlink_metadata(path.join(".git"))
+            .await
+            .is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                )
+            })
+}
+
+async fn rollback_new_virtual_worktree(
+    root: &Path,
+    path: &Path,
+    path_arg: &str,
+) -> Result<(), AcpError> {
+    crate::virtual_worktrees::unmount(path).await?;
+    git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
+    crate::virtual_worktrees::discard_new_backing(path).await
 }
 
 async fn add_worktree(
@@ -1032,14 +1056,9 @@ async fn add_worktree(
             if let Err(error) =
                 crate::virtual_worktrees::mount_existing(root, path, branch, options, true).await
             {
-                if crate::virtual_worktrees::workspace(path).is_none()
-                    && crate::virtual_worktrees::ensure_native_mount_idle(path).is_err()
-                {
-                    return Err(error);
+                if let Err(rollback) = rollback_new_virtual_worktree(root, path, path_arg).await {
+                    tracing::warn!(error = %rollback, path = %path.display(), "failed to roll back new virtual worktree");
                 }
-                crate::virtual_worktrees::unmount(path).await?;
-                git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
-                crate::virtual_worktrees::discard_new_backing(path).await?;
                 return Err(error);
             }
             return Ok(());
@@ -2586,6 +2605,46 @@ pub async fn has_session_recovery_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn virtual_rollback_keeps_backing_when_git_cannot_remove_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        init_git_repo(&root).await.unwrap();
+        let checkout = create_session_integration_worktree(&root, "rollback")
+            .await
+            .unwrap();
+        let path_arg = dunce::simplified(&checkout.path).to_str().unwrap();
+        let upper = checkout
+            .path
+            .parent()
+            .unwrap()
+            .join(".vfs-upper")
+            .join("_integration");
+        std::fs::create_dir_all(&upper).unwrap();
+        let draft = upper.join("draft");
+        std::fs::write(&draft, "recoverable").unwrap();
+
+        git_change(&root, &["worktree", "lock", path_arg])
+            .await
+            .unwrap();
+        assert!(
+            rollback_new_virtual_worktree(&root, &checkout.path, path_arg)
+                .await
+                .is_err()
+        );
+        assert!(checkout.path.join(".git").is_file());
+        assert_eq!(std::fs::read_to_string(&draft).unwrap(), "recoverable");
+
+        git_change(&root, &["worktree", "unlock", path_arg])
+            .await
+            .unwrap();
+        rollback_new_virtual_worktree(&root, &checkout.path, path_arg)
+            .await
+            .unwrap();
+        assert!(!checkout.path.exists());
+        assert!(!upper.exists());
+    }
 
     #[tokio::test]
     async fn quick_preservation_checks_untracked_ignored_and_failed_status() {

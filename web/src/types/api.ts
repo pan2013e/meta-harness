@@ -407,15 +407,6 @@ export interface SessionContextReport {
   members: MemberContextBreakdown[];
 }
 
-export interface ShellHistoryEntry {
-  id: string;
-  command: string;
-  cwd: string;
-  exit_code: number;
-  stdout: string;
-  stderr: string;
-}
-
 export interface GitStatus {
   git_available: boolean;
   git_version: string | null;

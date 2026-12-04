@@ -175,8 +175,8 @@ impl Store {
         let tx = conn.transaction()?;
         if let Some(anchor) = recovery_anchor {
             let removed = tx.execute(
-                "DELETE FROM messages WHERE id = ?1 AND session_id = ?2 AND turn_id = ?3
-                 AND content = '' AND json_extract(metadata_json, '$.streaming') = 1
+                 "DELETE FROM messages WHERE id = ?1 AND session_id = ?2 AND turn_id = ?3
+                 AND content = '' AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.streaming') = 1 END
                  AND NOT EXISTS (SELECT 1 FROM message_images WHERE message_id = ?1)",
                 params![anchor, msg.session_id, msg.turn_id],
             )?;
@@ -331,9 +331,10 @@ impl Store {
         turn_id: &str,
     ) -> Result<Option<ChatMessage>, StoreError> {
         Ok(self.conn()?.query_row(
-            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+             "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
                     sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at
-             FROM messages WHERE session_id = ?1 AND json_extract(metadata_json, '$.resumed_turn_id') = ?2
+             FROM messages WHERE session_id = ?1
+               AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.resumed_turn_id') = ?2 END
              LIMIT 1",
             params![session_id, turn_id], map_message_row,
         ).optional()?)
@@ -395,9 +396,10 @@ impl Store {
     /// available to peers that already read past that position.
     pub fn resolve_question(&self, id: &str, metadata: &Value) -> Result<ChatMessage, StoreError> {
         self.conn()?.query_row(
-            "UPDATE messages SET metadata_json = json_set(?2, '$.resolved_after_seq',
+             "UPDATE messages SET metadata_json = json_set(?2, '$.resolved_after_seq',
                 (SELECT MAX(peer.seq) FROM messages peer WHERE peer.session_id = messages.session_id))
-             WHERE id = ?1 AND kind = 'user_question' AND json_extract(metadata_json, '$.question_state') = 'pending'
+             WHERE id = ?1 AND kind = 'user_question'
+               AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.question_state') = 'pending' END
              RETURNING seq, id, session_id, chain_id, parent_msg_id, sender_kind, sender_id,
                        recipients_json, kind, content, turn_id, metadata_json, created_at",
             params![id, serde_json::to_string(metadata)?], map_message_row,
@@ -417,7 +419,7 @@ impl Store {
              SET content = CASE WHEN ?2 THEN ?3 ELSE content || ?3 END,
                  metadata_json = json_set(metadata_json, '$.stream_revision',
                      COALESCE(json_extract(metadata_json, '$.stream_revision'), 0) + 1)
-             WHERE id = ?1 AND json_extract(metadata_json, '$.streaming') = 1
+             WHERE id = ?1 AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.streaming') = 1 END
              RETURNING json_extract(metadata_json, '$.stream_revision')",
                 params![id, replace, delta],
                 |row| row.get(0),
@@ -447,10 +449,10 @@ impl Store {
     ) -> Result<Vec<ChatMessage>, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
+             "SELECT seq, id, session_id, chain_id, parent_msg_id, sender_kind,
                     sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at
              FROM messages WHERE session_id = ?1 AND turn_id = ?2 AND kind = 'user_question'
-               AND json_extract(metadata_json, '$.question_state') IN ('accept', 'decline', 'cancel')
+               AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.question_state') IN ('accept', 'decline', 'cancel') END
              ORDER BY seq",
         )?;
         stmt.query_map(params![session_id, turn_id], map_message_row)?
@@ -516,7 +518,7 @@ impl Store {
                  )
                  UNION ALL
                  SELECT seq FROM messages WHERE session_id = ?1 AND seq <= ?2 AND kind = 'user_question'
-                   AND json_extract(metadata_json, '$.resolved_after_seq') >= ?2
+                   AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.resolved_after_seq') >= ?2 END
              ) ORDER BY seq",
         )?;
         let rows = stmt.query_map(params![session_id, since_seq, limit_i], map_message_row)?;

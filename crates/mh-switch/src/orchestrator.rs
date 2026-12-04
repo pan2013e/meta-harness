@@ -240,12 +240,7 @@ fn format_opts_summary(opts: &[DiscoveredConfigOption]) -> String {
 }
 
 pub fn truncate_str(s: &str, max_chars: usize) -> String {
-    let count = s.chars().count();
-    if count <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max_chars).collect();
-        out.push_str("...");
-        out
-    }
+    s.char_indices()
+        .nth(max_chars)
+        .map_or_else(|| s.to_owned(), |(end, _)| format!("{}...", &s[..end]))
 }

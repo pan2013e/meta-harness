@@ -444,7 +444,13 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
             Ok(())
         });
     }
-    let child = command.spawn().ok();
+    let child = match command.spawn() {
+        Ok(child) => Some(child),
+        Err(error) => {
+            eprintln!("meta-harness worker-scope failed to spawn ACP child: {error}");
+            None
+        }
+    };
     let acknowledged = lifetime.write_all(&[u8::from(child.is_some())]).is_ok();
     child.map(|mut child| {
         if !acknowledged {

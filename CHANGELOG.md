@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Preserve virtual checkouts and their backing when mount rollback cannot remove them. Allow a skill uninstall to finish on retry after its files have already been removed.
+
+- Keep a virtual worktree's blob cache pinned until a background write finishes, including when the request is cancelled.
+
+- Harden SQLite concurrency and legacy JSON guards, offload blocking VFS/recovery/cache I/O from async worker threads, preserve original worktree rollback errors, document remaining `unsafe` blocks, and tighten frontend permission card and quota window handling.
+
 ## 1.0.0
 
 Meta-Harness 1.0 is the first stable release. Bring multiple coding agents into one project chat, let them work in parallel, and review their combined changes before promoting them to your checkout. You can now connect GitHub, choose a private repository, and build Meta-Harness itself inside the Docker workspace.

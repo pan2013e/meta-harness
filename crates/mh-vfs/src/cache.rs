@@ -43,19 +43,23 @@ impl BlobCache {
 
     pub fn clear_unpinned(data_dir: &Path) -> Result<bool, VfsError> {
         let root = mh_core::normalize_for_create(data_dir)?.join("cache/blobs");
-        let caches = caches().lock().unwrap_or_else(PoisonError::into_inner);
+        let mut caches = caches().lock().unwrap_or_else(PoisonError::into_inner);
         if caches.get(&root).and_then(Weak::upgrade).is_some() {
             return Ok(false);
         }
         let canonical = match dunce::canonicalize(&root) {
             Ok(canonical) => canonical,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                caches.remove(&root);
+                return Ok(false);
+            }
             Err(error) => return Err(error.into()),
         };
         if canonical != root {
             return Err(VfsError::InvalidPath(root.display().to_string()));
         }
-        std::fs::remove_dir_all(root)?;
+        std::fs::remove_dir_all(&root)?;
+        caches.remove(&root);
         Ok(true)
     }
 
@@ -78,24 +82,31 @@ impl BlobCache {
                 lock
             }
         };
-        let _fetch = fetch_lock.lock().await;
+        let fetch = fetch_lock.lock_owned().await;
         if let Ok(file) = mh_core::scoped_file::open_read(&path) {
             return Ok(file);
         }
         let content = source.fetch_blob(id).await?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| VfsError::InvalidPath(path.display().to_string()))?;
-        mh_core::scoped_file::create_dir_all(parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        temp.write_all(&content)?;
-        temp.as_file().sync_all()?;
-        match temp.persist_noclobber(&path) {
-            Ok(_) => {}
-            Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.error.into()),
-        }
-        Ok(mh_core::scoped_file::open_read(&path)?)
+        let cache = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<File, VfsError> {
+            // The blocking task can outlive the caller if its async future is cancelled.
+            let (_cache, _fetch) = (cache, fetch);
+            let parent = path
+                .parent()
+                .ok_or_else(|| VfsError::InvalidPath(path.display().to_string()))?;
+            mh_core::scoped_file::create_dir_all(parent)?;
+            let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+            temp.write_all(&content)?;
+            temp.as_file().sync_all()?;
+            match temp.persist_noclobber(&path) {
+                Ok(_) => {}
+                Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.error.into()),
+            }
+            Ok(mh_core::scoped_file::open_read(&path)?)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 }
 
@@ -132,5 +143,35 @@ mod tests {
             assert_eq!(pending.len(), 1);
             assert!(pending.contains_key(&id));
         }
+    }
+
+    #[test]
+    fn cancelled_blob_write_keeps_cache_pinned_until_it_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let cache = BlobCache::open(dir.path()).unwrap();
+            let id = BlobId::try_from(format!("{:040x}", 1)).unwrap();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                let _ = blocked.recv();
+            });
+            let mut download = Box::pin(cache.blob(&Fixture, &id));
+            let still_pending = std::future::poll_fn(|context| {
+                std::task::Poll::Ready(download.as_mut().poll(context).is_pending())
+            })
+            .await;
+            assert!(still_pending);
+            drop(download);
+            drop(cache);
+            let cleared = BlobCache::clear_unpinned(dir.path()).unwrap();
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            assert!(!cleared);
+        });
     }
 }

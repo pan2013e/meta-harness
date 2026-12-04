@@ -552,6 +552,7 @@ pub async fn update_adapter_quota(
     AxumPath(adapter_id): AxumPath<String>,
     Json(body): Json<UpdateQuotaRequest>,
 ) -> ApiResult<Value> {
+    // Keep concurrent partial patches serialized through persistence and runtime configuration.
     let config = state.switch.config.write().await;
     let adapter = config
         .adapters
@@ -906,14 +907,18 @@ pub async fn delete_project(
     tokio::spawn(async move {
         let _workspaces = state.switch.workspace_paths_lock.lock().await;
         let store = &state.switch.store;
-        let project = store.get_project(&project_id).map_err(|error| match error {
-            mh_store::StoreError::NotFound(_) => err_resp(StatusCode::NOT_FOUND, error.to_string()),
-            _ => err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-        })?;
+        let project = store
+            .get_project(&project_id)
+            .map_err(|error| match error {
+                mh_store::StoreError::NotFound(_) => {
+                    err_resp(StatusCode::NOT_FOUND, error.to_string())
+                }
+                _ => err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+            })?;
         let mut warnings = Vec::new();
-        let mut pruned = true;
         loop {
-            let sessions = store.list_sessions(Some(&project_id), true)
+            let sessions = store
+                .list_sessions(Some(&project_id), true)
                 .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
             if sessions.is_empty() {
                 break;
@@ -930,34 +935,45 @@ pub async fn delete_project(
                 let session = match store.get_session(&session.id) {
                     Ok(session) => session,
                     Err(mh_store::StoreError::NotFound(_)) => continue,
-                    Err(error) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
+                    Err(error) => {
+                        return Err(err_resp(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            error.to_string(),
+                        ));
+                    }
                 };
-                let (removed, session_warnings) = remove_session(&state, &session).await
+                let session_warnings = remove_session(&state, &session)
+                    .await
                     .map_err(|error| with_prior_recovery(error, &warnings))?;
-                warnings.extend(session_warnings.into_iter().map(|warning| format!("Session {}. {warning}", session.id)));
-                if !removed {
-                    pruned = false;
-                    warnings.push(format!(
-                        "Git cleanup was incomplete for session {}. Inspect the worktrees and branches in {}.",
-                        session.id, project.root_path
-                    ));
-                }
+                warnings.extend(
+                    session_warnings
+                        .into_iter()
+                        .map(|warning| format!("Session {}. {warning}", session.id)),
+                );
             }
         }
-        store.delete_project(&project_id)
+        store
+            .delete_project(&project_id)
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         if project.kind == mh_core::ProjectKind::Ssh {
             let root = Path::new(&project.root_path);
             mh_acp::ssh_worktrees::unregister(root);
-            if pruned
-                && let Err(error) = remove_managed_ssh_project(&state.switch.app_paths.workspaces_dir, root).await
+            if let Err(error) =
+                remove_managed_ssh_project(&state.switch.app_paths.workspaces_dir, root).await
             {
-                warnings.push(format!("Kept local SSH workspace files in {}. {error}", root.display()));
+                warnings.push(format!(
+                    "Kept local SSH workspace files in {}. {error}",
+                    root.display()
+                ));
             }
         }
         let _ = state.switch.events_tx.send(WsEvent::ProjectsChanged);
-        Ok(Json(json!({ "deleted": true, "harness_warnings": warnings })))
-    }).await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        Ok(Json(
+            json!({ "deleted": true, "harness_warnings": warnings }),
+        ))
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 async fn remove_managed_ssh_project(workspaces: &Path, root: &Path) -> std::io::Result<()> {
@@ -2046,22 +2062,30 @@ pub async fn delete_session(
 ) -> ApiResult<Value> {
     // Closing the browser or abandoning the request must not interrupt cleanup.
     tokio::spawn(async move {
-        let runtime = state.switch.runtime(&session_id).await.map_err(map_switch_err)?;
+        let runtime = state
+            .switch
+            .runtime(&session_id)
+            .await
+            .map_err(map_switch_err)?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
-        let session = state.switch.store.get_session(&session_id)
+        let session = state
+            .switch
+            .store
+            .get_session(&session_id)
             .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
-        let (removed_checkout, mut warnings) = remove_session(&state, &session).await?;
-        if !removed_checkout {
-            warnings.push("Some workspace files could not be removed. Storage & Data can retry orphan cleanup.".into());
-        }
-        Ok(Json(json!({ "deleted": true, "harness_warnings": warnings })))
-    }).await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        let warnings = remove_session(&state, &session).await?;
+        Ok(Json(
+            json!({ "deleted": true, "harness_warnings": warnings }),
+        ))
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 async fn remove_session(
     state: &AppState,
     session: &Session,
-) -> Result<(bool, Vec<String>), (StatusCode, Json<Value>)> {
+) -> Result<Vec<String>, (StatusCode, Json<Value>)> {
     let session_id = &session.id;
     let runtime = state
         .switch
@@ -2135,7 +2159,7 @@ async fn remove_session(
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
     });
-    Ok((true, warnings))
+    Ok(warnings)
 }
 
 const WEB_SHELL_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -3923,11 +3947,11 @@ pub async fn cleanup_storage_handler(
             };
             if session.archived_at.is_some() {
                 let prior = harness_warnings.iter().cloned().collect::<Vec<_>>();
-                let (removed_checkout, warnings) = remove_session(&state, &session)
+                let warnings = remove_session(&state, &session)
                     .await
                     .map_err(|error| with_prior_recovery(error, &prior))?;
                 removed_sessions += 1;
-                removed_dirs += usize::from(removed_checkout);
+                removed_dirs += 1;
                 harness_warnings.extend(warnings);
             }
         }
@@ -3978,38 +4002,46 @@ pub async fn cleanup_storage_handler(
 }
 
 async fn clear_storage_caches(data: &Path) -> Result<(), mh_acp::AcpError> {
-    let data = mh_core::normalize_for_create(data)?;
-    let cache = data.join("cache");
-    if tokio::fs::symlink_metadata(&cache)
-        .await
-        .is_ok_and(|info| info.is_dir() && !storage_link(&info))
-    {
-        mh_acp::virtual_worktrees::clear_blob_cache(&data)?;
-        mh_acp::ssh_worktrees::clear_manifest_cache(&data)?;
-        let mut entries = tokio::fs::read_dir(&cache).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            if matches!(entry.file_name().to_str(), Some("blobs" | "ssh-manifests")) {
-                continue;
-            }
-            let path = entry.path();
-            let info = tokio::fs::symlink_metadata(&path).await?;
-            if !storage_link(&info) && is_path_within(&path, &cache) {
-                if info.is_dir() {
-                    let _ = tokio::fs::remove_dir_all(&path).await;
-                } else if info.is_file() {
-                    let _ = tokio::fs::remove_file(&path).await;
+    let data = data.to_owned();
+    tokio::task::spawn_blocking(move || -> Result<(), mh_acp::AcpError> {
+        let data = mh_core::normalize_for_create(&data)?;
+        let cache = data.join("cache");
+        if std::fs::symlink_metadata(&cache)
+            .is_ok_and(|info| info.is_dir() && !storage_link(&info))
+        {
+            mh_acp::virtual_worktrees::clear_blob_cache(&data)?;
+            mh_acp::ssh_worktrees::clear_manifest_cache(&data)?;
+            for entry in std::fs::read_dir(&cache)? {
+                let entry = entry?;
+                if matches!(entry.file_name().to_str(), Some("blobs" | "ssh-manifests")) {
+                    continue;
+                }
+                let path = entry.path();
+                let info = std::fs::symlink_metadata(&path)?;
+                if !storage_link(&info) && is_path_within(&path, &cache) {
+                    if info.is_dir() {
+                        if let Err(error) = std::fs::remove_dir_all(&path) {
+                            tracing::warn!(%error, path = %path.display(), "Could not remove cache directory");
+                        }
+                    } else if info.is_file()
+                        && let Err(error) = std::fs::remove_file(&path)
+                    {
+                        tracing::warn!(%error, path = %path.display(), "Could not remove cache file");
+                    }
                 }
             }
         }
-    }
-    let logs = data.join("logs");
-    if tokio::fs::symlink_metadata(&logs)
-        .await
-        .is_ok_and(|info| info.is_dir() && !storage_link(&info))
-    {
-        let _ = tokio::fs::remove_dir_all(logs).await;
-    }
-    Ok(())
+        let logs = data.join("logs");
+        if std::fs::symlink_metadata(&logs)
+            .is_ok_and(|info| info.is_dir() && !storage_link(&info))
+            && let Err(error) = std::fs::remove_dir_all(&logs)
+        {
+            tracing::warn!(%error, path = %logs.display(), "Could not remove log directory");
+        }
+        Ok(())
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 pub async fn internal_mcp_handler(

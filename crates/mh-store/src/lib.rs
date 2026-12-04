@@ -797,4 +797,119 @@ mod tests {
         assert!(!st2.enabled);
         assert_eq!(st2.builtin_hash.as_deref(), Some("abc123"));
     }
+
+    #[test]
+    fn store_audit_hardening_invariants() {
+        let store = Store::open_in_memory().unwrap();
+        let archived = store
+            .create_session_with_members(
+                CreateSessionParams {
+                    id: None,
+                    project_id: None,
+                    title: "Archived".into(),
+                    base_branch: None,
+                    base_commit_sha: None,
+                    integration_branch: None,
+                    integration_wt_path: None,
+                    isolation_mode: IsolationMode::SharedCwd,
+                    orchestrator_member: None,
+                    confirm_before_dispatch: false,
+                    max_hops: 6,
+                    permission_policy: PermissionPolicy::RequireApproval,
+                },
+                vec![sessions::CreateSessionMember {
+                    handle: "codex".into(),
+                    adapter_id: "codex".into(),
+                    display_name: "Codex".into(),
+                    role: MemberRole::Executor,
+                    persona_prompt: String::new(),
+                    active_model: None,
+                    active_effort: None,
+                    access: Default::default(),
+                }],
+            )
+            .unwrap()
+            .0;
+
+        // 1. Partial member model/effort updates & NotFound semantics
+        let updated = store
+            .update_member_model_effort(&archived.id, "codex", Some(Some(" gpt-5 ")), None)
+            .unwrap();
+        assert_eq!(updated.active_model.as_deref(), Some("gpt-5"));
+        assert_eq!(updated.active_effort, None);
+        let updated = store
+            .update_member_model_effort(&archived.id, "codex", None, Some(Some("high")))
+            .unwrap();
+        assert_eq!(updated.active_model.as_deref(), Some("gpt-5"));
+        assert_eq!(updated.active_effort.as_deref(), Some("high"));
+        let cleared = store
+            .update_member_model_effort(&archived.id, "codex", Some(Some("  ")), None)
+            .unwrap();
+        assert_eq!(cleared.active_model, None);
+        assert_eq!(cleared.active_effort.as_deref(), Some("high"));
+        assert!(matches!(
+            store.update_member_model_effort(&archived.id, "missing", None, None),
+            Err(StoreError::NotFound(_))
+        ));
+
+        // 2. Missing trajectory event returns StoreError::NotFound
+        let traj = store
+            .start_trajectory(StartTrajectoryParams {
+                turn_id: None,
+                session_id: archived.id.clone(),
+                member_handle: "codex".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap();
+        assert!(matches!(
+            store.get_trajectory_event(&traj.turn_id, 999_999),
+            Err(StoreError::NotFound(_))
+        ));
+
+        // 3. Legacy malformed metadata_json does not break json_extract queries
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "INSERT INTO messages (id, session_id, chain_id, sender_kind, sender_id, recipients_json, kind, content, metadata_json, created_at)
+                 VALUES ('msg_bad_json', ?1, 'c1', 'member', 'codex', '[]', 'text', 'hi', '{bad json', 1)",
+                rusqlite::params![archived.id],
+            )
+            .unwrap();
+        assert!(
+            store
+                .resume_notice(&archived.id, &traj.turn_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            store.append_message_delta("msg_bad_json", "delta", false),
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(
+            store
+                .list_unseen_deltas(&archived.id, 10, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // 4. delete_archived_sessions deletes atomically and prunes trajectory_activity
+        assert!(!store.trajectory_activity().is_empty());
+        store
+            .patch_session(
+                &archived.id,
+                PatchSessionParams {
+                    archived_at: Some(Some(1000)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let deleted = store.delete_archived_sessions().unwrap();
+        assert_eq!(deleted.len(), 1);
+        assert_eq!(deleted[0].id, archived.id);
+        assert!(store.trajectory_activity().is_empty());
+    }
 }

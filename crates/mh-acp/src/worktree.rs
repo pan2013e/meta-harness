@@ -797,10 +797,7 @@ async fn setup_integration_worktree(
         .await
         {
             if !branch_exists
-                && crate::virtual_worktrees::ensure_native_mount_idle(&wt_path).is_ok()
-                && tokio::fs::symlink_metadata(&wt_path)
-                    .await
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                && can_rollback_new_worktree_branch(&wt_path).await
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base_sha]).await
             {
@@ -984,10 +981,7 @@ pub async fn ensure_member_with_backend(
         .await
         {
             if let Some(base) = branch_base
-                && crate::virtual_worktrees::ensure_native_mount_idle(&wt_path).is_ok()
-                && tokio::fs::symlink_metadata(&wt_path)
-                    .await
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                && can_rollback_new_worktree_branch(&wt_path).await
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base]).await
             {
@@ -1008,6 +1002,20 @@ pub async fn ensure_member_with_backend(
         branch,
         path: dunce::canonicalize(&wt_path).unwrap_or(wt_path),
     })
+}
+
+async fn can_rollback_new_worktree_branch(path: &Path) -> bool {
+    crate::virtual_worktrees::ensure_native_mount_idle(path).is_ok()
+        && !crate::virtual_worktrees::any_mounted_under(path)
+        && !crate::virtual_worktrees::has_virtual_backing(path)
+        && tokio::fs::symlink_metadata(path.join(".git"))
+            .await
+            .is_err_and(|error| {
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                )
+            })
 }
 
 async fn rollback_new_virtual_worktree(

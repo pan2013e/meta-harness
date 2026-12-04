@@ -585,14 +585,17 @@ mod tests {
         ));
         std::fs::copy(&other, &lookalike).unwrap();
 
-        old.execute("ALTER TABLE projects ADD COLUMN ssh_target TEXT", [])
-            .unwrap();
+        old.execute(
+            "ALTER TABLE sessions ADD COLUMN active_whiteboard_id TEXT",
+            [],
+        )
+        .unwrap();
         drop(old);
         assert!(Store::open(&path).is_err());
         assert_eq!(backups.inventory().unwrap().count, 6);
 
         let old = Connection::open(&path).unwrap();
-        old.execute("ALTER TABLE projects DROP COLUMN ssh_target", [])
+        old.execute("ALTER TABLE sessions DROP COLUMN active_whiteboard_id", [])
             .unwrap();
         drop(old);
         let store = Store::open(&path).unwrap();

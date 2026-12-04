@@ -9136,3 +9136,195 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
     assert_eq!(read(frame)["turn_id"], second.turn_id);
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
+    let (base, switch, _auth, server) = start_test_server(false).await;
+    let http = reqwest::Client::new();
+
+    let temp = tempfile::tempdir().unwrap();
+    let proj = switch
+        .store
+        .upsert_project("wb-srv", temp.path().to_str().unwrap(), false)
+        .unwrap();
+    let session = switch
+        .store
+        .create_session(mh_store::CreateSessionParams {
+            id: None,
+            project_id: Some(proj.id.clone()),
+            title: "Server WB".into(),
+            base_branch: None,
+            base_commit_sha: None,
+            integration_branch: None,
+            integration_wt_path: None,
+            isolation_mode: mh_core::IsolationMode::SharedCwd,
+            orchestrator_member: None,
+            confirm_before_dispatch: false,
+            max_hops: 6,
+            permission_policy: mh_core::PermissionPolicy::RequireApproval,
+        })
+        .unwrap();
+
+    // Listing project whiteboards auto-initializes the default board
+    let list_res: Value = http
+        .get(format!("{base}/api/projects/{}/whiteboards", proj.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let list = list_res["whiteboards"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert!(list[0]["is_default"].as_bool().unwrap());
+
+    // Create a session-focused whiteboard
+    let created: Value = http
+        .post(format!("{base}/api/sessions/{}/whiteboards", session.id))
+        .json(&json!({ "title": "Auth Design", "description": "Session auth flow", "set_active": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let board_id = created["whiteboard"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        switch
+            .store
+            .get_session(&session.id)
+            .unwrap()
+            .active_whiteboard_id
+            .as_deref(),
+        Some(board_id.as_str())
+    );
+
+    // Mutate board
+    let mutated: Value = http
+        .post(format!("{base}/api/whiteboards/{board_id}/mutate"))
+        .json(&json!({
+            "expected_revision": 1,
+            "ops": [
+                { "op": "add_node", "id": "card_1", "kind": "note", "title": "Session Tokens", "body": "HttpOnly SameSite=Strict" },
+                { "op": "add_node", "id": "card_2", "kind": "mermaid", "title": "Flow", "body": "flowchart LR\n  A-->B" },
+                { "op": "add_edge", "from_node_id": "card_1", "to_node_id": "card_2", "label": "visualized by" }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(mutated["whiteboard"]["revision"], 2);
+    assert_eq!(mutated["whiteboard"]["node_count"], 2);
+
+    // Stale expected_revision yields HTTP 409 Conflict
+    let conflict = http
+        .post(format!("{base}/api/whiteboards/{board_id}/mutate"))
+        .json(&json!({
+            "expected_revision": 1,
+            "ops": [{ "op": "auto_arrange" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+
+    // Export Markdown & JSON
+    let md = http
+        .get(format!(
+            "{base}/api/whiteboards/{board_id}/export?format=markdown"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(md.contains("# Auth Design"));
+    assert!(md.contains("```mermaid"));
+
+    let exported_json: Value = http
+        .get(format!(
+            "{base}/api/whiteboards/{board_id}/export?format=json"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(exported_json["id"], board_id);
+
+    // Promote card to Project Fact
+    let promoted: Value = http
+        .post(format!(
+            "{base}/api/whiteboards/{board_id}/nodes/card_1/promote-fact"
+        ))
+        .json(&json!({ "category": "security" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(promoted["fact"]["category"], "security");
+    assert!(
+        promoted["fact"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Session Tokens")
+    );
+
+    // List revisions and restore revision 1
+    let revs: Value = http
+        .get(format!("{base}/api/whiteboards/{board_id}/revisions"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(revs["revisions"].as_array().unwrap().len(), 2);
+
+    let restored: Value = http
+        .post(format!("{base}/api/whiteboards/{board_id}/restore"))
+        .json(&json!({ "revision": 1 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restored["whiteboard"]["revision"], 3);
+    assert_eq!(restored["whiteboard"]["node_count"], 0);
+
+    // Patch session active_whiteboard_id rejects unrelated Quick Session board
+    let quick = switch
+        .store
+        .create_session(mh_store::CreateSessionParams {
+            id: None,
+            project_id: None,
+            title: "Quick".into(),
+            base_branch: None,
+            base_commit_sha: None,
+            integration_branch: None,
+            integration_wt_path: None,
+            isolation_mode: mh_core::IsolationMode::SharedCwd,
+            orchestrator_member: None,
+            confirm_before_dispatch: false,
+            max_hops: 6,
+            permission_policy: mh_core::PermissionPolicy::RequireApproval,
+        })
+        .unwrap();
+    let bad_patch = http
+        .patch(format!("{base}/api/sessions/{}", quick.id))
+        .json(&json!({ "active_whiteboard_id": board_id }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_patch.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    server.abort();
+}

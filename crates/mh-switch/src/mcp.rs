@@ -3,9 +3,13 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use mh_core::{
-    DispatchTaskSpec, IsolationMode, MessageKind, SenderKind, TrajectoryDetailLevel, WsEvent,
+    DispatchTaskSpec, IsolationMode, MessageKind, SenderKind, TrajectoryDetailLevel,
+    WhiteboardAuthorKind, WhiteboardDetail, WhiteboardEdgeDirection, WhiteboardMutationOp,
+    WhiteboardNode, WsEvent,
 };
-use mh_store::{NewMessageParams, RecordEpisodicJobParams};
+use mh_store::{
+    CreateWhiteboardParams, NewMessageParams, PatchSessionParams, RecordEpisodicJobParams,
+};
 
 use crate::orchestrator::truncate_str;
 use crate::{SwitchEngine, SwitchError};
@@ -34,6 +38,9 @@ impl SwitchToolScope {
             }
             "models_list_catalog" if !self.is_orchestrator => {
                 Some("Only the session orchestrator can list the model catalog.")
+            }
+            "whiteboard_create_board" if !self.is_orchestrator => {
+                Some("Only the session orchestrator can create new whiteboards.")
             }
             "peer_consult" if self.isolation_mode == IsolationMode::SharedCwd => Some(
                 "Synchronous consultations require isolated worktrees. Use chat_send_message in shared folder sessions.",
@@ -246,6 +253,71 @@ pub fn list_switch_tools() -> Vec<Value> {
                 "required": ["member_handle", "curated_summary"]
             }
         }),
+        json!({
+            "name": "whiteboard_list",
+            "description": "List available non-archived whiteboards for this project or Quick Session with revision and card counts.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "whiteboard_read",
+            "description": "Read cards and arrows from a whiteboard (defaults to active board, summary detail, omitting layout coordinates to save tokens). Pass detail=\"full\", group_id, or node_ids for full card text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "detail": { "type": "string", "enum": ["summary", "full"] },
+                    "group_id": { "type": "string" },
+                    "node_ids": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }),
+        json!({
+            "name": "whiteboard_mutate",
+            "description": "Batch-edit whiteboard cards/arrows (ops: add_node, update_node, delete_node, add_annotation, add_edge, update_edge, delete_edge, auto_arrange). Nodes support kind (note|checklist|code_ref|mermaid|group), title, body, status (draft|agreed|blocked|done), group_id, placement ({group_id,relative_to,position}), checklist, code_ref. Agents cannot edit/delete human-locked cards; use add_annotation or add_edge instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string" },
+                    "expected_revision": { "type": "integer", "minimum": 1 },
+                    "ops": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "op": {
+                                    "type": "string",
+                                    "enum": [
+                                        "add_node",
+                                        "update_node",
+                                        "delete_node",
+                                        "add_annotation",
+                                        "add_edge",
+                                        "update_edge",
+                                        "delete_edge",
+                                        "auto_arrange"
+                                    ]
+                                }
+                            },
+                            "required": ["op"]
+                        }
+                    }
+                },
+                "required": ["expected_revision", "ops"]
+            }
+        }),
+        json!({
+            "name": "whiteboard_create_board",
+            "description": "Create a new named whiteboard for this project or Quick Session and optionally set it as the session's active board.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "set_active": { "type": "boolean" }
+                },
+                "required": ["title"]
+            }
+        }),
     ]
 }
 
@@ -268,6 +340,8 @@ pub async fn execute_mcp_tool(
             | "memory_record_fact"
             | "orchestrator_dispatch"
             | "memory_curate_job"
+            | "whiteboard_mutate"
+            | "whiteboard_create_board"
     ) {
         Some(
             engine
@@ -765,8 +839,496 @@ pub async fn execute_mcp_tool(
                 .send(WsEvent::MemoryJobCurated { job: job.clone() });
             Ok(json!({ "job": job }))
         }
+        "whiteboard_list" => {
+            let (owner_proj, owner_sess) = whiteboard_owner(&session);
+            let boards = engine
+                .store
+                .list_whiteboards(owner_proj, owner_sess, false)
+                .map_err(map_wb_err)?;
+            let active_id = session
+                .active_whiteboard_id
+                .as_deref()
+                .filter(|id| boards.iter().any(|b| b.id == *id))
+                .or_else(|| boards.first().map(|b| b.id.as_str()));
+            let list: Vec<Value> = boards
+                .iter()
+                .map(|b| {
+                    json!({
+                        "id": b.id,
+                        "title": b.title,
+                        "revision": b.revision,
+                        "node_count": b.node_count,
+                        "edge_count": b.edge_count,
+                        "active": active_id == Some(b.id.as_str()),
+                    })
+                })
+                .collect();
+            Ok(json!({ "boards": list }))
+        }
+        "whiteboard_read" => {
+            let explicit_id = args.get("board_id").and_then(Value::as_str);
+            let Some(board) = resolve_target_whiteboard(engine, &session, explicit_id, false)?
+            else {
+                return Ok(json!({ "board": null, "message": "No whiteboards exist yet." }));
+            };
+            let group_id = args
+                .get("group_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let node_ids: Option<Vec<&str>> = args
+                .get("node_ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect());
+            let explicit_detail = args.get("detail").and_then(Value::as_str);
+            let detail = match explicit_detail {
+                Some("full") => "full",
+                Some("summary") => "summary",
+                _ if group_id.is_some() || node_ids.is_some() => "full",
+                _ => "summary",
+            };
+            let _ = engine.store.set_member_whiteboard_cursor(
+                session_id,
+                caller,
+                &board.summary.id,
+                board.summary.revision,
+            );
+            Ok(format_whiteboard_read_response(
+                &board,
+                detail,
+                group_id,
+                node_ids.as_deref(),
+            ))
+        }
+        "whiteboard_mutate" => {
+            let turn = active_turn.as_ref().ok_or(SwitchError::Cancelled)?;
+            let explicit_id = args.get("board_id").and_then(Value::as_str);
+            let expected_revision = args
+                .get("expected_revision")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| {
+                    SwitchError::Validation(
+                        "missing `expected_revision` (call whiteboard_read first)".into(),
+                    )
+                })?;
+            let raw_ops = args
+                .get("ops")
+                .ok_or_else(|| SwitchError::Validation("missing `ops`".into()))?;
+            let ops: Vec<WhiteboardMutationOp> = serde_json::from_value(raw_ops.clone())
+                .map_err(|e| SwitchError::Validation(format!("invalid whiteboard ops: {e}")))?;
+            let target = resolve_target_whiteboard(engine, &session, explicit_id, true)?
+                .ok_or_else(|| SwitchError::NotFound("whiteboard".into()))?;
+
+            let mut outcome_slot = None;
+            engine
+                .with_active_mcp_turn(session_id, caller, turn, || {
+                    let outcome = engine
+                        .store
+                        .mutate_whiteboard(
+                            &target.summary.id,
+                            Some(expected_revision),
+                            WhiteboardAuthorKind::Agent,
+                            caller,
+                            ops,
+                        )
+                        .map_err(map_wb_err)?;
+                    let _ = engine.store.set_member_whiteboard_cursor(
+                        session_id,
+                        caller,
+                        &outcome.board.summary.id,
+                        outcome.board.summary.revision,
+                    );
+                    let changed_nodes = outcome.revision_entry.changed_node_ids.clone();
+                    let rev_summary = outcome.revision_entry.summary.clone();
+                    let _ = engine.events_tx.send(WsEvent::WhiteboardUpdated {
+                        project_id: outcome.board.summary.project_id.clone(),
+                        session_id: outcome.board.summary.session_id.clone(),
+                        board: outcome.board.clone(),
+                        actor_kind: WhiteboardAuthorKind::Agent,
+                        actor_id: caller.to_string(),
+                        changed_node_ids: changed_nodes.clone(),
+                        summary: rev_summary.clone(),
+                    });
+                    if rev_summary != "no changes" {
+                        let pill = engine.store.append_message(NewMessageParams {
+                            id: None,
+                            session_id: session_id.to_string(),
+                            chain_id: turn.chain_id.clone(),
+                            parent_msg_id: None,
+                            sender_kind: SenderKind::System,
+                            sender_id: caller.to_string(),
+                            recipients: Vec::new(),
+                            kind: MessageKind::ActivityPill,
+                            content: format!(
+                                "@{caller} updated whiteboard \"{}\" ({rev_summary})",
+                                outcome.board.summary.title
+                            ),
+                            turn_id: Some(turn.turn_id.clone()),
+                            metadata: json!({
+                                "kind": "whiteboard_update",
+                                "actor": caller,
+                                "board_id": outcome.board.summary.id,
+                                "board_title": outcome.board.summary.title,
+                                "revision": outcome.board.summary.revision,
+                                "changed_node_ids": changed_nodes,
+                                "summary": rev_summary,
+                            }),
+                        })?;
+                        let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
+                            session_id: session_id.to_string(),
+                            message: pill,
+                        });
+                    }
+                    outcome_slot = Some(outcome);
+                    Ok(())
+                })
+                .await?;
+
+            let outcome = outcome_slot.ok_or(SwitchError::Cancelled)?;
+            Ok(json!({
+                "board_id": outcome.board.summary.id,
+                "revision": outcome.board.summary.revision,
+                "summary": outcome.revision_entry.summary,
+                "added_nodes": outcome.added_node_ids,
+                "updated_nodes": outcome.updated_node_ids,
+                "deleted_nodes": outcome.deleted_node_ids,
+                "added_edges": outcome.added_edge_ids,
+            }))
+        }
+        "whiteboard_create_board" => {
+            let turn = active_turn.as_ref().ok_or(SwitchError::Cancelled)?;
+            let title = args
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| SwitchError::Validation("missing `title`".into()))?
+                .to_string();
+            let description = args
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let set_active = args
+                .get("set_active")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let (owner_proj, owner_sess) = whiteboard_owner(&session);
+
+            let mut created_slot = None;
+            engine
+                .with_active_mcp_turn(session_id, caller, turn, || {
+                    let board = engine
+                        .store
+                        .create_whiteboard(CreateWhiteboardParams {
+                            project_id: owner_proj.map(str::to_string),
+                            session_id: owner_sess.map(str::to_string),
+                            title: title.clone(),
+                            description,
+                            is_default: false,
+                            actor_kind: WhiteboardAuthorKind::Agent,
+                            actor_id: caller.to_string(),
+                        })
+                        .map_err(map_wb_err)?;
+                    let _ = engine.store.set_member_whiteboard_cursor(
+                        session_id,
+                        caller,
+                        &board.summary.id,
+                        board.summary.revision,
+                    );
+                    if set_active {
+                        let updated_session = engine.store.patch_session(
+                            session_id,
+                            PatchSessionParams {
+                                active_whiteboard_id: Some(Some(board.summary.id.clone())),
+                                ..Default::default()
+                            },
+                        )?;
+                        let _ = engine.events_tx.send(WsEvent::SessionUpdated {
+                            session: updated_session,
+                        });
+                    }
+                    let _ = engine.events_tx.send(WsEvent::WhiteboardListChanged {
+                        project_id: board.summary.project_id.clone(),
+                        session_id: board.summary.session_id.clone(),
+                    });
+                    let pill = engine.store.append_message(NewMessageParams {
+                        id: None,
+                        session_id: session_id.to_string(),
+                        chain_id: turn.chain_id.clone(),
+                        parent_msg_id: None,
+                        sender_kind: SenderKind::System,
+                        sender_id: caller.to_string(),
+                        recipients: Vec::new(),
+                        kind: MessageKind::ActivityPill,
+                        content: format!(
+                            "@{caller} created whiteboard \"{}\"",
+                            board.summary.title
+                        ),
+                        turn_id: Some(turn.turn_id.clone()),
+                        metadata: json!({
+                            "kind": "whiteboard_update",
+                            "actor": caller,
+                            "board_id": board.summary.id,
+                            "board_title": board.summary.title,
+                            "revision": board.summary.revision,
+                            "changed_node_ids": [],
+                            "summary": "created board",
+                        }),
+                    })?;
+                    let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
+                        session_id: session_id.to_string(),
+                        message: pill,
+                    });
+                    created_slot = Some(board);
+                    Ok(())
+                })
+                .await?;
+
+            let board = created_slot.ok_or(SwitchError::Cancelled)?;
+            Ok(json!({
+                "board_id": board.summary.id,
+                "title": board.summary.title,
+                "revision": board.summary.revision,
+                "active": set_active,
+            }))
+        }
         other => Err(SwitchError::Validation(format!(
             "unknown switch MCP tool: {other}"
         ))),
+    }
+}
+
+fn whiteboard_owner(session: &mh_core::Session) -> (Option<&str>, Option<&str>) {
+    if let Some(pid) = session.project_id.as_deref() {
+        (Some(pid), None)
+    } else {
+        (None, Some(session.id.as_str()))
+    }
+}
+
+fn whiteboard_matches_session(board: &WhiteboardDetail, session: &mh_core::Session) -> bool {
+    if let Some(pid) = session.project_id.as_deref() {
+        board.summary.project_id.as_deref() == Some(pid) && board.summary.session_id.is_none()
+    } else {
+        board.summary.project_id.is_none()
+            && board.summary.session_id.as_deref() == Some(session.id.as_str())
+    }
+}
+
+fn resolve_target_whiteboard(
+    engine: &SwitchEngine,
+    session: &mh_core::Session,
+    explicit_board_id: Option<&str>,
+    create_default_if_missing: bool,
+) -> Result<Option<WhiteboardDetail>, SwitchError> {
+    if let Some(board_id) = explicit_board_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let board = engine.store.get_whiteboard(board_id).map_err(map_wb_err)?;
+        if !whiteboard_matches_session(&board, session) {
+            return Err(SwitchError::NotFound(format!("whiteboard {board_id}")));
+        }
+        if board.summary.archived_at.is_some() {
+            return Err(SwitchError::Validation(format!(
+                "Whiteboard '{}' ({board_id}) is archived.",
+                board.summary.title
+            )));
+        }
+        return Ok(Some(board));
+    }
+
+    if let Some(active_id) = session.active_whiteboard_id.as_deref()
+        && let Ok(board) = engine.store.get_whiteboard(active_id)
+        && whiteboard_matches_session(&board, session)
+        && board.summary.archived_at.is_none()
+    {
+        return Ok(Some(board));
+    }
+
+    let (owner_proj, owner_sess) = whiteboard_owner(session);
+    let boards = engine
+        .store
+        .list_whiteboards(owner_proj, owner_sess, false)
+        .map_err(map_wb_err)?;
+    if let Some(first) = boards.first() {
+        return Ok(Some(
+            engine.store.get_whiteboard(&first.id).map_err(map_wb_err)?,
+        ));
+    }
+    if create_default_if_missing {
+        return engine
+            .store
+            .ensure_default_whiteboard(owner_proj, owner_sess, WhiteboardAuthorKind::User, "user")
+            .map_err(map_wb_err);
+    }
+    Ok(None)
+}
+
+fn format_whiteboard_read_response(
+    board: &WhiteboardDetail,
+    detail: &str,
+    group_id: Option<&str>,
+    node_ids: Option<&[&str]>,
+) -> Value {
+    let filtered_nodes: Vec<&WhiteboardNode> = board
+        .document
+        .nodes
+        .iter()
+        .filter(|node| {
+            let matches_group =
+                group_id.is_none_or(|gid| node.id == gid || node.group_id.as_deref() == Some(gid));
+            let matches_ids = node_ids.is_none_or(|ids| ids.contains(&node.id.as_str()));
+            matches_group && matches_ids
+        })
+        .collect();
+    let included_ids: std::collections::HashSet<&str> =
+        filtered_nodes.iter().map(|n| n.id.as_str()).collect();
+
+    const BUDGET_BYTES: usize = 16_384;
+    let mut used_bytes = 256usize;
+    let mut nodes_out = Vec::new();
+    let mut truncated = false;
+
+    for node in &filtered_nodes {
+        let encoded = if detail == "full" {
+            encode_full_node(node)
+        } else {
+            encode_summary_node(node)
+        };
+        let bytes = serde_json::to_vec(&encoded).map(|v| v.len()).unwrap_or(128);
+        if !nodes_out.is_empty() && used_bytes + bytes > BUDGET_BYTES {
+            truncated = true;
+            break;
+        }
+        used_bytes += bytes;
+        nodes_out.push(encoded);
+    }
+
+    let mut edges_out = Vec::new();
+    for edge in &board.document.edges {
+        let touches_filtered = group_id.is_none() && node_ids.is_none()
+            || included_ids.contains(edge.from_node_id.as_str())
+            || included_ids.contains(edge.to_node_id.as_str());
+        if !touches_filtered {
+            continue;
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(edge.id));
+        obj.insert("from".into(), json!(edge.from_node_id));
+        obj.insert("to".into(), json!(edge.to_node_id));
+        if !edge.label.trim().is_empty() {
+            obj.insert("label".into(), json!(edge.label));
+        }
+        if edge.direction != WhiteboardEdgeDirection::Directed {
+            obj.insert("direction".into(), json!(edge.direction));
+        }
+        let val = Value::Object(obj);
+        let bytes = serde_json::to_vec(&val).map(|v| v.len()).unwrap_or(64);
+        if !edges_out.is_empty() && used_bytes + bytes > BUDGET_BYTES {
+            truncated = true;
+            break;
+        }
+        used_bytes += bytes;
+        edges_out.push(val);
+    }
+
+    let mut result = serde_json::Map::new();
+    result.insert("board_id".into(), json!(board.summary.id));
+    result.insert("title".into(), json!(board.summary.title));
+    if !board.summary.description.trim().is_empty() {
+        result.insert("description".into(), json!(board.summary.description));
+    }
+    result.insert("revision".into(), json!(board.summary.revision));
+    result.insert("detail".into(), json!(detail));
+    result.insert("nodes".into(), Value::Array(nodes_out));
+    result.insert("edges".into(), Value::Array(edges_out));
+    if truncated {
+        result.insert("truncated".into(), json!(true));
+        result.insert("total_nodes".into(), json!(filtered_nodes.len()));
+        result.insert(
+            "hint".into(),
+            json!(
+                "Response exceeded 16 KiB; pass `group_id` or `node_ids` to read specific cards."
+            ),
+        );
+    }
+    Value::Object(result)
+}
+
+fn encode_summary_node(node: &WhiteboardNode) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), json!(node.id));
+    obj.insert("kind".into(), json!(node.kind));
+    obj.insert("title".into(), json!(node.title));
+    if let Some(status) = node.status {
+        obj.insert("status".into(), json!(status));
+    }
+    if let Some(gid) = &node.group_id {
+        obj.insert("group_id".into(), json!(gid));
+    }
+    if node.locked {
+        obj.insert("locked".into(), json!(true));
+    }
+    obj.insert("author".into(), json!(node.author_id));
+    if !node.body.trim().is_empty() {
+        obj.insert(
+            "body_preview".into(),
+            json!(truncate_str(node.body.trim(), 120)),
+        );
+    }
+    if !node.checklist.is_empty() {
+        let done = node.checklist.iter().filter(|item| item.done).count();
+        obj.insert(
+            "checklist".into(),
+            json!(format!("{done}/{}", node.checklist.len())),
+        );
+    }
+    if let Some(cref) = &node.code_ref {
+        obj.insert("code_ref".into(), json!(cref));
+    }
+    if !node.annotations.is_empty() {
+        obj.insert("annotations".into(), json!(node.annotations.len()));
+    }
+    Value::Object(obj)
+}
+
+fn encode_full_node(node: &WhiteboardNode) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), json!(node.id));
+    obj.insert("kind".into(), json!(node.kind));
+    obj.insert("title".into(), json!(node.title));
+    if !node.body.is_empty() {
+        obj.insert("body".into(), json!(node.body));
+    }
+    if let Some(status) = node.status {
+        obj.insert("status".into(), json!(status));
+    }
+    if let Some(color) = &node.color {
+        obj.insert("color".into(), json!(color));
+    }
+    if let Some(gid) = &node.group_id {
+        obj.insert("group_id".into(), json!(gid));
+    }
+    if !node.checklist.is_empty() {
+        obj.insert("checklist".into(), json!(node.checklist));
+    }
+    if let Some(cref) = &node.code_ref {
+        obj.insert("code_ref".into(), json!(cref));
+    }
+    if !node.annotations.is_empty() {
+        obj.insert("annotations".into(), json!(node.annotations));
+    }
+    obj.insert("author_kind".into(), json!(node.author_kind));
+    obj.insert("author_id".into(), json!(node.author_id));
+    obj.insert("locked".into(), json!(node.locked));
+    Value::Object(obj)
+}
+
+fn map_wb_err(error: mh_store::StoreError) -> SwitchError {
+    match error {
+        mh_store::StoreError::NotFound(msg) => SwitchError::NotFound(msg),
+        mh_store::StoreError::Conflict(msg) | mh_store::StoreError::Validation(msg) => {
+            SwitchError::Validation(msg)
+        }
+        other => SwitchError::Store(other),
     }
 }

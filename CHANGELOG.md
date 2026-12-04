@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Collaborative Project Whiteboard
+
+- Added a shared **Project Whiteboard** workspace (and local board support for Quick Sessions) featuring an infinite pan-and-zoom canvas, Markdown notes, interactive task checklists with member assignees, clickable workspace code references, lazy-loaded Mermaid diagrams, group frames, and labeled connections.
+- Added token-conscious whiteboard MCP tools (`whiteboard_list`, `whiteboard_read` without coordinate bloat, `whiteboard_mutate` with semantic collision-free placement and human-card lock protection, and orchestrator-only `whiteboard_create_board`), injecting zero tokens when boards are empty or unchanged since a member's previous turn.
+- Added SQLite persistence with append-only revision history and restore, Markdown and JSON export, on-demand promotion of cards to Project Facts, a resizable desktop split pane alongside Group Chat, clickable chat update pills, and `/whiteboard`.
+
 ## 1.0.0
 
 Meta-Harness 1.0 is the first stable release. Bring multiple coding agents into one project chat, let them work in parallel, and review their combined changes before promoting them to your checkout. You can now connect GitHub, choose a private repository, and build Meta-Harness itself inside the Docker workspace.

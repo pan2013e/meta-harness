@@ -101,6 +101,7 @@ export interface Session {
   check_command_override?: string | null;
   last_check_status?: GitCheckStatus | null;
   workspace_backend_override?: WorkspaceBackend | null;
+  active_whiteboard_id?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -634,7 +635,185 @@ export type WsEvent =
   | { type: "session.deleted"; session_id: string }
   | { type: "projects.changed" }
   | { type: "session.roster_changed"; session_id: string }
-  | { type: "context.updated"; session_id: string; report: SessionContextReport };
+  | { type: "context.updated"; session_id: string; report: SessionContextReport }
+  | {
+      type: "whiteboard.updated";
+      project_id: string | null;
+      session_id: string | null;
+      board: WhiteboardDetail;
+      actor_kind: WhiteboardAuthorKind;
+      actor_id: string;
+      changed_node_ids: string[];
+      summary: string;
+    }
+  | {
+      type: "whiteboard.list_changed";
+      project_id: string | null;
+      session_id: string | null;
+    };
+
+export type WhiteboardNodeKind = "note" | "checklist" | "code_ref" | "mermaid" | "group";
+export type WhiteboardCardStatus = "draft" | "agreed" | "blocked" | "done";
+export type WhiteboardEdgeDirection = "directed" | "bidirectional" | "undirected";
+export type WhiteboardAuthorKind = "user" | "agent";
+
+export interface WhiteboardPlacementHint {
+  group_id?: string | null;
+  relative_to?: string | null;
+  position?: string | null;
+}
+
+export interface WhiteboardChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+  assignee?: string | null;
+}
+
+export interface WhiteboardChecklistItemInput {
+  id?: string;
+  text: string;
+  done?: boolean;
+  assignee?: string | null;
+}
+
+export interface WhiteboardAnnotation {
+  id: string;
+  author_kind: WhiteboardAuthorKind;
+  author_id: string;
+  text: string;
+  created_at: number;
+}
+
+export interface WhiteboardCodeRef {
+  path: string;
+  start_line?: number | null;
+  end_line?: number | null;
+  symbol?: string | null;
+  turn_id?: string | null;
+  session_id?: string | null;
+}
+
+export interface WhiteboardNode {
+  id: string;
+  kind: WhiteboardNodeKind;
+  title: string;
+  body: string;
+  status?: WhiteboardCardStatus | null;
+  color?: string | null;
+  group_id?: string | null;
+  checklist?: WhiteboardChecklistItem[];
+  code_ref?: WhiteboardCodeRef | null;
+  annotations?: WhiteboardAnnotation[];
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  author_kind: WhiteboardAuthorKind;
+  author_id: string;
+  locked: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface WhiteboardEdge {
+  id: string;
+  from_node_id: string;
+  to_node_id: string;
+  label: string;
+  direction: WhiteboardEdgeDirection;
+  author_kind: WhiteboardAuthorKind;
+  author_id: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface WhiteboardDocument {
+  nodes: WhiteboardNode[];
+  edges: WhiteboardEdge[];
+}
+
+export interface WhiteboardSummary {
+  id: string;
+  project_id?: string | null;
+  session_id?: string | null;
+  title: string;
+  description: string;
+  is_default: boolean;
+  revision: number;
+  node_count: number;
+  group_count: number;
+  edge_count: number;
+  archived_at?: number | null;
+  created_by: string;
+  updated_by: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface WhiteboardDetail extends WhiteboardSummary {
+  document: WhiteboardDocument;
+}
+
+export interface WhiteboardRevisionEntry {
+  id: number;
+  board_id: string;
+  revision: number;
+  actor_kind: WhiteboardAuthorKind;
+  actor_id: string;
+  summary: string;
+  changed_node_ids: string[];
+  created_at: number;
+}
+
+export type WhiteboardMutationOp =
+  | {
+      op: "add_node";
+      id?: string;
+      kind: WhiteboardNodeKind;
+      title: string;
+      body?: string;
+      status?: WhiteboardCardStatus;
+      color?: string;
+      group_id?: string;
+      checklist?: WhiteboardChecklistItemInput[];
+      code_ref?: WhiteboardCodeRef;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      locked?: boolean;
+      placement?: WhiteboardPlacementHint;
+    }
+  | {
+      op: "update_node";
+      id: string;
+      title?: string;
+      body?: string;
+      status?: WhiteboardCardStatus | null;
+      color?: string | null;
+      group_id?: string | null;
+      checklist?: WhiteboardChecklistItemInput[];
+      code_ref?: WhiteboardCodeRef | null;
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      locked?: boolean;
+    }
+  | { op: "delete_node"; id: string }
+  | { op: "add_annotation"; node_id: string; text: string }
+  | {
+      op: "add_edge";
+      id?: string;
+      from_node_id: string;
+      to_node_id: string;
+      label?: string;
+      direction?: WhiteboardEdgeDirection;
+    }
+  | { op: "update_edge"; id: string; label?: string; direction?: WhiteboardEdgeDirection }
+  | { op: "delete_edge"; id: string }
+  | { op: "auto_arrange"; group_id?: string };
 export interface AppUpdateCheck {
   status: "unsupported" | "no_release" | "current" | "missing_asset" | "available";
   latest_version: string | null;

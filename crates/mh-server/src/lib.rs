@@ -19,6 +19,7 @@ mod settings;
 mod skills;
 mod trajectory_image;
 mod web_preview;
+mod whiteboards;
 pub mod ws;
 
 use std::sync::Arc;
@@ -288,6 +289,40 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/memory/jobs/{job_id}",
             patch(routes::patch_memory_job).delete(routes::delete_memory_job),
+        )
+        .route(
+            "/api/projects/{id}/whiteboards",
+            get(whiteboards::list_project_whiteboards).post(whiteboards::create_project_whiteboard),
+        )
+        .route(
+            "/api/sessions/{id}/whiteboards",
+            get(whiteboards::list_session_whiteboards).post(whiteboards::create_session_whiteboard),
+        )
+        .route(
+            "/api/whiteboards/{board_id}",
+            get(whiteboards::get_whiteboard)
+                .patch(whiteboards::patch_whiteboard)
+                .delete(whiteboards::delete_whiteboard),
+        )
+        .route(
+            "/api/whiteboards/{board_id}/mutate",
+            post(whiteboards::mutate_whiteboard),
+        )
+        .route(
+            "/api/whiteboards/{board_id}/revisions",
+            get(whiteboards::list_whiteboard_revisions),
+        )
+        .route(
+            "/api/whiteboards/{board_id}/restore",
+            post(whiteboards::restore_whiteboard),
+        )
+        .route(
+            "/api/whiteboards/{board_id}/export",
+            get(whiteboards::export_whiteboard),
+        )
+        .route(
+            "/api/whiteboards/{board_id}/nodes/{node_id}/promote-fact",
+            post(whiteboards::promote_node_to_fact),
         )
         .route(
             "/api/sessions",

@@ -167,6 +167,21 @@ fn should_forward(
         WsEvent::PermissionRequested { prompt } => Some(prompt.session_id.as_str()),
         WsEvent::SessionRosterChanged { session_id }
         | WsEvent::ContextUpdated { session_id, .. } => Some(session_id.as_str()),
+        WsEvent::WhiteboardUpdated {
+            project_id,
+            session_id,
+            ..
+        }
+        | WsEvent::WhiteboardListChanged {
+            project_id,
+            session_id,
+        } => {
+            if project_id.is_some() {
+                None
+            } else {
+                session_id.as_deref()
+            }
+        }
         WsEvent::QuotaUpdated { .. }
         | WsEvent::MemoryJobCurated { .. }
         | WsEvent::MemoryFactUpdated { .. }
@@ -231,6 +246,22 @@ mod tests {
         assert!(
             matches!(multi, ClientWsCmd::SubscribeTrajectory { turn_id: None, turn_ids: Some(ids), request_id: Some(7) } if ids == ["a", "b"])
         );
+    }
+
+    #[test]
+    fn whiteboard_events_scope_by_project_or_quick_session() {
+        let empty = HashSet::new();
+        let proj_ev = WsEvent::WhiteboardListChanged {
+            project_id: Some("p1".into()),
+            session_id: None,
+        };
+        assert!(should_forward(&proj_ev, Some("other-session"), &empty));
+        let quick_ev = WsEvent::WhiteboardListChanged {
+            project_id: None,
+            session_id: Some("q1".into()),
+        };
+        assert!(should_forward(&quick_ev, Some("q1"), &empty));
+        assert!(!should_forward(&quick_ev, Some("q2"), &empty));
     }
 
     #[test]

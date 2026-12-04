@@ -3723,7 +3723,7 @@ impl SwitchEngine {
                 .chain_client_time_zone(session_id, context_chain)
                 .ok()
                 .flatten();
-            let (full_prompt, activated_skills, accounting) = self
+            let (full_prompt, activated_skills, accounting, wb_cursors) = self
                 .compose_prompt(
                     &session,
                     &member,
@@ -4079,6 +4079,14 @@ impl SwitchEngine {
                             &member.handle,
                             max_seen_seq,
                         );
+                        for (board_id, board_rev) in wb_cursors {
+                            let _ = self.store.set_member_whiteboard_cursor(
+                                session_id,
+                                &member.handle,
+                                &board_id,
+                                board_rev,
+                            );
+                        }
                     }
                     let accounting = (visible_turn && !temporary_checkout).then(|| {
                         tokio::task::spawn_blocking(move || {
@@ -4283,7 +4291,12 @@ impl SwitchEngine {
         task_brief: &str,
         purpose: &TurnPurpose,
         scope: PromptScope<'_>,
-    ) -> (String, Vec<SkillSummary>, PromptOverhead) {
+    ) -> (
+        String,
+        Vec<SkillSummary>,
+        PromptOverhead,
+        Vec<(String, i64)>,
+    ) {
         let mut buf = turn_instructions(
             &member.handle,
             purpose.is_orchestrator_turn(),
@@ -4362,6 +4375,22 @@ impl SwitchEngine {
         buf.push_str(&updates);
         accounting.mechanisms.push_str(&update_overhead);
 
+        let whiteboard_cursors = if !matches!(purpose, TurnPurpose::MemoryCuration { .. }) {
+            let (wb_block, cursors) = build_whiteboard_context_block(
+                &self.store,
+                session,
+                &member.handle,
+                scope.first_message,
+            );
+            if !wb_block.is_empty() {
+                accounting.mechanisms.push_str(&wb_block);
+                buf.push_str(&wb_block);
+            }
+            cursors
+        } else {
+            Vec::new()
+        };
+
         match purpose {
             TurnPurpose::OrchestratorTriage => {
                 let cfg = self.config.read().await.clone();
@@ -4407,7 +4436,7 @@ impl SwitchEngine {
             }
         }
 
-        (buf, activated_summaries, accounting)
+        (buf, activated_summaries, accounting, whiteboard_cursors)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5489,7 +5518,7 @@ fn build_slash_directive_prefix(cmds: &[String]) -> String {
     let mut parts = Vec::new();
     for cmd in cmds {
         match cmd.as_str() {
-            "plan" => parts.push("Slash command `/plan`: Analyze the codebase carefully and present an explicit step-by-step plan before modifying files."),
+            "plan" => parts.push("Slash command `/plan`: Analyze the codebase carefully and present an explicit step-by-step plan before modifying files. When helpful for shared understanding, inspect (`whiteboard_read`) and sketch architecture, task checklists, or diagrams on the active whiteboard (`whiteboard_mutate`, or `whiteboard_create_board` if orchestrator)."),
             "review" => parts.push("Slash command `/review`: Review recent changes critically for bugs, race conditions, security flaws, and test coverage."),
             "test" => parts.push("Slash command `/test`: Write or run tests covering the requested functionality and verify all cases pass."),
             "fix" => parts.push("Slash command `/fix`: Identify the root cause cleanly and apply a targeted, verified fix."),
@@ -5603,6 +5632,110 @@ async fn reserve_integration_turn<'a>(
             .await?,
         );
     }
+}
+
+fn build_whiteboard_context_block(
+    store: &Store,
+    session: &Session,
+    member_handle: &str,
+    first_message: bool,
+) -> (String, Vec<(String, i64)>) {
+    let (owner_proj, owner_sess) = if let Some(pid) = session.project_id.as_deref() {
+        (Some(pid), None)
+    } else {
+        (None, Some(session.id.as_str()))
+    };
+    let Ok(boards) = store.list_whiteboards(owner_proj, owner_sess, false) else {
+        return (String::new(), Vec::new());
+    };
+    let non_empty: Vec<_> = boards
+        .into_iter()
+        .filter(|b| b.node_count > 0 || b.edge_count > 0)
+        .collect();
+    if non_empty.is_empty() {
+        return (String::new(), Vec::new());
+    }
+
+    let cursors = store
+        .get_member_whiteboard_cursors(&session.id, member_handle)
+        .unwrap_or_default();
+    let active_id: Option<String> = session
+        .active_whiteboard_id
+        .as_deref()
+        .filter(|id| non_empty.iter().any(|b| b.id == *id))
+        .map(str::to_owned)
+        .or_else(|| non_empty.first().map(|b| b.id.clone()));
+
+    if first_message {
+        let mut out = String::from("<whiteboard>\n");
+        let mut seen = Vec::new();
+        for b in non_empty.iter().take(5) {
+            let active_tag = if active_id.as_deref() == Some(b.id.as_str()) {
+                " [active]"
+            } else {
+                ""
+            };
+            let line = format!(
+                "- {} \"{}\" rev={} cards={} edges={}{}\n",
+                b.id,
+                truncate_chars(&b.title, 48),
+                b.revision,
+                b.node_count,
+                b.edge_count,
+                active_tag
+            );
+            if out.len() + line.len() > 500 {
+                break;
+            }
+            out.push_str(&line);
+            seen.push((b.id.clone(), b.revision));
+        }
+        if non_empty.len() > seen.len() {
+            out.push_str(&format!(
+                "- ...{} more (call whiteboard_list)\n",
+                non_empty.len() - seen.len()
+            ));
+        }
+        out.push_str("Use whiteboard_read(board_id) for details or whiteboard_mutate to collaborate.\n</whiteboard>\n");
+        return (out, seen);
+    }
+
+    let changed: Vec<_> = non_empty
+        .into_iter()
+        .filter(|b| b.revision > cursors.get(&b.id).copied().unwrap_or(0))
+        .collect();
+    if changed.is_empty() {
+        return (String::new(), Vec::new());
+    }
+
+    let mut out = String::from("<whiteboard_updates>\n");
+    let mut seen = Vec::new();
+    for b in changed.iter().take(3) {
+        let rev_summary = store
+            .list_whiteboard_revisions(&b.id, 1)
+            .ok()
+            .and_then(|mut v| v.pop())
+            .map(|r| format!(" by {}: {}", r.actor_id, truncate_chars(&r.summary, 64)))
+            .unwrap_or_default();
+        let active_tag = if active_id.as_deref() == Some(b.id.as_str()) {
+            " [active]"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "- {} \"{}\" rev={}{}{}\n",
+            b.id,
+            truncate_chars(&b.title, 48),
+            b.revision,
+            rev_summary,
+            active_tag
+        ));
+        seen.push((b.id.clone(), b.revision));
+    }
+    out.push_str(
+        "Call whiteboard_read(board_id) for updated card details.\n</whiteboard_updates>\n",
+    );
+    (out, seen)
 }
 
 fn messages_after_compaction(messages: &[ChatMessage]) -> &[ChatMessage] {
@@ -6509,6 +6642,7 @@ mod prompt_and_tool_scope_tests {
             check_command_override: None,
             last_check_status: None,
             workspace_backend_override: None,
+            active_whiteboard_id: None,
             archived_at: None,
             created_at: 0,
             updated_at: 0,
@@ -6537,6 +6671,10 @@ mod prompt_and_tool_scope_tests {
                     assert_eq!(contains("memory_curate_job"), orchestrator && has_project);
                     assert_eq!(contains("memory_recall"), has_project);
                     assert_eq!(contains("memory_record_fact"), has_project);
+                    assert!(contains("whiteboard_list"));
+                    assert!(contains("whiteboard_read"));
+                    assert!(contains("whiteboard_mutate"));
+                    assert_eq!(contains("whiteboard_create_board"), orchestrator);
                     assert_eq!(
                         contains("peer_consult"),
                         mode == IsolationMode::WorktreePerMember
@@ -6545,6 +6683,234 @@ mod prompt_and_tool_scope_tests {
             }
         }
         assert!(runtime.tool_scope(&session, "codex").is_orchestrator);
+    }
+
+    #[tokio::test]
+    async fn whiteboard_context_and_mcp_tools_are_token_lean_and_fenced() {
+        let temp = tempfile::tempdir().unwrap();
+        let engine = SwitchEngine::new_with_paths(
+            AppConfig::default(),
+            Store::open_in_memory().unwrap(),
+            AcpSupervisor::new(300),
+            Arc::new(QuotaTracker::new()),
+            PathBuf::new(),
+            String::new(),
+            String::new(),
+            AppPaths {
+                config_dir: temp.path().join("config"),
+                data_dir: temp.path().join("data"),
+                workspaces_dir: temp.path().join("workspaces"),
+            },
+        );
+        let proj = engine
+            .store
+            .upsert_project("wb", temp.path().to_str().unwrap(), false)
+            .unwrap();
+        let (session, _members) = engine
+            .store
+            .create_session_with_members(
+                mh_store::CreateSessionParams {
+                    id: None,
+                    project_id: Some(proj.id.clone()),
+                    title: "WB Switch".into(),
+                    base_branch: None,
+                    base_commit_sha: None,
+                    integration_branch: None,
+                    integration_wt_path: None,
+                    isolation_mode: IsolationMode::SharedCwd,
+                    orchestrator_member: Some("codex".into()),
+                    confirm_before_dispatch: false,
+                    max_hops: 6,
+                    permission_policy: mh_core::PermissionPolicy::RequireApproval,
+                },
+                vec![
+                    mh_store::sessions::CreateSessionMember {
+                        handle: "codex".into(),
+                        adapter_id: "codex".into(),
+                        display_name: "Codex".into(),
+                        role: MemberRole::Orchestrator,
+                        persona_prompt: String::new(),
+                        active_model: None,
+                        active_effort: None,
+                        access: Default::default(),
+                    },
+                    mh_store::sessions::CreateSessionMember {
+                        handle: "claude".into(),
+                        adapter_id: "claude".into(),
+                        display_name: "Claude".into(),
+                        role: MemberRole::Executor,
+                        persona_prompt: String::new(),
+                        active_model: None,
+                        active_effort: None,
+                        access: Default::default(),
+                    },
+                ],
+            )
+            .unwrap();
+
+        // 0 tokens when no whiteboards or only empty default board exists
+        let (empty_ctx, empty_cursors) =
+            build_whiteboard_context_block(&engine.store, &session, "codex", true);
+        assert!(empty_ctx.is_empty());
+        assert!(empty_cursors.is_empty());
+
+        let board = engine
+            .store
+            .ensure_default_whiteboard(
+                Some(&proj.id),
+                None,
+                mh_core::WhiteboardAuthorKind::User,
+                "user",
+            )
+            .unwrap()
+            .unwrap();
+        let (still_empty_ctx, _) =
+            build_whiteboard_context_block(&engine.store, &session, "codex", true);
+        assert!(still_empty_ctx.is_empty());
+
+        // Outside an active turn, mutations are fenced
+        let fenced = crate::execute_mcp_tool(
+            &engine,
+            &session.id,
+            "codex",
+            "whiteboard_mutate",
+            json!({
+                "board_id": board.summary.id,
+                "expected_revision": 1,
+                "ops": [{ "op": "add_node", "kind": "note", "title": "Plan" }]
+            }),
+        )
+        .await;
+        assert!(matches!(fenced, Err(SwitchError::Cancelled)));
+
+        // Inside an active turn, orchestrator creates a board and executor sketches on it
+        let rt = engine.runtime(&session.id).await.unwrap();
+        let mut rx = engine.events_tx.subscribe();
+        let (signal, cancel_rx) = watch::channel(0);
+        let (life_tx, life_rx) = watch::channel(());
+        let turn_codex = ActiveMemberTurn {
+            turn_id: "t_codex".into(),
+            chain_id: "c_1".into(),
+            cancel_epoch: *rt.cancel_epoch.read().await,
+            github_generation: None,
+            cancellation: cancel_rx,
+            _cancellation_signal: signal,
+            finished: life_rx,
+            checkout: None,
+            workspace: temp.path().to_path_buf(),
+            activity: Arc::new(TurnActivity::default()),
+        };
+        let _active_codex = rt.enter_active_turn("codex", turn_codex, life_tx);
+
+        // Executor cannot create a board
+        assert!(
+            crate::execute_mcp_tool(
+                &engine,
+                &session.id,
+                "claude",
+                "whiteboard_create_board",
+                json!({ "title": "Unauthorized" }),
+            )
+            .await
+            .is_err()
+        );
+
+        let created = crate::execute_mcp_tool(
+            &engine,
+            &session.id,
+            "codex",
+            "whiteboard_create_board",
+            json!({ "title": "API Sketch", "set_active": true }),
+        )
+        .await
+        .unwrap();
+        let new_board_id = created["board_id"].as_str().unwrap().to_owned();
+        let session = engine.store.get_session(&session.id).unwrap();
+        assert_eq!(
+            session.active_whiteboard_id.as_deref(),
+            Some(new_board_id.as_str())
+        );
+
+        let (signal2, cancel_rx2) = watch::channel(0);
+        let (life_tx2, life_rx2) = watch::channel(());
+        let turn_claude = ActiveMemberTurn {
+            turn_id: "t_claude".into(),
+            chain_id: "c_1".into(),
+            cancel_epoch: *rt.cancel_epoch.read().await,
+            github_generation: None,
+            cancellation: cancel_rx2,
+            _cancellation_signal: signal2,
+            finished: life_rx2,
+            checkout: None,
+            workspace: temp.path().to_path_buf(),
+            activity: Arc::new(TurnActivity::default()),
+        };
+        let _active_claude = rt.enter_active_turn("claude", turn_claude, life_tx2);
+
+        let mutated = crate::execute_mcp_tool(
+            &engine,
+            &session.id,
+            "claude",
+            "whiteboard_mutate",
+            json!({
+                "expected_revision": 1,
+                "ops": [
+                    { "op": "add_node", "id": "n1", "kind": "note", "title": "Endpoint", "body": "POST /api/login" },
+                    { "op": "add_node", "id": "n2", "kind": "checklist", "title": "Steps", "checklist": [{ "text": "Add handler" }] },
+                    { "op": "add_edge", "from_node_id": "n1", "to_node_id": "n2", "label": "feeds" }
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mutated["revision"], 2);
+        assert_eq!(mutated["board_id"], new_board_id);
+
+        // Verify ActivityPill was emitted with whiteboard_update metadata
+        let mut saw_pill = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let WsEvent::SwitchActivityPill { message, .. } = ev
+                && message.metadata["kind"] == "whiteboard_update"
+                && message.metadata["board_id"] == new_board_id
+            {
+                saw_pill = true;
+            }
+        }
+        assert!(saw_pill);
+
+        // First message context for codex sees the board; advancing cursor makes subsequent turn 0 tokens
+        let (ctx1, cursors1) =
+            build_whiteboard_context_block(&engine.store, &session, "codex", false);
+        assert!(ctx1.contains("<whiteboard_updates>"));
+        assert!(ctx1.contains("API Sketch"));
+        assert!(ctx1.len() <= 600);
+        for (bid, rev) in cursors1 {
+            engine
+                .store
+                .set_member_whiteboard_cursor(&session.id, "codex", &bid, rev)
+                .unwrap();
+        }
+        let (ctx2, cursors2) =
+            build_whiteboard_context_block(&engine.store, &session, "codex", false);
+        assert!(ctx2.is_empty());
+        assert!(cursors2.is_empty());
+
+        // whiteboard_read omits coordinates (x, y, w, h)
+        let read_res = crate::execute_mcp_tool(
+            &engine,
+            &session.id,
+            "codex",
+            "whiteboard_read",
+            json!({ "board_id": new_board_id }),
+        )
+        .await
+        .unwrap();
+        let node0 = &read_res["nodes"][0];
+        assert!(node0.get("x").is_none());
+        assert!(node0.get("y").is_none());
+        assert!(node0.get("w").is_none());
+        assert!(node0.get("h").is_none());
+        assert_eq!(read_res["detail"], "summary");
     }
 }
 

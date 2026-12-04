@@ -50,6 +50,10 @@ const switchActions: Record<string, [action: string, completed: string]> = {
   skill_read: ["read an agent skill", "read an agent skill"],
   orchestrator_dispatch: ["request a task handoff", "requested a task handoff"],
   memory_curate_job: ["save a job summary", "saved a job summary"],
+  whiteboard_list: ["list whiteboards", "listed whiteboards"],
+  whiteboard_read: ["read the whiteboard", "read the whiteboard"],
+  whiteboard_mutate: ["update the whiteboard", "updated the whiteboard"],
+  whiteboard_create_board: ["create a whiteboard", "created a whiteboard"],
 };
 
 type ToolLabelFields = Pick<ToolEntry, "title" | "name" | "status">;

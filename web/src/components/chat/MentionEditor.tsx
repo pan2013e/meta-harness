@@ -22,6 +22,7 @@ export const DEFAULT_SLASH_COMMANDS: ReadonlyMap<string, SlashCommandKind> = new
   ["diff", "action"],
   ["shell", "action"],
   ["memory", "action"],
+  ["whiteboard", "action"],
   ["new", "action"],
   ["archive", "action"],
 ]);

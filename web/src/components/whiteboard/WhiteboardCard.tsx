@@ -1,0 +1,670 @@
+import { useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  Bot,
+  Brain,
+  Check,
+  CheckSquare,
+  Code2,
+  ExternalLink,
+  FileCode2,
+  FolderKanban,
+  GitBranch,
+  Lock,
+  MessageSquarePlus,
+  MessageSquareQuote,
+  Pencil,
+  Plus,
+  StickyNote,
+  Trash2,
+  Unlock,
+  User,
+  X,
+} from "lucide-react";
+import type {
+  SessionMember,
+  WhiteboardCardStatus,
+  WhiteboardChecklistItem,
+  WhiteboardMutationOp,
+  WhiteboardNode,
+  WhiteboardNodeKind,
+} from "../../types/api";
+import { MarkdownBlock } from "../common/MarkdownBlock";
+import { MermaidDiagram } from "./MermaidDiagram";
+
+export type PortSide = "top" | "right" | "bottom" | "left";
+
+const KIND_ICONS: Record<WhiteboardNodeKind, typeof StickyNote> = {
+  note: StickyNote,
+  checklist: CheckSquare,
+  code_ref: FileCode2,
+  mermaid: GitBranch,
+  group: FolderKanban,
+};
+
+const STATUS_META: Record<WhiteboardCardStatus, { label: string; badge: string }> = {
+  draft: { label: "Draft", badge: "bg-elevated text-ink-muted border-line" },
+  agreed: { label: "Agreed", badge: "bg-pos-soft text-pos border-pos/30" },
+  blocked: { label: "Blocked", badge: "bg-neg-soft text-neg border-neg/30" },
+  done: { label: "Done", badge: "bg-brand-soft text-brand-ink border-brand/30" },
+};
+
+const STATUS_ORDER: WhiteboardCardStatus[] = ["draft", "agreed", "blocked", "done"];
+
+const COLOR_STYLES: Record<string, { border: string; headerBg: string; dot: string }> = {
+  default: { border: "border-line-strong", headerBg: "bg-elevated/70", dot: "bg-ink-muted" },
+  brand: { border: "border-brand/45", headerBg: "bg-brand-soft/65", dot: "bg-brand" },
+  pos: { border: "border-pos/45", headerBg: "bg-pos-soft/65", dot: "bg-pos" },
+  warn: { border: "border-warn/45", headerBg: "bg-warn-soft/65", dot: "bg-warn" },
+  neg: { border: "border-neg/45", headerBg: "bg-neg-soft/65", dot: "bg-neg" },
+  skill: { border: "border-skill/45", headerBg: "bg-skill-soft/65", dot: "bg-skill" },
+};
+
+const COLOR_KEYS = ["default", "brand", "pos", "warn", "neg", "skill"] as const;
+
+export function WhiteboardCard({
+  node,
+  selected,
+  highlighted,
+  dimmed,
+  zoom,
+  sessionId,
+  canPromoteToFact,
+  members,
+  groupChildrenCount = 0,
+  onSelect,
+  onStartDrag,
+  onStartResize,
+  onStartConnect,
+  onEndConnect,
+  connectingActive,
+  onMutate,
+  onOpenFile,
+  onDiscussInChat,
+  onPromoteToFact,
+}: {
+  node: WhiteboardNode;
+  selected: boolean;
+  highlighted: boolean;
+  dimmed: boolean;
+  zoom: number;
+  sessionId: string | null;
+  canPromoteToFact: boolean;
+  members: SessionMember[];
+  groupChildrenCount?: number;
+  onSelect: () => void;
+  onStartDrag: (event: ReactPointerEvent<HTMLElement>) => void;
+  onStartResize: (event: ReactPointerEvent<HTMLElement>) => void;
+  onStartConnect: (side: PortSide, event: ReactPointerEvent<HTMLButtonElement>) => void;
+  onEndConnect: () => void;
+  connectingActive: boolean;
+  onMutate: (ops: WhiteboardMutationOp[]) => Promise<void>;
+  onOpenFile: (path: string) => void;
+  onDiscussInChat: (node: WhiteboardNode) => void;
+  onPromoteToFact: (node: WhiteboardNode) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [mermaidMode, setMermaidMode] = useState<"preview" | "source">("preview");
+  const [draftTitle, setDraftTitle] = useState(node.title);
+  const [draftBody, setDraftBody] = useState(node.body);
+  const [draftPath, setDraftPath] = useState(node.code_ref?.path ?? "");
+  const [draftStartLine, setDraftStartLine] = useState(node.code_ref?.start_line ? String(node.code_ref.start_line) : "");
+  const [draftEndLine, setDraftEndLine] = useState(node.code_ref?.end_line ? String(node.code_ref.end_line) : "");
+  const [draftSymbol, setDraftSymbol] = useState(node.code_ref?.symbol ?? "");
+
+  const [newTaskText, setNewTaskText] = useState("");
+  const [newTaskAssignee, setNewTaskAssignee] = useState("");
+  const [annotationsOpen, setAnnotationsOpen] = useState((node.annotations?.length ?? 0) > 0);
+  const [newAnnotation, setNewAnnotation] = useState("");
+  const [colorMenuOpen, setColorMenuOpen] = useState(false);
+
+  const Icon = KIND_ICONS[node.kind];
+  const colorMeta = COLOR_STYLES[node.color ?? "default"] ?? COLOR_STYLES.default;
+  const isGroup = node.kind === "group";
+  const checklist = node.checklist ?? [];
+  const annotations = node.annotations ?? [];
+  const doneCount = checklist.filter((i) => i.done).length;
+
+  const beginEdit = () => {
+    setDraftTitle(node.title);
+    setDraftBody(node.body);
+    setDraftPath(node.code_ref?.path ?? "");
+    setDraftStartLine(node.code_ref?.start_line ? String(node.code_ref.start_line) : "");
+    setDraftEndLine(node.code_ref?.end_line ? String(node.code_ref.end_line) : "");
+    setDraftSymbol(node.code_ref?.symbol ?? "");
+    setEditing(true);
+  };
+
+  const commitEdit = async () => {
+    const startNum = draftStartLine.trim() ? Number.parseInt(draftStartLine, 10) : undefined;
+    const endNum = draftEndLine.trim() ? Number.parseInt(draftEndLine, 10) : undefined;
+    const codeRefPatch =
+      node.kind === "code_ref" && draftPath.trim()
+        ? {
+            path: draftPath.trim(),
+            ...(Number.isFinite(startNum) ? { start_line: startNum } : {}),
+            ...(Number.isFinite(endNum) ? { end_line: endNum } : {}),
+            ...(draftSymbol.trim() ? { symbol: draftSymbol.trim() } : {}),
+          }
+        : undefined;
+    await onMutate([
+      {
+        op: "update_node",
+        id: node.id,
+        title: draftTitle.trim() || node.title,
+        body: draftBody,
+        ...(codeRefPatch !== undefined ? { code_ref: codeRefPatch } : {}),
+      },
+    ]);
+    setEditing(false);
+  };
+
+  const cycleStatus = () => {
+    const currentIdx = node.status ? STATUS_ORDER.indexOf(node.status) : -1;
+    const next = STATUS_ORDER[(currentIdx + 1) % STATUS_ORDER.length];
+    void onMutate([{ op: "update_node", id: node.id, status: next }]);
+  };
+
+  const toggleChecklistItem = (itemId: string) => {
+    const next = checklist.map((item): WhiteboardChecklistItem =>
+      item.id === itemId ? { ...item, done: !item.done } : item
+    );
+    void onMutate([{ op: "update_node", id: node.id, checklist: next }]);
+  };
+
+  const removeChecklistItem = (itemId: string) => {
+    const next = checklist.filter((item) => item.id !== itemId);
+    void onMutate([{ op: "update_node", id: node.id, checklist: next }]);
+  };
+
+  const addChecklistItem = () => {
+    const text = newTaskText.trim();
+    if (!text) return;
+    const next = [
+      ...checklist,
+      {
+        text,
+        done: false,
+        ...(newTaskAssignee ? { assignee: newTaskAssignee } : {}),
+      },
+    ];
+    setNewTaskText("");
+    void onMutate([{ op: "update_node", id: node.id, checklist: next }]);
+  };
+
+  const submitAnnotation = () => {
+    const text = newAnnotation.trim();
+    if (!text) return;
+    setNewAnnotation("");
+    setAnnotationsOpen(true);
+    void onMutate([{ op: "add_annotation", node_id: node.id, text }]);
+  };
+
+  const portButtons: Array<{ side: PortSide; posClass: string; label: string }> = [
+    { side: "top", posClass: "-top-2 left-1/2 -translate-x-1/2", label: "Connect from top" },
+    { side: "right", posClass: "-right-2 top-1/2 -translate-y-1/2", label: "Connect from right" },
+    { side: "bottom", posClass: "-bottom-2 left-1/2 -translate-x-1/2", label: "Connect from bottom" },
+    { side: "left", posClass: "-left-2 top-1/2 -translate-y-1/2", label: "Connect from left" },
+  ];
+
+  const effectiveZoom = Math.max(0.25, zoom);
+
+  return (
+    <article
+      data-wb-node-id={node.id}
+      tabIndex={0}
+      onPointerDown={(e) => {
+        if (connectingActive) return;
+        e.stopPropagation();
+        onSelect();
+      }}
+      onPointerUp={() => {
+        if (connectingActive) onEndConnect();
+      }}
+      style={{
+        left: node.x,
+        top: node.y,
+        width: node.w,
+        height: node.h,
+        zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
+      }}
+      className={`group/card absolute flex flex-col rounded-xl border transition-[box-shadow,opacity] ${colorMeta.border} ${
+        isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
+      } ${selected ? "ring-2 ring-brand/70 shadow-lg" : ""} ${
+        highlighted ? "ring-2 ring-brand shadow-[0_0_24px_rgba(99,102,241,0.35)] motion-safe:animate-pulse" : ""
+      } ${dimmed ? "opacity-30" : "opacity-100"}`}
+    >
+      {/* Connector ports */}
+      {portButtons.map((port) => (
+        <button
+          key={port.side}
+          type="button"
+          aria-label={port.label}
+          title="Drag to connect"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            onStartConnect(port.side, e);
+          }}
+          className={`absolute z-30 h-3.5 w-3.5 rounded-full border-2 border-panel bg-brand opacity-0 transition-opacity group-hover/card:opacity-100 hover:scale-125 focus:opacity-100 ${port.posClass}`}
+        />
+      ))}
+
+      {/* Card Header (Drag handle) */}
+      <header
+        onPointerDown={(e) => {
+          if (editing || (e.target instanceof Element && e.target.closest("button, input, select"))) return;
+          onStartDrag(e);
+        }}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          beginEdit();
+        }}
+        className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-[11px] border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
+      >
+        <Icon className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
+        {editing ? (
+          <input
+            type="text"
+            aria-label="Card title"
+            value={draftTitle}
+            onChange={(e) => setDraftTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void commitEdit(); }
+              if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
+            }}
+            className="min-w-0 flex-1 rounded border border-line-strong bg-panel px-1.5 py-0.5 text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
+          />
+        ) : (
+          <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-ink" title={node.title}>
+            {node.title}
+          </h3>
+        )}
+
+        {isGroup && groupChildrenCount > 0 && (
+          <span className="rounded bg-panel/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+            {groupChildrenCount}
+          </span>
+        )}
+
+        {!isGroup && (
+          <button
+            type="button"
+            onClick={cycleStatus}
+            title="Click to cycle status"
+            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+              node.status ? STATUS_META[node.status].badge : "border-line bg-panel/60 text-ink-muted"
+            }`}
+          >
+            {node.status ? STATUS_META[node.status].label : "Status"}
+          </button>
+        )}
+
+        <span
+          title={node.author_kind === "agent" ? `Created by @${node.author_id}` : `Created by ${node.author_id}`}
+          className="hidden items-center gap-0.5 rounded bg-panel/70 px-1 py-0.5 text-[10px] text-ink-muted sm:inline-flex"
+        >
+          {node.author_kind === "agent" ? <Bot className="h-2.5 w-2.5 text-brand-ink" /> : <User className="h-2.5 w-2.5" />}
+          {node.author_kind === "agent" ? `@${node.author_id}` : node.author_id}
+        </span>
+
+        {/* Hover actions */}
+        <div className="relative flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/card:opacity-100">
+          {node.kind === "mermaid" && !editing && (
+            <button
+              type="button"
+              title={mermaidMode === "preview" ? "Edit Mermaid source" : "Show diagram preview"}
+              onClick={() => setMermaidMode((m) => (m === "preview" ? "source" : "preview"))}
+              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <Code2 className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            title={colorMenuOpen ? "Close color picker" : "Card color"}
+            onClick={() => setColorMenuOpen((open) => !open)}
+            className="rounded p-1 hover:bg-hover"
+          >
+            <span className={`block h-2.5 w-2.5 rounded-full ${colorMeta.dot}`} />
+          </button>
+          {colorMenuOpen && (
+            <div className="absolute right-0 top-full z-30 mt-1 flex items-center gap-1 rounded-lg border border-line bg-panel p-1.5 shadow-lg">
+              {COLOR_KEYS.map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-label={`Color ${key}`}
+                  onClick={() => {
+                    setColorMenuOpen(false);
+                    void onMutate([{ op: "update_node", id: node.id, color: key === "default" ? null : key }]);
+                  }}
+                  className={`h-4 w-4 rounded-full border border-line ${COLOR_STYLES[key].dot} hover:scale-110`}
+                />
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            title={node.locked ? "Protected from agent edits (click to unlock)" : "Agents can edit (click to lock)"}
+            onClick={() => void onMutate([{ op: "update_node", id: node.id, locked: !node.locked }])}
+            className={`rounded p-1 hover:bg-hover ${node.locked ? "text-warn" : "text-ink-muted"}`}
+          >
+            {node.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+          </button>
+          {!editing && (
+            <button
+              type="button"
+              title="Edit card"
+              onClick={beginEdit}
+              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+            >
+              <Pencil className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            title="Discuss in chat"
+            onClick={() => onDiscussInChat(node)}
+            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-brand-ink"
+          >
+            <MessageSquareQuote className="h-3 w-3" />
+          </button>
+          {canPromoteToFact && !isGroup && (
+            <button
+              type="button"
+              title="Promote to Project Memory fact"
+              onClick={() => onPromoteToFact(node)}
+              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-pos"
+            >
+              <Brain className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={`Delete ${node.title}`}
+            title="Delete card"
+            onClick={() => void onMutate([{ op: "delete_node", id: node.id }])}
+            className="rounded p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        </div>
+      </header>
+
+      {/* Card Body */}
+      <div
+        data-wb-scrollable="true"
+        className={`min-h-0 flex-1 overflow-y-auto px-3 py-2 text-xs ${isGroup ? "pointer-events-none" : ""}`}
+      >
+        {editing ? (
+          <div className="flex h-full flex-col gap-2">
+            {node.kind === "code_ref" && (
+              <div className="grid grid-cols-12 gap-1.5">
+                <input
+                  type="text"
+                  placeholder="path/to/file.rs"
+                  value={draftPath}
+                  onChange={(e) => setDraftPath(e.target.value)}
+                  className="col-span-6 rounded border border-line bg-inset px-2 py-1 font-mono text-[11px] text-ink"
+                />
+                <input
+                  type="text"
+                  placeholder="Start"
+                  value={draftStartLine}
+                  onChange={(e) => setDraftStartLine(e.target.value)}
+                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-[11px] text-ink"
+                />
+                <input
+                  type="text"
+                  placeholder="End"
+                  value={draftEndLine}
+                  onChange={(e) => setDraftEndLine(e.target.value)}
+                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-[11px] text-ink"
+                />
+                <input
+                  type="text"
+                  placeholder="Symbol"
+                  value={draftSymbol}
+                  onChange={(e) => setDraftSymbol(e.target.value)}
+                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-[11px] text-ink"
+                />
+              </div>
+            )}
+            <textarea
+              aria-label="Card content"
+              value={draftBody}
+              onChange={(e) => setDraftBody(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void commitEdit(); }
+                if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
+              }}
+              placeholder={node.kind === "mermaid" ? "flowchart LR\n  Client --> API" : "Write notes in Markdown…"}
+              className={`min-h-16 flex-1 resize-none rounded-lg border border-line bg-inset p-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand ${
+                node.kind === "mermaid" ? "font-mono text-[11px]" : ""
+              }`}
+            />
+            <div className="flex items-center justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-ink-muted hover:bg-hover"
+              >
+                <X className="h-3 w-3" /> Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void commitEdit()}
+                className="inline-flex items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-[11px] font-medium text-white hover:bg-brand-hover"
+              >
+                <Check className="h-3 w-3" /> Save
+              </button>
+            </div>
+          </div>
+        ) : node.kind === "group" ? (
+          node.body ? <p className="text-[11px] text-ink-muted">{node.body}</p> : null
+        ) : node.kind === "mermaid" ? (
+          mermaidMode === "source" ? (
+            <div className="flex h-full flex-col gap-1.5">
+              <pre className="flex-1 overflow-auto rounded-lg bg-inset p-2 font-mono text-[11px] text-ink-soft">{node.body}</pre>
+              <button
+                type="button"
+                onClick={beginEdit}
+                className="self-end rounded border border-line px-2 py-0.5 text-[11px] text-ink-soft hover:bg-hover"
+              >
+                Edit diagram
+              </button>
+            </div>
+          ) : (
+            <MermaidDiagram code={node.body} onOpenSource={beginEdit} className="min-h-[120px]" />
+          )
+        ) : node.kind === "code_ref" ? (
+          <div className="space-y-2">
+            {node.code_ref ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={!sessionId}
+                  onClick={() => onOpenFile(node.code_ref!.path)}
+                  title={sessionId ? `Open ${node.code_ref.path}` : "Open a session to preview workspace files"}
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand-soft px-2 py-1 font-mono text-[11px] text-brand-ink hover:brightness-110 disabled:opacity-60"
+                >
+                  <FileCode2 className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {node.code_ref.path}
+                    {node.code_ref.start_line ? `:${node.code_ref.start_line}${node.code_ref.end_line && node.code_ref.end_line > node.code_ref.start_line ? `-${node.code_ref.end_line}` : ""}` : ""}
+                  </span>
+                  {sessionId && <ExternalLink className="h-2.5 w-2.5 shrink-0" />}
+                </button>
+                {node.code_ref.symbol && (
+                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-soft">
+                    {node.code_ref.symbol}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <button type="button" onClick={beginEdit} className="text-[11px] text-brand-ink hover:underline">
+                + Attach workspace file path
+              </button>
+            )}
+            {node.body && <MarkdownBlock content={node.body} sessionId={sessionId} />}
+          </div>
+        ) : node.kind === "checklist" ? (
+          <div className="space-y-2">
+            {checklist.length > 0 && (
+              <div className="flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-inset">
+                  <div
+                    className="h-full rounded-full bg-pos transition-all"
+                    style={{ width: `${Math.round((doneCount / checklist.length) * 100)}%` }}
+                  />
+                </div>
+                <span className="font-mono text-[10px] text-ink-muted">{doneCount}/{checklist.length}</span>
+              </div>
+            )}
+            <ul className="space-y-1">
+              {checklist.map((item) => (
+                <li key={item.id} className="group/item flex items-start gap-1.5 rounded px-1 py-0.5 hover:bg-hover/40">
+                  <input
+                    type="checkbox"
+                    checked={item.done}
+                    onChange={() => toggleChecklistItem(item.id)}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-brand"
+                  />
+                  <span className={`min-w-0 flex-1 break-words text-xs ${item.done ? "text-ink-muted line-through" : "text-ink"}`}>
+                    {item.text}
+                  </span>
+                  {item.assignee && (
+                    <span className="shrink-0 rounded bg-brand-soft px-1 py-0.5 text-[10px] text-brand-ink">
+                      @{item.assignee}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.text}`}
+                    onClick={() => removeChecklistItem(item.id)}
+                    className="shrink-0 rounded p-0.5 text-ink-muted opacity-0 group-hover/item:opacity-100 hover:text-neg"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                addChecklistItem();
+              }}
+              className="flex items-center gap-1 pt-1"
+            >
+              <input
+                type="text"
+                placeholder="Add task…"
+                value={newTaskText}
+                onChange={(e) => setNewTaskText(e.target.value)}
+                className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1 text-[11px] text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+              />
+              {members.length > 0 && (
+                <select
+                  aria-label="Task assignee"
+                  value={newTaskAssignee}
+                  onChange={(e) => setNewTaskAssignee(e.target.value)}
+                  className="max-w-20 rounded border border-line bg-inset px-1 py-1 text-[10px] text-ink-soft"
+                >
+                  <option value="">@</option>
+                  {members.map((m) => (
+                    <option key={m.handle} value={m.handle}>@{m.handle}</option>
+                  ))}
+                </select>
+              )}
+              <button
+                type="submit"
+                aria-label="Add checklist item"
+                className="rounded border border-line bg-elevated p-1 text-ink-soft hover:bg-hover hover:text-ink"
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div onDoubleClick={(e) => { e.stopPropagation(); beginEdit(); }} className="min-h-[40px]">
+            {node.body.trim() ? (
+              <MarkdownBlock content={node.body} sessionId={sessionId} />
+            ) : (
+              <button
+                type="button"
+                onClick={beginEdit}
+                className="text-left text-[11px] italic text-ink-muted hover:text-ink-soft"
+              >
+                Double-click to write notes…
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Annotations Footer */}
+      {!isGroup && (
+        <footer className="shrink-0 border-t border-line/70 px-2.5 py-1 text-[11px]">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setAnnotationsOpen((o) => !o)}
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-ink-muted hover:text-ink"
+            >
+              <MessageSquarePlus className="h-3 w-3" />
+              {annotations.length > 0 ? `${annotations.length} note${annotations.length === 1 ? "" : "s"}` : "Add note"}
+            </button>
+          </div>
+          {annotationsOpen && (
+            <div className="mt-1.5 space-y-1">
+              {annotations.map((ann) => (
+                <div key={ann.id} className="rounded-md bg-inset/80 px-2 py-1 text-[11px] text-ink-soft">
+                  <span className={`mr-1 font-medium ${ann.author_kind === "agent" ? "text-brand-ink" : "text-ink"}`}>
+                    {ann.author_kind === "agent" ? `@${ann.author_id}` : ann.author_id}:
+                  </span>
+                  <span>{ann.text}</span>
+                </div>
+              ))}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  submitAnnotation();
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  type="text"
+                  placeholder="Add quick annotation…"
+                  value={newAnnotation}
+                  onChange={(e) => setNewAnnotation(e.target.value)}
+                  className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-[11px] text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                />
+                <button
+                  type="submit"
+                  className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-ink-soft hover:bg-hover hover:text-ink"
+                >
+                  Post
+                </button>
+              </form>
+            </div>
+          )}
+        </footer>
+      )}
+
+      {/* Resize Handle */}
+      <div
+        role="presentation"
+        title="Drag to resize"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          onStartResize(e);
+        }}
+        style={{ transform: `scale(${Math.min(1.4, 1 / effectiveZoom)})`, transformOrigin: "bottom right" }}
+        className="absolute bottom-0.5 right-0.5 h-3.5 w-3.5 cursor-nwse-resize opacity-0 transition-opacity group-hover/card:opacity-80"
+      >
+        <svg viewBox="0 0 12 12" className="h-full w-full text-ink-muted">
+          <path d="M10 2L2 10M10 6L6 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      </div>
+    </article>
+  );
+}

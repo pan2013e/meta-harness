@@ -1522,6 +1522,8 @@ pub struct PatchSessionRequest {
     pub check_command_override: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub workspace_backend_override: Option<Option<mh_core::WorkspaceBackendKind>>,
+    #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
+    pub active_whiteboard_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1700,6 +1702,25 @@ pub async fn patch_session(
         body.workspace_backend_override.flatten(),
         existing.isolation_mode == IsolationMode::WorktreePerMember,
     )?;
+    if let Some(Some(wb_id)) = body.active_whiteboard_id.as_ref() {
+        let board = state
+            .switch
+            .store
+            .get_whiteboard(wb_id)
+            .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
+        let same_owner = if let Some(pid) = existing.project_id.as_deref() {
+            board.summary.project_id.as_deref() == Some(pid) && board.summary.session_id.is_none()
+        } else {
+            board.summary.project_id.is_none()
+                && board.summary.session_id.as_deref() == Some(existing.id.as_str())
+        };
+        if !same_owner || board.summary.archived_at.is_some() {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Selected whiteboard is not active in this workspace.",
+            ));
+        }
+    }
     let mut archived_at_patch: Option<Option<i64>> = None;
     let mut recovery_warnings = Vec::new();
     let _shell_cleanup;
@@ -1825,6 +1846,7 @@ pub async fn patch_session(
             guidance_mode: body.guidance_mode,
             check_command_override,
             workspace_backend_override: body.workspace_backend_override,
+            active_whiteboard_id: body.active_whiteboard_id,
         },
     );
     if matches!(archived_at_patch, Some(Some(_))) && patched.is_err() {

@@ -143,6 +143,8 @@ pub struct Session {
     pub last_check_status: Option<GitCheckStatus>,
     #[serde(default)]
     pub workspace_backend_override: Option<WorkspaceBackendKind>,
+    #[serde(default)]
+    pub active_whiteboard_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -836,5 +838,20 @@ pub enum WsEvent {
     ContextUpdated {
         session_id: String,
         report: SessionContextReport,
+    },
+    #[serde(rename = "whiteboard.updated")]
+    WhiteboardUpdated {
+        project_id: Option<String>,
+        session_id: Option<String>,
+        board: crate::WhiteboardDetail,
+        actor_kind: crate::WhiteboardAuthorKind,
+        actor_id: String,
+        changed_node_ids: Vec<String>,
+        summary: String,
+    },
+    #[serde(rename = "whiteboard.list_changed")]
+    WhiteboardListChanged {
+        project_id: Option<String>,
+        session_id: Option<String>,
     },
 }

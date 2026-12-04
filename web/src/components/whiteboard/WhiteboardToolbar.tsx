@@ -1,0 +1,450 @@
+import { useState } from "react";
+import {
+  Archive,
+  ArchiveRestore,
+  ChevronDown,
+  Columns2,
+  Copy,
+  Download,
+  History,
+  LayoutGrid,
+  Maximize2,
+  Pencil,
+  Pin,
+  Plus,
+  Redo2,
+  Search,
+  Trash2,
+  Undo2,
+  X,
+} from "lucide-react";
+import type { WhiteboardDetail, WhiteboardRevisionEntry, WhiteboardSummary } from "../../types/api";
+import { HistoryPopover } from "./HistoryPopover";
+
+export function WhiteboardToolbar({
+  boards,
+  activeBoard,
+  sessionActiveBoardId,
+  hasActiveSession,
+  includeArchived,
+  isSplit,
+  canSplit,
+  canUndo,
+  canRedo,
+  searchQuery,
+  revisions,
+  revisionsLoading,
+  onSelectBoard,
+  onToggleIncludeArchived,
+  onCreateBoard,
+  onRenameBoard,
+  onArchiveBoard,
+  onDeleteBoard,
+  onFocusForSession,
+  onSearchChange,
+  onUndo,
+  onRedo,
+  onAutoArrange,
+  onOpenHistory,
+  onRestoreRevision,
+  onExportDownload,
+  onCopyMarkdown,
+  onToggleSplit,
+  onCloseSplit,
+}: {
+  boards: WhiteboardSummary[];
+  activeBoard: WhiteboardDetail | null;
+  sessionActiveBoardId: string | null | undefined;
+  hasActiveSession: boolean;
+  includeArchived: boolean;
+  isSplit: boolean;
+  canSplit: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+  searchQuery: string;
+  revisions: WhiteboardRevisionEntry[];
+  revisionsLoading: boolean;
+  onSelectBoard: (boardId: string) => void;
+  onToggleIncludeArchived: (include: boolean) => void;
+  onCreateBoard: (title: string) => Promise<void>;
+  onRenameBoard: (boardId: string, title: string) => Promise<void>;
+  onArchiveBoard: (boardId: string, archived: boolean) => Promise<void>;
+  onDeleteBoard: (boardId: string) => Promise<void>;
+  onFocusForSession: (boardId: string | null) => Promise<void>;
+  onSearchChange: (q: string) => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onAutoArrange: () => void;
+  onOpenHistory: () => void;
+  onRestoreRevision: (revision: number) => void;
+  onExportDownload: (format: "markdown" | "json") => void;
+  onCopyMarkdown: () => void;
+  onToggleSplit: () => void;
+  onCloseSplit?: () => void;
+}) {
+  const [boardMenuOpen, setBoardMenuOpen] = useState(false);
+  const [creatingTitle, setCreatingTitle] = useState("");
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+
+  const isSessionFocused = Boolean(activeBoard && sessionActiveBoardId === activeBoard.id);
+
+  return (
+    <div className="relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-panel px-2.5 py-1.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {/* Board selector dropdown */}
+        <div className="relative">
+          <button
+            type="button"
+            aria-expanded={boardMenuOpen}
+            onClick={() => {
+              setBoardMenuOpen((o) => !o);
+              setHistoryOpen(false);
+              setExportOpen(false);
+            }}
+            className="inline-flex max-w-52 items-center gap-1.5 rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-hover"
+          >
+            <span className="truncate">{activeBoard?.title ?? "Select Whiteboard"}</span>
+            {activeBoard && (
+              <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                r{activeBoard.revision}
+              </span>
+            )}
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+          </button>
+
+          {boardMenuOpen && (
+            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-line bg-panel p-1.5 shadow-xl">
+              <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                {boards.map((b) => {
+                  const current = activeBoard?.id === b.id;
+                  const renaming = renamingId === b.id;
+                  const confirmingDelete = confirmDeleteId === b.id;
+                  return (
+                    <div
+                      key={b.id}
+                      className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs ${
+                        current ? "bg-brand-soft text-ink" : "text-ink-soft hover:bg-hover"
+                      }`}
+                    >
+                      {renaming ? (
+                        <form
+                          className="flex flex-1 items-center gap-1"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            if (renameText.trim()) {
+                              void onRenameBoard(b.id, renameText.trim());
+                            }
+                            setRenamingId(null);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameText}
+                            onChange={(e) => setRenameText(e.target.value)}
+                            className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink"
+                          />
+                          <button type="submit" className="rounded bg-brand px-1.5 py-0.5 text-[10px] text-white">
+                            Save
+                          </button>
+                        </form>
+                      ) : confirmingDelete ? (
+                        <div className="flex flex-1 items-center justify-between gap-2">
+                          <span className="truncate text-[11px] text-neg">Delete “{b.title}”?</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteId(null);
+                                void onDeleteBoard(b.id);
+                              }}
+                              className="rounded bg-neg px-1.5 py-0.5 text-[10px] font-medium text-white"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded border border-line px-1.5 py-0.5 text-[10px]"
+                            >
+                              Keep
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBoardMenuOpen(false);
+                              onSelectBoard(b.id);
+                            }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+                          >
+                            <span className="truncate font-medium">
+                              {b.title}
+                              {b.archived_at != null && " (archived)"}
+                            </span>
+                            <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                              {b.node_count}
+                            </span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
+                            <button
+                              type="button"
+                              title="Rename board"
+                              onClick={() => {
+                                setRenamingId(b.id);
+                                setRenameText(b.title);
+                              }}
+                              className="rounded p-1 hover:bg-panel"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              title={b.archived_at != null ? "Restore board" : "Archive board"}
+                              onClick={() => void onArchiveBoard(b.id, b.archived_at == null)}
+                              className="rounded p-1 hover:bg-panel"
+                            >
+                              {b.archived_at != null ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
+                            </button>
+                            {!b.is_default && (
+                              <button
+                                type="button"
+                                title="Delete board"
+                                onClick={() => setConfirmDeleteId(b.id)}
+                                className="rounded p-1 hover:bg-neg-soft hover:text-neg"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <form
+                className="mt-1.5 flex items-center gap-1 border-t border-line pt-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const title = creatingTitle.trim();
+                  if (!title) return;
+                  setCreatingTitle("");
+                  setBoardMenuOpen(false);
+                  void onCreateBoard(title);
+                }}
+              >
+                <input
+                  type="text"
+                  placeholder="New board name…"
+                  value={creatingTitle}
+                  onChange={(e) => setCreatingTitle(e.target.value)}
+                  className="min-w-0 flex-1 rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-md bg-brand px-2 py-1 text-xs font-medium text-white hover:bg-brand-hover"
+                >
+                  <Plus className="h-3 w-3" /> Create
+                </button>
+              </form>
+
+              <label className="mt-1.5 flex cursor-pointer items-center gap-2 border-t border-line px-2 pt-1.5 text-[11px] text-ink-muted">
+                <input
+                  type="checkbox"
+                  checked={includeArchived}
+                  onChange={(e) => onToggleIncludeArchived(e.target.checked)}
+                  className="rounded accent-brand"
+                />
+                Show archived boards
+              </label>
+            </div>
+          )}
+        </div>
+
+        {/* Session Focus Toggle */}
+        {hasActiveSession && activeBoard && activeBoard.archived_at == null && (
+          <button
+            type="button"
+            onClick={() => void onFocusForSession(isSessionFocused ? null : activeBoard.id)}
+            title={
+              isSessionFocused
+                ? "Focused as this session's active board for agents (click to clear)"
+                : "Set as this session's active board for agents"
+            }
+            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+              isSessionFocused
+                ? "border-brand/40 bg-brand-soft text-brand-ink"
+                : "border-line bg-elevated text-ink-muted hover:bg-hover hover:text-ink"
+            }`}
+          >
+            <Pin className="h-3 w-3" />
+            <span className="hidden sm:inline">{isSessionFocused ? "Session active" : "Focus"}</span>
+          </button>
+        )}
+
+        {/* Quick Search */}
+        <div className="relative hidden sm:block">
+          <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-muted" />
+          <input
+            type="search"
+            aria-label="Filter cards"
+            placeholder="Filter cards…"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            className="w-32 rounded-md border border-line bg-inset py-1 pl-6 pr-2 text-xs text-ink placeholder:text-ink-muted focus:w-44 focus:outline-none focus:ring-1 focus:ring-brand transition-all"
+          />
+        </div>
+      </div>
+
+      {/* Right Action Bar */}
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-label="Undo"
+          title="Undo (Ctrl+Z)"
+          disabled={!canUndo}
+          onClick={onUndo}
+          className="rounded-md p-1.5 text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-35"
+        >
+          <Undo2 className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          aria-label="Redo"
+          title="Redo (Ctrl+Shift+Z)"
+          disabled={!canRedo}
+          onClick={onRedo}
+          className="rounded-md p-1.5 text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-35"
+        >
+          <Redo2 className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          title="Auto-arrange cards cleanly"
+          disabled={!activeBoard || activeBoard.node_count === 0}
+          onClick={onAutoArrange}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
+        >
+          <LayoutGrid className="h-3.5 w-3.5" />
+          <span className="hidden xl:inline">Arrange</span>
+        </button>
+
+        <div className="relative">
+          <button
+            type="button"
+            title="Revision history"
+            disabled={!activeBoard}
+            onClick={() => {
+              const next = !historyOpen;
+              setHistoryOpen(next);
+              setBoardMenuOpen(false);
+              setExportOpen(false);
+              if (next) onOpenHistory();
+            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">History</span>
+          </button>
+          {historyOpen && activeBoard && (
+            <HistoryPopover
+              revisions={revisions}
+              currentRevision={activeBoard.revision}
+              loading={revisionsLoading}
+              onRestore={(rev) => {
+                setHistoryOpen(false);
+                onRestoreRevision(rev);
+              }}
+              onClose={() => setHistoryOpen(false)}
+            />
+          )}
+        </div>
+
+        <div className="relative">
+          <button
+            type="button"
+            title="Export whiteboard"
+            disabled={!activeBoard}
+            onClick={() => {
+              setExportOpen((o) => !o);
+              setHistoryOpen(false);
+              setBoardMenuOpen(false);
+            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Export</span>
+          </button>
+          {exportOpen && activeBoard && (
+            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-line bg-panel p-1 shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  onCopyMarkdown();
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+              >
+                <Copy className="h-3.5 w-3.5" /> Copy Markdown
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  onExportDownload("markdown");
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+              >
+                <Download className="h-3.5 w-3.5" /> Download .md
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen(false);
+                  onExportDownload("json");
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+              >
+                <Download className="h-3.5 w-3.5" /> Download .json
+              </button>
+            </div>
+          )}
+        </div>
+
+        {canSplit && (
+          <button
+            type="button"
+            title={isSplit ? "Open whiteboard as full tab" : "Dock whiteboard beside chat"}
+            onClick={onToggleSplit}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+          >
+            {isSplit ? <Maximize2 className="h-3.5 w-3.5" /> : <Columns2 className="h-3.5 w-3.5" />}
+            <span className="hidden lg:inline">{isSplit ? "Full tab" : "Split"}</span>
+          </button>
+        )}
+
+        {isSplit && onCloseSplit && (
+          <button
+            type="button"
+            aria-label="Close whiteboard split"
+            title="Close whiteboard pane"
+            onClick={onCloseSplit}
+            className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

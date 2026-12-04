@@ -18,6 +18,8 @@ Launch Meta-Harness from a standard user account. [GitHub Releases](https://gith
 
 Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code configurations use npm ACP adapters, so have Node.js and `npx` available when using those launchers. Antigravity runs `agy acp` with `gemini --acp` as its fallback. [Example adapter configuration](configs/harnesses.example.toml)
 
+Native Git worktrees are the default. **Virtual worktrees (Beta)** fetch file contents on demand. **SSH workspaces (Beta)** run your harnesses locally while Git and workspace commands run on the SSH host. Both options need a filesystem driver on the backend machine (WinFsp, FUSE-T, or Linux FUSE). See [workspace setup](docs/USAGE.md#1-workspaces--projects-vs-quick-sessions).
+
 ## Public web access
 
 > [!WARNING]

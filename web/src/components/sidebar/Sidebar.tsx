@@ -227,7 +227,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             )}
-            <button type="button" aria-label="Open SSH repository" title="Open SSH repository" disabled={pickingFolder}
+            <button type="button" aria-label="Open SSH repository (Beta)" title="Open SSH repository (Beta)" disabled={pickingFolder}
               onClick={() => setFolderModalOpen(true, "ssh")}
               className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40">
               <TerminalSquare aria-hidden="true" className="h-3.5 w-3.5" />

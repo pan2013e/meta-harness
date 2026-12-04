@@ -26,8 +26,20 @@ pub(crate) fn issue(
     host: &str,
     login: &crate::auth::SessionAccess,
 ) -> String {
+    issue_with_expiry(session_id, entry, host, login).0
+}
+
+pub(crate) fn issue_with_expiry(
+    session_id: &str,
+    entry: &str,
+    host: &str,
+    login: &crate::auth::SessionAccess,
+) -> (String, u64) {
     let expires = login.until(now() + VALID_FOR_SECS);
-    sign(session_id, entry, host, login.binding(), expires)
+    (
+        sign(session_id, entry, host, login.binding(), expires),
+        expires,
+    )
 }
 
 fn sign(session_id: &str, entry: &str, host: &str, owner: &str, expires: u64) -> String {

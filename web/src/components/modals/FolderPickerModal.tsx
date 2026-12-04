@@ -17,6 +17,8 @@ import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { FsEntry, SshProjectLocation, VfsDriverStatus } from "../../types/api";
 
+const betaBadge = "shrink-0 rounded border border-warn/30 bg-warn-soft px-1 py-0.5 text-[9px] leading-none text-warn";
+
 function stripOuterQuotes(raw: string): string {
   const s = raw.trim();
   if (
@@ -258,7 +260,7 @@ export function FolderPickerModal({
   };
 
   return (
-    <ModalDialog label={pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+    <ModalDialog label={remote ? pickerTitle + " (Beta)" : pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-elevated/60">
@@ -268,6 +270,7 @@ export function FolderPickerModal({
             </div>
             <div className="flex items-center gap-1">
               <h2 className="text-sm font-semibold text-ink">{pickerTitle}</h2>
+              {remote && <span aria-hidden="true" className={betaBadge}>Beta</span>}
               <HelpBubble topic={pickerTitle}>
                 {pickingSkill ? "Browse directories or paste the path to a skill folder." : remote
                   ? "Connect using your existing OpenSSH configuration and host keys. Enter a Git repository path on the remote host."
@@ -304,11 +307,13 @@ export function FolderPickerModal({
               {(["open", "ssh"] as const).map((location) => (
                 <button key={location} ref={location === "open" ? localTab : remoteTab}
                   id={`${locationId}-${location}`} type="button" role="tab"
+                  aria-label={location === "ssh" ? "Remote SSH (Beta)" : undefined}
                   aria-controls={`${locationId}-panel`} aria-selected={location === activeLocation}
                   tabIndex={location === activeLocation ? 0 : -1} disabled={locationUnavailable}
-                  className="min-w-0 rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
+                  className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
                   onClick={() => pickLocation(location)}>
                   {location === "open" ? "Local Folder" : "Remote SSH"}
+                  {location === "ssh" && <span aria-hidden="true" className={betaBadge}>Beta</span>}
                 </button>
               ))}
             </div>
@@ -318,6 +323,7 @@ export function FolderPickerModal({
           <div id={`${locationId}-panel`} role="tabpanel" aria-labelledby={`${locationId}-ssh`} className="min-h-0 overflow-y-auto">
             <form id={sshFormId} aria-label="Remote SSH" className="grid gap-3 p-4 text-xs"
               onSubmit={(event) => { event.preventDefault(); submitSsh(); }}>
+              <p className="text-ink-muted">Harnesses run on the Meta-Harness host, which needs FUSE on Linux, WinFsp on Windows, or FUSE-T on macOS.</p>
               <label className="grid gap-1.5">
                 <span className="font-medium">SSH target</span>
                 <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"

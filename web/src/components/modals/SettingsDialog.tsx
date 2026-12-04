@@ -29,7 +29,6 @@ import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
-import { HelpBubble } from "../common/HelpBubble";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
 import { MemberAccessEditor } from "../common/AccessScopeFields";
@@ -273,7 +272,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     const sid = activeSession.id;
     setSaving(handle);
     try {
-      await api.deleteMember(sid, handle);
+      const result = await api.deleteMember(sid, handle);
+      if (result.harness_warnings?.length) notifyInApp(result.harness_warnings.join("\n"), "warning");
       if (useAppStore.getState().activeSession?.id === sid) {
         await selectSession(sid);
       }
@@ -341,14 +341,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </nav>
 
           <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-5 sm:px-7 sm:py-6">
-            {section === "personas" ? <GlobalPersonas /> : <header className="mb-5 border-b border-line pb-4">
+            {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
+              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-5 border-b border-line pb-4">
               <div className="flex items-center gap-1">
                 <h2 className="text-lg font-semibold tracking-tight text-ink">
                   {sections.find(([id]) => id === section)?.[1]}
                 </h2>
-                {section === "skills" && <HelpBubble topic="Skills">
-                  Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
-                </HelpBubble>}
               </div>
               {section === "session" && activeSession && <p className="mt-1 truncate text-xs text-ink-soft">{activeSession.title}</p>}
             </header>}
@@ -807,7 +805,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
               </div>
             )}
 
-            {section === "skills" && <SkillsSettings key={activeProjectId ?? "standalone"} />}
 
             {section === "session" && (
               <div className="space-y-5 text-xs">

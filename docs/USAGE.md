@@ -9,7 +9,7 @@ This guide covers day-to-day workflows in Meta-Harness: managing projects and Qu
 Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
-- **SSH Projects.** Choose **Open SSH repository** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host` and the Git repository’s absolute path on the host. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp x64 on Windows).
+- **SSH workspaces (Beta).** Choose **Open SSH repository (Beta)** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host` and the Git repository’s absolute path on the host. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp on Windows).
 - **Non-Git Folders.** Folders without `.git` run in serialized **Shared Folder** mode, or you can click **Initialize Git** directly from the sidebar or Welcome screen to enable full worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
 
@@ -17,7 +17,7 @@ To start from a Git URL instead, choose **Clone repository** in the project fold
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
-SSH projects use the harness profiles on the computer running Meta-Harness. Workspace files open through local mounts, and the ACP terminal, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back changes to tracked files when it exits. Use **Diff Review & Promote** to update the remote primary checkout. SSH terminal commands require an unrestricted member.
+SSH projects use the harness profiles on the computer running Meta-Harness. Workspace files open through local mounts, and the ACP terminal, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back tracked changes and new non-ignored files when it exits. Use **Diff Review & Promote** to update the remote primary checkout. SSH terminal commands require an unrestricted member.
 
 ### Archiving, Restoring, & Deleting Sessions
 
@@ -26,6 +26,12 @@ Right-click any session (or click `...`) to **Rename**, **Archive**, or **Delete
 - **Archive** checkpoints dirty worktree edits, removes on-disk checkouts to save space, and keeps chat history and Git branches (`mh/<session_id>/*`) intact under the collapsible **Archived (N)** list.
 - Open an archived title to read its transcript. Choose **Restore session** below the transcript, or **Restore** in the sidebar, to restore the integration worktree and continue the conversation.
 - **Delete** closes the confirmation and continues cleanup in the background while the server runs. The sidebar shows when a session is being removed.
+
+If you detached a checkout or switched it to another branch, read the recovery notice before continuing. Meta-Harness keeps recovered work separate from the session branch. It stops cleanup when it cannot verify that the work is safe to remove. Finish any interrupted merge or resolve the reported problem, then retry.
+
+For Git recovery, keep the reference and original revision shown in the notice. You can list saved refs with `git branch --list 'mh-recovered/*'`. Inspect a recovered commit in a separate checkout. If the notice gives a stash recovery command, start from its indicated revision in a clean checkout and use that command to restore staged and unstaged edits. For SSH projects, run the Git recovery commands on the SSH host.
+
+File recovery copies can contain private or ignored files. Keep them private and inspect them before copying anything back. Local copies live under `workspace-recovery` in the app data directory. If deleting a Quick Session requires keeping its repository, look under `.mh-recovered` in the Quick Session workspace directory. The recovery notice identifies the saved location.
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
 - **Antigravity CLI** keeps the native conversation available across archive and restore. Deleting the chat asks `agy conversations clean` to remove its linked conversation IDs in the profile that created them. Antigravity applies its own rules for subagent conversations and skips active trees. If another app still has a conversation open, Meta-Harness reports the incomplete cleanup. [Antigravity conversation management](https://antigravity.google/docs/cli/conversations/)
 
@@ -55,7 +61,7 @@ When an unmentioned prompt reaches the **Orchestrator**, Meta-Harness supplies c
 
 In **Settings → Session**, project worktree settings include a default post-merge command and copy-on-write seed directories. In a Git-backed session, save a session check command to override the default, save a blank command to disable it, or choose **Use project default**. A failed check offers **Fix** in chat. The button starts an agent turn for that commit.
 
-For local projects, the **Workspace backend** controls select native Git checkouts or virtual copy-on-write worktrees. The app displays driver setup information when the virtual option is unavailable. Keep existing changes committed before switching a checkout. SSH projects always use the virtual backend.
+For local projects, the **Workspace backend** controls select native Git checkouts or **Virtual copy-on-write worktree (Beta)**. The app displays driver setup information when the virtual option is unavailable. Commit existing changes before switching a checkout. SSH projects always use the virtual backend.
 
 After a server restart, use **Resume** on an interrupted reply to continue its task. Any dispatch that was still waiting for your decision keeps its **Confirm & Run** and cancel actions.
 
@@ -123,7 +129,7 @@ Click a workspace file link in a harness message to open it in a preview tab.
 ![In-App HTML File Preview](media/file-preview.png)
 
 - **HTML & Static Web Apps:** Served through short-lived scoped preview grants in a sandboxed iframe so relative CSS, JS, and assets load accurately.
-- **Running Demos in Docker:** When `MH_PORT_PREVIEW_PORTS` is enabled in a remote Docker deployment, localhost links posted in chat open as authenticated, sandboxed workspace tabs on the workspace hostname. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
+- **Running demos in Docker.** When `MH_PORT_PREVIEW_PORTS` is enabled, localhost links in chat open as authenticated, sandboxed workspace tabs. If a demo is unavailable, restart its server on the indicated port and retry the preview. A page missing from a running demo still uses the demo's own error response. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
 - **Source Code, Images, & PDFs:** Rendered inside the workspace using a read-only syntax-highlighted code viewer, image viewer, or PDF viewer.
 
 ---

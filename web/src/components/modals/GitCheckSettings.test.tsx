@@ -67,6 +67,8 @@ describe("worktree settings", () => {
     expect(picker.value).toBe("native");
     view.rerender(<ProjectGitSettings project={{ ...project, workspace_backend: "vfs" }} />);
     await waitFor(() => expect(picker.value).toBe("vfs"));
+    expect(screen.getByRole("option", { name: "Virtual copy-on-write worktree (Beta)" })).toBeTruthy();
+    expect(screen.getByText("Requires a compatible virtual filesystem driver.")).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save project worktree settings" })); });
     expect(patch).toHaveBeenCalledExactlyOnceWith("p", { check_command: null, cow_seed_dirs: [] });
   });

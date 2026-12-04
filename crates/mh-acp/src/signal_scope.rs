@@ -72,10 +72,6 @@ const WRITE: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_REFER
     | LANDLOCK_ACCESS_FS_TRUNCATE;
 const HANDLED: u32 = READ | WRITE | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_CHAR;
-const WRITE_OBJECTS: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
-    | LANDLOCK_ACCESS_FS_MAKE_DIR
-    | LANDLOCK_ACCESS_FS_MAKE_REG
-    | LANDLOCK_ACCESS_FS_REFER;
 
 pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<OwnedFd> {
     let ruleset = create(landlock_ruleset_attr {
@@ -96,10 +92,10 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         .as_deref()
         .map(mh_core::normalize_for_create)
         .transpose()?;
-    let objects = common
-        .as_ref()
-        .map(|dir| dir.join("objects"))
-        .map(|dir| mh_core::normalize_for_create(&dir))
+    let worktree_git = policy
+        .worktree_git_dir
+        .as_deref()
+        .map(mh_core::normalize_for_create)
         .transpose()?;
     let checkout_git = policy
         .writable_worktree
@@ -120,6 +116,7 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     let mut protected = private.clone();
     protected.push(workspace.clone());
     protected.extend(common.iter().cloned());
+    protected.extend(worktree_git.iter().cloned());
     protected.extend(checkout_git.iter().cloned());
     let boundaries = policy
         .workspace_boundaries
@@ -161,6 +158,7 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             .filter(|path| path.starts_with(profile))
             .cloned()
             .chain(common.iter().cloned())
+            .chain(worktree_git.iter().cloned())
             .chain(checkout_git.iter().cloned())
             .chain(boundaries.iter().cloned())
             .chain(std::iter::once(workspace.clone()))
@@ -168,11 +166,10 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         grant_if_present(&ruleset, profile, READ | WRITE, &exclude)?;
     }
     if !policy.read_only_workspace {
-        let mut restricted = private.clone();
-        restricted.extend(objects.iter().cloned());
         if let Some(checkout) = &policy.writable_worktree {
-            let mut excluded = restricted.clone();
+            let mut excluded = private.clone();
             excluded.extend(common.iter().cloned());
+            excluded.extend(worktree_git.iter().cloned());
             if policy.worktree_git_dir.is_none()
                 && let Some(git) = &checkout_git
                 && git.exists()
@@ -188,26 +185,22 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             }
             grant_if_present(&ruleset, checkout, READ | WRITE, &excluded)?;
         }
-        for candidate in [&policy.worktree_git_dir, &policy.branch_refs_dir]
-            .into_iter()
-            .flatten()
-        {
-            grant_if_present(&ruleset, candidate, READ | WRITE, &restricted)?;
-        }
-        if let Some(objects) = &objects {
-            grant_if_present(&ruleset, objects, READ | WRITE_OBJECTS, &private)?;
-        }
-        if let Some(reflog) = &policy.branch_log_file {
-            grant_if_present(
-                &ruleset,
-                reflog,
-                READ | LANDLOCK_ACCESS_FS_WRITE_FILE,
-                &private,
-            )?;
+        if let Some(git) = &policy.worker_git {
+            let root = mh_core::normalize_path(git.git_dir())?;
+            if root != git.git_dir() || !root.starts_with(data.join("worker-git")) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Invalid private worker Git directory.",
+                ));
+            }
+            grant_if_present(&ruleset, &root, READ | WRITE, &[])?;
         }
     }
     if let Some(common) = &common {
         grant_if_present(&ruleset, common, READ, &private)?;
+    }
+    if let Some(git_dir) = &worktree_git {
+        grant_if_present(&ruleset, git_dir, READ, &private)?;
     }
     Ok(ruleset)
 }

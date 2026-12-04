@@ -15,9 +15,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use mh_acp::supervisor::{HarnessConversationAction, update_harness_conversations};
+use mh_acp::worktree::{
+    CleanupIntent, cleanup_member_checkout, cleanup_session_checkouts, has_session_recovery_refs,
+    remove_session_git_refs,
+};
 use mh_acp::{
-    checkpoint_session_worktrees, commit_worktree_if_dirty, get_session_diff, init_git_repo,
-    inspect_repo, prune_session_worktree_checkouts, prune_session_worktrees, sync_member_worktree,
+    commit_worktree_if_dirty, get_session_diff, init_git_repo, inspect_repo,
+    prune_session_worktrees, sync_member_worktree,
 };
 use mh_core::{
     ChatImage, ChatImageInput, DiffStat, GuidanceMode, IsolationMode, MemberRole, MemberStatus,
@@ -899,7 +903,8 @@ pub async fn delete_project(
                     Err(mh_store::StoreError::NotFound(_)) => continue,
                     Err(error) => return Err(err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
                 };
-                let (removed, session_warnings) = remove_session(&state, &session).await?;
+                let (removed, session_warnings) = remove_session(&state, &session).await
+                    .map_err(|error| with_prior_recovery(error, &warnings))?;
                 warnings.extend(session_warnings.into_iter().map(|warning| format!("Session {}. {warning}", session.id)));
                 if !removed {
                     pruned = false;
@@ -1659,25 +1664,40 @@ pub async fn patch_session(
         existing.isolation_mode == IsolationMode::WorktreePerMember,
     )?;
     let mut archived_at_patch: Option<Option<i64>> = None;
+    let mut recovery_warnings = Vec::new();
     if let Some(archive) = body.archived {
         if archive && existing.archived_at.is_none() {
+            require_closed_workspace_shell(&state, &session_id)?;
             let repo_root = state
                 .switch
                 .resolve_session_repo_root(&existing)
                 .map_err(map_switch_err)?;
             state.switch.cancel_all_in_session(&session_id).await;
             state.switch.supervisor.shutdown_session(&session_id).await;
-            let saved = async {
-                checkpoint_session_worktrees(&repo_root, &session_id, &existing.title).await?;
-                prune_session_worktree_checkouts(&repo_root, &session_id).await
-            }
-            .await;
-            if let Err(error) = saved {
-                state.switch.supervisor.reopen_session(&session_id).await;
-                return Err(err_resp(
-                    StatusCode::CONFLICT,
-                    format!("Could not archive the session: {error}"),
-                ));
+            let _reservations = match reserve_worktree_cleanup(&state, &session_id, &runtime).await
+            {
+                Ok(reservations) => reservations,
+                Err(error) => {
+                    state.switch.supervisor.reopen_session(&session_id).await;
+                    return Err(error);
+                }
+            };
+            match cleanup_session_checkouts(
+                &repo_root,
+                &session_id,
+                &state.switch.app_paths.data_dir,
+                CleanupIntent::Archive(&existing.title),
+            )
+            .await
+            {
+                Ok(locations) => recovery_warnings = locations,
+                Err(error) => {
+                    state.switch.supervisor.reopen_session(&session_id).await;
+                    return Err(err_resp(
+                        StatusCode::CONFLICT,
+                        format!("Could not archive the session: {error}"),
+                    ));
+                }
             }
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1775,7 +1795,7 @@ pub async fn patch_session(
         state.switch.supervisor.reopen_session(&session_id).await;
     }
     let sess = patched.map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
-    let harness_warnings = match archived_at_patch {
+    recovery_warnings.extend(match archived_at_patch {
         Some(Some(_)) => {
             sync_harness_conversations(&state, &session_id, HarnessConversationAction::Archive)
                 .await
@@ -1788,12 +1808,12 @@ pub async fn patch_session(
             warnings
         }
         None => Vec::new(),
-    };
+    });
     let _ = state.switch.events_tx.send(WsEvent::SessionUpdated {
         session: sess.clone(),
     });
     Ok(Json(
-        json!({ "session": sess, "harness_warnings": harness_warnings }),
+        json!({ "session": sess, "harness_warnings": recovery_warnings }),
     ))
 }
 
@@ -2007,33 +2027,78 @@ async fn remove_session(
     session: &Session,
 ) -> Result<(bool, Vec<String>), (StatusCode, Json<Value>)> {
     let session_id = &session.id;
+    require_closed_workspace_shell(state, session_id)?;
     state.switch.cancel_all_in_session(session_id).await;
     state.switch.supervisor.shutdown_session(session_id).await;
-    let warnings =
-        sync_harness_conversations(state, session_id, HarnessConversationAction::Delete).await;
-    let removed_checkout = match state.switch.resolve_session_repo_root(session) {
-        Ok(repo_root) => {
-            let pruned = prune_session_worktrees(&repo_root, session_id)
-                .await
-                .is_ok();
-            if session.project_id.is_none() {
-                let mut removed = false;
-                for attempt in 0..4 {
-                    if tokio::fs::remove_dir_all(&repo_root).await.is_ok() || !repo_root.exists() {
-                        removed = true;
-                        break;
-                    }
-                    if attempt < 3 {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    }
-                }
-                removed
-            } else {
-                pruned
-            }
+    let runtime = state.switch.runtime(session_id).await;
+    let _reservations = match reserve_worktree_cleanup(state, session_id, &runtime).await {
+        Ok(reservations) => reservations,
+        Err(error) => {
+            state.switch.supervisor.reopen_session(session_id).await;
+            return Err(error);
         }
-        Err(_) => false,
     };
+    let preserved = async {
+        let root = state.switch.resolve_session_repo_root(session)?;
+        let mut warnings = cleanup_session_checkouts(
+            &root,
+            session_id,
+            &state.switch.app_paths.data_dir,
+            CleanupIntent::Delete,
+        )
+        .await
+        .map_err(SwitchError::from)?;
+        if session.project_id.is_none() {
+            let status = inspect_repo(&root).await;
+            let retain = !warnings.is_empty()
+                || if status.is_git_repo {
+                    status.is_dirty
+                        || status.head_branch.as_deref() != session.base_branch.as_deref()
+                        || status.head_branch.is_none()
+                        || has_session_recovery_refs(&root, session_id)
+                            .await
+                            .map_err(SwitchError::from)?
+                } else {
+                    match tokio::fs::read_dir(&root).await {
+                        Ok(mut entries) => entries.next_entry().await?.is_some(),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                        Err(error) => return Err(error.into()),
+                    }
+                };
+            if let Some(path) = finish_quick_workspace(
+                &root,
+                &state.switch.app_paths.workspaces_dir,
+                session_id,
+                retain,
+            )
+            .await?
+            {
+                warnings.push(format!(
+                    "Preserved the Quick Session workspace at {}.",
+                    path.display()
+                ));
+            }
+        } else {
+            remove_session_git_refs(&root, session_id)
+                .await
+                .map_err(SwitchError::from)?;
+        }
+        Ok::<_, SwitchError>(warnings)
+    }
+    .await;
+    let mut warnings = match preserved {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            state.switch.supervisor.reopen_session(session_id).await;
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                format!("Could not delete the session safely: {error}"),
+            ));
+        }
+    };
+    warnings.extend(
+        sync_harness_conversations(state, session_id, HarnessConversationAction::Delete).await,
+    );
     state
         .switch
         .store
@@ -2042,7 +2107,101 @@ async fn remove_session(
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
     });
-    Ok((removed_checkout, warnings))
+    Ok((true, warnings))
+}
+
+fn require_closed_workspace_shell(
+    state: &AppState,
+    session_id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if state.switch.has_open_workspace_shell(session_id) {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "Close the session's Web Shell tabs before changing its worktrees.",
+        ));
+    }
+    Ok(())
+}
+
+fn with_prior_recovery(
+    (status, Json(mut body)): (StatusCode, Json<Value>),
+    warnings: &[String],
+) -> (StatusCode, Json<Value>) {
+    if !warnings.is_empty() {
+        let message = body["error"]
+            .as_str()
+            .unwrap_or("Workspace cleanup failed.");
+        body["error"] = json!(format!("{message}\n{}", warnings.join("\n")));
+        body["harness_warnings"] = json!(warnings);
+    }
+    (status, Json(body))
+}
+
+async fn reserve_worktree_cleanup<'a>(
+    state: &AppState,
+    session_id: &str,
+    runtime: &'a mh_switch::router::SessionRuntime,
+) -> Result<mh_switch::router::CheckoutCleanupGuard<'a>, (StatusCode, Json<Value>)> {
+    let members = state
+        .switch
+        .store
+        .list_members(session_id)
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    runtime.wait_for_checkout_cleanup(
+        members.iter().map(|member| member.handle.as_str()),
+        tokio::time::Instant::now() + Duration::from_secs(8),
+    ).await.map_err(|blocker| {
+        tracing::debug!(%session_id, %blocker, "Timed out waiting for worktree cleanup");
+        err_resp(
+            StatusCode::CONFLICT,
+            format!("A turn is still finishing workspace changes. Try again after it finishes. Waiting for {blocker}."),
+        )
+    })
+}
+
+fn worktree_cleanup_busy() -> (StatusCode, Json<Value>) {
+    err_resp(
+        StatusCode::CONFLICT,
+        "A turn is still finishing workspace changes. Try again after it finishes.",
+    )
+}
+
+async fn finish_quick_workspace(
+    root: &Path,
+    workspace_root: &Path,
+    session: &str,
+    retain: bool,
+) -> Result<Option<PathBuf>, SwitchError> {
+    let root = root.to_owned();
+    let base = workspace_root.to_owned();
+    let session = session.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let base = dunce::canonicalize(base)?;
+        let actual = match dunce::canonicalize(&root) {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if actual.parent() != Some(base.as_path())
+            || actual.file_name() != Some(session.as_ref())
+            || root.symlink_metadata()?.is_symlink()
+        {
+            return Err(SwitchError::Validation(
+                "The Quick Session path no longer identifies its managed workspace.".into(),
+            ));
+        }
+        if !retain {
+            std::fs::remove_dir_all(&actual)?;
+            return Ok(None);
+        }
+        let recovery = base.join(".mh-recovered");
+        mh_core::scoped_file::create_dir_all(&recovery)?;
+        let saved = recovery.join(format!("{session}-{}", uuid::Uuid::new_v4().simple()));
+        mh_core::scoped_file::rename(&actual, &saved)?;
+        Ok(Some(saved))
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 pub(crate) fn unavailable_member_adapter(id: &str) -> (StatusCode, Json<Value>) {
@@ -2120,6 +2279,7 @@ pub async fn delete_session_member(
     AxumPath((session_id, handle)): AxumPath<(String, String)>,
 ) -> ApiResult<Value> {
     let runtime = state.switch.runtime(&session_id).await;
+    let _lifecycle = runtime.lifecycle_lock.lock().await;
     let member_lock = {
         let mut locks = runtime.member_locks.lock().await;
         std::sync::Arc::clone(locks.entry(handle.clone()).or_default())
@@ -2130,6 +2290,41 @@ pub async fn delete_session_member(
             "Stop this persona's turn before removing it.",
         )
     })?;
+    let session = state
+        .switch
+        .store
+        .get_session(&session_id)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    state
+        .switch
+        .store
+        .get_member(&session_id, &handle)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    let mut recovery = Vec::new();
+    if session.isolation_mode == IsolationMode::WorktreePerMember {
+        require_closed_workspace_shell(&state, &session_id)?;
+        let _integration = runtime
+            .integration_checkout
+            .try_write()
+            .map_err(|_| worktree_cleanup_busy())?;
+        state
+            .switch
+            .supervisor
+            .remove_member(&session_id, &handle)
+            .await;
+        let root = state
+            .switch
+            .resolve_session_repo_root(&session)
+            .map_err(map_switch_err)?;
+        recovery = cleanup_member_checkout(
+            &root,
+            &session_id,
+            &handle,
+            &state.switch.app_paths.data_dir,
+        )
+        .await
+        .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+    }
     state
         .switch
         .store
@@ -2146,7 +2341,9 @@ pub async fn delete_session_member(
         .switch
         .events_tx
         .send(WsEvent::SessionRosterChanged { session_id });
-    Ok(Json(json!({ "deleted": true })))
+    Ok(Json(
+        json!({ "deleted": true, "harness_warnings": recovery }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -3509,8 +3706,22 @@ pub async fn cleanup_storage_handler(
                     }
                     let name = entry.file_name().to_string_lossy().into_owned();
                     if is_managed_workspace_name(&name, false) && !sessions.contains_key(&name) {
-                        match prune_session_worktrees(&project_root, &name).await {
-                            Ok(()) if !p.exists() => removed_dirs += 1,
+                        let cleanup = async {
+                            let warnings = cleanup_session_checkouts(
+                                &project_root,
+                                &name,
+                                &state.switch.app_paths.data_dir,
+                                CleanupIntent::Delete,
+                            )
+                            .await?;
+                            harness_warnings.extend(warnings);
+                            remove_session_git_refs(&project_root, &name).await
+                        }
+                        .await;
+                        match cleanup {
+                            Ok(()) if !tokio::fs::try_exists(&p).await.unwrap_or(true) => {
+                                removed_dirs += 1
+                            }
                             Ok(()) => {
                                 harness_warnings.insert(format!(
                                     "Retained unrecognized files under {}.",
@@ -3538,11 +3749,45 @@ pub async fn cleanup_storage_handler(
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_managed_workspace_name(&name, true)
-                    && !sessions.contains_key(&name)
-                    && tokio::fs::remove_dir_all(&p).await.is_ok()
-                {
-                    removed_dirs += 1;
+                if is_managed_workspace_name(&name, true) && !sessions.contains_key(&name) {
+                    let cleanup = async {
+                        let warnings = cleanup_session_checkouts(
+                            &p,
+                            &name,
+                            &state.switch.app_paths.data_dir,
+                            CleanupIntent::Delete,
+                        )
+                        .await?;
+                        let has_preserved_checkout = !warnings.is_empty();
+                        harness_warnings.extend(warnings);
+                        let status = inspect_repo(&p).await;
+                        let retain = has_preserved_checkout
+                            || if status.is_git_repo {
+                                status.is_dirty
+                                    || status.head_branch.as_deref() != Some("main")
+                                    || has_session_recovery_refs(&p, &name).await?
+                            } else {
+                                tokio::fs::read_dir(&p).await?.next_entry().await?.is_some()
+                            };
+                        finish_quick_workspace(&p, ws_root, &name, retain).await
+                    }
+                    .await;
+                    match cleanup {
+                        Ok(Some(saved)) => {
+                            removed_dirs += 1;
+                            harness_warnings.insert(format!(
+                                "Preserved the orphaned Quick Session workspace at {}.",
+                                saved.display()
+                            ));
+                        }
+                        Ok(None) => removed_dirs += 1,
+                        Err(error) => {
+                            harness_warnings.insert(format!(
+                                "Could not finish cleaning {}: {error}",
+                                p.display()
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -3565,7 +3810,10 @@ pub async fn cleanup_storage_handler(
                 continue;
             };
             if session.archived_at.is_some() {
-                let (removed_checkout, warnings) = remove_session(&state, &session).await?;
+                let prior = harness_warnings.iter().cloned().collect::<Vec<_>>();
+                let (removed_checkout, warnings) = remove_session(&state, &session)
+                    .await
+                    .map_err(|error| with_prior_recovery(error, &prior))?;
                 removed_sessions += 1;
                 removed_dirs += usize::from(removed_checkout);
                 harness_warnings.extend(warnings);

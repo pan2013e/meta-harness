@@ -15,9 +15,8 @@ pub struct FsIsolationPolicy {
     pub ssh_config_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub worktree_git_dir: Option<PathBuf>,
-    pub branch_refs_dir: Option<PathBuf>,
     #[serde(default)]
-    pub branch_log_file: Option<PathBuf>,
+    pub worker_git: Option<crate::worktree::worker_git::WorkerGitPolicy>,
 }
 
 impl FsIsolationPolicy {
@@ -27,16 +26,19 @@ impl FsIsolationPolicy {
         member: &Path,
         skill: Option<&Path>,
     ) -> bool {
-        if self.protects_broker_path(target) || contains(&self.data_dir.join("tmp"), target) {
+        let Ok(data_dir) = mh_core::normalize_for_create(&self.data_dir) else {
+            return false;
+        };
+        if self.protects_broker_path(target) || contains(&data_dir.join("tmp"), target) {
             return false;
         }
-        let in_data = contains(&self.data_dir, target);
+        let in_data = contains(&data_dir, target);
         let explicit = skill.is_some_and(|root| {
-            contains(root, target) && (!in_data || contains(&self.data_dir.join("skills"), root))
+            contains(root, target) && (!in_data || contains(&data_dir.join("skills"), root))
         }) || self
             .allowed_profile_dir
             .as_deref()
-            .is_some_and(|root| contains(root, target) && !contains(root, &self.data_dir));
+            .is_some_and(|root| contains(root, target) && !contains(root, &data_dir));
         if in_data {
             return explicit;
         }
@@ -89,6 +91,7 @@ impl FsIsolationPolicy {
         let mut policy = self.clone();
         policy.read_only_workspace = true;
         policy.allowed_profile_dir = None;
+        policy.worker_git = None;
         policy.ssh_config_dir = dirs::home_dir()
             .and_then(|home| mh_core::normalize_path(&home).ok())
             .map(|home| home.join(".ssh"))

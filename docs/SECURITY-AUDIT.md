@@ -1,5 +1,16 @@
 # Security audit
 
+## 0.29.0 · Worker Git state and recovery
+
+The current workspace has six crates, including `mh-vfs`. The dated reviews below describe the versions they examined. This update covers the changes to checkout handling and permissions. It does not refresh historical dependency scan results.
+
+- **Container workers.** A writable local linked checkout uses private Git refs, index, and objects. The host checks the expected checkout and branch, validates the accepted snapshot, imports objects, and updates the branch only if its prior revision still matches. The shared object directory is read-only to the worker. See the [decision record](adr/0001-private-worker-git-state.md).
+- **Recovery.** A registered path can establish which checkout needs recovery. It cannot authorize an ordinary commit to a detached or unexpected branch. Preserve off-branch work separately and stop cleanup when preservation cannot be verified.
+- **Permission checks.** Incomplete path reports must retain the usable paths for scope checks and cannot qualify for automatic Full access approval.
+- **Limits.** The desktop app relies on cooperative harness behavior outside brokered operations. Linux container restrictions apply to local workers. SSH commands use the remote account's permissions. Worktree files remain live, including files used by background services. Virtual and SSH workspaces are Beta.
+
+The regression suite exercises private commits, packed and loose objects, interrupted publication, scoped rollback, and detached checkout recovery. Local checks used Linux Landlock ABI 7, Linux FUSE, and Windows WinFsp. The SSH recovery tests in this milestone use the offline transport fixture. These checks do not establish a multi-user isolation boundary.
+
 ## December 4, 2026 · 0.24.0 source review
 
 Scope includes the five Rust crates, the React client and its REST and WebSocket traffic, the Electron launcher, the container and deployment scripts, and the CI and release workflows. The review traced authentication and access revocation, ACP permissions and subprocess ownership, worktree and preview file access, SQLite storage, and the packaging and update paths. The Rust and TypeScript review checked request ownership across asynchronous boundaries, lifecycle cleanup, bounded I/O, state and rendering costs, and prompt assembly. The source baseline was `daa0272`.

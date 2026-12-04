@@ -503,6 +503,7 @@ async fn mount_checkout(
     };
     let checkout = Arc::new(RemoteWorktree {
         remote,
+        branch: branch.to_owned(),
         workspace,
         commands: Arc::default(),
     });
@@ -515,6 +516,7 @@ async fn mount_checkout(
 
 pub struct RemoteWorktree {
     remote: RemotePath,
+    branch: String,
     workspace: Arc<VirtualWorkspace>,
     commands: Arc<AsyncMutex<()>>,
 }
@@ -544,6 +546,22 @@ fn safe_delta(path: &RelPath) -> bool {
 }
 
 impl RemoteWorktree {
+    pub(crate) async fn verify_managed_head(&self) -> Result<(), AcpError> {
+        let head = self
+            .remote
+            .git(&["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], false)
+            .await?;
+        let expected = format!("refs/heads/{}", self.branch);
+        if head.code == 0 && String::from_utf8_lossy(&head.bytes).trim() == expected {
+            Ok(())
+        } else {
+            Err(AcpError::Git(format!(
+                "Switch the SSH checkout back to {} before running a turn. Archive or delete can preserve off-branch work separately.",
+                self.branch
+            )))
+        }
+    }
+
     pub fn try_lock(&self) -> Result<OwnedMutexGuard<()>, AcpError> {
         Arc::clone(&self.commands).try_lock_owned().map_err(|_| {
             AcpError::Git(
@@ -1142,12 +1160,200 @@ rmdir "$managed"
         tracing::warn!(detail = %String::from_utf8_lossy(&cleanup.stderr).trim(), "SSH checkout cleanup");
     }
     cleanup.checked().map_err(vfs_error)?;
-    repo.git(&["worktree", "prune"], false)
+    prune_local_checkouts(parent).await?;
+    Ok(())
+}
+
+pub(crate) async fn preserve_and_prune_checkouts(
+    project: &Path,
+    session: &str,
+    only: Option<&std::ffi::OsStr>,
+    data_dir: &Path,
+    intent: crate::worktree::CleanupIntent<'_>,
+) -> Result<Vec<String>, AcpError> {
+    let project = project.to_owned();
+    let project = tokio::task::spawn_blocking(move || dunce::canonicalize(project))
+        .await
+        .map_err(std::io::Error::other)??;
+    let repo = registered_repository(&project)?;
+    let root = repo
+        .git(&["rev-parse", "--show-toplevel"], false)
         .await?
         .checked()
         .map_err(vfs_error)?;
-    prune_local_checkouts(parent).await?;
-    Ok(())
+    let root = std::str::from_utf8(&root)
+        .map_err(std::io::Error::other)?
+        .trim_end();
+    let sid = sanitize_ref_component(session);
+    let remote_parent = format!(
+        "{}/.meta-harness/worktrees/{sid}/",
+        root.trim_end_matches('/')
+    );
+    let local = crate::worktree::integration_worktree_path(&project, session);
+    let parent = local
+        .parent()
+        .ok_or_else(|| AcpError::Git("Missing local SSH checkout parent.".into()))?;
+    let list = repo
+        .git(&["worktree", "list", "--porcelain", "-z"], false)
+        .await?
+        .checked()
+        .map_err(vfs_error)?;
+    let mut fields = list.split(|byte| *byte == 0);
+    let mut locations = Vec::new();
+    let mut saved = Vec::new();
+    loop {
+        let row = fields
+            .by_ref()
+            .take_while(|field| !field.is_empty())
+            .collect::<Vec<_>>();
+        if row.is_empty() {
+            break;
+        }
+        let Some(path) = row
+            .iter()
+            .find_map(|field| std::str::from_utf8(field.strip_prefix(b"worktree ")?).ok())
+        else {
+            continue;
+        };
+        let Some(name) = path
+            .strip_prefix(&remote_parent)
+            .filter(|name| checkout_dir_name(name) && only.is_none_or(|only| only == *name))
+        else {
+            continue;
+        };
+        let head = row
+            .iter()
+            .find_map(|field| std::str::from_utf8(field.strip_prefix(b"HEAD ")?).ok())
+            .filter(|head| {
+                matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .ok_or_else(|| AcpError::Git("The SSH checkout has no verified HEAD.".into()))?;
+        let attached = row
+            .iter()
+            .find_map(|field| std::str::from_utf8(field.strip_prefix(b"branch ")?).ok())
+            .unwrap_or("");
+        let role = if name == "_integration" {
+            "integration".to_owned()
+        } else {
+            format!("exec-{}", &name[6..])
+        };
+        let checkout = parent.join(name);
+        let expected = format!("refs/heads/mh/{sid}/{role}");
+        let reference = format!(
+            "refs/heads/mh-recovered/{sid}/{role}-{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let archive =
+            matches!(intent, crate::worktree::CleanupIntent::Archive(_)) && attached == expected;
+        if archive && let Some(active) = lookup(&checkout) {
+            let _guard = active.try_lock()?;
+            active.sync_dirty().await?;
+        }
+        let result = repo.run(&format!(r#"set -e
+cwd={path}
+test ! -L "$cwd" && test ! -L "$cwd/.git" && test -f "$cwd/.git"
+common=$({root_git} rev-parse --path-format=absolute --git-common-dir)
+admin=$({git} rev-parse --absolute-git-dir)
+test "${{admin%/*}}" = "$common/worktrees"
+for file in HEAD gitdir commondir; do
+  test ! -L "$admin/$file" && test -f "$admin/$file"
+done
+test "$(cat "$admin/gitdir")" = "$cwd/.git"
+case "$(cat "$admin/commondir")" in ../..|"$common") ;; *) exit 125;; esac
+test "$({git} rev-parse HEAD)" = {head}
+test "$({git} symbolic-ref --quiet --no-recurse HEAD || :)" = {attached}
+for marker in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-apply rebase-merge sequencer; do
+  if [ -e "$admin/$marker" ] || [ -L "$admin/$marker" ]; then
+    printf 'Finish the Git operation before removing the SSH checkout.\n' >&2
+    exit 125
+  fi
+done
+if [ {archive} = yes ]; then
+  {git} add -A
+  if ! {git} diff --cached --quiet; then
+    {git} -c user.name=Meta-Harness -c user.email=meta-harness@local -c commit.gpgSign=false commit -m 'Save SSH workspace before archive' >&2
+  fi
+else
+  stash=$({git} -c user.name=Meta-Harness -c user.email=meta-harness@local -c commit.gpgSign=false stash create 'Meta-Harness recovery')
+  scratch=$(mktemp -d "$admin/mh-recovery-XXXXXXXX")
+  trap 'rm -f -- "$scratch/index" "$scratch/paths" "$scratch/ignored"; rmdir -- "$scratch"' EXIT
+  {git} ls-files --others --ignored --exclude-standard -z -- . ':(exclude,top,icase).meta-harness' > "$scratch/ignored"
+  if [ -s "$scratch/ignored" ]; then
+    if grep -z '/$' "$scratch/ignored" >/dev/null; then
+      printf 'Move the ignored nested checkout before removing this SSH worktree.\n' >&2
+      exit 125
+    fi
+    umask 077
+    owner=$(cd "$HOME" && pwd -P)
+    root=$(cd {root} && pwd -P)
+    test ! -L "$owner/.meta-harness"
+    test ! -L "$owner/.meta-harness/recovery"
+    mkdir -p -- "$owner/.meta-harness/recovery"
+    recovery=$(cd "$owner/.meta-harness/recovery" && pwd -P)
+    case "$recovery/" in "$root/"*) printf 'The SSH recovery directory is inside this repository.\n' >&2; exit 125;; esac
+    private=$(mktemp -d "$recovery/session-XXXXXXXX")
+    (cd "$cwd" && tar -cf "$private/ignored.tar" --no-recursion --null -T "$scratch/ignored")
+    tar -tf "$private/ignored.tar" >/dev/null
+    printf 'ignored %s\n' "$private/ignored.tar"
+  fi
+  {git} ls-files --others --exclude-standard -z > "$scratch/paths"
+  if [ -s "$scratch/paths" ]; then
+    export GIT_INDEX_FILE="$scratch/index"
+    {git} read-tree --empty
+    {git} --literal-pathspecs add --pathspec-from-file="$scratch/paths" --pathspec-file-nul
+    untracked_tree=$({git} write-tree)
+    unset GIT_INDEX_FILE
+    untracked=$({git} -c user.name=Meta-Harness -c user.email=meta-harness@local -c commit.gpgSign=false commit-tree "$untracked_tree" -m 'Untracked recovery files')
+    if [ -n "$stash" ]; then
+      staged=$({git} rev-parse "$stash^2")
+      tree=$({git} rev-parse "$stash^{{tree}}")
+    else
+      tree=$({git} rev-parse 'HEAD^{{tree}}')
+      staged=$({git} -c user.name=Meta-Harness -c user.email=meta-harness@local -c commit.gpgSign=false commit-tree "$tree" -p HEAD -m 'Staged recovery files')
+    fi
+    stash=$({git} -c user.name=Meta-Harness -c user.email=meta-harness@local -c commit.gpgSign=false commit-tree "$tree" -p HEAD -p "$staged" -p "$untracked" -m 'Meta-Harness workspace recovery')
+  fi
+  if [ -n "$stash" ] || [ {attached} != {expected} ]; then
+    {git} update-ref --no-deref {reference} "${{stash:-HEAD}}" ''
+    if [ -n "$stash" ]; then printf 'stash\n'; else printf 'commit\n'; fi
+  fi
+fi"#,
+            git = git(path), root_git = git(&repo.path), root = quote(root), path = quote(path), head = quote(head), attached = quote(attached),
+            expected = quote(&expected), archive = if archive { "yes" } else { "no" }, reference = quote(&reference),
+        )).await?.checked().map_err(vfs_error)?;
+        for line in String::from_utf8_lossy(&result).lines() {
+            match line {
+                "stash" => locations.push(format!("Preserved SSH checkout {name} in {reference}; at {head}, run git stash apply --index {reference} on the SSH host.")),
+                "commit" => locations.push(format!("Preserved SSH checkout {name} in {reference} on the SSH host.")),
+                line if line.starts_with("ignored ") => locations.push(format!("Preserved ignored SSH files outside Git at {}.", &line[8..])),
+                _ => {}
+            }
+        }
+        if virtual_worktrees::marker(&checkout)
+            .and_then(|marker| marker.parent().map(|upper| upper.join("state.json")))
+            .is_some_and(|state| state.is_file())
+        {
+            locations
+                .push(crate::worktree::preserve_upper(&checkout, data_dir, session, head).await?);
+        }
+        saved.push((checkout, path.to_owned()));
+    }
+    for (checkout, remote) in &saved {
+        virtual_worktrees::unmount(checkout).await?;
+        worktrees()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(checkout);
+        repo.git(&["worktree", "remove", "--force", remote], false)
+            .await?
+            .checked()
+            .map_err(vfs_error)?;
+        virtual_worktrees::discard_new_backing(checkout).await?;
+    }
+    if only.is_none() {
+        prune_local_checkouts(parent).await?;
+    }
+    Ok(locations)
 }
 
 fn checkout_dir_name(name: &str) -> bool {

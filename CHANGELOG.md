@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.29.0
+
+- Mark virtual worktrees and SSH workspaces as **Beta**. Native Git worktrees remain the default.
+- Put **Refresh** beside the **Skills** heading and keep the directory path and installation actions readable on small screens.
+- Show the port and a retry action when a workspace preview cannot reach a stopped demo.
+- Give writable container workers private Git state. The broker verifies successful work before updating a session branch. Shared Git objects remain read-only to workers.
+- Check the checkout's Git metadata before saving a turn. Preserve detached and switched-branch work separately during cleanup and stop if recovery cannot be verified.
+- Handle incomplete tool permission requests and file replacements during scoped rollback more conservatively.
+
 ## 0.28.6
 
 ### Workspaces and Git

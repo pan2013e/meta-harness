@@ -136,8 +136,12 @@ export function portPreviewOpenUrl(sessionId: string, port: number, path: string
   return `/api/sessions/${encodeURIComponent(sessionId)}/ports/${port}/open?${new URLSearchParams({ path })}`;
 }
 
+export type PortPreviewOpenResult =
+  | { status: "ready"; src: string; expires_at: number }
+  | { status: "stopped" | "disabled" | "inactive" | "invalid" };
+
 export function loadPortPreview(sessionId: string, port: number, path: string, signal: AbortSignal) {
-  return apiFetch<{ src: string }>(`${portPreviewOpenUrl(sessionId, port, path)}&embedded=true`, { signal });
+  return apiFetch<PortPreviewOpenResult>(`${portPreviewOpenUrl(sessionId, port, path)}&embedded=true`, { signal });
 }
 
 export function ptyWsUrl(
@@ -589,7 +593,7 @@ export const api = {
       { method: "POST", body: JSON.stringify(payload) }
     ),
   deleteMember: (sessionId: string, handle: string) =>
-    apiFetch<{ deleted: boolean }>(
+    apiFetch<{ deleted: boolean; harness_warnings?: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/members/${encodeURIComponent(handle)}`,
       { method: "DELETE" }
     ),

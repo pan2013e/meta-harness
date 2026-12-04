@@ -2,6 +2,7 @@
 //! Only the backend holds the launch socket. A separate subreaper owns the launcher
 //! and any detached descendants so closing the scope still tears down the whole tree.
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
@@ -14,7 +15,7 @@ use std::{
     },
     path::PathBuf,
     process::{Child, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -38,7 +39,7 @@ struct Launch {
 }
 
 #[doc(hidden)]
-pub struct WorkerScope(OwnedFd);
+pub struct WorkerScope(OwnedFd, Arc<Mutex<HashSet<PathBuf>>>);
 
 #[doc(hidden)]
 pub struct ScopedWorker {
@@ -111,8 +112,25 @@ impl WorkerScope {
             .process_group(0);
         // The control socket's EOF is the shutdown signal. SIGKILL on the supervisor
         // would prevent it from collecting detached descendants.
-        command.spawn()?;
-        Ok(Self(backend))
+        let mut child = command.spawn()?;
+        let stages = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+        let cleanup = Arc::clone(&stages);
+        tokio::spawn(async move {
+            if child.wait().await.is_ok() {
+                let stages = {
+                    let mut stages = cleanup.lock().unwrap_or_else(PoisonError::into_inner);
+                    std::mem::take(&mut *stages)
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    for stage in stages {
+                        if let Err(error) = crate::worktree::worker_git::cleanup_inactive_stage(&stage) {
+                            tracing::warn!(%error, "Could not clean up a completed worker Git stage");
+                        }
+                    }
+                }).await;
+            }
+        });
+        Ok(Self(backend, stages))
     }
 
     pub(crate) fn alive(&self) -> bool {
@@ -152,6 +170,12 @@ impl WorkerScope {
             env,
             fs_isolation: fs_isolation.cloned(),
         })?;
+        if let Some(git) = fs_isolation.and_then(|policy| policy.worker_git.as_ref()) {
+            self.1
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(git.stage_roots());
+        }
         send_launch(
             self.0.as_raw_fd(),
             &packet,
@@ -331,6 +355,13 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(stderr));
+    if let Some(git) = request
+        .fs_isolation
+        .as_ref()
+        .and_then(|policy| policy.worker_git.as_ref())
+    {
+        command.envs(git.environment());
+    }
     command.process_group(0);
     let parent = std::process::id() as libc::pid_t;
     // SAFETY: the pre-exec hook uses only system calls and inherits the launcher's Landlock scope.

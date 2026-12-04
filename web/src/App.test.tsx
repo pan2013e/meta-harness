@@ -571,7 +571,9 @@ describe("Opening project folders", () => {
     const onOpenSsh = vi.fn().mockResolvedValue(undefined);
     render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
     await screen.findByText(/No subdirectories here/);
-    fireEvent.click(screen.getByRole("tab", { name: "Remote SSH" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Remote SSH (Beta)" }));
+    expect(screen.getByRole("dialog", { name: "Open SSH Repository (Beta)" })).toBeTruthy();
+    expect(screen.getByText(/Harnesses run on the Meta-Harness host.+WinFsp/)).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: "dev@host" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Remote repository path" }), { target: { value: "/repo/subdir" } });
     const test = screen.getByRole("button", { name: "Test Connection & Driver" });
@@ -612,13 +614,13 @@ describe("Opening project folders", () => {
     await screen.findByText(/No subdirectories here/);
     const tabs = within(screen.getByRole("tablist", { name: "Project location" }));
     const local = tabs.getByRole("tab", { name: "Local Folder", selected: true });
-    const remote = tabs.getByRole("tab", { name: "Remote SSH", selected: false });
+    const remote = tabs.getByRole("tab", { name: "Remote SSH (Beta)", selected: false });
     expect(local.tabIndex).toBe(0);
     expect(remote.tabIndex).toBe(-1);
     fireEvent.keyDown(local, { key: "ArrowRight" });
     expect(document.activeElement).toBe(remote);
-    expect(tabs.getByRole("tab", { name: "Remote SSH", selected: true })).toBe(remote);
-    expect(screen.getByRole("tabpanel", { name: "Remote SSH" }).id).toBe(remote.getAttribute("aria-controls"));
+    expect(tabs.getByRole("tab", { name: "Remote SSH (Beta)", selected: true })).toBe(remote);
+    expect(screen.getByRole("tabpanel", { name: "Remote SSH (Beta)" }).id).toBe(remote.getAttribute("aria-controls"));
     fireEvent.keyDown(remote, { key: "Home" });
     expect(document.activeElement).toBe(local);
     expect(screen.getByRole("tabpanel", { name: "Local Folder" }).id).toBe(local.getAttribute("aria-controls"));
@@ -628,6 +630,7 @@ describe("Opening project folders", () => {
     const project = { id: "ssh-project", kind: "ssh" as const, name: "Remote work", root_path: "/local/mount", ssh_target: "dev@host", ssh_remote_path: "/repo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     render(<Sidebar />);
+    expect(screen.getByRole("button", { name: "Open SSH repository (Beta)" }).title).toBe("Open SSH repository (Beta)");
     const active = screen.getByRole("button", { name: /Remote work SSH/ });
     expect(within(active).getByText("SSH")).toBeTruthy();
     fireEvent.click(active);
@@ -1757,7 +1760,7 @@ describe("UI primitives", () => {
 
   it("renders consult questions and opens enabled demo links in sandboxed workspace tabs", async () => {
     const src = "/port-preview/9999/test-grant/demo?a=1#result";
-    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ src })));
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "ready", src, expires_at: Date.now() + 60_000 })));
     vi.stubGlobal("fetch", request);
     useAppStore.setState({ workspaceTabs: [], activeTabId: null, previewPortRanges: [{ start: 9998, end: 10000 }] });
     const { container } = render(<WorkspaceTabs><MessageRow consultReplies={[]} message={{
@@ -1779,6 +1782,83 @@ describe("UI primitives", () => {
     });
     expect(request).toHaveBeenCalledWith(
       "/api/sessions/cached-chat/ports/9999/open?path=%2Fdemo%3Fa%3D1%23result&embedded=true",
+      expect.objectContaining({ credentials: "same-origin" }),
+    );
+  });
+
+  it("retries stopped demos, rechecks on return, and preserves a loaded iframe until refresh", async () => {
+    const first = "/port-preview/8000/first/";
+    const second = "/port-preview/8000/second/";
+    const ready = (src: string, expires_at = Date.now() + 60_000) => new Response(JSON.stringify({ status: "ready", src, expires_at }));
+    const stopped = () => new Response(JSON.stringify({ status: "stopped" }));
+    const request = vi.fn()
+      .mockImplementationOnce(stopped)
+      .mockImplementationOnce(() => ready(first, Date.now() + 180))
+      .mockImplementationOnce(() => ready(second))
+      .mockImplementationOnce(stopped)
+      .mockImplementationOnce(() => ready(second));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({
+      workspaceTabs: [
+        { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
+        { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
+      ],
+      activeTabId: "demo",
+    });
+    const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
+    const demoFrame = () => container.querySelector<HTMLIFrameElement>('iframe[title="Port 8000 preview"]');
+    expect(await screen.findByText("No demo is responding on port 8000. Start the server in this workspace, then try again.")).toBeTruthy();
+    expect(demoFrame()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(demoFrame()?.getAttribute("src")).toBe(first));
+    const initialFrame = demoFrame();
+    expect(await screen.findByText("This preview link expired. Refresh to reconnect.")).toBeTruthy();
+    expect(demoFrame()).toBe(initialFrame);
+
+    fireEvent.click(screen.getByRole("button", { name: "Other tab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Port 8000 preview" }));
+    await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    expect(demoFrame()).toBe(initialFrame);
+    expect(initialFrame?.getAttribute("src")).toBe(first);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+    await screen.findByText(/^No demo is responding/);
+    expect(demoFrame()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(demoFrame()?.getAttribute("src")).toBe(second));
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("refreshes only the active demo when multiple previews are open", async () => {
+    const first = "/port-preview/8000/first/";
+    const second = "/port-preview/8001/second/";
+    const refreshed = "/port-preview/8001/refreshed/";
+    const ready = (src: string) => new Response(JSON.stringify({ status: "ready", src, expires_at: Date.now() + 60_000 }));
+    const request = vi.fn()
+      .mockImplementationOnce(() => ready(first))
+      .mockImplementationOnce(() => ready(second))
+      .mockImplementationOnce(() => ready(refreshed));
+    vi.stubGlobal("fetch", request);
+    useAppStore.setState({
+      workspaceTabs: [
+        { id: "first", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
+        { id: "second", kind: "port", sessionId: "cached-chat", port: 8001, path: "/", title: "Port 8001 preview" },
+      ],
+      activeTabId: "first",
+    });
+    const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
+    const frame = (port: number) => container.querySelector<HTMLIFrameElement>(`iframe[title="Port ${port} preview"]`);
+    await waitFor(() => expect(frame(8000)?.getAttribute("src")).toBe(first));
+    const initialFrame = frame(8000);
+    fireEvent.click(screen.getByRole("button", { name: "Port 8001 preview" }));
+    await waitFor(() => expect(frame(8001)?.getAttribute("src")).toBe(second));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh preview" }));
+    await waitFor(() => expect(frame(8001)?.getAttribute("src")).toBe(refreshed));
+    expect(frame(8000)).toBe(initialFrame);
+    expect(initialFrame?.getAttribute("src")).toBe(first);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenLastCalledWith(
+      "/api/sessions/cached-chat/ports/8001/open?path=%2F&embedded=true",
       expect.objectContaining({ credentials: "same-origin" }),
     );
   });
@@ -2827,6 +2907,36 @@ describe("UI primitives", () => {
       expect(within(screen.getByRole("dialog", { name: "Settings" })).getByRole("status").textContent)
         .toMatch(/Deleted 2 archived sessions/);
     });
+  });
+
+  it("places skill refresh in the header and keeps the directory and install actions separate", async () => {
+    const skillsDir = "/data/" + "long-workspace-folder-".repeat(5) + "skills";
+    const refreshSkills = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(api, "listSkills").mockResolvedValue({ skills: [], skills_dir: skillsDir });
+    useAppStore.setState({ skillsDir, refreshSkills });
+    render(<SettingsDialog onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Skills" }));
+
+    const section = screen.getByRole("region", { name: "Skills" });
+    const header = within(section).getByRole("heading", { name: "Skills" }).closest("header")!;
+    expect(within(header).getByRole("button", { name: "Help for Skills" })).toBeTruthy();
+    const refresh = within(header).getByRole("button", { name: "Refresh" });
+    const directory = within(section).getByText(skillsDir);
+    expect(header.contains(directory)).toBe(false);
+    expect(directory.classList.contains("select-text")).toBe(true);
+    expect(directory.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+    const actions = within(section).getByRole("group", { name: "Install or create a skill" });
+    expect(within(actions).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Install Folder…", "Install from Git URL", "New Custom Skill",
+    ]);
+    const before = refreshSkills.mock.calls.length;
+    await act(async () => { fireEvent.click(refresh); });
+    expect(refreshSkills.mock.calls.length).toBe(before + 1);
+    fireEvent.click(within(actions).getByRole("button", { name: "Install from Git URL" }));
+    expect(within(actions).getByRole("button", { name: "Install from Git URL" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(actions).getByRole("button", { name: "New Custom Skill" }));
+    expect(within(actions).getByRole("button", { name: "New Custom Skill" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(actions).getByRole("button", { name: "Install from Git URL" }).getAttribute("aria-pressed")).toBe("false");
   });
 
   it("exposes enabled skills in Composer / menu and manages skills in Settings", async () => {

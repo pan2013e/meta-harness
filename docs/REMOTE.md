@@ -10,7 +10,11 @@ Landlock filesystem rules restrict ACP workers and their brokered terminals. A w
 
 For a writable linked checkout, Git needs to create and rename lock files beside its branch ref. Container worktrees use a separate ref directory for each checkout. The familiar `mh/<session>/integration` and `mh/<session>/exec-<handle>` names resolve to the corresponding commits. Git can report the longer backing branch name inside the checkout. The server converts existing refs when preparing the writable checkout. Custom container images need Git with [symbolic ref transactions](https://git-scm.com/docs/git-update-ref/2.46.0). This isolation requires Git's `files` ref backend. The server rejects writable linked checkouts using `reftable`, which stores multiple refs together.
 
-Workers can create loose Git objects. Landlock denies removal and truncation in the shared object directory. Git still needs file write permission there, so this policy does not guarantee object immutability. Git can leave temporary `tmp_obj_*` links after publishing objects because the worker cannot unlink them. Include these in operator storage reviews when the repository is idle. Keep repository-wide operations such as packing refs outside worker turns.
+In a writable local linked checkout, the container worker and its brokered terminals use private Git state. They can read existing shared objects. New objects, the index, and branch updates stay private until the broker verifies a successful turn and updates the expected branch. A stopped or interrupted turn can leave recovery data on disk. Review or resume it before removing that checkout. Post-merge checks cannot advance the session branch through their own Git commits.
+
+The broker imports verified objects before it updates the branch. If publication stops between those operations, Git can retain unreachable objects. Use normal repository maintenance only when the workspace is idle. Leave the server's private recovery data intact while a turn is resumable.
+
+This isolation concerns Git state. Working files still live in the assigned checkout. A background service can keep running and changing those files. Keep generated output separate from files you want to integrate. The SSH host enforces its own account permissions.
 
 For a shared folder with a `.git` directory, use brokered writes to create files directly at the project root. Native commands can edit existing files and write inside permitted subdirectories, but granting creation across the root would also grant it inside `.git`.
 
@@ -148,11 +152,11 @@ After restarting the container, interrupted streaming replies offer **Resume**. 
 
 Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
-Virtual worktrees in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
+**Virtual worktrees (Beta)** in Docker require access to `/dev/fuse`, a FUSE mount helper, and container mount permissions. The native worktree backend remains the default. Mounted virtual workspaces pin the shared blob cache until they are unmounted.
 
 ### Connect to a Git repository over SSH
 
-The **Remote SSH** project option opens Git repositories through OpenSSH from the machine running the backend. In a container, the operator must set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch mode, so provision a working identity or agent before testing the connection. Only the target and repository path are stored in project records.
+**SSH workspaces (Beta)** open Git repositories through OpenSSH from the machine running the backend. In a container, the operator must set `MH_ALLOW_REMOTE_SSH=1` in the deployment’s `.env` and recreate `app`. Configure a dedicated SSH identity and verified `known_hosts` records for the container user. Keep the host’s general-purpose `.ssh` directory outside the container. The connection uses batch mode, so provision a working identity or agent before testing the connection. Only the target and repository path are stored in project records.
 
 For brokered SSH terminals and remote post-merge checks, the local OpenSSH process receives read access to the container user's `$HOME/.ssh`. This grant applies only to the transport. Keep the files OpenSSH needs under that directory.
 

@@ -148,11 +148,16 @@ pub fn read_dir_names(path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
         .collect()
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let (source, old_name) = parent(from, false)?;
     let (destination, new_name) = parent(to, false)?;
     source.rename(old_name, &destination, new_name)
+}
+
+pub fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    let (source, old_name) = parent(from, false)?;
+    let (destination, new_name) = parent(to, false)?;
+    source.hard_link(old_name, &destination, new_name)
 }
 
 #[cfg(windows)]

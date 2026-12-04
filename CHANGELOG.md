@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Apply container file restrictions to brokered operations, including Full access requests. Isolate each writable checkout's Git ref and keep rollback snapshots in private app storage.
+- Carry persona and task restrictions across quota failover. Keep temporary read-only reviews separate from an executor's first writable checkout and ignore activity after a turn closes.
+- Restore protected ignored files and directory replacements during scoped rollback. Improve Windows virtual mount recovery, Linux rename tracking, and synchronization of directories created on the SSH host.
 - Move **New global persona** into the section header and make the selected folder location easier to see. Prevent accidental text selection on controls in the browser and desktop app while keeping messages, code, and editable text selectable.
 - Restore virtual mountpoints on teardown, track file timestamps for incremental builds, and reclaim displaced overlay files. Local virtual Web Shells can use Git's filesystem monitor.
 - Keep SSH Web Shells open while agents work. Run session commands on the SSH host, sync large files and new non-ignored files, and separate SSH diagnostics from file contents.

@@ -60,8 +60,7 @@ async fn assert_not_signalable(scope: &WorkerScope, pid: u32) {
     assert!(stderr.contains("Operation not permitted"), "{stderr}");
 }
 
-#[tokio::test]
-async fn restarted_member_can_stop_its_background_process_without_crossing_scopes() {
+fn linux_scope_available() -> bool {
     // SAFETY: this queries only the kernel ABI and the test process's user ID.
     let abi = unsafe {
         libc::syscall(
@@ -71,7 +70,14 @@ async fn restarted_member_can_stop_its_background_process_without_crossing_scope
             1,
         )
     };
-    if abi < 6 || unsafe { libc::geteuid() } == 0 {
+    // SAFETY: geteuid has no arguments and returns this test process's effective user ID.
+    let effective_uid = unsafe { libc::geteuid() };
+    abi >= 6 && effective_uid != 0
+}
+
+#[tokio::test]
+async fn restarted_member_can_stop_its_background_process_without_crossing_scopes() {
+    if !linux_scope_available() {
         return;
     }
 
@@ -99,6 +105,9 @@ async fn restarted_member_can_stop_its_background_process_without_crossing_scope
 
 #[tokio::test]
 async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
+    if !linux_scope_available() {
+        return;
+    }
     use mh_acp::FsIsolationPolicy;
     let home = dirs::home_dir().unwrap();
     let fixture = tempfile::tempdir_in(home).unwrap();
@@ -165,10 +174,37 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
         "profile"
     );
     assert!(!workspace.join("blocked").exists());
+
+    let selected_inside_scratch = data.join("tmp/profile");
+    std::fs::create_dir_all(&selected_inside_scratch).unwrap();
+    let snapshot = selected_inside_scratch.join("rollback");
+    std::fs::write(&snapshot, "private").unwrap();
+    let mut overlapping = policy;
+    overlapping.allowed_profile_dir = Some(selected_inside_scratch);
+    let mut worker = scope
+        .spawn_with_policy(
+            "/bin/sh".as_ref(),
+            vec![
+                "-c".into(),
+                "if cat \"$1\" || printf forbidden >> \"$1\"; then exit 1; fi".into(),
+                "fixture".into(),
+                snapshot.to_string_lossy().into_owned(),
+            ],
+            workspace,
+            &[],
+            Some(&overlapping),
+        )
+        .await
+        .unwrap();
+    assert_eq!(worker.child.wait().await.unwrap(), 0);
+    assert_eq!(std::fs::read(snapshot).unwrap(), b"private");
 }
 
 #[tokio::test]
 async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() {
+    if !linux_scope_available() {
+        return;
+    }
     use mh_acp::FsIsolationPolicy;
 
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
@@ -232,6 +268,9 @@ async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() 
 
 #[tokio::test]
 async fn ssh_transport_reads_its_config_without_granting_it_to_other_workers() {
+    if !linux_scope_available() {
+        return;
+    }
     use mh_acp::FsIsolationPolicy;
 
     let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
@@ -296,6 +335,9 @@ async fn ssh_transport_reads_its_config_without_granting_it_to_other_workers() {
 
 #[tokio::test]
 async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state() {
+    if !linux_scope_available() {
+        return;
+    }
     use mh_acp::{FsIsolationPolicy, run_post_merge_check, worktree::*};
 
     let fixture = tempfile::tempdir_in("/tmp").unwrap();
@@ -315,7 +357,9 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
         .await
         .unwrap();
     let (common, git_dir) = scoped_git_directories(&integration.path).await.unwrap();
-    let ref_path = scoped_git_branch(&integration.path).await.unwrap();
+    let ref_path = isolate_worker_git_branch(&integration.path, "s_current")
+        .await
+        .unwrap();
     let reflog = common.join("logs").join(&ref_path);
     let other_ref = common.join("refs/heads").join(&another.branch);
     let other_log = common.join("logs/refs/heads").join(&another.branch);
@@ -335,8 +379,9 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let command = format!(
         "set -e; export LC_ALL=C; git status --short; touch generated; \
+         printf check-edit > marker; git add marker; \
          git -c maintenance.auto=false -c gc.auto=0 -c user.name=Fixture \
-             -c user.email=fixture@local commit --allow-empty -m check; \
+             -c user.email=fixture@local commit -m check; \
          if cat {} || cat {}; then exit 1; fi; \
          if printf forbidden >> {} || printf forbidden >> {}; then exit 2; fi",
         quote(&sibling.join("marker")),
@@ -372,4 +417,195 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
             .unwrap()
             .contains("commit: check")
     );
+}
+
+#[tokio::test]
+async fn executor_can_commit_but_cannot_update_peer_refs_or_delete_shared_objects() {
+    use mh_acp::{FsIsolationPolicy, run_post_merge_check, worktree::*};
+
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fixture.path().join("project");
+    let marker = root.join("tracked.txt");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(&marker, "primary").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let integration = create_session_integration_worktree(&root, "s_group")
+        .await
+        .unwrap();
+    let executor = ensure_member_worktree(&root, "s_group", &integration.branch, "first")
+        .await
+        .unwrap();
+    let peer = ensure_member_worktree(&root, "s_group", &integration.branch, "second")
+        .await
+        .unwrap();
+    let active = isolate_worker_git_branch(&executor.path, "s_group")
+        .await
+        .unwrap();
+    let integration_ref = isolate_worker_git_branch(&integration.path, "s_group")
+        .await
+        .unwrap();
+    let peer_ref = isolate_worker_git_branch(&peer.path, "s_group")
+        .await
+        .unwrap();
+    let (common, git_dir) = scoped_git_directories(&executor.path).await.unwrap();
+    let reflog = common.join("logs").join(&active);
+    let integration_target = common.join(integration_ref);
+    let peer_target = common.join(peer_ref);
+    std::fs::write(integration.path.join("tracked.txt"), "integration").unwrap();
+    for args in [
+        vec!["add", "tracked.txt"],
+        vec![
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@local",
+            "commit",
+            "-m",
+            "integration",
+        ],
+    ] {
+        let output = std::process::Command::new("git")
+            .current_dir(&integration.path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let previous_integration = std::fs::read(&integration_target).unwrap();
+    let previous_peer = std::fs::read(&peer_target).unwrap();
+    let object_id = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["rev-parse", "HEAD:tracked.txt"])
+        .output()
+        .unwrap();
+    assert!(object_id.status.success());
+    let object_id = String::from_utf8(object_id.stdout).unwrap();
+    let (prefix, name) = object_id.trim().split_at(2);
+    let objects = common.join("objects");
+    let loose = objects.join(prefix).join(name);
+    let original_object = std::fs::read(&loose).unwrap();
+    let writable_object = objects.join("pack/fixture-writable");
+    std::fs::write(&writable_object, "retained").unwrap();
+    assert!(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&writable_object)
+            .is_ok()
+    );
+    let empty_dir = objects.join("fixture-empty");
+    std::fs::create_dir(&empty_dir).unwrap();
+    let policy = FsIsolationPolicy {
+        read_only_workspace: false,
+        workspace_root: root.clone(),
+        workspace_boundaries: vec![fixture.path().to_owned()],
+        writable_worktree: Some(executor.path.clone()),
+        git_common_dir: Some(common.clone()),
+        allowed_profile_dir: None,
+        ssh_config_dir: None,
+        data_dir: fixture.path().join("data"),
+        worktree_git_dir: Some(git_dir),
+        branch_refs_dir: active.parent().map(|path| common.join(path)),
+        branch_log_file: Some(reflog.clone()),
+    };
+    let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    let command = format!(
+        "set -e; export LC_ALL=C; printf executor > tracked.txt; git add tracked.txt; \
+         git -c maintenance.auto=false -c gc.auto=0 -c user.name=Fixture \
+             -c user.email=fixture@local commit -m executor; \
+         if printf forbidden >> {} || printf forbidden >> {} || \
+             git update-ref refs/heads/{} HEAD || git update-ref refs/heads/{} HEAD; then exit 1; fi; \
+         if : > {} || rm -- {} || rmdir -- {}; then exit 2; fi; \
+         if git -c user.name=Fixture -c user.email=fixture@local merge --no-edit {}; then exit 3; fi; \
+         git rev-parse --verify MERGE_HEAD; printf resolved > tracked.txt; git add tracked.txt; \
+         git -c maintenance.auto=false -c gc.auto=0 -c user.name=Fixture \
+             -c user.email=fixture@local commit -m resolved",
+        quote(&integration_target),
+        quote(&peer_target),
+        integration.branch,
+        peer.branch,
+        quote(&writable_object),
+        quote(&loose),
+        quote(&empty_dir),
+        integration.branch,
+    );
+    let (code, output) = run_post_merge_check(
+        &executor.path,
+        &command,
+        Some((Path::new(env!("CARGO_BIN_EXE_meta-harness")), &policy)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(
+        std::fs::read(integration_target).unwrap(),
+        previous_integration
+    );
+    assert_eq!(std::fs::read(peer_target).unwrap(), previous_peer);
+    assert_eq!(std::fs::read(loose).unwrap(), original_object);
+    assert_eq!(std::fs::read(writable_object).unwrap(), b"retained");
+    assert!(empty_dir.is_dir());
+    assert!(
+        std::fs::read_to_string(reflog)
+            .unwrap()
+            .contains("commit: executor")
+    );
+    assert_eq!(
+        std::fs::read(executor.path.join("tracked.txt")).unwrap(),
+        b"resolved"
+    );
+    let alias = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["rev-parse", &executor.branch])
+        .output()
+        .unwrap();
+    assert!(alias.status.success());
+    assert_eq!(
+        get_head_sha(&executor.path).await.as_deref(),
+        Some(String::from_utf8_lossy(&alias.stdout).trim())
+    );
+}
+
+#[tokio::test]
+async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
+    use mh_acp::{FsIsolationPolicy, run_post_merge_check};
+
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let root = fixture.path().join("shared");
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("existing"), "old").unwrap();
+    mh_acp::init_git_repo(&root).await.unwrap();
+    let config = root.join(".git/config");
+    let original = std::fs::read(&config).unwrap();
+    let policy = FsIsolationPolicy {
+        read_only_workspace: false,
+        workspace_root: root.clone(),
+        workspace_boundaries: Vec::new(),
+        writable_worktree: Some(root.clone()),
+        git_common_dir: None,
+        allowed_profile_dir: None,
+        ssh_config_dir: None,
+        data_dir: fixture.path().join("data"),
+        worktree_git_dir: None,
+        branch_refs_dir: None,
+        branch_log_file: None,
+    };
+    let (code, output) = run_post_merge_check(
+        &root,
+        "set -e; printf updated > existing; printf created > src/new; if printf forbidden >> .git/config; then exit 1; fi",
+        Some((Path::new(env!("CARGO_BIN_EXE_meta-harness")), &policy)),
+    ).await.unwrap();
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(std::fs::read(root.join("existing")).unwrap(), b"updated");
+    assert_eq!(std::fs::read(root.join("src/new")).unwrap(), b"created");
+    assert_eq!(std::fs::read(config).unwrap(), original);
 }

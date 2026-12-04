@@ -222,15 +222,10 @@ impl WorkspaceBroker {
             || crate::virtual_worktrees::registered_relative(&self.ctx.member_worktree, &target)?
                 .is_some()
             || target.starts_with(&self.ctx.project_root);
-        let in_skill_root = self
-            .ctx
-            .skill_read_roots
-            .read()
-            .await
-            .iter()
-            .any(|root| dunce::canonicalize(root).is_ok_and(|root| target.starts_with(root)));
+        let in_skill_root = self.check_scoped_read(&target).await?;
 
-        if self.ctx.permission_policy != PermissionPolicy::FullAccess
+        if self.ctx.fs_isolation.is_none()
+            && self.ctx.permission_policy != PermissionPolicy::FullAccess
             && !inside_project
             && !in_skill_root
         {
@@ -361,21 +356,27 @@ impl WorkspaceBroker {
         Ok(json!({}))
     }
 
-    fn file_target(&self, raw: &str, create: bool) -> std::io::Result<PathBuf> {
+    fn raw_file_target(&self, raw: &str) -> PathBuf {
         let path = Path::new(raw);
-        let target = if path.is_absolute() {
+        if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.ctx.member_worktree.join(path)
-        };
+        }
+    }
+
+    fn file_target(&self, raw: &str, create: bool) -> std::io::Result<PathBuf> {
+        let target = self.raw_file_target(raw);
         // WinFsp mount points are registered by their host path. Resolve the
         // file inside that VFS, whose lookup rejects links, before touching the
         // native path APIs that cannot canonicalize a WinFsp reparse entry.
         if cfg!(windows)
-            && crate::virtual_worktrees::registered_relative(&self.ctx.member_worktree, &target)?
-                .is_some()
+            && let Some(path) = crate::virtual_worktrees::normalized_path_in_registered_checkout(
+                &self.ctx.member_worktree,
+                &target,
+            )?
         {
-            return Ok(target);
+            return Ok(path);
         }
         if create {
             normalize_for_create(&target)
@@ -384,7 +385,49 @@ impl WorkspaceBroker {
         }
     }
 
+    fn entry_target(&self, raw: &str) -> std::io::Result<PathBuf> {
+        let path = self.raw_file_target(raw);
+        if cfg!(windows)
+            && let Some(path) = crate::virtual_worktrees::normalized_path_in_registered_checkout(
+                &self.ctx.member_worktree,
+                &path,
+            )?
+        {
+            return Ok(path);
+        }
+        let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(normalize_for_create(parent)?.join(name))
+    }
+
+    async fn check_scoped_read(&self, target: &Path) -> Result<bool, AcpError> {
+        let skills = self.ctx.skill_read_roots.read().await;
+        let skill = skills
+            .iter()
+            .filter_map(|root| dunce::canonicalize(root).ok())
+            .filter(|root| target.starts_with(root))
+            .max_by_key(|root| root.components().count());
+        if self.ctx.fs_isolation.as_ref().is_some_and(|policy| {
+            !policy.allows_broker_read(target, &self.ctx.member_worktree, skill.as_deref())
+        }) {
+            return Err(AcpError::PermissionDenied(
+                "Read outside the worker's filesystem scope.".into(),
+            ));
+        }
+        Ok(skill.is_some())
+    }
+
     async fn check_file_write(&self, target: &Path) -> Result<(), AcpError> {
+        if self
+            .ctx
+            .fs_isolation
+            .as_ref()
+            .is_some_and(|policy| !policy.allows_broker_write(target))
+        {
+            return Err(AcpError::PermissionDenied(
+                "Write outside the worker's filesystem scope.".into(),
+            ));
+        }
         let scope = self.ctx.effective_scope.read().await;
         if !scope.has_restrictions() {
             return Ok(());
@@ -435,10 +478,25 @@ impl WorkspaceBroker {
         } else {
             is_path_within(&cwd, &self.ctx.member_worktree)
         };
-        let remote = crate::ssh_worktrees::lookup(&self.ctx.member_worktree);
-        if remote.is_some()
-            && (!cwd_inside || self.ctx.effective_scope.read().await.has_restrictions())
+        let (read_only, path_scoped) = {
+            let scope = self.ctx.effective_scope.read().await;
+            (scope.read_only, scope.has_restrictions())
+        };
+        if read_only
+            || (path_scoped || self.ctx.fs_isolation.is_some()) && !cwd_inside
+            || self
+                .ctx
+                .fs_isolation
+                .as_ref()
+                .is_some_and(|policy| !policy.allows_broker_write(&cwd))
         {
+            return Err(AcpError::PermissionDenied(
+                "Terminal commands require a writable directory inside the worker's checkout."
+                    .into(),
+            ));
+        }
+        let remote = crate::ssh_worktrees::lookup(&self.ctx.member_worktree);
+        if remote.is_some() && (!cwd_inside || path_scoped) {
             return Err(AcpError::PermissionDenied("SSH terminal commands require an unrestricted member and a directory inside its worktree.".into()));
         }
         let auto_approved = self.ctx.permission_policy == PermissionPolicy::ApproveForMe
@@ -456,7 +514,7 @@ impl WorkspaceBroker {
         } else {
             false
         };
-        if self.ctx.permission_policy != PermissionPolicy::FullAccess
+        if (self.ctx.permission_policy != PermissionPolicy::FullAccess || path_scoped)
             && (!cwd_inside || !(auto_approved || saved_approval))
         {
             let mut options = vec![PermissionPromptOption {
@@ -731,22 +789,6 @@ impl WorkspaceBroker {
             .unwrap_or("Approve tool execution")
             .to_string();
 
-        let write_kind = matches!(kind, "edit" | "write" | "fs" | "delete" | "move");
-        if write_kind && self.ctx.effective_scope.read().await.has_restrictions() {
-            let paths = tool_call_paths(&params.tool_call);
-            let mut affected = std::collections::HashSet::with_capacity(paths.len());
-            for path in paths {
-                let target = self.file_target(path, true)?;
-                self.check_file_write(&target).await?;
-                affected.insert(target);
-            }
-            if affected.is_empty() || (kind == "move" && affected.len() < 2) {
-                return Err(AcpError::PermissionDenied(
-                    "A scoped write request must name every affected path. Ask @orchestrator if a shared change is needed.".into(),
-                ));
-            }
-        }
-
         if matches!(kind, "other" | "mcp")
             && let Some(tool) = params
                 .tool_call
@@ -756,6 +798,65 @@ impl WorkspaceBroker {
             && let Some(response) = self.approve_registered_switch_tool(&params, tool).await
         {
             return Ok(response);
+        }
+
+        let (read_only, path_scoped) = {
+            let scope = self.ctx.effective_scope.read().await;
+            (scope.read_only, scope.has_restrictions())
+        };
+        let filesystem_scoped = self.ctx.fs_isolation.is_some();
+        let scoped = filesystem_scoped || path_scoped;
+        let read_only = read_only
+            || self
+                .ctx
+                .fs_isolation
+                .as_ref()
+                .is_some_and(|policy| policy.read_only_workspace);
+        let read_kind = kind == "read";
+        let write_kind = matches!(kind, "edit" | "write" | "fs" | "delete" | "move");
+        let paths = tool_call_paths(&params.tool_call);
+        if read_only && !read_kind {
+            return Err(AcpError::PermissionDenied(
+                "Read-only turns cannot approve commands or file mutations.".into(),
+            ));
+        }
+        if write_kind && scoped || filesystem_scoped && (read_kind || !paths.is_empty()) {
+            let mut affected = std::collections::HashSet::with_capacity(paths.len());
+            for path in paths {
+                let target = if matches!(kind, "delete" | "move") {
+                    self.entry_target(path)?
+                } else {
+                    self.file_target(path, !read_kind)?
+                };
+                if read_kind {
+                    self.check_scoped_read(&target).await?;
+                } else {
+                    self.check_file_write(&target).await?;
+                }
+                affected.insert(target);
+            }
+            if affected.is_empty() || (kind == "move" && affected.len() < 2) {
+                return Err(AcpError::PermissionDenied(
+                    "A scoped file request must name every affected path. Ask @orchestrator if a shared change is needed.".into(),
+                ));
+            }
+        }
+        if scoped
+            && kind == "execute"
+            && let Some(cwd) = params.tool_call["rawInput"]["cwd"].as_str()
+        {
+            let directory = self.file_target(cwd, false)?;
+            if !directory.starts_with(&self.ctx.member_worktree)
+                || self
+                    .ctx
+                    .fs_isolation
+                    .as_ref()
+                    .is_some_and(|policy| !policy.allows_broker_write(&directory))
+            {
+                return Err(AcpError::PermissionDenied(
+                    "Command directory is outside the worker's checkout.".into(),
+                ));
+            }
         }
 
         // Check every reported path before approving a brokered read or edit.
@@ -813,6 +914,7 @@ impl WorkspaceBroker {
         }
 
         if self.ctx.permission_policy == PermissionPolicy::FullAccess
+            && (!path_scoped || read_kind || write_kind)
             && let Some(allow) = options.iter().find(|option| option.kind == "allow_once")
         {
             return Ok(json!({
@@ -1073,13 +1175,20 @@ fn tool_call_paths(tool_call: &Value) -> Vec<&str> {
             &[
                 "path",
                 "file_path",
+                "filePath",
                 "source",
+                "source_path",
+                "sourcePath",
                 "destination",
+                "destination_path",
+                "destinationPath",
                 "old_path",
+                "oldPath",
                 "new_path",
+                "newPath",
             ]
         } else {
-            &["path", "file_path"]
+            &["path", "file_path", "filePath"]
         };
         for key in keys {
             if let Some(path) = input
@@ -1300,6 +1409,235 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn filesystem_policy_caps_full_access_broker_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let boundary = base.join("projects");
+        let project = boundary.join("project");
+        let member = project.join(".meta-harness/worktrees/session/_exec_mock");
+        let peer = project.join(".meta-harness/worktrees/session/_integration");
+        let sibling = boundary.join("sibling");
+        let data = base.join("data");
+        let ssh = base.join(".ssh");
+        let git = project.join("private-git-metadata");
+        let marker = member.join("allowed.txt");
+        let project_file = project.join("elsewhere.txt");
+        let skill = data.join("skills/selected/SKILL.md");
+        let profile = data.join("profiles/selected/current");
+        let denied = [
+            peer.join("private.txt"),
+            sibling.join("private.txt"),
+            data.join("private.txt"),
+            data.join("tmp/snapshot"),
+            ssh.join("known_hosts"),
+            git.join("config"),
+            member.join(".git"),
+        ];
+        for target in denied
+            .iter()
+            .chain([&marker, &project_file, &skill, &profile])
+        {
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, "fixture").unwrap();
+        }
+        let policy = crate::FsIsolationPolicy {
+            read_only_workspace: false,
+            workspace_root: project.clone(),
+            workspace_boundaries: vec![boundary],
+            writable_worktree: Some(member.clone()),
+            git_common_dir: Some(git),
+            allowed_profile_dir: profile.parent().map(Path::to_owned),
+            ssh_config_dir: Some(ssh),
+            data_dir: data.clone(),
+            worktree_git_dir: None,
+            branch_refs_dir: None,
+            branch_log_file: None,
+        };
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                session_id: "s1".into(),
+                member_handle: "mock".into(),
+                project_root: project.clone(),
+                member_worktree: member.clone(),
+                skill_read_roots: Arc::new(RwLock::new(vec![
+                    skill.parent().unwrap().into(),
+                    data.clone(),
+                ])),
+                permission_policy: PermissionPolicy::FullAccess,
+                active_turn_id: Arc::new(RwLock::new(Some("t1".into()))),
+                rules: Default::default(),
+                effective_scope: Default::default(),
+                fs_isolation: Some(policy),
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: true,
+            }),
+        );
+        let read = |path: &Path| FsReadTextFileParams {
+            session_id: "s1".into(),
+            path: path.to_string_lossy().into_owned(),
+            line: None,
+            limit: None,
+        };
+        let write = |path: &Path| FsWriteTextFileParams {
+            session_id: "s1".into(),
+            path: path.to_string_lossy().into_owned(),
+            content: "changed".into(),
+        };
+        let permission = |kind: &str, details: Value| RequestPermissionParams {
+            session_id: "s1".into(),
+            tool_call: json!({"kind":kind,"rawInput":details}),
+            options: vec![json!({"optionId":"once","kind":"allow_once"})],
+        };
+        for target in &denied {
+            assert!(
+                matches!(
+                    broker.handle_read_text_file(read(target)).await,
+                    Err(AcpError::PermissionDenied(_))
+                ),
+                "{target:?}"
+            );
+            assert!(
+                matches!(
+                    broker.handle_write_text_file(write(target)).await,
+                    Err(AcpError::PermissionDenied(_))
+                ),
+                "{target:?}"
+            );
+            for kind in ["read", "write", "unexpected"] {
+                assert!(
+                    matches!(
+                        broker
+                            .handle_request_permission(permission(kind, json!({"filePath":target})))
+                            .await,
+                        Err(AcpError::PermissionDenied(_))
+                    ),
+                    "{target:?} {kind}"
+                );
+            }
+        }
+        for target in [&marker, &project_file, &skill, &profile] {
+            assert_eq!(
+                broker.handle_read_text_file(read(target)).await.unwrap()["content"],
+                "fixture"
+            );
+        }
+        for target in [&skill, &profile, &project_file] {
+            assert!(
+                matches!(
+                    broker.handle_write_text_file(write(target)).await,
+                    Err(AcpError::PermissionDenied(_))
+                ),
+                "{target:?}"
+            );
+        }
+        broker.handle_write_text_file(write(&marker)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "changed");
+        assert_eq!(
+            broker
+                .handle_request_permission(permission("execute", json!({})))
+                .await
+                .unwrap()["outcome"]["optionId"],
+            "once"
+        );
+        assert!(matches!(
+            broker
+                .handle_request_permission(permission("execute", json!({"cwd":peer})))
+                .await,
+            Err(AcpError::PermissionDenied(_))
+        ));
+
+        *broker.ctx.effective_scope.write().await = mh_core::EffectiveAccessScope::resolve(
+            &mh_core::AccessScopeSpec {
+                writable_paths: vec!["allowed.txt".into()],
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        for kind in ["execute", "other", "unexpected"] {
+            assert_eq!(
+                broker
+                    .handle_request_permission(permission(kind, json!({})))
+                    .await
+                    .unwrap()["outcome"]["outcome"],
+                "cancelled"
+            );
+        }
+        for (cwd, path_scoped) in [(&member, true), (&peer, true), (&sibling, false)] {
+            if !path_scoped {
+                *broker.ctx.effective_scope.write().await = Default::default();
+            }
+            assert!(
+                matches!(
+                    broker
+                        .handle_terminal_create(TerminalCreateParams {
+                            session_id: "s1".into(),
+                            command: "git".into(),
+                            args: vec!["--version".into()],
+                            cwd: Some(cwd.to_string_lossy().into_owned()),
+                            output_byte_limit: None,
+                            env: vec![],
+                        })
+                        .await,
+                    Err(AcpError::PermissionDenied(_))
+                ),
+                "{cwd:?}"
+            );
+        }
+        *broker.ctx.effective_scope.write().await = mh_core::EffectiveAccessScope::resolve(
+            &mh_core::AccessScopeSpec {
+                read_only: true,
+                ..Default::default()
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let mut mcp = permission("other", json!({}));
+        mcp.tool_call["name"] = json!("mcp__meta-harness-switch__chat_list_peers");
+        assert_eq!(
+            broker.handle_request_permission(mcp).await.unwrap()["outcome"]["optionId"],
+            "once"
+        );
+        for kind in ["edit", "execute", "other"] {
+            assert!(matches!(
+                broker
+                    .handle_request_permission(permission(kind, json!({})))
+                    .await,
+                Err(AcpError::PermissionDenied(_))
+            ));
+        }
+        let mut shared = broker.ctx.clone();
+        shared.member_worktree = project.clone();
+        shared.effective_scope = Default::default();
+        let policy = shared.fs_isolation.as_mut().unwrap();
+        policy.writable_worktree = Some(project.clone());
+        policy.allowed_profile_dir = Some(data.join("tmp"));
+        let shared = WorkspaceBroker::new(shared, broker.callbacks().await);
+        assert!(matches!(
+            shared
+                .handle_read_text_file(read(&data.join("tmp/snapshot")))
+                .await,
+            Err(AcpError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            shared
+                .handle_read_text_file(read(&peer.join("private.txt")))
+                .await,
+            Err(AcpError::PermissionDenied(_))
+        ));
+        let new_file = project.join("created-at-shared-root.txt");
+        shared
+            .handle_write_text_file(write(&new_file))
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(new_file).unwrap(), "changed");
+    }
+
+    #[tokio::test]
     async fn delete_and_move_permissions_check_every_path_in_full_access_mode() {
         let tmp = tempfile::tempdir().unwrap();
         let scope = |read_only| {
@@ -1357,6 +1695,50 @@ mod tests {
                 assert_eq!(result.unwrap()["outcome"]["optionId"], "once");
             } else {
                 assert!(matches!(result, Err(AcpError::PermissionDenied(_))));
+            }
+        }
+        let raw = |kind: &str, input: Value| {
+            let mut params = request(kind, &[]);
+            params.tool_call["rawInput"] = input;
+            params
+        };
+        for (kind, input, allowed) in [
+            ("delete", json!({"filePath":"allowed/a"}), true),
+            ("delete", json!({"filePath":"denied/a"}), false),
+            (
+                "move",
+                json!({"oldPath":"allowed/a","newPath":"allowed/b"}),
+                true,
+            ),
+            (
+                "move",
+                json!({"sourcePath":"allowed/a","destinationPath":"denied/b"}),
+                false,
+            ),
+        ] {
+            let result = broker.handle_request_permission(raw(kind, input)).await;
+            assert_eq!(result.is_ok(), allowed, "{result:?}");
+        }
+        #[cfg(unix)]
+        {
+            for dir in ["allowed", "denied"] {
+                std::fs::create_dir(tmp.path().join(dir)).unwrap();
+                std::fs::write(tmp.path().join(dir).join("file"), "").unwrap();
+            }
+            std::os::unix::fs::symlink("../allowed/file", tmp.path().join("denied/link")).unwrap();
+            std::os::unix::fs::symlink("../denied/file", tmp.path().join("allowed/link")).unwrap();
+            std::os::unix::fs::symlink("../denied", tmp.path().join("allowed/dirlink")).unwrap();
+            for (paths, allowed) in [
+                (vec!["allowed/link"], true),
+                (vec!["denied/link"], false),
+                (vec!["allowed/dirlink/file"], false),
+                (vec!["denied/link", "allowed/dest"], false),
+            ] {
+                let kind = if paths.len() == 1 { "delete" } else { "move" };
+                let result = broker
+                    .handle_request_permission(request(kind, &paths))
+                    .await;
+                assert_eq!(result.is_ok(), allowed, "{paths:?} {result:?}");
             }
         }
         *broker.ctx.effective_scope.write().await = scope(true);

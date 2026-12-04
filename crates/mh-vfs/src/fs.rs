@@ -25,6 +25,11 @@ pub struct VirtualWorkspace {
     mutate: Mutex<()>,
 }
 
+enum Replacement<'a> {
+    Bytes(&'a [u8]),
+    File(File),
+}
+
 impl VirtualWorkspace {
     pub async fn open(
         source: Arc<dyn TreeSource>,
@@ -212,6 +217,21 @@ impl VirtualWorkspace {
 
     /// Replace or create a regular file in a single overlay mutation.
     pub async fn replace_file(&self, path: &RelPath, bytes: &[u8]) -> Result<(), VfsError> {
+        self.replace_regular_file(path, Replacement::Bytes(bytes))
+            .await
+    }
+
+    /// Stream an open regular file into a single overlay mutation.
+    pub async fn replace_file_from(&self, path: &RelPath, source: File) -> Result<(), VfsError> {
+        self.replace_regular_file(path, Replacement::File(source))
+            .await
+    }
+
+    async fn replace_regular_file(
+        &self,
+        path: &RelPath,
+        source: Replacement<'_>,
+    ) -> Result<(), VfsError> {
         let _guard = self.mutate.lock().await;
         let manifest = self.manifest();
         let mut state = self.upper.snapshot();
@@ -227,7 +247,11 @@ impl VirtualWorkspace {
             }
             Err(error) => return Err(error),
         };
-        meta.size = bytes.len() as u64;
+        let (file, size) = match source {
+            Replacement::Bytes(bytes) => (self.upper.allocate(bytes)?, bytes.len() as u64),
+            Replacement::File(source) => self.upper.allocate_from_file(source).await?,
+        };
+        meta.size = size;
         meta.blob = None;
         meta.seed_file = None;
         meta.times.modified = now;
@@ -236,7 +260,7 @@ impl VirtualWorkspace {
             path.clone(),
             Record::Entry {
                 meta,
-                data: Some(self.upper.allocate(bytes)?),
+                data: Some(file),
                 symlink: None,
             },
         );

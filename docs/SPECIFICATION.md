@@ -61,11 +61,15 @@ To allow the **Orchestrator's harness brand to also execute coding tasks** (and 
 
 ### 2.2 Git Worktree Lifecycle & Integration Flow (`mh-acp::worktree`)
 
-A persona or dispatch can set `read_only`, `writable_paths`, and `read_only_paths`. A read-only turn can share the integration checkout with other readers and keeps the member's executor checkout assignment for later work. It still participates in chat routing and project memory. Resume and quota failover carry the task restrictions forward.
+A persona or dispatch can set `read_only`, `writable_paths`, and `read_only_paths`. A read-only turn can share the integration checkout with other readers and keeps the member's executor checkout assignment for later work. If the first task is a temporary read-only review, the executor still gets its own checkout on its first writing turn. Reviews participate in chat routing and project memory.
+
+On quota failover, the next executor inherits the task restrictions and the previous executor's persona restrictions. Each nonempty writable list must match independently. Any protected path or read-only restriction still takes precedence. Resume retains the inherited restrictions.
 
 When both persona and task have writable globs, a write must match both. Either read-only list can deny it. Matching ignores case on Windows and macOS. The broker checks edits, moves, and deletions against the effective scope. The integration pipeline distinguishes changes made during the turn from existing local work and from files inherited unchanged from the integration parent during conflict resolution.
 
 If a scoped writing turn starts in a dirty isolated checkout, the broker leaves the changes there for review and reports the skipped automatic checkpoint in chat. This keeps earlier staged and unstaged work out of the turn's automatic commit.
+
+The broker stores temporary rollback copies and merge-repair indices under the server's data directory. Scope enforcement includes protected files that Git ignores. Large ignored directories can therefore increase the time and temporary space needed for a scoped turn.
 
 ```mermaid
 sequenceDiagram
@@ -106,6 +110,8 @@ sequenceDiagram
 ### Native virtual mounts
 
 On Windows, WinFsp creates the directory mountpoint. For a local linked checkout, Meta-Harness saves the backing `.git` pointer, exposes it through the virtual filesystem, and restores it when the mount closes. The mount uses the current user's ownership so Git can discover the worktree. Brokered access to registered Windows mounts resolves paths within the virtual workspace because ordinary Windows directory traversal can fail at the mount boundary.
+
+If mount startup fails, cleanup waits for the driver to release the checkout. An unfinished teardown keeps the path reserved. Recovery checks saved pointers against the repository's worktree records and limits stale registration cleanup to the affected session. Session file previews retain their own path restrictions.
 
 Closing a shell and deleting a project have different effects. Closing an SSH Web Shell ends its remote command and synchronizes the checkout. Deleting an SSH project prunes the managed checkouts and local project storage. The remote primary repository stays in place. Storage cleanup keeps cached SSH manifests in use by active sources.
 
@@ -164,11 +170,15 @@ The ACP broker resolves file paths against the member worktree and checks canoni
 | :--- | :--- | :--- |
 | Require approval | `require_approval` | Default. Allows workspace writes and prompts for external access and unapproved shell commands. |
 | Approve for me | `approve_for_me` | Uses native automatic review when offered by the harness. The broker also allows simple local commands and prompts when an operation needs manual approval. |
-| Full access | `full_access` | Uses the harness's full-access mode and permits brokered filesystem and shell operations without prompts. |
+| Full access | `full_access` | Uses the harness's full-access mode. Workspace scopes and container file policies still apply. Scoped turns can require approval for commands and tools with unknown effects. |
 
 Native approval settings are applied per persona before the next turn starts. Codex uses `workspace-write`, `agent`, and `agent-full-access`. Claude Code uses `acceptEdits`, `auto` when available, and `bypassPermissions`. Antigravity CLI uses its sandbox for the first two choices and skips permission prompts in Full access. The Gemini CLI fallback uses `default`, `auto_edit`, and `yolo`. Provider or administrator policy can impose additional controls. The older values `worktree_smart` and `strict` map to Require approval, and `autonomous_sandbox` maps to Approve for me.
 
+For container-hosted local Git worktrees, the public session branch names remain available as aliases. The checked-out branch lives under `mh/<session_id>/worktrees/<role>/head` so a worker only needs to lock refs in its own directory. See [remote deployment](REMOTE.md) for the filesystem grants and shared-folder limitations.
+
 Permission cards use the adapter's ACP options and disappear when resolved. A saved command pattern is scoped to the session. The broker selects one-time ACP approval for registered embedded-switch tools for every active session persona in every mode. Dispatch confirmation and the switch's routing and authorization checks still apply.
+
+Read-only turns cannot launch arbitrary brokered terminals. For path-scoped turns, the broker checks all affected entries on moves and deletions, including the link's own location for a symbolic link. A command outside the assigned checkout cannot use Full access to override these restrictions.
 
 ---
 

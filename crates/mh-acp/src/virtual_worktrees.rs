@@ -46,7 +46,7 @@ fn map() -> &'static SyncMutex<Mounts> {
     MOUNTS.get_or_init(SyncMutex::default)
 }
 
-fn registration_key(path: &Path) -> Option<PathBuf> {
+pub(crate) fn registration_key(path: &Path) -> Option<PathBuf> {
     // Canonicalize the parent so WinFsp's mount-point reparse entry is kept as
     // the checkout name, just as it was before starting the driver.
     Some(
@@ -94,19 +94,37 @@ pub(crate) fn registered_relative(
     let Some(relative) = relative else {
         return Ok(None);
     };
-    let mut path = RelPath::root();
+    let mut pieces = Vec::new();
     for part in relative.components() {
-        let std::path::Component::Normal(name) = part else {
-            return Err(io::ErrorKind::InvalidInput.into());
-        };
-        let name = name.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-        #[cfg(windows)]
-        if name.ends_with(['.', ' ']) {
-            return Err(io::ErrorKind::InvalidInput.into());
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if pieces.pop().is_none() {
+                    return Ok(None);
+                }
+            }
+            std::path::Component::Normal(name) => {
+                let name = name.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+                #[cfg(windows)]
+                if name.ends_with(['.', ' ']) {
+                    return Err(io::ErrorKind::InvalidInput.into());
+                }
+                pieces.push(name);
+            }
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
         }
-        path = path.join(name).map_err(workspace_io)?;
     }
+    let path = RelPath::try_from(pieces.join("/")).map_err(workspace_io)?;
     Ok(Some((workspace, path)))
+}
+
+/// Resolve the lexical path inside a mount before checking a narrower scope,
+/// such as the directory covered by a preview grant.
+pub fn normalized_path_in_registered_checkout(
+    root: &Path,
+    target: &Path,
+) -> io::Result<Option<PathBuf>> {
+    Ok(registered_relative(root, target)?.map(|(_, relative)| root.join(relative.as_path())))
 }
 
 /// Open an already-authorized file directly in a registered mount's backing
@@ -337,6 +355,7 @@ pub fn monitor_query(mount_id: &str, token: &str, since: &str) -> Option<Vec<u8>
 
 pub async fn unmount(path: &Path) -> Result<bool, AcpError> {
     let Some(registration) = registration(path) else {
+        ensure_native_mount_idle(path)?;
         return Ok(false);
     };
     let canonical = registration_key(path)
@@ -354,6 +373,15 @@ pub async fn unmount(path: &Path) -> Result<bool, AcpError> {
     } else {
         Ok(false)
     }
+}
+
+pub(crate) fn ensure_native_mount_idle(path: &Path) -> Result<(), AcpError> {
+    if mh_vfs::mount::native_mount_in_progress_under(path) {
+        return Err(AcpError::Git(
+            "WinFsp is still restoring the checkout. Try again after it finishes.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub async fn unmount_all() {
@@ -416,6 +444,11 @@ pub(crate) async fn mount_existing(
             .await
             .map_err(vfs_error)?;
     }
+    let marker =
+        marker(&path).ok_or_else(|| AcpError::Git("Missing virtual backing directory.".into()))?;
+    // The overlay is recoverable before starting the driver. A delayed
+    // rollback can restore the backing pointer after the caller has timed out.
+    mh_core::scoped_file::replace(&marker, b"meta-harness-vfs-v1")?;
     let mounted = MountedWorkspace::mount_git_worktree(Arc::clone(&workspace), &path)
         .await
         .map_err(vfs_error)?;
@@ -451,9 +484,6 @@ pub(crate) async fn mount_existing(
         git_change(repo, &["config", "extensions.worktreeConfig", "true"]).await?;
         git_change(&path, &["config", "--worktree", "core.fsmonitor", &hook]).await?;
         git_change(&path, &["reset", "--quiet", "HEAD"]).await?;
-        let marker = marker(&path)
-            .ok_or_else(|| AcpError::Git("Missing virtual backing directory.".into()))?;
-        mh_core::scoped_file::replace(&marker, b"meta-harness-vfs-v1")?;
         Ok::<_, AcpError>(())
     }
     .await;
@@ -554,7 +584,27 @@ mod tests {
         assert_eq!(previous, "long content");
         assert_eq!(backing.read(&resolved.1, 0, 100).await.unwrap(), b"new");
         assert_eq!(backing.lookup(&resolved.1).unwrap().mode, 0o700);
-        assert!(registered_relative(&checkout, &checkout.join("../outside")).is_err());
+        assert!(
+            registered_relative(&checkout, &checkout.join("../outside"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            registered_relative(&checkout, &checkout.join("./nested/../nested/./note"))
+                .unwrap()
+                .unwrap()
+                .1,
+            resolved.1
+        );
+        assert_eq!(
+            normalized_path_in_registered_checkout(
+                &checkout,
+                &checkout.join("./nested/../nested/note")
+            )
+            .unwrap()
+            .unwrap(),
+            checkout.join("nested/note")
+        );
         assert!(
             registered_relative(&checkout, &root.join("sibling/note"))
                 .unwrap()

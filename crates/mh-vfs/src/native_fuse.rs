@@ -287,6 +287,56 @@ pub(crate) struct NativeMount {
 }
 
 #[cfg(windows)]
+static WINDOWS_MOUNTS: OnceLock<Mutex<BTreeSet<PathBuf>>> = OnceLock::new();
+
+#[cfg(windows)]
+fn windows_mounts() -> &'static Mutex<BTreeSet<PathBuf>> {
+    WINDOWS_MOUNTS.get_or_init(Mutex::default)
+}
+
+#[cfg(windows)]
+pub(crate) fn mount_in_progress_under(path: &Path) -> bool {
+    let canonical = path
+        .parent()
+        .and_then(|parent| dunce::canonicalize(parent).ok())
+        .and_then(|parent| Some(parent.join(path.file_name()?)));
+    let path = canonical.as_deref().unwrap_or(path);
+    windows_mounts()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|mount| mount.starts_with(path))
+}
+
+#[cfg(windows)]
+struct WindowsMountReservation(PathBuf);
+
+#[cfg(windows)]
+impl WindowsMountReservation {
+    fn acquire(path: &Path) -> Result<Self, VfsError> {
+        let mut mounts = windows_mounts()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !mounts.insert(path.to_owned()) {
+            return Err(VfsError::Unavailable(
+                "WinFsp still owns this checkout. Try again after it finishes.".into(),
+            ));
+        }
+        Ok(Self(path.to_owned()))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsMountReservation {
+    fn drop(&mut self) {
+        windows_mounts()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
+
+#[cfg(windows)]
 struct WindowsMountpoint {
     path: PathBuf,
     backup: Option<tempfile::TempDir>,
@@ -386,9 +436,14 @@ impl NativeMount {
         let deadline = Instant::now() + Duration::from_secs(10);
         #[cfg(windows)]
         let mount_path = path.to_owned();
+        #[cfg(windows)]
+        let reservation = WindowsMountReservation::acquire(&mount_path)?;
         let runner = std::thread::Builder::new()
             .name("meta-harness-fuse".into())
             .spawn(move || {
+                // Release last, after the backing checkout's pointer is restored.
+                #[cfg(windows)]
+                let _reservation = reservation;
                 let callback = Box::new(CallbackContext {
                     runtime,
                     workspace,
@@ -461,28 +516,36 @@ impl NativeMount {
                     Ok(code)
                 }
             })?;
-        match starting.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(()) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let error = join_driver(runner).err().map_or_else(
-                    || "The native FUSE driver exited while mounting.".into(),
-                    |error| error.to_string(),
-                );
-                return Err(VfsError::Unavailable(error));
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                drop(starting);
-                return Err(VfsError::Unavailable(
-                    "The native FUSE driver did not finish mounting.".into(),
-                ));
-            }
-        }
-        let mounted = Self {
+        let mut mounted = Self {
             context,
             #[cfg(target_os = "macos")]
             path: path.to_owned(),
             runner: Some(runner),
         };
+        match starting.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(()) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let reason = "The native FUSE driver exited while mounting.";
+                #[cfg(windows)]
+                return Err(mounted.fail_windows_startup(reason));
+                #[cfg(target_os = "macos")]
+                let error = mounted
+                    .runner
+                    .take()
+                    .and_then(|runner| join_driver(runner).err())
+                    .map_or_else(|| reason.into(), |error| error.to_string());
+                #[cfg(target_os = "macos")]
+                return Err(VfsError::Unavailable(error));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                drop(starting);
+                let reason = "The native FUSE driver did not finish mounting.";
+                #[cfg(windows)]
+                return Err(mounted.fail_windows_startup(reason));
+                #[cfg(target_os = "macos")]
+                return Err(VfsError::Unavailable(reason.into()));
+            }
+        }
         #[cfg(windows)]
         {
             // WinFsp publishes the directory when fsp_fuse_loop starts, after
@@ -493,25 +556,49 @@ impl NativeMount {
                     .as_ref()
                     .is_some_and(std::thread::JoinHandle::is_finished)
                 {
-                    return Err(VfsError::Unavailable(
-                        "WinFsp exited before publishing the checkout.".into(),
-                    ));
+                    return Err(mounted
+                        .fail_windows_startup("WinFsp exited before publishing the checkout."));
                 }
                 if path
                     .symlink_metadata()
                     .is_ok_and(|metadata| metadata.is_dir() || metadata.is_symlink())
+                    && *mounted
+                        .context
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        != 0
                 {
                     break;
                 }
                 if Instant::now() >= deadline {
-                    return Err(VfsError::Unavailable(
-                        "WinFsp did not publish the checkout in time.".into(),
-                    ));
+                    return Err(mounted
+                        .fail_windows_startup("WinFsp did not publish the checkout in time."));
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
         Ok(mounted)
+    }
+
+    #[cfg(windows)]
+    fn fail_windows_startup(&mut self, reason: &str) -> VfsError {
+        self.request_exit();
+        if self
+            .runner
+            .as_ref()
+            .is_some_and(|runner| finished_within(runner, Duration::from_secs(2)))
+            && let Some(runner) = self.runner.take()
+        {
+            let detail = join_driver(runner)
+                .err()
+                .map_or_else(|| reason.to_owned(), |error| format!("{reason} {error}"));
+            return VfsError::Unavailable(detail);
+        }
+        // Drop will join on a background thread. The runner still holds the
+        // checkout reservation until its own rollback has finished.
+        VfsError::Unavailable(format!(
+            "{reason} WinFsp is still restoring the checkout. Try again after it finishes."
+        ))
     }
 
     fn request_exit(&self) {
@@ -546,6 +633,19 @@ impl NativeMount {
 
 fn startup_gate() -> (mpsc::SyncSender<()>, mpsc::Receiver<()>) {
     mpsc::sync_channel(0)
+}
+
+#[cfg(windows)]
+fn finished_within(runner: &std::thread::JoinHandle<io::Result<c_int>>, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while !runner.is_finished() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+    true
 }
 
 impl Drop for NativeMount {
@@ -1025,6 +1125,28 @@ mod tests {
         );
         drop(starting);
         assert!(ready.send(()).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn timed_out_driver_keeps_the_checkout_reserved_until_rollback_finishes() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = dunce::canonicalize(temp.path()).unwrap();
+        let checkout = parent.join("checkout");
+        let reservation = WindowsMountReservation::acquire(&checkout).unwrap();
+        let (release, waiting) = mpsc::channel();
+        let runner = std::thread::spawn(move || {
+            let _reservation = reservation;
+            waiting.recv().unwrap();
+            Ok(0)
+        });
+        assert!(!finished_within(&runner, Duration::ZERO));
+        assert!(mount_in_progress_under(&checkout));
+        assert!(mount_in_progress_under(&parent));
+        assert!(WindowsMountReservation::acquire(&checkout).is_err());
+        release.send(()).unwrap();
+        assert_eq!(join_driver(runner).unwrap(), 0);
+        assert!(!mount_in_progress_under(&checkout));
     }
 
     #[cfg(windows)]

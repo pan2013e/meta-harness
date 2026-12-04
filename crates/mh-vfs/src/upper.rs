@@ -109,10 +109,14 @@ impl SparseUpperDir {
         }
         drop(journal);
         for file in retired {
-            let path = self.data_path(&file)?;
-            match mh_core::scoped_file::remove_file(&path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
+            let result = self.data_path(&file).and_then(|path| {
+                match mh_core::scoped_file::remove_file(&path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    result => result.map_err(VfsError::from),
+                }
+            });
+            if let Err(error) = result {
+                tracing::warn!(%error, %file, "Could not remove a retired virtual workspace file");
             }
         }
         Ok(())
@@ -122,6 +126,27 @@ impl SparseUpperDir {
         let id = uuid::Uuid::new_v4().simple().to_string();
         mh_core::scoped_file::replace(&self.data_path(&id)?, contents)?;
         Ok(id)
+    }
+
+    pub(crate) async fn allocate_from_file(
+        &self,
+        mut source: std::fs::File,
+    ) -> Result<(String, u64), VfsError> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let path = self.data_path(&id)?;
+        let bytes = tokio::task::spawn_blocking(move || {
+            let mut dest = mh_core::scoped_file::create_new(&path)?;
+            let result =
+                io::copy(&mut source, &mut dest).and_then(|bytes| dest.sync_all().map(|()| bytes));
+            drop(dest);
+            if result.is_err() {
+                let _ = mh_core::scoped_file::remove_file(&path);
+            }
+            result
+        })
+        .await
+        .map_err(io::Error::other)??;
+        Ok((id, bytes))
     }
 
     pub(crate) fn data_path(&self, id: &str) -> Result<PathBuf, VfsError> {
@@ -191,4 +216,49 @@ impl SparseUpperDir {
 
 pub(crate) fn is_git(path: &RelPath) -> bool {
     path.as_str().split('/').next() == Some(".git")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EntryKind;
+
+    #[test]
+    fn retiring_a_blob_cannot_fail_an_already_committed_overlay_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let upper = SparseUpperDir::open(temp.path()).unwrap();
+        let first = RelPath::try_from("first".to_owned()).unwrap();
+        let second = RelPath::try_from("second".to_owned()).unwrap();
+        let mut original = UpperState::default();
+        let mut files = Vec::new();
+        for path in [&first, &second] {
+            let file = upper.allocate(b"data").unwrap();
+            files.push(upper.data_path(&file).unwrap());
+            original.records.insert(
+                path.clone(),
+                Record::Entry {
+                    meta: Entry::new(EntryKind::File, 0o644, 4, None),
+                    data: Some(file),
+                    symlink: None,
+                },
+            );
+        }
+        upper.replace(original, &[]).unwrap();
+        std::fs::rename(&files[0], temp.path().join("retained-fixture-data")).unwrap();
+        std::fs::create_dir(&files[0]).unwrap();
+
+        upper
+            .replace(UpperState::default(), &[first, second])
+            .unwrap();
+        assert!(upper.snapshot().records.is_empty());
+        assert!(
+            SparseUpperDir::open(temp.path())
+                .unwrap()
+                .snapshot()
+                .records
+                .is_empty()
+        );
+        assert!(files[0].is_dir());
+        assert!(!files[1].exists());
+    }
 }

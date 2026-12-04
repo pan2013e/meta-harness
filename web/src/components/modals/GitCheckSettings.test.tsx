@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
 import type { ChatMessage, Project, Session } from "../../types/api";
@@ -26,7 +26,7 @@ describe("worktree settings", () => {
     render(<ProjectGitSettings project={project} />);
     fireEvent.change(screen.getByLabelText("Project check command"), { target: { value: " npm test " } });
     fireEvent.change(screen.getByLabelText("Copy-on-write seed directories"), { target: { value: "node_modules\n\nweb/.cache" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save project worktree settings" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save project worktree settings" })); });
     await waitFor(() => expect(patch).toHaveBeenCalledWith("p", {
       check_command: "npm test", cow_seed_dirs: ["node_modules", "web/.cache"],
     }));
@@ -38,11 +38,11 @@ describe("worktree settings", () => {
     }));
     render(<SessionGitSettings session={{ ...session, check_command_override: "cargo test" }} />);
     fireEvent.change(screen.getByLabelText("Session check command"), { target: { value: "" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save session check" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save session check" })); });
     await waitFor(() => expect(patch).toHaveBeenCalledWith("s", { check_command_override: "" }));
     const inherit = screen.getByRole("button", { name: "Use project default" }) as HTMLButtonElement;
     await waitFor(() => expect(inherit.disabled).toBe(false));
-    fireEvent.click(inherit);
+    await act(async () => { fireEvent.click(inherit); });
     await waitFor(() => expect(patch).toHaveBeenCalledWith("s", { check_command_override: null }));
   });
 
@@ -67,7 +67,7 @@ describe("worktree settings", () => {
     expect(picker.value).toBe("native");
     view.rerender(<ProjectGitSettings project={{ ...project, workspace_backend: "vfs" }} />);
     await waitFor(() => expect(picker.value).toBe("vfs"));
-    fireEvent.click(screen.getByRole("button", { name: "Save project worktree settings" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save project worktree settings" })); });
     expect(patch).toHaveBeenCalledExactlyOnceWith("p", { check_command: null, cow_seed_dirs: [] });
   });
 
@@ -82,7 +82,7 @@ describe("worktree settings", () => {
     const view = render(<PostMergeCheckCard message={card} currentCommit="different" />);
     expect(screen.queryByRole("button", { name: "Fix" })).toBeNull();
     view.rerender(<PostMergeCheckCard message={card} currentCommit="bad" />);
-    fireEvent.click(screen.getByRole("button", { name: "Fix" }));
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Fix" })); });
     await waitFor(() => expect(fix).toHaveBeenCalledOnce());
     expect(fix).toHaveBeenCalledWith("s", "bad");
     const requested = await screen.findByRole("button", { name: "Fix requested" }) as HTMLButtonElement;

@@ -574,6 +574,15 @@ async fn ssh_checkout_round_trips_large_files_and_reconciles_interleaved_changes
         .join(&session.id)
         .join("_integration");
     let checkout = mh_acp::ssh_worktrees::lookup(local).unwrap();
+    let parent = local.parent().unwrap();
+    let alias = parent
+        .join("..")
+        .join(parent.file_name().unwrap())
+        .join(local.file_name().unwrap());
+    assert!(Arc::ptr_eq(
+        &checkout,
+        &mh_acp::ssh_worktrees::lookup(&alias).unwrap()
+    ));
 
     async fn run(checkout: &Arc<RemoteWorktree>, script: &str) -> Vec<u8> {
         let command = tokio::time::timeout(
@@ -646,6 +655,10 @@ async fn ssh_checkout_round_trips_large_files_and_reconciles_interleaved_changes
         std::fs::read(local.join("file-to-dir/after")).unwrap(),
         b"nested"
     );
+    std::fs::remove_file(local.join("made/file")).unwrap();
+    std::fs::remove_dir(local.join("made")).unwrap();
+    run(&checkout, ":").await;
+    assert!(!remote.join("made").exists());
 
     let shell = checkout
         .prepare_interactive(Path::new(""), ":")
@@ -5428,6 +5441,217 @@ async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
         std::fs::read_to_string(integration.join("web/allowed.txt")).unwrap(),
         "initial"
     );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn first_read_only_task_keeps_writable_executor_unassigned_until_its_own_turn() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("first-read-only");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("First read only", root.to_str().unwrap(), true)
+        .unwrap();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Temporary checkout", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session = created["session"]["id"].as_str().unwrap();
+    let executor = mh_acp::member_worktree_path(&root, session, "claude");
+    let mut task = task_for("claude", "Inspect the integration checkout");
+    task.access.read_only = true;
+    let (read_turn, _) = engine
+        .execute_member_turn(session, "first-read", task, TurnPurpose::Normal)
+        .await
+        .unwrap();
+    let member = engine.store.get_member(session, "claude").unwrap();
+    assert!(member.worktree_path.is_none());
+    assert!(member.worktree_branch.is_none());
+    assert!(member.acp_session_id.is_none());
+    assert!(!executor.exists());
+    assert_eq!(
+        engine
+            .store
+            .get_trajectory(&read_turn)
+            .unwrap()
+            .worktree_branch
+            .as_deref(),
+        created["session"]["integration_branch"].as_str(),
+    );
+    let conversations = engine.store.list_harness_conversations(session).unwrap();
+    assert_eq!(conversations.len(), 1);
+
+    engine
+        .execute_member_turn(
+            session,
+            "first-write",
+            task_for(
+                "claude",
+                r#"[MOCK:WRITE path="executor.txt" content="executor checkout"]"#,
+            ),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let member = engine.store.get_member(session, "claude").unwrap();
+    assert_eq!(
+        dunce::canonicalize(member.worktree_path.unwrap()).unwrap(),
+        dunce::canonicalize(&executor).unwrap(),
+    );
+    assert!(
+        member
+            .worktree_branch
+            .as_deref()
+            .unwrap()
+            .ends_with("/exec-claude")
+    );
+    assert_ne!(
+        member.acp_session_id.as_deref(),
+        Some(conversations[0].1.as_str())
+    );
+    assert_eq!(
+        std::fs::read_to_string(executor.join("executor.txt")).unwrap(),
+        "executor checkout"
+    );
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn quota_failover_and_resume_intersect_all_allowlists_and_union_denials() {
+    use mh_core::WsEvent;
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("inherited-scope");
+    std::fs::create_dir_all(root.join("web/src/selected")).unwrap();
+    std::fs::create_dir_all(root.join("web/docs")).unwrap();
+    let paths = [
+        "web/src/selected/allowed.txt",
+        "web/src/selected/source-denied.txt",
+        "web/src/selected/task-denied.txt",
+        "web/src/selected/fallback-denied.txt",
+        "web/src/selected/fallback-denied-by-allowlist.md",
+        "web/src/task-denied-by-allowlist.txt",
+        "web/docs/source-denied-by-allowlist.txt",
+    ];
+    for path in paths {
+        std::fs::write(root.join(path), "original").unwrap();
+    }
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Inherited scopes", root.to_str().unwrap(), true)
+        .unwrap();
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let source_scope = json!({"writable_paths":["web/src/**"],"read_only_paths":["web/src/selected/source-denied.txt"]});
+    let fallback_scope = json!({"writable_paths":["web/**/*.txt"],"read_only_paths":["web/src/selected/fallback-denied.txt"]});
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({
+            "title":"Intersect fallback scopes","orchestrator_member":"codex",
+            "members":[
+                {"handle":"codex","adapter_id":"codex","writable_paths":source_scope["writable_paths"],"read_only_paths":source_scope["read_only_paths"]},
+                {"handle":"claude","adapter_id":"claude","writable_paths":fallback_scope["writable_paths"],"read_only_paths":fallback_scope["read_only_paths"]},
+            ],
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let session = created["session"]["id"].as_str().unwrap();
+    let gate = temp.path().join("allow-resumed-writes");
+    let mut task = task_for(
+        "codex",
+        &format!(
+            r#"[MOCK:429 model="mock-pro"] [MOCK:PROGRESS text="Fallback running"] [MOCK:SLEEP ms="60000" until="{}"] [MOCK:WRITE_BATCH args={}]"#,
+            gate.display(),
+            json!({"paths":paths})
+        ),
+    );
+    task.model = Some("mock-pro".into());
+    task.access.writable_paths = vec!["web/src/selected/**".into(), "web/docs/**".into()];
+    task.access.read_only_paths = vec!["web/src/selected/task-denied.txt".into()];
+    let task_access = json!(task.access);
+    let mut events = engine.events_tx.subscribe();
+    assert!(matches!(
+        engine
+            .execute_member_turn(session, "scoped-failover", task, TurnPurpose::AgentDispatch)
+            .await,
+        Err(SwitchError::Acp(mh_acp::AcpError::RateLimited(_)))
+    ));
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.sender_id == "claude"
+                && message.content == "Fallback running"
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    engine.cancel_all_in_session(session).await;
+    let cancelled = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.sender_id == "claude"
+                && message.metadata["cancelled"] == true
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(cancelled.metadata["resume_access"], task_access);
+    assert_eq!(
+        cancelled.metadata["resume_inherited_access"],
+        json!([source_scope, fallback_scope])
+    );
+    std::fs::write(gate, "").unwrap();
+    let resumed = engine.resume_turn(session, &cancelled.id).await.unwrap();
+    let finished = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.chain_id == resumed.chain_id
+                && message.metadata["turn_complete"] == true
+            {
+                break message;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        finished
+            .content
+            .contains(r#"Wrote ["web/src/selected/allowed.txt"]"#),
+        "{finished:?}"
+    );
+    assert_eq!(finished.metadata["resume_access"], task_access);
+    assert_eq!(
+        finished.metadata["resume_inherited_access"],
+        cancelled.metadata["resume_inherited_access"]
+    );
+    let executor = mh_acp::member_worktree_path(&root, session, "claude");
+    assert_eq!(
+        std::fs::read_to_string(executor.join(paths[0])).unwrap(),
+        "fixture changed"
+    );
+    for path in paths.iter().skip(1) {
+        assert_eq!(
+            std::fs::read_to_string(executor.join(path)).unwrap(),
+            "original",
+            "{path}"
+        );
+    }
     engine.supervisor.shutdown_all().await;
     server.abort();
 }

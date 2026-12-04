@@ -152,7 +152,7 @@ pub fn lookup(path: &Path) -> Option<Arc<RemoteWorktree>> {
             .get(path)
             .cloned()
     };
-    find(path).or_else(|| find(&dunce::canonicalize(path).ok()?))
+    find(path).or_else(|| find(&virtual_worktrees::registration_key(path)?))
 }
 
 fn remote(path: &Path) -> Option<RemotePath> {
@@ -948,6 +948,10 @@ impl RemoteWorktree {
                     .create(&parent, EntryKind::Directory, 0o755, &[])
                     .await
                     .map_err(vfs_error)?;
+                self.workspace
+                    .mark_synced(&parent, true)
+                    .await
+                    .map_err(vfs_error)?;
             }
         }
         self.workspace
@@ -1096,6 +1100,7 @@ pub(crate) async fn prune_checkouts(project: &Path, session: &str) -> Result<(),
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&path);
     }
+    virtual_worktrees::ensure_native_mount_idle(parent)?;
     let managed = format!(
         ".meta-harness/worktrees/{}",
         sanitize_ref_component(session)

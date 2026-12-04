@@ -46,9 +46,11 @@ pub struct EffectiveAccessScope {
     pub read_only: bool,
     member_writable: GlobSet,
     task_writable: GlobSet,
+    inherited_writable: Vec<GlobSet>,
     denied: GlobSet,
     member: AccessScopeSpec,
     task: AccessScopeSpec,
+    inherited: Vec<AccessScopeSpec>,
 }
 
 impl Default for EffectiveAccessScope {
@@ -57,9 +59,11 @@ impl Default for EffectiveAccessScope {
             read_only: false,
             member_writable: GlobSet::empty(),
             task_writable: GlobSet::empty(),
+            inherited_writable: Vec::new(),
             denied: GlobSet::empty(),
             member: AccessScopeSpec::default(),
             task: AccessScopeSpec::default(),
+            inherited: Vec::new(),
         }
     }
 }
@@ -69,15 +73,43 @@ impl EffectiveAccessScope {
         member: &AccessScopeSpec,
         task: &AccessScopeSpec,
     ) -> Result<Self, ScopeViolation> {
+        Self::resolve_with_inherited(member, task, &[])
+    }
+
+    pub fn resolve_with_inherited(
+        member: &AccessScopeSpec,
+        task: &AccessScopeSpec,
+        inherited: &[AccessScopeSpec],
+    ) -> Result<Self, ScopeViolation> {
         let member = member.clone().validate()?;
         let task = task.clone().validate()?;
+        let inherited = inherited
+            .iter()
+            .cloned()
+            .map(AccessScopeSpec::validate)
+            .collect::<Result<Vec<_>, _>>()?;
+        let inherited_writable = inherited
+            .iter()
+            .filter(|scope| !scope.writable_paths.is_empty())
+            .map(|scope| compile(&scope.writable_paths))
+            .collect::<Result<Vec<_>, _>>()?;
+        let denied = compile(
+            [&member, &task]
+                .into_iter()
+                .chain(&inherited)
+                .flat_map(|scope| &scope.read_only_paths),
+        )?;
         Ok(Self {
-            read_only: member.read_only || task.read_only,
+            read_only: member.read_only
+                || task.read_only
+                || inherited.iter().any(|scope| scope.read_only),
             member_writable: compile(&member.writable_paths)?,
             task_writable: compile(&task.writable_paths)?,
-            denied: compile(member.read_only_paths.iter().chain(&task.read_only_paths))?,
+            inherited_writable,
+            denied,
             member,
             task,
+            inherited,
         })
     }
 
@@ -85,11 +117,12 @@ impl EffectiveAccessScope {
         self.read_only
             || !self.member_writable.is_empty()
             || !self.task_writable.is_empty()
+            || !self.inherited_writable.is_empty()
             || !self.denied.is_empty()
     }
 
     pub fn same_permissions(&self, other: &Self) -> bool {
-        self.member == other.member && self.task == other.task
+        self.member == other.member && self.task == other.task && self.inherited == other.inherited
     }
 
     pub fn allows_write(&self, relative: &Path) -> Result<(), ScopeViolation> {
@@ -102,6 +135,10 @@ impl EffectiveAccessScope {
             || self.denied.is_match(relative)
             || (!self.member_writable.is_empty() && !self.member_writable.is_match(relative))
             || (!self.task_writable.is_empty() && !self.task_writable.is_match(relative))
+            || self
+                .inherited_writable
+                .iter()
+                .any(|scope| !scope.is_match(relative))
         {
             Err(ScopeViolation::WriteDenied(relative.display().to_string()))
         } else {
@@ -116,13 +153,23 @@ impl EffectiveAccessScope {
         if !self.has_restrictions() {
             return String::new();
         }
-        format!(
-            "<access_scope>Write only where every nonempty allow list permits it. Persona writable paths: {:?}. Task writable paths: {:?}. Read-only paths override both lists: {:?}, {:?}. Ask @orchestrator if a shared change is needed.</access_scope>\n",
+        let mut instructions = format!(
+            "<access_scope>Write only where every nonempty allow list permits it. Persona writable paths: {:?}. Task writable paths: {:?}. Read-only paths override the allow lists: {:?}, {:?}.",
             self.member.writable_paths,
             self.task.writable_paths,
             self.member.read_only_paths,
             self.task.read_only_paths,
-        )
+        );
+        for scope in &self.inherited {
+            use std::fmt::Write as _;
+            let _ = write!(
+                instructions,
+                " Inherited writable paths: {:?}. Inherited read-only paths: {:?}.",
+                scope.writable_paths, scope.read_only_paths,
+            );
+        }
+        instructions.push_str(" Ask @orchestrator if a shared change is needed.</access_scope>\n");
+        instructions
     }
 }
 

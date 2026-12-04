@@ -606,6 +606,12 @@ async fn setup_integration_worktree(
     let branch = format!("mh/{sid}/integration");
     let wt_path = integration_worktree_path(project_root, session_id);
 
+    if !fresh
+        && !wt_path.join(".git").is_file()
+        && crate::virtual_worktrees::workspace(&wt_path).is_none()
+    {
+        recovery::recover_checkouts(project_root, session_id, Some(&wt_path)).await?;
+    }
     if !fresh && wt_path.join(".git").is_file() {
         restore_workspace_backend(project_root, &wt_path, &branch, backend).await?;
     }
@@ -634,6 +640,7 @@ async fn setup_integration_worktree(
         .await
         {
             if !branch_exists
+                && crate::virtual_worktrees::ensure_native_mount_idle(&wt_path).is_ok()
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base_sha]).await
             {
@@ -779,6 +786,9 @@ pub async fn ensure_member_with_backend(
     let branch = format!("mh/{sid}/exec-{h}");
     let wt_path = member_worktree_path(project_root, session_id, handle);
 
+    if !wt_path.join(".git").is_file() && crate::virtual_worktrees::workspace(&wt_path).is_none() {
+        recovery::recover_checkouts(project_root, session_id, Some(&wt_path)).await?;
+    }
     if wt_path.join(".git").is_file() {
         restore_workspace_backend(project_root, &wt_path, &branch, backend).await?;
     }
@@ -813,6 +823,7 @@ pub async fn ensure_member_with_backend(
         .await
         {
             if let Some(base) = branch_base
+                && crate::virtual_worktrees::ensure_native_mount_idle(&wt_path).is_ok()
                 && let Err(cleanup) =
                     git_change(project_root, &["update-ref", "-d", &branch_ref, &base]).await
             {
@@ -863,6 +874,11 @@ async fn add_worktree(
             if let Err(error) =
                 crate::virtual_worktrees::mount_existing(root, path, branch, options).await
             {
+                if crate::virtual_worktrees::workspace(path).is_none()
+                    && crate::virtual_worktrees::ensure_native_mount_idle(path).is_err()
+                {
+                    return Err(error);
+                }
                 crate::virtual_worktrees::unmount(path).await?;
                 git_change(root, &["worktree", "remove", "--force", path_arg]).await?;
                 crate::virtual_worktrees::discard_new_backing(path).await?;
@@ -940,6 +956,9 @@ async fn restore_workspace_backend(
 ) -> Result<(), AcpError> {
     let marker = crate::virtual_worktrees::marker(path).is_some_and(|marker| marker.is_file());
     let mount = crate::virtual_worktrees::workspace(path).is_some();
+    if !mount {
+        crate::virtual_worktrees::ensure_native_mount_idle(path)?;
+    }
     let path_arg = dunce::simplified(path).to_string_lossy();
     match backend {
         WorkspaceBackend::Vfs(_) if mount => {}
@@ -1243,11 +1262,105 @@ pub async fn scoped_git_directories(path: &Path) -> Result<(PathBuf, PathBuf), A
 }
 
 pub async fn scoped_git_branch(path: &Path) -> Result<PathBuf, AcpError> {
-    git_value(path, &["symbolic-ref", "HEAD"])
+    git_value(path, &["symbolic-ref", "--no-recurse", "HEAD"])
         .await
         .map(PathBuf::from)
 }
 
+/// Give this checkout a dedicated ref-lock directory while leaving the original
+/// flat branch name available to the store and callers through a symbolic ref.
+pub async fn isolate_worker_git_branch(path: &Path, session_id: &str) -> Result<PathBuf, AcpError> {
+    if git_value(path, &["rev-parse", "--show-ref-format"]).await? != "files" {
+        return Err(AcpError::Git(
+            "Scoped worker checkouts require Git's files ref backend.".into(),
+        ));
+    }
+    let role = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|name| {
+            if name == "_integration" {
+                Some("integration".to_owned())
+            } else {
+                name.strip_prefix("_exec_")
+                    .filter(|handle| {
+                        !handle.is_empty() && sanitize_ref_component(handle) == *handle
+                    })
+                    .map(|handle| format!("exec-{handle}"))
+            }
+        })
+        .ok_or_else(|| AcpError::Git("The worker checkout has no managed branch role.".into()))?;
+    let session = sanitize_ref_component(session_id);
+    let flat = format!("refs/heads/mh/{session}/{role}");
+    let nested = format!("refs/heads/mh/{session}/worktrees/{role}/head");
+    let active = scoped_git_branch(path).await?;
+    if active != Path::new(&flat) && active != Path::new(&nested) {
+        return Err(AcpError::Git(
+            "The worker checkout is not on its managed branch.".into(),
+        ));
+    }
+    let (symbolic, alias, _) =
+        run_git(path, &["symbolic-ref", "--quiet", "--no-recurse", &flat]).await?;
+    if run_git(path, &["symbolic-ref", "--quiet", "--no-recurse", &nested])
+        .await?
+        .0
+    {
+        return Err(AcpError::Git(
+            "The worker backing ref must refer directly to a commit.".into(),
+        ));
+    }
+    let (has_nested, revision, _) = run_git(path, &["rev-parse", "--verify", &nested]).await?;
+    if symbolic {
+        if alias != nested || !has_nested {
+            return Err(AcpError::Git(
+                "The worker's flat branch points at a different ref.".into(),
+            ));
+        }
+    } else {
+        let mut transaction = String::from("start\n");
+        let baseline = git_value(path, &["rev-parse", "--verify", &flat]).await?;
+        if has_nested {
+            if revision != baseline {
+                return Err(AcpError::Git(
+                    "The worker branch and compatibility ref have diverged.".into(),
+                ));
+            }
+            transaction.push_str(&format!("option no-deref\nverify {nested} {baseline}\n"));
+        } else {
+            transaction.push_str(&format!("option no-deref\ncreate {nested} {baseline}\n"));
+        }
+        transaction.push_str(&format!("symref-update {flat} {nested} oid {baseline}\n"));
+        apply_worker_ref_transaction(path, transaction).await?;
+    }
+    if active != Path::new(&nested) {
+        // The files backend updates HEAD's reflog implicitly when its referent
+        // changes, so these two CAS operations cannot be batched together.
+        // Both names initially resolve to the same commit; a retry can finish
+        // repointing HEAD if stopped between the two transactions.
+        apply_worker_ref_transaction(
+            path,
+            format!("start\noption no-deref\nsymref-update HEAD {nested} ref {flat}\n"),
+        )
+        .await?;
+    }
+    Ok(PathBuf::from(nested))
+}
+
+async fn apply_worker_ref_transaction(
+    path: &Path,
+    mut transaction: String,
+) -> Result<(), AcpError> {
+    transaction.push_str("commit\n");
+    let output = git_with_stdin(path, &["update-ref", "--stdin"], transaction.as_bytes()).await?;
+    if !output.status.success() {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&output.stderr).trim().into(),
+        ));
+    }
+    Ok(())
+}
+
+mod recovery;
 mod scope;
 pub use scope::{ScopedWorkspaceBaseline, capture_scoped_workspace, revert_out_of_scope};
 
@@ -2069,7 +2182,9 @@ pub async fn prune_session_worktree_checkouts(
         return Ok(());
     }
 
-    let session_wt_dir = session_worktree_dir(project_root, session_id);
+    let root = dunce::canonicalize(project_root)?;
+    let session_wt_dir = session_worktree_dir(&root, session_id);
+    let managed = recovery::recover_checkouts(&root, session_id, None).await?;
 
     if session_wt_dir.exists() {
         for attempt in 0..6 {
@@ -2077,8 +2192,9 @@ pub async fn prune_session_worktree_checkouts(
                 while let Ok(Some(entry)) = rd.next_entry().await {
                     let p = entry.path();
                     let kind = entry.file_type().await?;
-                    if crate::virtual_worktrees::workspace(&p).is_some()
-                        || (kind.is_dir() && p.join(".git").is_file())
+                    if managed.contains(&p)
+                        && (crate::virtual_worktrees::workspace(&p).is_some()
+                            || (kind.is_dir() && p.join(".git").is_file()))
                     {
                         crate::virtual_worktrees::unmount(&p).await?;
                         let p_str = dunce::simplified(&p).to_string_lossy().into_owned();
@@ -2091,6 +2207,7 @@ pub async fn prune_session_worktree_checkouts(
                     }
                 }
             }
+            crate::virtual_worktrees::ensure_native_mount_idle(&session_wt_dir)?;
             let upper = session_wt_dir.join(".vfs-upper");
             if let Ok(info) = tokio::fs::symlink_metadata(&upper).await
                 && info.is_dir()
@@ -2117,7 +2234,7 @@ pub async fn prune_session_worktree_checkouts(
         )));
     }
 
-    git_change(project_root, &["worktree", "prune"]).await
+    Ok(())
 }
 
 pub async fn prune_session_worktrees(

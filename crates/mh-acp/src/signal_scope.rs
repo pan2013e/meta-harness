@@ -72,6 +72,10 @@ const WRITE: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_REFER
     | LANDLOCK_ACCESS_FS_TRUNCATE;
 const HANDLED: u32 = READ | WRITE | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_CHAR;
+const WRITE_OBJECTS: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
+    | LANDLOCK_ACCESS_FS_MAKE_DIR
+    | LANDLOCK_ACCESS_FS_MAKE_REG
+    | LANDLOCK_ACCESS_FS_REFER;
 
 pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<OwnedFd> {
     let ruleset = create(landlock_ruleset_attr {
@@ -80,12 +84,30 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         scoped: 0,
     })?;
     let data = mh_core::normalize_for_create(&policy.data_dir)?;
+    let scratch = mh_core::normalize_for_create(&data.join("tmp"))?;
     let workspace = mh_core::normalize_path(&policy.workspace_root)?;
     let profile = policy
         .allowed_profile_dir
         .as_deref()
-        .and_then(|path| mh_core::normalize_path(path).ok());
-    let mut private = vec![data.clone()];
+        .and_then(|path| mh_core::normalize_path(path).ok())
+        .filter(|path| !path.starts_with(&scratch));
+    let common = policy
+        .git_common_dir
+        .as_deref()
+        .map(mh_core::normalize_for_create)
+        .transpose()?;
+    let objects = common
+        .as_ref()
+        .map(|dir| dir.join("objects"))
+        .map(|dir| mh_core::normalize_for_create(&dir))
+        .transpose()?;
+    let checkout_git = policy
+        .writable_worktree
+        .as_ref()
+        .map(|cwd| cwd.join(".git"))
+        .map(|dir| mh_core::normalize_for_create(&dir))
+        .transpose()?;
+    let mut private = vec![data.clone(), scratch];
     if let Some(ssh) = dirs::home_dir()
         .and_then(|home| mh_core::normalize_path(&home.join(".ssh")).ok())
         .filter(|ssh| ssh.is_dir())
@@ -97,9 +119,14 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     }
     let mut protected = private.clone();
     protected.push(workspace.clone());
-    for boundary in &policy.workspace_boundaries {
-        protected.push(mh_core::normalize_for_create(boundary)?);
-    }
+    protected.extend(common.iter().cloned());
+    protected.extend(checkout_git.iter().cloned());
+    let boundaries = policy
+        .workspace_boundaries
+        .iter()
+        .map(|boundary| mh_core::normalize_for_create(boundary))
+        .collect::<io::Result<Vec<_>>>()?;
+    protected.extend(boundaries.iter().cloned());
     let temporary_roots = [Path::new("/tmp"), Path::new("/var/tmp")];
     if let Some(profile_parent) = profile.as_deref().and_then(Path::parent)
         && profile_parent.parent().is_some()
@@ -133,21 +160,42 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             .iter()
             .filter(|path| path.starts_with(profile))
             .cloned()
+            .chain(common.iter().cloned())
+            .chain(checkout_git.iter().cloned())
+            .chain(boundaries.iter().cloned())
+            .chain(std::iter::once(workspace.clone()))
             .collect::<Vec<_>>();
         grant_if_present(&ruleset, profile, READ | WRITE, &exclude)?;
     }
     if !policy.read_only_workspace {
-        let candidates = [
-            policy.writable_worktree.clone(),
-            policy.worktree_git_dir.clone(),
-            policy.branch_refs_dir.clone(),
-            policy
-                .git_common_dir
-                .as_ref()
-                .map(|dir| dir.join("objects")),
-        ];
-        for candidate in candidates.into_iter().flatten() {
-            grant_if_present(&ruleset, &candidate, READ | WRITE, &private)?;
+        let mut restricted = private.clone();
+        restricted.extend(objects.iter().cloned());
+        if let Some(checkout) = &policy.writable_worktree {
+            let mut excluded = restricted.clone();
+            excluded.extend(common.iter().cloned());
+            if policy.worktree_git_dir.is_none()
+                && let Some(git) = &checkout_git
+                && git.exists()
+            {
+                excluded.push(git.clone());
+                if git.is_dir() {
+                    excluded.push(git.join("objects"));
+                }
+            }
+            let sibling_worktrees = checkout.join(".meta-harness/worktrees");
+            if sibling_worktrees.is_dir() {
+                excluded.push(mh_core::normalize_path(&sibling_worktrees)?);
+            }
+            grant_if_present(&ruleset, checkout, READ | WRITE, &excluded)?;
+        }
+        for candidate in [&policy.worktree_git_dir, &policy.branch_refs_dir]
+            .into_iter()
+            .flatten()
+        {
+            grant_if_present(&ruleset, candidate, READ | WRITE, &restricted)?;
+        }
+        if let Some(objects) = &objects {
+            grant_if_present(&ruleset, objects, READ | WRITE_OBJECTS, &private)?;
         }
         if let Some(reflog) = &policy.branch_log_file {
             grant_if_present(
@@ -158,7 +206,7 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             )?;
         }
     }
-    if let Some(common) = &policy.git_common_dir {
+    if let Some(common) = &common {
         grant_if_present(&ruleset, common, READ, &private)?;
     }
     Ok(ruleset)

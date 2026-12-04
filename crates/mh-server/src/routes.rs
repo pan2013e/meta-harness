@@ -2578,7 +2578,9 @@ pub(crate) async fn read_session_worktree_file(
     }
     let resolve_file = |path: PathBuf| {
         if uses_direct_vfs {
-            Some(path)
+            mh_acp::virtual_worktrees::normalized_path_in_registered_checkout(&root, &path)
+                .ok()
+                .flatten()
         } else {
             dunce::canonicalize(path).ok()
         }

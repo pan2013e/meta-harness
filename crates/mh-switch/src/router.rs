@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock as SyncRwLock};
 use std::time::Duration;
 
@@ -106,11 +106,38 @@ impl TurnPurpose {
 enum TurnContext {
     FollowUp,
     UserMessage(String),
-    Resume(String),
+    Resume {
+        chain: String,
+        inherited_access: Vec<mh_core::AccessScopeSpec>,
+    },
+    Failover(Vec<mh_core::AccessScopeSpec>),
     Consult {
         cancellation: watch::Sender<u64>,
         checkout: Option<Arc<IntegrationLease>>,
     },
+}
+
+impl TurnContext {
+    fn inherited_access(&self) -> &[mh_core::AccessScopeSpec] {
+        match self {
+            Self::Resume {
+                inherited_access, ..
+            }
+            | Self::Failover(inherited_access) => inherited_access,
+            _ => &[],
+        }
+    }
+}
+
+fn carry_access(
+    inherited: &[mh_core::AccessScopeSpec],
+    member: &mh_core::AccessScopeSpec,
+) -> Vec<mh_core::AccessScopeSpec> {
+    let mut scopes = inherited.to_vec();
+    if *member != mh_core::AccessScopeSpec::default() && !scopes.contains(member) {
+        scopes.push(member.clone());
+    }
+    scopes
 }
 
 enum IntegrationGuard {
@@ -1167,6 +1194,14 @@ impl SwitchEngine {
             })?,
             None => mh_core::AccessScopeSpec::default(),
         };
+        let inherited_access = match source.metadata.get("resume_inherited_access") {
+            Some(access) => serde_json::from_value(access.clone()).map_err(|error| {
+                SwitchError::Validation(format!(
+                    "Could not restore the turn's inherited access scopes: {error}"
+                ))
+            })?,
+            None => Vec::new(),
+        };
         let chain_id = format!("ch_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
         let message = self.store.append_message(NewMessageParams {
             id: None,
@@ -1214,7 +1249,10 @@ impl SwitchEngine {
                     &chain_id,
                     task,
                     purpose,
-                    TurnContext::Resume(original_chain),
+                    TurnContext::Resume {
+                        chain: original_chain,
+                        inherited_access,
+                    },
                 )
                 .await
                 && matches!(
@@ -2291,6 +2329,9 @@ impl SwitchEngine {
                 return Err(SwitchError::Cancelled);
             }
             let is_orchestrator_context = purpose.is_orchestrator_turn();
+            let inherited = context.inherited_access();
+            let turn_read_only =
+                task.access.read_only || inherited.iter().any(|scope| scope.read_only);
             let member_lock = {
                 let mut map = rt.member_locks.lock().await;
                 Arc::clone(
@@ -2304,7 +2345,7 @@ impl SwitchEngine {
                     return Err(SwitchError::Cancelled);
                 }
                 let member = self.store.get_member(session_id, &task.target)?;
-                let read_only = member.access.read_only || task.access.read_only;
+                let read_only = member.access.read_only || turn_read_only;
                 let uses_integration = (is_orchestrator_context || read_only)
                     && session.isolation_mode == IsolationMode::WorktreePerMember;
                 let (guard, checkout) = if let Some(borrowed) = borrowed_checkout {
@@ -2342,13 +2383,17 @@ impl SwitchEngine {
                 let current_session = self.store.get_session(session_id)?;
                 let current_member = self.store.get_member(session_id, &task.target)?;
                 if session.isolation_mode == current_session.isolation_mode
-                    && read_only == (current_member.access.read_only || task.access.read_only)
+                    && read_only == (current_member.access.read_only || turn_read_only)
                 {
                     break (guard, checkout, current_session, current_member);
                 }
             };
-            let access = mh_core::EffectiveAccessScope::resolve(&member.access, &task.access)
-                .map_err(|error| SwitchError::Validation(error.to_string()))?;
+            let access = mh_core::EffectiveAccessScope::resolve_with_inherited(
+                &member.access,
+                &task.access,
+                inherited,
+            )
+            .map_err(|error| SwitchError::Validation(error.to_string()))?;
             let uses_integration = (is_orchestrator_context || access.read_only)
                 && session.isolation_mode == IsolationMode::WorktreePerMember;
             let integration_write = uses_integration && !access.read_only;
@@ -2447,10 +2492,11 @@ impl SwitchEngine {
                 .await?;
             let temporary_checkout = access.read_only
                 && uses_integration
-                && (previous_cwd
-                    .as_deref()
-                    .map(Path::new)
-                    .is_some_and(|previous| previous != dunce::simplified(&work_cwd))
+                && ((!is_orchestrator_context && !member.access.read_only)
+                    || previous_cwd
+                        .as_deref()
+                        .map(Path::new)
+                        .is_some_and(|previous| previous != dunce::simplified(&work_cwd))
                     || (member.worktree_branch.is_some() && member.worktree_branch != work_branch));
             if integration_write && mh_acp::worktree::worktree_has_merge(&work_cwd).await? {
                 return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
@@ -2462,13 +2508,25 @@ impl SwitchEngine {
                 if let Some(baseline) = shared.upgrade() {
                     Some(baseline)
                 } else {
-                    let baseline = Arc::new(capture_scoped_workspace(&work_cwd, &access).await?);
+                    let baseline = Arc::new(
+                        capture_scoped_workspace(
+                            &work_cwd,
+                            &access,
+                            &self.app_paths.data_dir.join("tmp"),
+                        )
+                        .await?,
+                    );
                     *shared = Arc::downgrade(&baseline);
                     Some(baseline)
                 }
             } else if access.has_restrictions() {
                 Some(Arc::new(
-                    capture_scoped_workspace(&work_cwd, &access).await?,
+                    capture_scoped_workspace(
+                        &work_cwd,
+                        &access,
+                        &self.app_paths.data_dir.join("tmp"),
+                    )
+                    .await?,
                 ))
             } else {
                 None
@@ -2496,7 +2554,7 @@ impl SwitchEngine {
                 .unwrap_or_default();
             let skill_read_roots = crate::skills::session_skill_read_roots(&session_skills);
             let original_chain = match &context {
-                TurnContext::Resume(chain) => Some(chain.as_str()),
+                TurnContext::Resume { chain, .. } => Some(chain.as_str()),
                 _ => None,
             };
             let context_chain = original_chain.unwrap_or(chain_id);
@@ -2553,6 +2611,10 @@ impl SwitchEngine {
                 "resume_chain_id": context_chain, "resume_brief": resume_brief,
                 "resume_access": task.access,
             });
+            let carried_access = carry_access(inherited, &member.access);
+            if !carried_access.is_empty() {
+                chat_metadata["resume_inherited_access"] = json!(carried_access);
+            }
             if let TurnPurpose::ConflictResolution(conflict) = &purpose {
                 chat_metadata["conflict_resolution"] = json!(conflict);
             } else if let TurnPurpose::ExecutorConflictResolution(conflict) = &purpose {
@@ -2580,6 +2642,7 @@ impl SwitchEngine {
                     metadata: chat_metadata,
                 }),
                 segment: Mutex::default(),
+                closed: AtomicBool::new(false),
                 callbacks: Arc::clone(&callbacks),
             };
 
@@ -2889,6 +2952,7 @@ impl SwitchEngine {
                 )),
             };
             drop(active_turn);
+            stream_listener.close_updates().await;
             let already_dispatched = matches!(purpose, TurnPurpose::OrchestratorTriage)
                 && rt
                     .orchestrator_dispatched_turn
@@ -3153,7 +3217,13 @@ impl SwitchEngine {
                         && let AcpError::RateLimited(msg) = &error
                     {
                         self.attempt_429_failover(
-                            &session, chain_id, &member, &task, msg, &purpose,
+                            &session,
+                            chain_id,
+                            &member,
+                            &task,
+                            msg,
+                            &purpose,
+                            carried_access,
                         )
                         .await;
                     }
@@ -3853,6 +3923,7 @@ impl SwitchEngine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn attempt_429_failover(
         self: &Arc<Self>,
         session: &Session,
@@ -3861,6 +3932,7 @@ impl SwitchEngine {
         task: &DispatchTaskSpec,
         err_msg: &str,
         purpose: &TurnPurpose,
+        inherited_access: Vec<mh_core::AccessScopeSpec>,
     ) {
         let cfg = self.config.read().await.clone();
         let members = self.store.list_members(&session.id).unwrap_or_default();
@@ -3909,7 +3981,13 @@ impl SwitchEngine {
             };
             tokio::spawn(async move {
                 let _ = engine
-                    .execute_member_turn(&sid, &cid, next_task, purpose)
+                    .execute_member_turn_with_context(
+                        &sid,
+                        &cid,
+                        next_task,
+                        purpose,
+                        TurnContext::Failover(inherited_access),
+                    )
                     .await;
             });
         }
@@ -4720,6 +4798,19 @@ mod prompt_and_tool_scope_tests {
                 permission_policy: mh_core::PermissionPolicy::RequireApproval,
             })
             .unwrap();
+        let turn = engine
+            .store
+            .start_trajectory(StartTrajectoryParams {
+                turn_id: None,
+                session_id: session.id.clone(),
+                member_handle: "reviewer".into(),
+                adapter_id: "codex".into(),
+                model: None,
+                effort: None,
+                worktree_branch: None,
+            })
+            .unwrap()
+            .turn_id;
         let listener = SwitchStreamListener {
             engine: Arc::downgrade(&engine),
             session_id: session.id.clone(),
@@ -4734,10 +4825,11 @@ mod prompt_and_tool_scope_tests {
                 recipients: Vec::new(),
                 kind: MessageKind::Text,
                 content: String::new(),
-                turn_id: None,
+                turn_id: Some(turn.clone()),
                 metadata: json!({"streaming":true}),
             }),
             segment: Mutex::default(),
+            closed: AtomicBool::new(false),
             callbacks: Arc::new(SwitchCallbacks {
                 engine: Arc::downgrade(&engine),
                 session_id: session.id.clone(),
@@ -4751,11 +4843,24 @@ mod prompt_and_tool_scope_tests {
             }),
         };
         listener
-            .on_text_delta("turn", "Before completion".into(), false)
+            .on_text_delta(&turn, "Before completion".into(), false)
+            .await;
+        listener
+            .on_thought_delta(&turn, "Visible thought".into())
             .await;
         listener.finish_chat(None).await.unwrap();
         listener
-            .on_text_delta("turn", "Late text".into(), true)
+            .on_text_delta(&turn, "Late text".into(), true)
+            .await;
+        listener
+            .on_thought_delta(&turn, "Late thought".into())
+            .await;
+        listener
+            .on_trajectory_event(
+                &turn,
+                TrajectoryEventKind::Error,
+                json!({"text":"Late event"}),
+            )
             .await;
         listener.finish_chat(None).await.unwrap();
         let messages = engine.store.list_messages(&session.id, None, 10).unwrap();
@@ -4763,6 +4868,35 @@ mod prompt_and_tool_scope_tests {
         assert_eq!(messages[0].content, "Before completion");
         assert_eq!(messages[0].metadata["streaming"], false);
         assert_eq!(messages[0].metadata["turn_complete"], true);
+
+        let hidden = SwitchStreamListener {
+            chat: None,
+            segment: Mutex::default(),
+            closed: AtomicBool::new(false),
+            ..listener
+        };
+        hidden
+            .on_thought_delta(&turn, "Hidden thought".into())
+            .await;
+        hidden.finish_chat(None).await.unwrap();
+        hidden
+            .on_thought_delta(&turn, "Late hidden thought".into())
+            .await;
+        hidden
+            .on_trajectory_event(
+                &turn,
+                TrajectoryEventKind::Error,
+                json!({"text":"Late hidden event"}),
+            )
+            .await;
+        let payloads: Vec<_> = engine
+            .store
+            .list_trajectory_events(&turn)
+            .unwrap()
+            .into_iter()
+            .map(|event| event.payload["text"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(payloads, ["Visible thought", "Hidden thought"]);
     }
 
     #[test]
@@ -5121,16 +5255,35 @@ struct SwitchStreamListener {
     member_handle: String,
     chat: Option<NewMessageParams>,
     segment: Mutex<ChatSegment>,
+    closed: AtomicBool,
     callbacks: Arc<SwitchCallbacks>,
 }
 
 #[derive(Default)]
 struct ChatSegment {
     message_id: Option<String>,
-    closed: bool,
+    finalized: bool,
 }
 
 impl SwitchStreamListener {
+    async fn close_updates(&self) {
+        self.closed.store(true, Ordering::Release);
+        // Drain a callback already committing an update before finishing the turn.
+        drop(self.segment.lock().await);
+    }
+
+    async fn record_stream_event(&self, turn_id: &str, kind: TrajectoryEventKind, payload: Value) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let _segment = self.segment.lock().await;
+        if !self.closed.load(Ordering::Acquire) {
+            self.callbacks
+                .record_trajectory_event(turn_id, kind, payload)
+                .await;
+        }
+    }
+
     fn notify(&self, kind: ActivityNotificationKind) {
         if let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade())
             && let Some(id) = &chat.turn_id
@@ -5167,6 +5320,7 @@ impl SwitchStreamListener {
         error: &AcpError,
         stage: &str,
     ) -> Result<(), SwitchError> {
+        self.close_updates().await;
         let Some(engine) = self.engine.upgrade() else {
             return Ok(());
         };
@@ -5195,14 +5349,15 @@ impl SwitchStreamListener {
     }
 
     async fn finish_chat(&self, notice: Option<(&AcpError, &str)>) -> Result<(), SwitchError> {
+        self.closed.store(true, Ordering::Release);
+        let mut segment = self.segment.lock().await;
+        if segment.finalized {
+            return Ok(());
+        }
+        segment.finalized = true;
         let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
             return Ok(());
         };
-        let mut segment = self.segment.lock().await;
-        if segment.closed {
-            return Ok(());
-        }
-        segment.closed = true;
         let previous = segment.message_id.take();
         let mut params = chat.clone();
         params.metadata["streaming"] = json!(false);
@@ -5293,11 +5448,14 @@ impl SwitchStreamListener {
 #[async_trait]
 impl TurnStreamListener for SwitchStreamListener {
     async fn on_text_delta(&self, turn_id: &str, delta: String, new_segment: bool) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
         let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
             return;
         };
         let mut segment = self.segment.lock().await;
-        if segment.closed {
+        if self.closed.load(Ordering::Acquire) {
             return;
         }
         if new_segment || segment.message_id.is_none() {
@@ -5333,19 +5491,16 @@ impl TurnStreamListener for SwitchStreamListener {
     }
 
     async fn on_thought_delta(&self, turn_id: &str, delta: String) {
-        self.callbacks
-            .record_trajectory_event(
-                turn_id,
-                TrajectoryEventKind::Thought,
-                json!({ "text": delta }),
-            )
-            .await;
+        self.record_stream_event(
+            turn_id,
+            TrajectoryEventKind::Thought,
+            json!({ "text": delta }),
+        )
+        .await;
     }
 
     async fn on_trajectory_event(&self, turn_id: &str, kind: TrajectoryEventKind, payload: Value) {
-        self.callbacks
-            .record_trajectory_event(turn_id, kind, payload)
-            .await;
+        self.record_stream_event(turn_id, kind, payload).await;
     }
 
     async fn on_config_options_updated(&self, _options: Vec<DiscoveredConfigOption>) {}

@@ -67,6 +67,20 @@ pub fn probe_vfs_driver() -> DriverStatus {
     }
 }
 
+/// Whether a native driver still owns a checkout in this path, including its
+/// startup rollback.
+pub fn native_mount_in_progress_under(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        crate::native_fuse::mount_in_progress_under(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 #[cfg(any(target_os = "macos", windows))]
 fn native_library_candidate() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "macos")]

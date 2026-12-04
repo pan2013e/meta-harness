@@ -72,10 +72,19 @@ impl LinuxFs {
     }
 
     fn child(&self, parent: INodeNo, name: &OsStr) -> Result<RelPath, VfsError> {
+        let names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::child_locked(&names, parent, name)
+    }
+
+    fn child_locked(names: &Inodes, parent: INodeNo, name: &OsStr) -> Result<RelPath, VfsError> {
         let name = name
             .to_str()
             .ok_or_else(|| VfsError::InvalidPath(name.to_string_lossy().into_owned()))?;
-        self.path(parent)?.join(name)
+        names
+            .by_inode
+            .get(&parent)
+            .ok_or(io::ErrorKind::NotFound)?
+            .join(name)
     }
 
     fn attr(&self, path: &RelPath, entry: Entry) -> FileAttr {
@@ -104,6 +113,10 @@ impl LinuxFs {
 
     fn forget_paths(&self, path: &RelPath) {
         let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::forget_paths_locked(&mut names, path);
+    }
+
+    fn forget_paths_locked(names: &mut Inodes, path: &RelPath) {
         let doomed = names
             .by_path
             .iter()
@@ -116,23 +129,27 @@ impl LinuxFs {
         }
     }
 
-    fn remap_paths(&self, from: &RelPath, to: &RelPath) -> Result<(), VfsError> {
-        self.forget_paths(to);
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+    fn remap_paths_locked(
+        names: &mut Inodes,
+        from: &RelPath,
+        to: &RelPath,
+    ) -> Result<(), VfsError> {
         let moved = names
             .by_path
             .iter()
             .filter_map(|(path, inode)| {
-                path.relative_to(from)
-                    .map(|suffix| (path.clone(), *inode, suffix.to_owned()))
+                path.relative_to(from).map(|suffix| {
+                    let target = if suffix.is_empty() {
+                        Ok(to.clone())
+                    } else {
+                        to.join(suffix)
+                    }?;
+                    Ok::<_, VfsError>((path.clone(), *inode, target))
+                })
             })
-            .collect::<Vec<_>>();
-        for (old, inode, suffix) in moved {
-            let target = if suffix.is_empty() {
-                to.clone()
-            } else {
-                to.join(&suffix)?
-            };
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::forget_paths_locked(names, to);
+        for (old, inode, target) in moved {
             names.by_path.remove(&old);
             names.by_path.insert(target.clone(), inode);
             names.by_inode.insert(inode, target);
@@ -336,12 +353,13 @@ impl Filesystem for LinuxFs {
             return;
         }
         let result = (|| {
-            let from = self.child(parent, name)?;
-            let target = self.child(newparent, new)?;
+            let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+            let from = Self::child_locked(&names, parent, name)?;
+            let target = Self::child_locked(&names, newparent, new)?;
             self.runtime
                 .block_on(self.workspace.rename(&from, &target, !noreplace))?;
             if from != target {
-                self.remap_paths(&from, &target)?;
+                Self::remap_paths_locked(&mut names, &from, &target)?;
             }
             Ok(())
         })();
@@ -476,5 +494,37 @@ impl Filesystem for LinuxFs {
             ),
             Err(error) => reply.error(errno(error)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renaming_subtree_keeps_moved_inodes_and_forgets_replaced_target() {
+        let rel = |name: &str| RelPath::try_from(name.to_owned()).unwrap();
+        let by_path = BTreeMap::from([
+            (RelPath::root(), INodeNo::ROOT),
+            (rel("source"), INodeNo(2)),
+            (rel("source/child"), INodeNo(3)),
+            (rel("target"), INodeNo(4)),
+            (rel("target/stale"), INodeNo(5)),
+            (rel("neighbor"), INodeNo(6)),
+        ]);
+        let mut names = Inodes {
+            next: 7,
+            by_inode: by_path
+                .iter()
+                .map(|(path, inode)| (*inode, path.clone()))
+                .collect(),
+            by_path,
+        };
+        LinuxFs::remap_paths_locked(&mut names, &rel("source"), &rel("target")).unwrap();
+        assert_eq!(names.by_path.get(&rel("target")), Some(&INodeNo(2)));
+        assert_eq!(names.by_inode.get(&INodeNo(3)), Some(&rel("target/child")));
+        assert!(!names.by_inode.contains_key(&INodeNo(4)));
+        assert!(!names.by_path.contains_key(&rel("target/stale")));
+        assert_eq!(names.by_path.get(&rel("neighbor")), Some(&INodeNo(6)));
     }
 }

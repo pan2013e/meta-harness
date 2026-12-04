@@ -145,19 +145,20 @@ impl SwitchEngine {
             worktree_git_dir: None,
         };
         if session.isolation_mode == IsolationMode::WorktreePerMember
-            && !read_only
             && !mh_acp::ssh_worktrees::is_remote(root)
+            && (!read_only || cwd.join(".git").exists())
         {
             let (common, git_dir) = mh_acp::worktree::scoped_git_directories(cwd).await?;
-            let branch = mh_acp::worktree::scoped_git_branch(cwd).await?;
-            let managed_refs =
-                PathBuf::from("refs/heads/mh").join(mh_acp::sanitize_ref_component(&session.id));
-            if branch.parent() != Some(managed_refs.as_path()) {
-                return Err(SwitchError::Validation(
-                    "The worker checkout must be on a branch managed by its session.".into(),
-                ));
+            policy.git_common_dir = Some(common.clone());
+            policy.worktree_git_dir = Some(git_dir);
+            if read_only {
+                return Ok(Some(policy));
             }
-            let refs = common.join(managed_refs);
+            let branch = mh_acp::worktree::isolate_worker_git_branch(cwd, &session.id).await?;
+            let refs =
+                common.join(branch.parent().ok_or_else(|| {
+                    SwitchError::Validation("Invalid worktree branch path.".into())
+                })?);
             let logs = common.join("logs").join(&branch);
             self.validate_managed_path(&refs)?;
             self.validate_managed_path(&logs)?;
@@ -174,8 +175,6 @@ impl SwitchEngine {
                 .append(true)
                 .open(&logs)
                 .await?;
-            policy.git_common_dir = Some(common);
-            policy.worktree_git_dir = Some(git_dir);
             policy.branch_refs_dir = Some(refs);
             policy.branch_log_file = Some(logs);
         }
@@ -509,7 +508,9 @@ mod tests {
             .await
             .unwrap();
         let (common, git_dir) = scoped_git_directories(&integration.path).await.unwrap();
-        let active_log = common.join("logs/refs/heads").join(&integration.branch);
+        let flat = integration.branch.clone();
+        let nested = "refs/heads/mh/session/worktrees/integration/head";
+        let active_log = common.join("logs").join(nested);
         let sibling_log = common.join("logs/refs/heads").join(&sibling.branch);
         assert!(!active_log.exists());
         let store = Store::open_in_memory().unwrap();
@@ -557,7 +558,7 @@ mod tests {
         assert!(worker.workspace_boundaries.contains(&boundary));
         assert_eq!(
             worker.branch_refs_dir,
-            Some(common.join("refs/heads/mh/session"))
+            Some(common.join("refs/heads/mh/session/worktrees/integration"))
         );
         assert_eq!(worker.branch_log_file.as_ref(), Some(&active_log));
         assert_ne!(worker.branch_log_file.as_ref(), Some(&sibling_log));
@@ -574,5 +575,59 @@ mod tests {
         assert_eq!(check.workspace_root, integration.path);
         assert_eq!(check.writable_worktree, Some(integration.path));
         assert!(check.workspace_boundaries.contains(&root));
+        let git_value = |args: &[&str]| {
+            std::process::Command::new("git")
+                .current_dir(&root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let alias = git_value(&["symbolic-ref", &format!("refs/heads/{flat}")]);
+        assert_eq!(String::from_utf8_lossy(&alias.stdout).trim(), nested);
+        mh_acp::prune_session_worktree_checkouts(&root, "session")
+            .await
+            .unwrap();
+        let restored = mh_acp::ensure_session_integration_worktree(&root, "session")
+            .await
+            .unwrap();
+        assert_eq!(restored.branch, flat);
+        switch
+            .worker_fs_policy(&session, &root, &restored.path, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            mh_acp::worktree::scoped_git_branch(&restored.path)
+                .await
+                .unwrap(),
+            Path::new(nested)
+        );
+        mh_acp::prune_session_worktrees(&root, "session")
+            .await
+            .unwrap();
+        assert!(
+            !git_value(&["show-ref", "--verify", "--quiet", nested])
+                .status
+                .success()
+        );
+        assert!(
+            !git_value(&[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{flat}")
+            ])
+            .status
+            .success()
+        );
+        assert!(
+            git_value(&[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{}", sibling.branch)
+            ])
+            .status
+            .success()
+        );
     }
 }

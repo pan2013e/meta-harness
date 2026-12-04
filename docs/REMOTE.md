@@ -8,7 +8,13 @@ The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, 
 
 Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Worker launches strip ambient provider and service credentials. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`.
 
-For a writable linked checkout, Git needs to create and rename lock files beside its branch ref. The writable ref directory therefore covers branches in that session. The branch reflog grant covers the active branch's file. Repository-wide maintenance that needs to lock shared packed refs can fail inside a worker.
+For a writable linked checkout, Git needs to create and rename lock files beside its branch ref. Container worktrees use a separate ref directory for each checkout. The familiar `mh/<session>/integration` and `mh/<session>/exec-<handle>` names resolve to the corresponding commits. Git can report the longer backing branch name inside the checkout. The server converts existing refs when preparing the writable checkout. Custom container images need Git with [symbolic ref transactions](https://git-scm.com/docs/git-update-ref/2.46.0). This isolation requires Git's `files` ref backend. The server rejects writable linked checkouts using `reftable`, which stores multiple refs together.
+
+Workers can create loose Git objects. Landlock denies removal and truncation in the shared object directory. Git still needs file write permission there, so this policy does not guarantee object immutability. Git can leave temporary `tmp_obj_*` links after publishing objects because the worker cannot unlink them. Include these in operator storage reviews when the repository is idle. Keep repository-wide operations such as packing refs outside worker turns.
+
+For a shared folder with a `.git` directory, use brokered writes to create files directly at the project root. Native commands can edit existing files and write inside permitted subdirectories, but granting creation across the root would also grant it inside `.git`.
+
+The server checks brokered file requests against the container policy even in Full access mode. A configured skill or profile can grant specific reads. Writes stay inside the writable checkout. Private rollback copies and temporary Git indices live under the server data directory. Allow space there for protected local files, including ignored build outputs.
 
 > [!CAUTION]
 > **Exposing a remote coding workspace to the public Internet carries real risk.** Meta-Harness is built as a **single-owner workspace**, not a multi-tenant service. Before publishing it on a public hostname, review this section and the [Web security audit](SECURITY-AUDIT.md).

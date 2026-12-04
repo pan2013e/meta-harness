@@ -393,6 +393,7 @@ async fn handle_prompt(
     }
 
     if directive_text.contains("[MOCK:429]")
+        || extract_tag_attr(directive_text, "[MOCK:429", "model").as_deref() == Some(model.as_str())
         || (directive_text.contains("<executor_conflict_resolution>")
             && cwd.join("fixture-rate-limit-resolution").is_file())
     {
@@ -622,6 +623,26 @@ async fn handle_prompt(
             denied.get("error").is_some(),
             allowed.get("error").is_none()
         );
+    }
+
+    if let Some(paths) = extract_tag_json(directive_text, "[MOCK:WRITE_BATCH", "args")
+        .and_then(|args| args["paths"].as_array().cloned())
+    {
+        let mut written = Vec::new();
+        for path in paths.iter().filter_map(Value::as_str) {
+            let response = call_client(
+                &stdout,
+                &req_seq,
+                &pending_calls,
+                "fs/write_text_file",
+                json!({"sessionId":sid,"path":path,"content":"fixture changed"}),
+            )
+            .await;
+            if response.get("error").is_none() {
+                written.push(path);
+            }
+        }
+        reply = format!("Wrote {}", json!(written));
     }
 
     if let Ok(mode) = tokio::fs::read_to_string(cwd.join("fixture-resolution-mode")).await {

@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
@@ -7,7 +7,7 @@ use mh_vfs::{Entry, EntryKind, RelPath, VfsError, VirtualWorkspace};
 
 use crate::{AcpError, virtual_worktrees::vfs_error};
 
-use super::{missing, same_file_bytes};
+use super::{missing, same_file_bytes, workspace_parents};
 
 pub(super) struct FileSnapshot {
     meta: Entry,
@@ -47,6 +47,43 @@ pub(super) async fn remove(workspace: &VirtualWorkspace, path: &RelPath) -> Resu
     Ok(())
 }
 
+pub(super) async fn remove_new(
+    workspace: &VirtualWorkspace,
+    path: &RelPath,
+) -> Result<bool, AcpError> {
+    let Some(entry) = metadata(workspace, path)? else {
+        return Ok(false);
+    };
+    match workspace
+        .remove(path, entry.kind == EntryKind::Directory)
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(VfsError::Io(error)) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(error) => Err(vfs_error(error)),
+    }
+}
+
+async fn remove_replacement(workspace: &VirtualWorkspace, path: &RelPath) -> Result<(), AcpError> {
+    let mut pending = vec![path.clone()];
+    let mut ordered = Vec::new();
+    while let Some(path) = pending.pop() {
+        if let Some(entry) = metadata(workspace, &path)? {
+            if entry.kind == EntryKind::Directory {
+                pending.extend(workspace.readdir(&path).map_err(vfs_error)?);
+            }
+            ordered.push((path, entry.kind));
+        }
+    }
+    for (path, kind) in ordered.into_iter().rev() {
+        workspace
+            .remove(&path, kind == EntryKind::Directory)
+            .await
+            .map_err(vfs_error)?;
+    }
+    Ok(())
+}
+
 impl FileSnapshot {
     pub(super) async fn capture(
         workspace: &VirtualWorkspace,
@@ -59,7 +96,7 @@ impl FileSnapshot {
         let contents = match meta.kind {
             EntryKind::File => {
                 let mut source = workspace.open_regular_file(path).await.map_err(vfs_error)?;
-                let mut saved = fs::File::create_new(&backup)?;
+                let mut saved = mh_core::scoped_file::create_new(&backup)?;
                 io::copy(&mut source, &mut saved)?;
                 Contents::Data(backup)
             }
@@ -69,6 +106,17 @@ impl FileSnapshot {
             EntryKind::Directory => Contents::Directory,
         };
         Ok(Some(Self { meta, contents }))
+    }
+
+    pub(super) fn validate_backup(&self) -> io::Result<()> {
+        if let Contents::Data(saved) = &self.contents {
+            mh_core::scoped_file::open_read(saved)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_leaf(&self) -> bool {
+        !matches!(self.contents, Contents::Directory)
     }
 
     pub(super) async fn matches(
@@ -94,13 +142,14 @@ impl FileSnapshot {
                     return Ok(false);
                 }
                 let file = workspace.open_regular_file(path).await.map_err(vfs_error)?;
-                let saved = fs::File::open(saved)?;
+                let saved = saved.clone();
                 let size = current.size;
-                Ok(
-                    tokio::task::spawn_blocking(move || same_file_bytes(file, saved, size))
-                        .await
-                        .map_err(io::Error::other)??,
-                )
+                Ok(tokio::task::spawn_blocking(move || {
+                    let saved = mh_core::scoped_file::open_read(&saved)?;
+                    same_file_bytes(file, saved, size)
+                })
+                .await
+                .map_err(io::Error::other)??)
             }
             Contents::Link(expected) => {
                 Ok(workspace.readlink(path).await.map_err(vfs_error)? == *expected)
@@ -118,32 +167,49 @@ impl FileSnapshot {
         let same_kind = current
             .as_ref()
             .is_some_and(|current| current.kind == self.meta.kind);
+        let source = if let Contents::Data(saved) = &self.contents {
+            let saved = saved.clone();
+            Some(
+                tokio::task::spawn_blocking(move || mh_core::scoped_file::open_read(&saved))
+                    .await
+                    .map_err(io::Error::other)??,
+            )
+        } else {
+            None
+        };
+        ensure_parents(workspace, path).await?;
         if !same_kind || self.meta.kind == EntryKind::Symlink {
-            remove(workspace, path).await?;
-            ensure_parents(workspace, path).await?;
-            let contents = match &self.contents {
-                Contents::Data(saved) => tokio::fs::read(saved).await?,
-                Contents::Link(target) => target.clone(),
-                Contents::Directory => Vec::new(),
-            };
+            remove_replacement(workspace, path).await?;
+        }
+        match (&self.contents, source) {
+            (Contents::Data(_), Some(source)) => {
+                workspace
+                    .replace_file_from(path, source)
+                    .await
+                    .map_err(vfs_error)?;
+            }
+            (Contents::Data(_), None) => {
+                return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+            }
+            (Contents::Link(target), _) => {
+                workspace
+                    .create(path, self.meta.kind, self.meta.mode, target)
+                    .await
+                    .map_err(vfs_error)?;
+            }
+            (Contents::Directory, _) if !same_kind => {
+                workspace
+                    .create(path, self.meta.kind, self.meta.mode, &[])
+                    .await
+                    .map_err(vfs_error)?;
+            }
+            _ => {}
+        }
+        if workspace.lookup(path).map_err(vfs_error)?.mode != self.meta.mode {
             workspace
-                .create(path, self.meta.kind, self.meta.mode, &contents)
+                .setattr(path, Some(self.meta.mode), None)
                 .await
                 .map_err(vfs_error)?;
-        } else {
-            if let Contents::Data(saved) = &self.contents {
-                let bytes = tokio::fs::read(saved).await?;
-                workspace
-                    .replace_file(path, &bytes)
-                    .await
-                    .map_err(vfs_error)?;
-            }
-            if current.is_some_and(|current| current.mode != self.meta.mode) {
-                workspace
-                    .setattr(path, Some(self.meta.mode), None)
-                    .await
-                    .map_err(vfs_error)?;
-            }
         }
         workspace
             .set_times(path, Some(self.meta.accessed()), Some(self.meta.modified()))
@@ -154,20 +220,32 @@ impl FileSnapshot {
 }
 
 async fn ensure_parents(workspace: &VirtualWorkspace, path: &RelPath) -> Result<(), AcpError> {
-    let mut missing = Vec::new();
-    let mut parent = path.parent();
-    while let Some(path) = parent {
-        if metadata(workspace, &path)?.is_some() {
-            break;
+    for parent in workspace_parents(path.as_path()) {
+        let parent = relative(parent)?;
+        if let Some(entry) = metadata(workspace, &parent)? {
+            if entry.kind == EntryKind::Directory {
+                continue;
+            }
+            remove(workspace, &parent).await?;
         }
-        parent = path.parent();
-        missing.push(path);
-    }
-    for path in missing.into_iter().rev() {
         workspace
-            .create(&path, EntryKind::Directory, 0o755, &[])
+            .create(&parent, EntryKind::Directory, 0o755, &[])
             .await
             .map_err(vfs_error)?;
+    }
+    Ok(())
+}
+
+pub(super) async fn prepare_git_restore(
+    workspace: &VirtualWorkspace,
+    path: &RelPath,
+    directory: bool,
+) -> Result<(), AcpError> {
+    ensure_parents(workspace, path).await?;
+    if let Some(entry) = metadata(workspace, path)?
+        && (entry.kind == EntryKind::Directory) != directory
+    {
+        remove_replacement(workspace, path).await?;
     }
     Ok(())
 }

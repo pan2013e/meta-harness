@@ -140,6 +140,33 @@ pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
     dir.remove_dir(name)
 }
 
+pub fn read_dir_names(path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
+    let (dir, name) = parent(path, false)?;
+    dir.open_dir_nofollow(name)?
+        .entries()?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let (source, old_name) = parent(from, false)?;
+    let (destination, new_name) = parent(to, false)?;
+    source.rename(old_name, &destination, new_name)
+}
+
+#[cfg(windows)]
+pub fn remove_readonly_file(path: &Path) -> io::Result<()> {
+    let (dir, name) = parent(path, false)?;
+    let metadata = dir.symlink_metadata(name)?;
+    let mut permissions = metadata.permissions();
+    if metadata.is_file() && permissions.readonly() {
+        permissions.set_readonly(false);
+        dir.set_symlink_permissions(name, permissions)?;
+    }
+    dir.remove_file(name)
+}
+
 #[cfg(target_os = "macos")]
 pub fn clone_file(source: &File, path: &Path) -> io::Result<()> {
     use std::{

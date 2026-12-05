@@ -1999,6 +1999,29 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
             );
         }
     }
+    let anchor = &original[0];
+    let earlier = successful_ssh_json(
+        http.post(format!(
+            "{base}/api/sessions/{source_id}/fork?through_seq={}",
+            anchor.seq
+        ))
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    let earlier_id = earlier["session"]["id"].as_str().unwrap();
+    let earlier_messages = engine.store.list_messages(earlier_id, None, 50).unwrap();
+    assert_eq!(earlier_messages.len(), 1);
+    assert_eq!(earlier_messages[0].content, anchor.content);
+    assert!(
+        engine
+            .store
+            .list_members(earlier_id)
+            .unwrap()
+            .iter()
+            .all(|member| { member.acp_session_id.is_none() && member.last_seen_msg_seq == 0 })
+    );
     let forked_member = engine.store.get_member(fork_id, "codex").unwrap();
     engine
         .execute_member_turn(
@@ -9742,6 +9765,163 @@ async fn trajectory_workspace_pages_and_subscribes_only_expanded_turns() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn side_chat_uses_parent_checkout_and_reads_live_parent_activity() {
+    let (base, engine, server, _temp, _) = start_test_server_with_paths().await;
+    let client = reqwest::Client::new();
+    let parent = successful_ssh_json(
+        client
+            .post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"Parent chat","orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let parent_id = parent["session"]["id"].as_str().unwrap();
+    let child = successful_ssh_json(
+        client
+            .post(format!("{base}/api/sessions/{parent_id}/side-chats"))
+            .json(&json!({"member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let child_id = child["session"]["id"].as_str().unwrap();
+    assert_eq!(child["session"]["side_chat_parent_id"], parent_id);
+    assert!(child["session"]["integration_wt_path"].is_null());
+    let parent_session = engine.store.get_session(parent_id).unwrap();
+    let child_session = engine.store.get_session(child_id).unwrap();
+    let workspace = engine.session_workspace(&parent_session).await.unwrap();
+    assert_eq!(
+        engine.session_workspace(&child_session).await.unwrap(),
+        workspace
+    );
+    assert_eq!(engine.store.list_members(child_id).unwrap().len(), 1);
+    assert!(
+        engine
+            .store
+            .get_member(child_id, "codex")
+            .unwrap()
+            .access
+            .read_only
+    );
+    let top_level = successful_ssh_json(
+        client
+            .get(format!("{base}/api/sessions"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        !top_level["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|session| session["id"] == child_id)
+    );
+
+    let latest = engine
+        .store
+        .append_message(mh_store::NewMessageParams {
+            id: None,
+            session_id: parent_id.into(),
+            chain_id: "side-parent".into(),
+            parent_msg_id: None,
+            sender_kind: mh_core::SenderKind::User,
+            sender_id: "user".into(),
+            recipients: Vec::new(),
+            kind: mh_core::MessageKind::Text,
+            content: "Added after the side chat opened".into(),
+            turn_id: None,
+            metadata: json!({}),
+        })
+        .unwrap();
+    let trajectory = engine
+        .store
+        .start_trajectory(mh_store::StartTrajectoryParams {
+            turn_id: None,
+            session_id: parent_id.into(),
+            member_handle: "codex".into(),
+            adapter_id: "codex".into(),
+            model: None,
+            effort: None,
+            worktree_branch: None,
+        })
+        .unwrap();
+    let listed = execute_mcp_tool(&engine, child_id, "codex", "chat_read_messages", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["messages"][0]["id"], latest.id);
+    let listed = execute_mcp_tool(&engine, child_id, "codex", "trajectory_list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(listed["trajectories"][0]["turn_id"], trajectory.turn_id);
+    let read = execute_mcp_tool(
+        &engine,
+        child_id,
+        "codex",
+        "trajectory_read",
+        json!({"turn_id":trajectory.turn_id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["trajectory"]["session_id"], parent_id);
+    assert!(
+        execute_mcp_tool(&engine, child_id, "codex", "whiteboard_mutate", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        execute_mcp_tool(&engine, child_id, "codex", "chat_send_message", json!({}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        client
+            .post(format!("{base}/api/sessions/{child_id}/run-command"))
+            .json(&json!({"command":"cd"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::CONFLICT
+    );
+
+    let (turn_id, _) = engine
+        .execute_member_turn(
+            child_id,
+            "side-read-only",
+            task_for(
+                "codex",
+                r#"[MOCK:WRITE path="denied-from-side.txt" content="outside scope"]"#,
+            ),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert!(!workspace.join("denied-from-side.txt").exists());
+    assert_eq!(
+        engine.store.get_trajectory(&turn_id).unwrap().session_id,
+        child_id
+    );
+    let removed = successful_ssh_json(
+        client
+            .delete(format!("{base}/api/sessions/{child_id}"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(removed["deleted"], true);
+    assert!(workspace.exists());
+    assert!(engine.store.list_side_chats(parent_id).unwrap().is_empty());
+    engine.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{connect_async, tungstenite::Message};

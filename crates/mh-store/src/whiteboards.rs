@@ -281,7 +281,6 @@ impl Store {
         let mut deleted_edge_ids = Vec::new();
         let mut annotated_node_ids = Vec::new();
         let mut changed_node_ids = Vec::new();
-        let mut arranged = false;
 
         for op in ops {
             match op {
@@ -626,38 +625,17 @@ impl Store {
                     push_unique(&mut deleted_edge_ids, &id);
                 }
                 WhiteboardMutationOp::AutoArrange { group_id } => {
-                    let moved = auto_arrange_document(
+                    auto_arrange_document(
                         &mut doc,
                         group_id.as_deref(),
                         actor_kind == WhiteboardAuthorKind::User,
                     );
-                    if moved > 0 {
-                        arranged = true;
-                    }
                 }
             }
         }
 
-        let summary = build_mutation_summary(
-            &added_node_ids,
-            &updated_node_ids,
-            &deleted_node_ids,
-            &added_edge_ids,
-            &updated_edge_ids,
-            &deleted_edge_ids,
-            &annotated_node_ids,
-            arranged,
-        );
-
-        let revision_entry = if added_node_ids.is_empty()
-            && updated_node_ids.is_empty()
-            && deleted_node_ids.is_empty()
-            && added_edge_ids.is_empty()
-            && updated_edge_ids.is_empty()
-            && deleted_edge_ids.is_empty()
-            && annotated_node_ids.is_empty()
-            && !arranged
-        {
+        let summary = describe_revision(&detail.document, &doc);
+        let revision_entry = if summary.is_empty() {
             WhiteboardRevisionEntry {
                 id: 0,
                 board_id: board_id.to_owned(),
@@ -725,25 +703,43 @@ impl Store {
         let _ = read_whiteboard_in_conn(&conn, board_id)?;
         let limit_i = i64::from(limit.clamp(1, 100));
         let mut stmt = conn.prepare(
-            "SELECT id, board_id, revision, actor_kind, actor_id, summary, changed_node_ids_json, created_at
-             FROM whiteboard_revisions
-             WHERE board_id = ?1
-             ORDER BY revision DESC
+            "SELECT r.id, r.board_id, r.revision, r.actor_kind, r.actor_id, r.summary,
+                    r.changed_node_ids_json, r.created_at, r.snapshot_json, previous.snapshot_json
+             FROM whiteboard_revisions r
+             LEFT JOIN whiteboard_revisions previous ON previous.board_id = r.board_id AND previous.revision = r.revision - 1
+             WHERE r.board_id = ?1 AND r.summary != 'no changes'
+             ORDER BY r.revision DESC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![board_id, limit_i], |row| {
+            let summary: String = row.get(5)?;
+            let summary = if summary.starts_with(['+', '-', '~']) || summary == "updated board" {
+                if let Some(previous) = row.get::<_, Option<String>>(9)? {
+                    let before = from_json_column(&previous, 9)?;
+                    let after = from_json_column(row.get_ref(8)?.as_str()?, 8)?;
+                    describe_revision(&before, &after)
+                } else {
+                    summary
+                }
+            } else {
+                summary
+            };
             Ok(WhiteboardRevisionEntry {
                 id: row.get(0)?,
                 board_id: row.get(1)?,
                 revision: row.get(2)?,
                 actor_kind: WhiteboardAuthorKind::parse(&row.get::<_, String>(3)?),
                 actor_id: row.get(4)?,
-                summary: row.get(5)?,
+                summary,
                 changed_node_ids: from_json_column(row.get_ref(6)?.as_str()?, 6)?,
                 created_at: row.get(7)?,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        let entries = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| !entry.summary.is_empty())
+            .collect())
     }
 
     pub fn restore_whiteboard_revision(
@@ -1215,7 +1211,29 @@ fn resolve_node_placement(
         && x.is_finite()
         && y.is_finite()
     {
-        return (x.clamp(-50_000.0, 50_000.0), y.clamp(-50_000.0, 50_000.0));
+        let x = x.clamp(-50_000.0, 50_000.0);
+        let y = y.clamp(-50_000.0, 50_000.0);
+        // Try the requested spot first, then expand around it. The server
+        // checks the current document, including concurrent card additions.
+        if !overlaps_any(&doc.nodes, x, y, w, h, group_id, 12.0) {
+            return (x, y);
+        }
+        for radius in 1i32..=24 {
+            for dx in -radius..=radius {
+                for dy in -radius..=radius {
+                    if dx.abs().max(dy.abs()) != radius {
+                        continue;
+                    }
+                    let candidate_x =
+                        snap(x + f64::from(dx) * (w + 32.0)).clamp(-50_000.0, 50_000.0);
+                    let candidate_y =
+                        snap(y + f64::from(dy) * (h + 32.0)).clamp(-50_000.0, 50_000.0);
+                    if !overlaps_any(&doc.nodes, candidate_x, candidate_y, w, h, group_id, 12.0) {
+                        return (candidate_x, candidate_y);
+                    }
+                }
+            }
+        }
     }
 
     if let Some(gid) = group_id
@@ -1465,75 +1483,124 @@ fn arrange_group_children(
     moved
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_mutation_summary(
-    added_nodes: &[String],
-    updated_nodes: &[String],
-    deleted_nodes: &[String],
-    added_edges: &[String],
-    updated_edges: &[String],
-    deleted_edges: &[String],
-    annotated_nodes: &[String],
-    arranged: bool,
-) -> String {
-    let mut parts = Vec::new();
-    if !added_nodes.is_empty() {
-        parts.push(format!(
-            "+{} card{}",
-            added_nodes.len(),
-            if added_nodes.len() == 1 { "" } else { "s" }
-        ));
+fn describe_revision(before: &WhiteboardDocument, after: &WhiteboardDocument) -> String {
+    let title = |node: &WhiteboardNode| {
+        let name = truncate_chars(node.title.trim(), 56);
+        if name.is_empty() {
+            node.kind.as_str().to_owned()
+        } else {
+            name
+        }
+    };
+    let old_nodes: std::collections::HashMap<_, _> = before
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let new_nodes: std::collections::HashMap<_, _> = after
+        .nodes
+        .iter()
+        .map(|node| (node.id.as_str(), node))
+        .collect();
+    let mut actions = Vec::new();
+    for node in &after.nodes {
+        let Some(old) = old_nodes.get(node.id.as_str()) else {
+            actions.push(format!("Added “{}”", title(node)));
+            continue;
+        };
+        if old.title != node.title {
+            actions.push(format!("Renamed “{}” to “{}”", title(old), title(node)));
+        }
+        let fields = [
+            (
+                old.body != node.body,
+                if node.kind == WhiteboardNodeKind::Mermaid {
+                    "diagram"
+                } else {
+                    "content"
+                },
+            ),
+            (old.checklist != node.checklist, "checklist"),
+            (old.code_ref != node.code_ref, "code reference"),
+            (old.status != node.status, "status"),
+            (old.color != node.color, "color"),
+            (old.annotations != node.annotations, "annotations"),
+        ]
+        .into_iter()
+        .filter_map(|(changed, field)| changed.then_some(field))
+        .collect::<Vec<_>>();
+        if !fields.is_empty() {
+            actions.push(format!("Edited {} on “{}”", fields.join(", "), title(node)));
+        }
+        if old.group_id != node.group_id || (old.x, old.y) != (node.x, node.y) {
+            actions.push(format!("Moved “{}”", title(node)));
+        }
+        if (old.w, old.h) != (node.w, node.h) {
+            actions.push(format!("Resized “{}”", title(node)));
+        }
+        if old.locked != node.locked {
+            actions.push(format!(
+                "{} “{}”",
+                if node.locked { "Locked" } else { "Unlocked" },
+                title(node)
+            ));
+        }
     }
-    if !updated_nodes.is_empty() {
-        parts.push(format!(
-            "~{} card{}",
-            updated_nodes.len(),
-            if updated_nodes.len() == 1 { "" } else { "s" }
-        ));
+    for node in &before.nodes {
+        if !new_nodes.contains_key(node.id.as_str()) {
+            actions.push(format!("Removed “{}”", title(node)));
+        }
     }
-    if !deleted_nodes.is_empty() {
-        parts.push(format!(
-            "-{} card{}",
-            deleted_nodes.len(),
-            if deleted_nodes.len() == 1 { "" } else { "s" }
-        ));
+    let old_edges: std::collections::HashMap<_, _> = before
+        .edges
+        .iter()
+        .map(|edge| (edge.id.as_str(), edge))
+        .collect();
+    let new_edges: std::collections::HashSet<_> =
+        after.edges.iter().map(|edge| edge.id.as_str()).collect();
+    let edge_name = |edge: &WhiteboardEdge| {
+        let node_title = |id: &str| {
+            new_nodes
+                .get(id)
+                .or_else(|| old_nodes.get(id))
+                .map_or_else(|| id.to_owned(), |node| title(node))
+        };
+        let connection = format!(
+            "“{}” to “{}”",
+            node_title(&edge.from_node_id),
+            node_title(&edge.to_node_id)
+        );
+        if edge.label.trim().is_empty() {
+            connection
+        } else {
+            format!("{} ({})", connection, truncate_chars(edge.label.trim(), 40))
+        }
+    };
+    for edge in &after.edges {
+        match old_edges.get(edge.id.as_str()) {
+            None => actions.push(format!("Connected {}", edge_name(edge))),
+            Some(old)
+                if old.label != edge.label
+                    || old.direction != edge.direction
+                    || old.from_node_id != edge.from_node_id
+                    || old.to_node_id != edge.to_node_id =>
+            {
+                actions.push(format!("Edited connection {}", edge_name(edge)))
+            }
+            _ => {}
+        }
     }
-    if !annotated_nodes.is_empty() {
-        parts.push(format!(
-            "+{} note{}",
-            annotated_nodes.len(),
-            if annotated_nodes.len() == 1 { "" } else { "s" }
-        ));
+    for edge in &before.edges {
+        if !new_edges.contains(edge.id.as_str()) {
+            actions.push(format!("Removed connection {}", edge_name(edge)));
+        }
     }
-    if !added_edges.is_empty() {
-        parts.push(format!(
-            "+{} arrow{}",
-            added_edges.len(),
-            if added_edges.len() == 1 { "" } else { "s" }
-        ));
+    if actions.len() > 8 {
+        let remaining = actions.len() - 8;
+        actions.truncate(8);
+        actions.push(format!("and {remaining} more edits"));
     }
-    if !updated_edges.is_empty() {
-        parts.push(format!(
-            "~{} arrow{}",
-            updated_edges.len(),
-            if updated_edges.len() == 1 { "" } else { "s" }
-        ));
-    }
-    if !deleted_edges.is_empty() {
-        parts.push(format!(
-            "-{} arrow{}",
-            deleted_edges.len(),
-            if deleted_edges.len() == 1 { "" } else { "s" }
-        ));
-    }
-    if arranged && parts.is_empty() {
-        parts.push("auto-arranged".into());
-    }
-    if parts.is_empty() {
-        "updated board".into()
-    } else {
-        parts.join(", ")
-    }
+    actions.join(" · ")
 }
 
 fn push_unique(vec: &mut Vec<String>, id: &str) {

@@ -221,6 +221,12 @@ impl SwitchEngine {
     }
 
     pub async fn session_workspace(&self, session: &Session) -> Result<PathBuf, SwitchError> {
+        let parent = session
+            .side_chat_parent_id
+            .as_deref()
+            .map(|id| self.store.get_session(id))
+            .transpose()?;
+        let session = parent.as_ref().unwrap_or(session);
         if session.archived_at.is_some() {
             return Err(SwitchError::Validation(
                 "Restore the session before opening its workspace.".into(),

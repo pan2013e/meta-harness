@@ -16,9 +16,28 @@ use crate::{SwitchEngine, SwitchError};
 
 impl SwitchEngine {
     pub async fn fork_group_chat(&self, source_id: &str) -> Result<Session, SwitchError> {
+        self.fork_group_chat_at(source_id, None).await
+    }
+
+    pub async fn fork_group_chat_at(
+        &self,
+        source_id: &str,
+        through_seq: Option<i64>,
+    ) -> Result<Session, SwitchError> {
         let runtime = self.runtime(source_id).await?;
         let _lifecycle = runtime.lifecycle_lock.lock().await;
         let source = self.store.get_session(source_id)?;
+        if let Some(seq) = through_seq
+            && !self
+                .store
+                .list_messages(source_id, Some(seq.saturating_add(1)), 1)?
+                .iter()
+                .any(|message| message.seq == seq)
+        {
+            return Err(SwitchError::NotFound(
+                "The selected chat message is no longer available.".into(),
+            ));
+        }
         if source.archived_at.is_some() {
             return Err(SwitchError::Validation(
                 "Restore the source session before forking it.".into(),
@@ -115,7 +134,10 @@ impl SwitchEngine {
                     }
                     _ => (integration.branch.clone(), integration.path.clone()),
                 };
-                if let Some(reference) = &member.acp_session_id {
+                if through_seq.is_some() {
+                    member.acp_session_id = None;
+                    member.last_seen_msg_seq = 0;
+                } else if let Some(reference) = &member.acp_session_id {
                     let _adapter_use = self
                         .supervisor
                         .adapter_activity(&member.adapter_id)
@@ -187,13 +209,14 @@ impl SwitchEngine {
                 member.worktree_branch = Some(branch);
                 member.worktree_path = Some(dunce::simplified(&cwd).to_string_lossy().into_owned());
             }
-            Ok(self.store.save_session_fork(
+            Ok(self.store.save_session_fork_at(
                 source_id,
                 &id,
                 &integration.branch,
                 &integration.path.to_string_lossy(),
                 &members,
                 &fresh_contexts,
+                through_seq,
             )?)
         }
         .await;

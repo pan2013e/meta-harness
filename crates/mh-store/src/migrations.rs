@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 22;
+pub const LATEST_SCHEMA_VERSION: i64 = 23;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -540,6 +540,16 @@ pub(crate) fn apply_migrations_through(
              CREATE INDEX idx_messages_context_seq ON messages(session_id, context_seq)
                  WHERE context_seq IS NOT NULL;
              INSERT INTO schema_migrations (version) VALUES (22);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 23 && latest_version >= 23 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE sessions ADD COLUMN side_chat_parent_id TEXT REFERENCES sessions(id) ON DELETE CASCADE;
+             ALTER TABLE sessions ADD COLUMN side_chat_anchor_seq INTEGER;
+             CREATE INDEX idx_sessions_side_chat_parent ON sessions(side_chat_parent_id);
+             INSERT INTO schema_migrations (version) VALUES (23);
              COMMIT;",
         )?;
     }

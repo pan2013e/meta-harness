@@ -31,10 +31,10 @@ impl WhiteboardNodeKind {
 
     pub fn default_size(self) -> (f64, f64) {
         match self {
-            Self::Note => (280.0, 170.0),
-            Self::Checklist => (280.0, 210.0),
-            Self::CodeRef => (300.0, 150.0),
-            Self::Mermaid => (420.0, 280.0),
+            Self::Note => (288.0, 144.0),
+            Self::Checklist => (288.0, 176.0),
+            Self::CodeRef => (304.0, 128.0),
+            Self::Mermaid => (432.0, 240.0),
             Self::Group => (640.0, 440.0),
         }
     }

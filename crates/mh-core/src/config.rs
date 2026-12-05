@@ -101,7 +101,7 @@ impl Default for SwitchConfig {
             peer_consult_timeout_secs: 180,
             idle_process_ttl_secs: 900,
             stream_inactivity_timeout_secs: default_stream_inactivity_timeout_secs(),
-            default_permission_policy: "require_approval".to_string(),
+            default_permission_policy: "approve_for_me".to_string(),
         }
     }
 }

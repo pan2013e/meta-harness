@@ -6,6 +6,7 @@ import type { ChatMessage, WhiteboardDetail } from "../../types/api";
 import { MessageRow } from "../chat/MessageRow";
 import { switchToolLabel } from "../drawer/trajectory";
 import { WhiteboardPane } from "./WhiteboardPane";
+import { HistoryPopover } from "./HistoryPopover";
 
 function makeBoard(overrides?: Partial<WhiteboardDetail>): WhiteboardDetail {
   return {
@@ -246,10 +247,12 @@ describe("WhiteboardPane and integrations", () => {
       locked: true,
     });
 
-    // Discuss in chat inserts text into composerInsertRequest
-    const discussButtons = screen.getAllByTitle("Discuss in chat");
+    // Quoting adds a linked pill to the current composer draft.
+    const discussButtons = screen.getAllByTitle("Quote card in chat");
     fireEvent.click(discussButtons[0]);
-    expect(useAppStore.getState().composerInsertRequest?.text).toContain("Token Policy");
+    expect(useAppStore.getState().composerDrafts.s_1?.quotes[0]).toMatchObject({
+      text: "Token Policy", href: "#sketchboard/wb_1/n_note",
+    });
 
     // Promote to Project Memory fact
     const promoteButtons = screen.getAllByTitle("Promote to Project Memory fact");
@@ -280,25 +283,47 @@ describe("WhiteboardPane and integrations", () => {
     };
 
     render(<MessageRow message={pillMessage} consultReplies={[]} />);
-    const btn = screen.getByRole("button", { name: /updated whiteboard/i });
+    const btn = screen.getByRole("button", { name: /updated Sketchboard/i });
     fireEvent.click(btn);
 
     expect(openSpy).toHaveBeenCalledWith({
       boardId: "wb_1",
       focusNodeIds: ["n_check"],
-      preferSplit: true,
     });
   });
 
   it("renders plain-language trajectory labels for whiteboard MCP calls", () => {
     expect(switchToolLabel({ name: "meta-harness-switch/whiteboard_mutate", status: "completed" }, "Codex")).toBe(
-      "Codex updated the whiteboard"
+      "Codex updated the Sketchboard"
     );
     expect(switchToolLabel({ name: "mcp__meta-harness-switch__whiteboard_read", status: "completed" }, "Claude")).toBe(
-      "Claude read the whiteboard"
+      "Claude read the Sketchboard"
     );
     expect(switchToolLabel({ name: "mcp.meta-harness-switch.whiteboard_create_board", status: "in_progress" })).toBe(
-      "Create a whiteboard"
+      "Create a Sketchboard"
     );
+  });
+
+  it("normalizes wheel deltas and keeps one event from jumping across the zoom range", () => {
+    render(<WhiteboardPane mode="tab" />);
+    const canvas = screen.getByRole("region", { name: "Auth Design canvas" });
+    const indicator = screen.getByTitle("Reset zoom to 100%");
+    fireEvent.wheel(canvas, { deltaY: 1, clientX: 40, clientY: 50 });
+    expect(indicator.textContent).toBe("100%");
+    fireEvent.wheel(canvas, { deltaY: 8000, clientX: 40, clientY: 50 });
+    expect(Number.parseInt(indicator.textContent ?? "", 10)).toBeGreaterThan(85);
+    expect(Number.parseInt(indicator.textContent ?? "", 10)).toBeLessThan(100);
+  });
+
+  it("shows named history actions and ignores transient duplicate revisions", () => {
+    const entry = {
+      id: 2, board_id: "wb_1", revision: 2, actor_kind: "user" as const, actor_id: "user",
+      summary: "Moved “Token Policy”", changed_node_ids: ["n_note"], created_at: 2000,
+    };
+    render(<HistoryPopover revisions={[{ ...entry, id: 0, summary: "no changes" }, entry, entry]}
+      currentRevision={2} onRestore={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getAllByText("Moved “Token Policy”")).toHaveLength(1);
+    expect(screen.getAllByText("Current")).toHaveLength(1);
+    expect(screen.queryByText("no changes")).toBeNull();
   });
 });

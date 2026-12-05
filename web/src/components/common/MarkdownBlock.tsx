@@ -1,5 +1,5 @@
 import { Children, useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Copy, ExternalLink, FileCode2 } from "lucide-react";
+import { Check, ChevronRight, Copy, ExternalLink, FileCode2, LayoutTemplate } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { SessionFileLink } from "./SessionFileLink";
@@ -9,6 +9,7 @@ import { SESSION_ID } from "../../sessionReferences";
 import { SessionReference } from "./SessionReference";
 import type { PreviewPortRange } from "../../types/api";
 import { portPreviewOpenUrl } from "../../api/client";
+import { parseSketchboardHref } from "../../sketchboardLinks";
 
 function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | null): string | null {
   let clean = rawHref.trim().split(/[?#]/, 1)[0];
@@ -230,6 +231,14 @@ function markdownComponents(
 
   const renderLink = (href: string | undefined, children: ReactNode) => {
     if (!href) return children;
+    const sketchboard = parseSketchboardHref(href);
+    if (sketchboard) {
+      return <a href={href} className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline"
+        onClick={(event) => {
+          event.preventDefault();
+          void useAppStore.getState().openWhiteboard(sketchboard);
+        }}><LayoutTemplate aria-hidden="true" className="h-3 w-3" />{children}</a>;
+    }
     const preview = forwarded(href, children);
     if (preview) return preview;
     if (/^https?:\/\//i.test(href)) {

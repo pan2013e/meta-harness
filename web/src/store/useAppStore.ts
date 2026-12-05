@@ -65,7 +65,7 @@ export type SettingsSection = "appearance" | "notifications" | "harnesses" | "sk
 
 export interface ComposerDraft {
   text: string;
-  quotes: Array<{ id: string; author: string; text: string }>;
+  quotes: Array<{ id: string; author: string; text: string; href?: string }>;
   images: Array<{ file: File; url: string }>;
   modelOverrides: Record<string, ModelSelection>;
   sending: boolean;
@@ -233,10 +233,11 @@ interface AppState {
   whiteboardLoading: boolean;
   whiteboardIncludeArchived: boolean;
   whiteboardSplitOpen: boolean;
+  splitWorkspaceTabId: string | null;
   whiteboardSplitWidthPct: number;
   whiteboardHighlightedNodeIds: string[];
   whiteboardFocusRequest: { boardId: string; nodeIds: string[]; seq: number } | null;
-  composerInsertRequest: { text: string; seq: number } | null;
+  composerInsertRequest: { text: string; seq: number; prepend?: boolean } | null;
 
   storageSummary: StorageSummary | null;
   storageLoading: boolean;
@@ -271,11 +272,13 @@ interface AppState {
   restoreWhiteboardRevision: (boardId: string, revision: number) => Promise<void>;
   promoteWhiteboardCardToFact: (boardId: string, nodeId: string, category?: string, summary?: string) => Promise<ProjectFact | null>;
   setSessionActiveWhiteboard: (boardId: string | null) => Promise<void>;
-  insertComposerText: (text: string) => void;
+  insertComposerText: (text: string, prepend?: boolean) => void;
   clearWhiteboardHighlight: () => void;
   openSessionTab: (sessionId: string) => Promise<void>;
   activateTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => void;
+  openSideChatTab: (parentId: string, sideId: string, title: string) => void;
+  setWorkspaceSplit: (tabId: string | null) => void;
   setPendingPermissionPolicy: (policy: PermissionPolicy) => void;
   saveNotificationPreferences: (prefs: NotificationPreferences) => Promise<void>;
   resolvePermission: (sessionId: string, requestId: string, optionId: string, pattern?: string) => Promise<void>;
@@ -295,7 +298,7 @@ interface AppState {
   startSessionDraft: () => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   setSessionPinned: (sessionId: string, pinned: boolean) => Promise<void>;
-  forkSession: (sessionId: string) => Promise<void>;
+  forkSession: (sessionId: string, throughSeq?: number) => Promise<void>;
   archiveSession: (sessionId: string, archived: boolean) => Promise<void>;
   deleteSessionById: (sessionId: string) => Promise<void>;
   refreshSessionDiff: (summaryOnly?: boolean) => Promise<void>;
@@ -386,6 +389,7 @@ export type WorkspaceTab =
   | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string }
   | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
   | { kind: "whiteboard"; id: string; boardId: string; projectId: string | null; sessionId: string | null; title: string }
+  | { kind: "side"; id: string; sessionId: string; sideId: string; projectId: string | null; title: string }
   | { kind: "draft"; id: string; projectId: string | null; title: string }
   | {
       kind: "shell";
@@ -647,9 +651,11 @@ export const useAppStore = create<AppState>((set, get) => {
   const dropSession = (id: string) => {
     const state = get();
     const lostSession = state.activeSession?.id === id || sessionLoad?.id === id;
-    const tabs = state.workspaceTabs.filter(t => !("sessionId" in t && t.sessionId === id));
+    const belongsToSession = (tab: WorkspaceTab) => "sessionId" in tab && tab.sessionId === id
+      || tab.kind === "side" && tab.sideId === id;
+    const tabs = state.workspaceTabs.filter((tab) => !belongsToSession(tab));
     const lostTab = state.activeTabId === `session:${id}` || state.workspaceTabs.some(t =>
-      t.id === state.activeTabId && "sessionId" in t && t.sessionId === id);
+      t.id === state.activeTabId && belongsToSession(t));
     if (lostSession) clearSession();
     recentChats.delete(id);
     for (const image of state.composerDrafts[id]?.images ?? []) URL.revokeObjectURL(image.url);
@@ -732,7 +738,7 @@ export const useAppStore = create<AppState>((set, get) => {
     activeTabId: null,
     pickingFolder: false,
     quotasRefreshing: false,
-    pendingPermissionPolicy: "require_approval",
+    pendingPermissionPolicy: "approve_for_me",
     notificationPreferences: { approval_requests: false, turn_completions: false },
 
     adapters: {},
@@ -795,6 +801,7 @@ export const useAppStore = create<AppState>((set, get) => {
     whiteboardLoading: false,
     whiteboardIncludeArchived: false,
     whiteboardSplitOpen: false,
+    splitWorkspaceTabId: null,
     whiteboardSplitWidthPct: 46,
     whiteboardHighlightedNodeIds: [],
     whiteboardFocusRequest: null,
@@ -863,13 +870,13 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!board || !whiteboardInScope(board) || (opts?.boardId && board.id !== opts.boardId)) return;
       const wide = typeof window !== "undefined" && window.innerWidth >= 1024;
       const canSplit = wide && (get().activeSession !== null || get().activeProjectId !== null);
-      const useSplit = opts?.preferSplit === true ? canSplit : opts?.preferSplit === false ? false : canSplit && get().whiteboardSplitOpen;
+      const useSplit = opts?.preferSplit === true && canSplit;
       if (useSplit) {
         const active = get().workspaceTabs.find((t) => t.id === get().activeTabId);
         if (active && active.kind !== "session" && active.kind !== "draft" && get().activeSession) {
           showSessionTab(get().activeSession!);
         }
-        set({ whiteboardSplitOpen: true });
+        set({ whiteboardSplitOpen: true, splitWorkspaceTabId: null });
       } else {
         set({ whiteboardSplitOpen: false });
         showTab({
@@ -894,20 +901,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }, 4200);
       }
     },
-    toggleWhiteboardWorkspace: async () => {
-      const state = get();
-      const wide = typeof window !== "undefined" && window.innerWidth >= 1024;
-      if (!state.activeWhiteboard && state.whiteboards.length === 0) {
-        await get().loadWhiteboards();
-      } else if (!state.activeWhiteboard && state.whiteboards[0]) {
-        await get().selectWhiteboard(state.whiteboards[0].id);
-      }
-      if (wide) {
-        set((s) => ({ whiteboardSplitOpen: !s.whiteboardSplitOpen }));
-      } else {
-        await get().openWhiteboard({ preferSplit: false });
-      }
-    },
+    toggleWhiteboardWorkspace: () => get().openWhiteboard(),
     setWhiteboardSplitOpen: (open) => set({ whiteboardSplitOpen: open }),
     setWhiteboardSplitWidthPct: (pct) => set({ whiteboardSplitWidthPct: Math.min(68, Math.max(28, Math.round(pct))) }),
     loadWhiteboards: async (opts) => {
@@ -1013,8 +1007,8 @@ export const useAppStore = create<AppState>((set, get) => {
           activeWhiteboard: s.activeWhiteboard?.id === boardId && newerWhiteboard(res.whiteboard, s.activeWhiteboard)
             ? res.whiteboard : s.activeWhiteboard,
           whiteboards: s.whiteboards.map((b) => (b.id === boardId && newerWhiteboard(res.whiteboard, b) ? res.whiteboard : b)),
-          whiteboardRevisions: s.whiteboardRevisions.length > 0 && s.whiteboardRevisions[0]?.board_id === boardId
-            ? [res.revision_entry, ...s.whiteboardRevisions].slice(0, 50)
+          whiteboardRevisions: res.revision_entry.id > 0 && s.whiteboardRevisions[0]?.board_id === boardId
+            ? [res.revision_entry, ...s.whiteboardRevisions.filter((entry) => entry.revision !== res.revision_entry.revision)].slice(0, 50)
             : s.whiteboardRevisions,
         }));
         return res.whiteboard;
@@ -1086,9 +1080,9 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
       notifyInApp(boardId ? "Focused board for this session." : "Cleared session board focus.", "success");
     },
-    insertComposerText: (text) => {
+    insertComposerText: (text, prepend) => {
       set((s) => ({
-        composerInsertRequest: { text, seq: (s.composerInsertRequest?.seq ?? 0) + 1 },
+        composerInsertRequest: { text, prepend, seq: (s.composerInsertRequest?.seq ?? 0) + 1 },
       }));
     },
     clearWhiteboardHighlight: () => set({ whiteboardHighlightedNodeIds: [] }),
@@ -1121,12 +1115,24 @@ export const useAppStore = create<AppState>((set, get) => {
         if (get().activeWhiteboard?.id === tab.boardId) set({ activeTabId: tab.id });
       }
     },
+    openSideChatTab: (parentId, sideId, title) => {
+      if (get().splitWorkspaceTabId === `side:${sideId}`) set({ splitWorkspaceTabId: null });
+      showTab({ kind: "side", id: `side:${sideId}`, sideId, sessionId: parentId,
+        projectId: get().activeProjectId, title });
+    },
+    setWorkspaceSplit: (tabId) => {
+      if (!tabId) { set({ splitWorkspaceTabId: null }); return; }
+      const tab = get().workspaceTabs.find((candidate) => candidate.id === tabId);
+      if (!tab || (tab.kind !== "shell" && tab.kind !== "side") || window.innerWidth < 1024) return;
+      set({ splitWorkspaceTabId: tabId, whiteboardSplitOpen: false });
+      void get().openSessionTab(tab.sessionId);
+    },
     closeTab: (tabId) => {
       const { workspaceTabs, activeTabId } = get();
       const index = workspaceTabs.findIndex(({ id }) => id === tabId);
       if (index < 0) return;
       const remaining = workspaceTabs.filter(({ id }) => id !== tabId);
-      set({ workspaceTabs: remaining });
+      set({ workspaceTabs: remaining, ...(get().splitWorkspaceTabId === tabId ? { splitWorkspaceTabId: null } : {}) });
       if (activeTabId !== tabId) return;
       const next = remaining[Math.min(index, remaining.length - 1)];
       if (next) void get().activateTab(next.id);
@@ -1476,13 +1482,13 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
     },
 
-    forkSession: async (sessionId) => {
+    forkSession: async (sessionId, throughSeq) => {
       if (pendingForks.has(sessionId)) return;
       const request = projectRequest;
       pendingForks.add(sessionId);
       notifyInApp("Forking chat…");
       try {
-        const { session } = await api.forkSession(sessionId);
+        const { session } = await (throughSeq === undefined ? api.forkSession(sessionId) : api.forkSession(sessionId, throughSeq));
         if (request === projectRequest) {
           set((state) => ({
             sessions: [

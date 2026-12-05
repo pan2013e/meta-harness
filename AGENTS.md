@@ -31,7 +31,7 @@ Every design decision must uphold these core specifications (finalized during de
      - **Peer Trajectory Inspection** (`trajectory_list` / `trajectory_read`).
      - **Collaborative Whiteboards** (`whiteboard_list`, `whiteboard_read`, `whiteboard_mutate`, `whiteboard_create_board`), enforcing optimistic revision checks, human-card lock protection, and zero-token prompt injection when boards are empty or unchanged.
      - **User questions** through session-scoped `elicitation/create` forms or `user_ask_question`. Keep answers explicit and cancel open requests with their turns.
-   - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads). Whiteboard edits post clickable update pills in chat. Trajectory reads appear in the reader's turn Steps.
+   - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads). Sketchboard updates and trajectory reads appear in turn Steps.
    - Scope the MCP catalog and call authorization to the member's current turn role, session isolation, and access to project memory. A configured orchestrator can take an executor turn with the executor catalog.
 4. **`@mention` Routing + Autonomous Quota-Aware Orchestrator**:
    - A leading `@<handle>` recipient list routes directly to those members. Keep body mentions in the instruction. Ambiguous inline references may use a short, hidden orchestrator pass constrained to the mentioned session members.
@@ -41,7 +41,7 @@ Every design decision must uphold these core specifications (finalized during de
    - Project-wide memory lives in **SQLite (`WAL`) + FTS5** (shared across sessions of the same project).
    - Curate high-level summaries for completed project work using the orchestrator when configured and available, with deterministic records as a fallback. Store job ownership, touched modules, outcomes, and harness/model notes.
 6. **Approval Modes, Low Footprint & Optional Remote Access**:
-   - Require approval is the default. Brokered reads from the project and writes inside the member workspace are allowed. Prompt for external file access and commands requiring approval. Session-scoped command approval applies to an exact direct invocation inside the workspace with no custom environment. Apply the selected mode to each persona through its harness's supported permission settings.
+   - Approve for me is the default for new group chats. Brokered reads from the project and writes inside the member workspace are allowed. Prompt for external file access and commands requiring approval. Session-scoped command approval applies to an exact direct invocation inside the workspace with no custom environment. Apply the selected mode to each persona through its harness's supported permission settings.
    - Approve registered embedded-switch MCP calls for all session personas. Enforce the switch's own role, routing, and dispatch confirmation checks.
    - The standalone CLI serves `127.0.0.1:4410` by default, opens the browser on loopback, and provides tray controls for Windows and macOS releases. Electron runs the same backend on token-protected loopback. Native listeners accept local clients only; non-loopback binds and reverse-proxied remote access require the isolated Linux container (`MH_REMOTE_ROOT`), HTTPS (directly or via a reverse proxy), and authentication (pairing token or passkey). The app refuses to run as root or with an elevated Windows token.
 

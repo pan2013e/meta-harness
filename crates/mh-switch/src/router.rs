@@ -650,6 +650,7 @@ impl SessionRuntime {
             is_orchestrator,
             isolation_mode: session.isolation_mode,
             has_project_memory: session.project_id.is_some(),
+            is_side_chat: session.side_chat_parent_id.is_some(),
         }
     }
 
@@ -914,6 +915,9 @@ impl SwitchEngine {
         env
     }
     pub fn resolve_session_repo_root(&self, session: &Session) -> Result<PathBuf, SwitchError> {
+        if let Some(parent) = &session.side_chat_parent_id {
+            return self.resolve_session_repo_root(&self.store.get_session(parent)?);
+        }
         let root = if let Some(ref pid) = session.project_id {
             self.project_workspace_root(&self.store.get_project(pid)?)?
         } else {
@@ -1190,6 +1194,7 @@ impl SwitchEngine {
                 is_orchestrator: session.orchestrator_member.as_deref() == Some(caller),
                 isolation_mode: session.isolation_mode,
                 has_project_memory: session.project_id.is_some(),
+                is_side_chat: session.side_chat_parent_id.is_some(),
             },
             |runtime| runtime.tool_scope(session, caller),
         )
@@ -3147,8 +3152,13 @@ impl SwitchEngine {
             }
             let is_orchestrator_context = purpose.is_orchestrator_turn();
             let inherited = context.inherited_access();
-            let turn_read_only =
-                task.access.read_only || inherited.iter().any(|scope| scope.read_only);
+            let side_chat = self.store.get_session(session_id)?.side_chat_parent_id;
+            let turn_read_only = side_chat.is_some()
+                || task.access.read_only
+                || inherited.iter().any(|scope| scope.read_only);
+            if side_chat.is_some() {
+                task.access.read_only = true;
+            }
             let member_lock = {
                 let mut map = rt.member_locks.lock().await;
                 Arc::clone(
@@ -3211,8 +3221,60 @@ impl SwitchEngine {
                 inherited,
             )
             .map_err(|error| SwitchError::Validation(error.to_string()))?;
+            let side_parent = side_chat
+                .as_deref()
+                .map(|id| self.store.get_session(id))
+                .transpose()?;
+            let parent_runtime = if let Some(parent) = &side_parent {
+                Some(self.runtime(&parent.id).await?)
+            } else {
+                None
+            };
+            let workspace_runtime = parent_runtime.as_ref().unwrap_or(&rt);
+            let parent_isolated = side_parent
+                .as_ref()
+                .is_some_and(|parent| parent.isolation_mode == IsolationMode::WorktreePerMember);
+            // Reserve the parent's checkout for the whole side turn. A parent
+            // writer or workspace cleanup must wait for this reader to exit.
+            let _parent_checkout = if side_parent.is_some() {
+                Some(
+                    wait_for_turn_lock(
+                        &mut cancellation,
+                        deadline,
+                        workspace_runtime.integration_checkout.read(),
+                        "Waiting for the parent integration checkout",
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            let _parent_shared = if side_parent.is_some() && !parent_isolated {
+                Some(
+                    wait_for_turn_lock(
+                        &mut cancellation,
+                        deadline,
+                        workspace_runtime.shared_cwd_lock.lock(),
+                        "Waiting for the parent shared workspace",
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            let side_parent = side_parent
+                .map(|parent| self.store.get_session(&parent.id))
+                .transpose()?;
+            if side_parent
+                .as_ref()
+                .is_some_and(|parent| parent.archived_at.is_some())
+            {
+                return Err(SwitchError::Validation(
+                    "Restore the parent chat before continuing this side chat.".into(),
+                ));
+            }
             let uses_integration = (is_orchestrator_context || access.read_only)
-                && session.isolation_mode == IsolationMode::WorktreePerMember;
+                && (session.isolation_mode == IsolationMode::WorktreePerMember || parent_isolated);
             let integration_write = uses_integration && !access.read_only;
             if session.archived_at.is_some() {
                 return Err(SwitchError::Cancelled);
@@ -3275,7 +3337,10 @@ impl SwitchEngine {
             };
 
             let project_root = self.resolve_session_repo_root(&session)?;
-            if session.project_id.is_none() && !project_root.join(".git").exists() {
+            if side_parent.is_none()
+                && session.project_id.is_none()
+                && !project_root.join(".git").exists()
+            {
                 tokio::fs::create_dir_all(&project_root).await?;
                 if let Err(error) = init_git_repo(&project_root).await {
                     warn!(%error, session_id = %session.id, path = %project_root.display(), "Could not initialize git repository for quick session");
@@ -3345,15 +3410,19 @@ impl SwitchEngine {
             // The harness can request tools while establishing its ACP session.
             let turn_role = rt.enter_turn_role(&task.target, &purpose);
 
-            let (work_cwd, work_branch) = self
-                .prepare_member_cwd(
+            let (work_cwd, work_branch) = if let Some(parent) = &side_parent {
+                (self.session_workspace(parent).await?, None)
+            } else {
+                self.prepare_member_cwd(
                     &session,
                     &project_root,
                     &mut member,
                     is_orchestrator_context || access.read_only,
                 )
-                .await?;
-            let temporary_checkout = access.read_only
+                .await?
+            };
+            let temporary_checkout = side_parent.is_none()
+                && access.read_only
                 && uses_integration
                 && ((!is_orchestrator_context && !member.access.read_only)
                     || previous_cwd
@@ -3369,7 +3438,7 @@ impl SwitchEngine {
             );
             let mut fs_isolation = self
                 .worker_fs_policy(
-                    &session,
+                    side_parent.as_ref().unwrap_or(&session),
                     &project_root,
                     &work_cwd,
                     access.read_only || !visible_turn,
@@ -3457,7 +3526,7 @@ impl SwitchEngine {
             } else if access.read_only && uses_integration {
                 // Concurrent readers must restore from the same pre-turn snapshot.
                 // A nested consult can use it without waiting for the caller's turn.
-                let mut shared = rt.read_only_scope.lock().await;
+                let mut shared = workspace_runtime.read_only_scope.lock().await;
                 if let Some(baseline) = shared.upgrade() {
                     Some(baseline)
                 } else {
@@ -4123,7 +4192,7 @@ impl SwitchEngine {
                 && (worker_git_stage.is_none() || sealed_git.is_some())
             {
                 let _shared_restore = if access.read_only && uses_integration {
-                    Some(rt.read_only_scope.lock().await)
+                    Some(workspace_runtime.read_only_scope.lock().await)
                 } else {
                     None
                 };
@@ -4361,27 +4430,29 @@ impl SwitchEngine {
                     {
                         let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
                     }
-                    self.handle_post_turn_effects(
-                        &session,
-                        &project_root,
-                        &member,
-                        &work_cwd,
-                        work_branch.as_deref(),
-                        chain_id,
-                        &turn_id,
-                        &task.task_brief,
-                        &reply_text,
-                        &touched,
-                        &purpose,
-                        commit_changed,
-                        checkout,
-                        &turn,
-                        access.read_only,
-                        preserve_workspace,
-                        already_dispatched,
-                        has_published_worker_git,
-                    )
-                    .await;
+                    if side_parent.is_none() {
+                        self.handle_post_turn_effects(
+                            &session,
+                            &project_root,
+                            &member,
+                            &work_cwd,
+                            work_branch.as_deref(),
+                            chain_id,
+                            &turn_id,
+                            &task.task_brief,
+                            &reply_text,
+                            &touched,
+                            &purpose,
+                            commit_changed,
+                            checkout,
+                            &turn,
+                            access.read_only,
+                            preserve_workspace,
+                            already_dispatched,
+                            has_published_worker_git,
+                        )
+                        .await;
+                    }
                     if let Some(accounting) = accounting
                         && let Ok((overhead, telemetry)) = accounting.await
                     {
@@ -4501,11 +4572,34 @@ impl SwitchEngine {
             scope.first_message,
         );
         buf.push_str(&scope.access.prompt_instructions());
-        if session.project_id.as_ref().is_some_and(|id| {
-            self.store
-                .get_project(id)
-                .is_ok_and(|project| project.kind == mh_core::ProjectKind::Ssh)
-        }) {
+        if let Some(parent) = &session.side_chat_parent_id {
+            buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
+            if scope.first_message
+                && let Some(anchor) = session.side_chat_anchor_seq
+                && let Ok(messages) =
+                    self.store
+                        .list_messages(parent, Some(anchor.saturating_add(1)), 18)
+            {
+                let (history, _) = format_group_chat_updates(
+                    "Parent chat at side-chat creation",
+                    &member.handle,
+                    &messages,
+                );
+                buf.push_str(&history);
+            }
+        } else if !matches!(
+            purpose,
+            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
+        ) {
+            buf.push_str("Proactively use the shared Sketchboard for diagrams, checklists, and decisions that would help collaborators. Read existing cards before editing. Keep simple replies in chat.\n");
+        }
+        if session.side_chat_parent_id.is_none()
+            && session.project_id.as_ref().is_some_and(|id| {
+                self.store
+                    .get_project(id)
+                    .is_ok_and(|project| project.kind == mh_core::ProjectKind::Ssh)
+            })
+        {
             buf.push_str("This is an SSH project. Read and edit the local mounted files. Use the ACP terminal for Git, build, and test commands on the SSH host. Meta-Harness syncs the workspace edits before running an ACP terminal command.\n");
         }
         let mut activated_summaries = Vec::new();
@@ -6902,6 +6996,8 @@ mod prompt_and_tool_scope_tests {
             last_check_status: None,
             workspace_backend_override: None,
             active_whiteboard_id: None,
+            side_chat_parent_id: None,
+            side_chat_anchor_seq: None,
             archived_at: None,
             created_at: 0,
             updated_at: 0,
@@ -7044,6 +7140,20 @@ mod prompt_and_tool_scope_tests {
 
         // Inside an active turn, orchestrator creates a board and executor sketches on it
         let rt = engine.runtime(&session.id).await.unwrap();
+        for (turn_id, handle) in [("t_codex", "codex"), ("t_claude", "claude")] {
+            engine
+                .store
+                .start_trajectory(StartTrajectoryParams {
+                    turn_id: Some(turn_id.into()),
+                    session_id: session.id.clone(),
+                    member_handle: handle.into(),
+                    adapter_id: handle.into(),
+                    model: None,
+                    effort: None,
+                    worktree_branch: None,
+                })
+                .unwrap();
+        }
         let mut rx = engine.events_tx.subscribe();
         let (signal, cancel_rx) = watch::channel(0);
         let (life_tx, life_rx) = watch::channel(());
@@ -7125,12 +7235,13 @@ mod prompt_and_tool_scope_tests {
         assert_eq!(mutated["revision"], 2);
         assert_eq!(mutated["board_id"], new_board_id);
 
-        // Verify ActivityPill was emitted with whiteboard_update metadata
+        // Verify the update is attached to the agent trajectory
         let mut saw_pill = false;
         while let Ok(ev) = rx.try_recv() {
-            if let WsEvent::SwitchActivityPill { message, .. } = ev
-                && message.metadata["kind"] == "whiteboard_update"
-                && message.metadata["board_id"] == new_board_id
+            if let WsEvent::TrajectoryEvent { event, .. } = ev
+                && event.turn_id == "t_claude"
+                && event.payload["rawOutput"]["kind"] == "sketchboard_update"
+                && event.payload["rawOutput"]["board_id"] == new_board_id
             {
                 saw_pill = true;
             }

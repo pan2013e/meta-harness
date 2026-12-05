@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -17,6 +18,7 @@ import {
   Plus,
   StickyNote,
   CheckSquare,
+  Pencil,
   Trash2,
 } from "lucide-react";
 import type {
@@ -29,6 +31,8 @@ import type {
   WhiteboardNodeKind,
 } from "../../types/api";
 import { WhiteboardCard, type PortSide } from "./WhiteboardCard";
+import { sketchboardTitle } from "../../sketchboardLinks";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 
 const GRID = 16;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
@@ -105,12 +109,14 @@ export function WhiteboardCanvas({
   searchQuery,
   highlightedNodeIds,
   focusRequest,
+  fitRequest,
   onMutate,
   onUndo,
   onRedo,
   onOpenFile,
   onDiscussInChat,
   onPromoteToFact,
+  onCopyCardLink,
 }: {
   board: WhiteboardDetail;
   sessionId: string | null;
@@ -119,16 +125,19 @@ export function WhiteboardCanvas({
   searchQuery: string;
   highlightedNodeIds: string[];
   focusRequest: { boardId: string; nodeIds: string[]; seq: number } | null;
-  onMutate: (ops: WhiteboardMutationOp[]) => Promise<void>;
+  fitRequest: number;
+  onMutate: (ops: WhiteboardMutationOp[]) => Promise<boolean>;
   onUndo: () => void;
   onRedo: () => void;
   onOpenFile: (path: string) => void;
   onDiscussInChat: (node: WhiteboardNode) => void;
   onPromoteToFact: (node: WhiteboardNode) => void;
+  onCopyCardLink: (node: WhiteboardNode) => void;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const [pan, setPan] = useState({ x: 32, y: 32 });
-  const [zoom, setZoom] = useState(1);
+  const arrowMarker = useId();
+  const [{ pan, zoom }, setCamera] = useState({ pan: { x: 32, y: 32 }, zoom: 1 });
+  const setPan = useCallback((value: { x: number; y: number }) => setCamera((camera) => ({ ...camera, pan: value })), []);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [editingEdge, setEditingEdge] = useState<{ id: string; label: string; direction: WhiteboardEdgeDirection } | null>(null);
@@ -139,6 +148,19 @@ export function WhiteboardCanvas({
   const dragRef = useRef<DragState | null>(null);
   const fittedBoardRef = useRef<string | null>(null);
   const handledFocusSeq = useRef<number>(0);
+  const handledFit = useRef(fitRequest);
+  const { openMenu: openCanvasMenu, contextMenu } = useContextMenu("Sketchboard actions");
+  const zoomAround = useCallback((x: number, y: number, next: (zoom: number) => number) => {
+    setCamera((camera) => {
+      const zoom = clamp(next(camera.zoom), 0.25, 2);
+      const ratio = zoom / camera.zoom;
+      return { zoom, pan: { x: x - (x - camera.pan.x) * ratio, y: y - (y - camera.pan.y) * ratio } };
+    });
+  }, []);
+  const zoomAroundCenter = (next: (zoom: number) => number) => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (rect) zoomAround(rect.width / 2, rect.height / 2, next);
+  };
 
   const nodes = useMemo(() => {
     return board.document.nodes.map((node) => {
@@ -194,10 +216,10 @@ export function WhiteboardCanvas({
 
   const fitNodes = useCallback((targetNodes: WhiteboardNode[]) => {
     const rect = viewportRef.current?.getBoundingClientRect();
-    if (!rect || targetNodes.length === 0) {
-      setPan({ x: 32, y: 32 });
-      setZoom(1);
-      return;
+    if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+    if (targetNodes.length === 0) {
+      setCamera({ pan: { x: 32, y: 32 }, zoom: 1 });
+      return true;
     }
     let minX = Infinity;
     let minY = Infinity;
@@ -214,40 +236,48 @@ export function WhiteboardCanvas({
     const pad = 48;
     const nextZoom = clamp(
       Math.min((rect.width - pad * 2) / contentW, (rect.height - pad * 2) / contentH, 1.05),
-      0.35,
+      0.25,
       1.2
     );
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
-    setZoom(nextZoom);
-    setPan({
-      x: rect.width / 2 - cx * nextZoom,
-      y: rect.height / 2 - cy * nextZoom,
+    setCamera({
+      zoom: nextZoom,
+      pan: { x: rect.width / 2 - cx * nextZoom, y: rect.height / 2 - cy * nextZoom },
     });
+    return true;
   }, []);
 
   // Auto-fit when opening a board with existing nodes
   useEffect(() => {
     if (fittedBoardRef.current === board.id) return;
-    fittedBoardRef.current = board.id;
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
-    setEditingEdge(null);
-    if (board.document.nodes.length > 0) {
-      fitNodes(board.document.nodes);
-    } else {
-      setPan({ x: 32, y: 32 });
-      setZoom(1);
-    }
+    const element = viewportRef.current;
+    const initialFit = () => {
+      if (fittedBoardRef.current === board.id || !fitNodes(board.document.nodes)) return;
+      fittedBoardRef.current = board.id;
+      setSelectedNodeId(null);
+      setSelectedEdgeId(null);
+      setEditingEdge(null);
+    };
+    initialFit();
+    if (!element || fittedBoardRef.current === board.id || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(initialFit);
+    observer.observe(element);
+    return () => observer.disconnect();
   }, [board.id, board.document.nodes, fitNodes]);
+
+  useEffect(() => {
+    if (fitRequest === handledFit.current) return;
+    handledFit.current = fitRequest;
+    fitNodes(board.document.nodes);
+  }, [board.document.nodes, fitNodes, fitRequest]);
 
   // Pan & focus requested nodes when clicking chat activity pills
   useEffect(() => {
     if (!focusRequest || focusRequest.boardId !== board.id || focusRequest.seq === handledFocusSeq.current) return;
-    handledFocusSeq.current = focusRequest.seq;
     const targets = board.document.nodes.filter((n) => focusRequest.nodeIds.includes(n.id));
-    if (targets.length > 0) {
-      fitNodes(targets);
+    if (targets.length > 0 && fitNodes(targets)) {
+      handledFocusSeq.current = focusRequest.seq;
       setSelectedNodeId(targets[0].id);
     }
   }, [focusRequest, board.id, board.document.nodes, fitNodes]);
@@ -266,27 +296,18 @@ export function WhiteboardCanvas({
       const rect = el.getBoundingClientRect();
       const cursorX = event.clientX - rect.left;
       const cursorY = event.clientY - rect.top;
-      const factor = event.deltaY < 0 ? 1.09 : 0.917;
-      setZoom((prevZoom) => {
-        const nextZoom = clamp(prevZoom * factor, 0.25, 2.0);
-        setPan((prevPan) => {
-          const wx = (cursorX - prevPan.x) / prevZoom;
-          const wy = (cursorY - prevPan.y) / prevZoom;
-          return {
-            x: cursorX - wx * nextZoom,
-            y: cursorY - wy * nextZoom,
-          };
-        });
-        return nextZoom;
-      });
+      const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+      const factor = Math.exp(-clamp(pixels, -120, 120) * 0.001);
+      zoomAround(cursorX, cursorY, (value) => value * factor);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [zoomAround]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!viewportRef.current || viewportRef.current.closest("[hidden]")) return;
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
           event.target instanceof HTMLSelectElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) {
         return;
@@ -295,12 +316,10 @@ export function WhiteboardCanvas({
         setSpacePressed(true);
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        if (viewportRef.current && viewportRef.current.closest("[hidden]")) return;
         event.preventDefault();
         if (event.shiftKey) onRedo();
         else onUndo();
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
-        if (viewportRef.current && viewportRef.current.closest("[hidden]")) return;
         event.preventDefault();
         onRedo();
       } else if (event.key === "Escape") {
@@ -585,7 +604,33 @@ export function WhiteboardCanvas({
     <div
       ref={viewportRef}
       role="region"
-      aria-label={`${board.title} canvas`}
+      aria-label={`${sketchboardTitle(board.title)} canvas`}
+      tabIndex={0}
+      onContextMenu={(event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest("input, textarea, [contenteditable]")) return;
+        const edgeId = target?.closest("[data-wb-edge-id]")?.getAttribute("data-wb-edge-id");
+        const edge = edgeId && board.document.edges.find((item) => item.id === edgeId);
+        event.preventDefault();
+        const location = contextMenuLocation(event, event.currentTarget);
+        if (edge) {
+          setSelectedEdgeId(edge.id);
+          openCanvasMenu(location, [
+            { label: "Edit connection", icon: Pencil, action: () => setEditingEdge({ id: edge.id, label: edge.label, direction: edge.direction }) },
+            { label: "Remove connection", icon: Trash2, tone: "danger", action: () => void onMutate([{ op: "delete_edge", id: edge.id }]) },
+          ]);
+          return;
+        }
+        const point = event.clientX || event.clientY ? clientToWorld(location.x, location.y) : undefined;
+        openCanvasMenu(location, [
+          { label: "Add note", icon: StickyNote, action: () => addQuickCard("note", point) },
+          { label: "Add checklist", icon: CheckSquare, action: () => addQuickCard("checklist", point) },
+          { label: "Add code reference", icon: FileCode2, action: () => addQuickCard("code_ref", point) },
+          { label: "Add diagram", icon: GitBranch, action: () => addQuickCard("mermaid", point) },
+          { label: "Add group", icon: FolderKanban, action: () => addQuickCard("group", point) },
+          { label: "Fit all cards", icon: Maximize2, action: () => fitNodes(nodes) },
+        ]);
+      }}
       onPointerDown={handleViewportPointerDown}
       onPointerMove={handleViewportPointerMove}
       onPointerUp={finishDrag}
@@ -612,21 +657,21 @@ export function WhiteboardCanvas({
         {/* SVG Edges Layer */}
         <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width={1} height={1}>
           <defs>
-            <marker id="wb-arrow-end" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <marker id={arrowMarker} viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="currentColor" />
             </marker>
           </defs>
           {edgesWithGeom.map(({ edge, path }) => {
             const isSelected = selectedEdgeId === edge.id;
             return (
-              <g key={edge.id} className={isSelected ? "text-brand-ink" : "text-ink-muted"}>
+              <g key={edge.id} data-wb-edge-id={edge.id} className={isSelected ? "text-brand-ink" : "text-ink-muted"}>
                 <path
                   d={path}
                   fill="none"
                   stroke="currentColor"
                   strokeWidth={isSelected ? 2.6 : 1.9}
-                  markerEnd={edge.direction !== "undirected" ? "url(#wb-arrow-end)" : undefined}
-                  markerStart={edge.direction === "bidirectional" ? "url(#wb-arrow-end)" : undefined}
+                  markerEnd={edge.direction !== "undirected" ? `url(#${arrowMarker})` : undefined}
+                  markerStart={edge.direction === "bidirectional" ? `url(#${arrowMarker})` : undefined}
                 />
                 <path
                   d={path}
@@ -664,6 +709,7 @@ export function WhiteboardCanvas({
           return (
             <div
               key={`lbl_${edge.id}`}
+              data-wb-edge-id={edge.id}
               onPointerDown={(e) => e.stopPropagation()}
               style={{ left: midX, top: midY }}
               className="absolute z-25 -translate-x-1/2 -translate-y-1/2"
@@ -765,6 +811,8 @@ export function WhiteboardCanvas({
             onOpenFile={onOpenFile}
             onDiscussInChat={onDiscussInChat}
             onPromoteToFact={onPromoteToFact}
+            onCopyLink={() => onCopyCardLink(node)}
+            onFit={() => fitNodes([node])}
           />
         ))}
       </div>
@@ -810,7 +858,7 @@ export function WhiteboardCanvas({
       {/* Floating Bottom Creation & Zoom Dock */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-panel/95 px-2.5 py-1.5 shadow-xl backdrop-blur"
+        className="absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-full border border-line bg-panel/95 px-1.5 py-1.5 shadow-xl backdrop-blur sm:gap-1"
       >
         <button
           type="button"
@@ -819,7 +867,7 @@ export function WhiteboardCanvas({
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <StickyNote className="h-3.5 w-3.5 text-brand-ink" />
-          <span className="hidden sm:inline">Note</span>
+          <span className="sketchboard-label">Note</span>
         </button>
         <button
           type="button"
@@ -828,7 +876,7 @@ export function WhiteboardCanvas({
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <CheckSquare className="h-3.5 w-3.5 text-pos" />
-          <span className="hidden sm:inline">Checklist</span>
+          <span className="sketchboard-label">Checklist</span>
         </button>
         <button
           type="button"
@@ -837,7 +885,7 @@ export function WhiteboardCanvas({
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <FileCode2 className="h-3.5 w-3.5 text-warn" />
-          <span className="hidden sm:inline">Code Ref</span>
+          <span className="sketchboard-label">Code Ref</span>
         </button>
         <button
           type="button"
@@ -846,7 +894,7 @@ export function WhiteboardCanvas({
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <GitBranch className="h-3.5 w-3.5 text-skill" />
-          <span className="hidden sm:inline">Mermaid</span>
+          <span className="sketchboard-label">Diagram</span>
         </button>
         <button
           type="button"
@@ -855,7 +903,7 @@ export function WhiteboardCanvas({
           className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <FolderKanban className="h-3.5 w-3.5 text-ink-muted" />
-          <span className="hidden sm:inline">Group</span>
+          <span className="sketchboard-label">Group</span>
         </button>
 
         <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
@@ -864,7 +912,7 @@ export function WhiteboardCanvas({
           type="button"
           aria-label="Zoom out"
           title="Zoom out"
-          onClick={() => setZoom((z) => clamp(z * 0.85, 0.25, 2.0))}
+          onClick={() => zoomAroundCenter((z) => z / 1.15)}
           className="rounded-full p-1 text-ink-muted hover:bg-hover hover:text-ink"
         >
           <Minus className="h-3.5 w-3.5" />
@@ -872,7 +920,7 @@ export function WhiteboardCanvas({
         <button
           type="button"
           title="Reset zoom to 100%"
-          onClick={() => setZoom(1)}
+          onClick={() => zoomAroundCenter(() => 1)}
           className="min-w-10 rounded-full px-1.5 py-0.5 text-center font-mono text-[11px] text-ink-soft hover:bg-hover"
         >
           {Math.round(zoom * 100)}%
@@ -881,7 +929,7 @@ export function WhiteboardCanvas({
           type="button"
           aria-label="Zoom in"
           title="Zoom in"
-          onClick={() => setZoom((z) => clamp(z * 1.15, 0.25, 2.0))}
+          onClick={() => zoomAroundCenter((z) => z * 1.15)}
           className="rounded-full p-1 text-ink-muted hover:bg-hover hover:text-ink"
         >
           <Plus className="h-3.5 w-3.5" />
@@ -896,6 +944,7 @@ export function WhiteboardCanvas({
           <Maximize2 className="h-3.5 w-3.5" />
         </button>
       </div>
+      {contextMenu}
     </div>
   );
 }

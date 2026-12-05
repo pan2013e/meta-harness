@@ -4,10 +4,11 @@ import { useShallow } from "zustand/react/shallow";
 import { api } from "../../api/client";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useAppStore } from "../../store/useAppStore";
+import { composerDraftKey, useAppStore } from "../../store/useAppStore";
 import type { WhiteboardMutationOp, WhiteboardNode } from "../../types/api";
 import { WhiteboardCanvas } from "./WhiteboardCanvas";
 import { WhiteboardToolbar } from "./WhiteboardToolbar";
+import { markdownSketchboardLink, sketchboardHref, sketchboardTitle } from "../../sketchboardLinks";
 
 export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "split"; boardId?: string }) {
   const {
@@ -34,7 +35,6 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
     openWhiteboard,
     setWhiteboardSplitOpen,
     openFileTab,
-    insertComposerText,
   } = useAppStore(useShallow((s) => ({
     activeProjectId: s.activeProjectId,
     activeSession: s.activeSession,
@@ -59,11 +59,11 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
     openWhiteboard: s.openWhiteboard,
     setWhiteboardSplitOpen: s.setWhiteboardSplitOpen,
     openFileTab: s.openFileTab,
-    insertComposerText: s.insertComposerText,
   })));
 
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [fitRequest, requestFit] = useState(0);
   const [undoStacks, setUndoStacks] = useState<Record<string, { undo: number[]; redo: number[] }>>({});
   const [canSplit, setCanSplit] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
 
@@ -93,11 +93,12 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
 
   const handleMutate = useCallback(
     async (ops: WhiteboardMutationOp[]) => {
-      if (!board) return;
+      if (!board) return false;
       const beforeRev = board.revision;
       try {
         const updated = await mutateWhiteboard(board.id, ops, beforeRev);
-        if (updated && updated.revision > beforeRev) {
+        if (!updated) return false;
+        if (updated.revision > beforeRev) {
           setUndoStacks((prev) => {
             const cur = prev[board.id] ?? { undo: [], redo: [] };
             return {
@@ -106,8 +107,10 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
             };
           });
         }
+        return true;
       } catch (err) {
         reportInAppError(err);
+        return false;
       }
     },
     [board, mutateWhiteboard]
@@ -168,7 +171,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
     try {
       const md = await api.exportWhiteboardText(board.id, "markdown");
       await copyPlainText(md);
-      notifyInApp("Copied whiteboard Markdown to clipboard.", "success");
+      notifyInApp("Copied Sketchboard Markdown to clipboard.", "success");
     } catch (err) {
       reportInAppError(err);
     }
@@ -187,16 +190,24 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
     [board]
   );
 
-  const handleDiscussInChat = useCallback(
-    (node: WhiteboardNode) => {
-      if (!board) return;
-      insertComposerText(`Regarding whiteboard "${board.title}" card "${node.title}" (${node.id}): `);
-      if (mode === "tab" && activeSession) {
-        void openWhiteboard({ boardId: board.id, preferSplit: true });
-      }
-    },
-    [board, insertComposerText, mode, activeSession, openWhiteboard]
-  );
+  const quote = (node?: WhiteboardNode) => {
+    if (!board) return;
+    const state = useAppStore.getState();
+    const key = composerDraftKey(state.activeSession?.id, state.activeProjectId);
+    const text = node?.title || sketchboardTitle(board.title);
+    const href = sketchboardHref(board.id, node?.id);
+    state.updateComposerDraft(key, (draft) => ({
+      quotes: draft.quotes.some((item) => item.href === href) ? draft.quotes :
+        [...draft.quotes, { id: crypto.randomUUID(), author: "Sketchboard", text, href }],
+    }));
+    if (mode === "tab" && state.activeSession) void state.openSessionTab(state.activeSession.id);
+  };
+  const copyLink = (node?: WhiteboardNode) => {
+    if (!board) return;
+    void copyPlainText(markdownSketchboardLink(node?.title || sketchboardTitle(board.title), sketchboardHref(board.id, node?.id)))
+      .then(() => notifyInApp("Copied Sketchboard link.", "success"))
+      .catch(reportInAppError);
+  };
 
   const handlePromoteToFact = useCallback(
     (node: WhiteboardNode) => {
@@ -207,7 +218,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   );
 
   return (
-    <section aria-label="Project Whiteboard" className="flex min-h-0 flex-1 flex-col bg-panel">
+    <section aria-label="Project Sketchboard" className="sketchboard-pane flex min-h-0 flex-1 flex-col bg-panel">
       <WhiteboardToolbar
         boards={whiteboards}
         activeBoard={board}
@@ -255,11 +266,15 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
         onSearchChange={setSearchQuery}
         onUndo={() => void handleUndo()}
         onRedo={() => void handleRedo()}
-        onAutoArrange={() => void handleMutate([{ op: "auto_arrange" }])}
+        onAutoArrange={() => void handleMutate([{ op: "auto_arrange" }]).then((saved) => {
+          if (saved) requestFit((value) => value + 1);
+        })}
         onOpenHistory={handleOpenHistory}
         onRestoreRevision={(rev) => void restoreWhiteboardRevision(board!.id, rev).catch(reportInAppError)}
         onExportDownload={handleExportDownload}
         onCopyMarkdown={() => void handleCopyMarkdown()}
+        onCopyLink={() => copyLink()}
+        onQuote={() => quote()}
         onToggleSplit={() => {
           if (mode === "split") {
             void openWhiteboard({ boardId: board?.id, preferSplit: false });
@@ -273,20 +288,20 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       {whiteboardLoading && !board ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
           <Loader2 className="h-4 w-4 animate-spin text-brand-ink" />
-          <span>Loading whiteboard…</span>
+          <span>Loading Sketchboard…</span>
         </div>
       ) : !board ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <p className="text-sm font-medium text-ink">No active whiteboards</p>
+          <p className="text-sm font-medium text-ink">No active Sketchboards</p>
           <p className="max-w-sm text-xs text-ink-muted">
-            Create a new whiteboard or toggle "Show archived boards" to restore an earlier sketch.
+            Create a new Sketchboard or toggle "Show archived boards" to restore an earlier sketch.
           </p>
           <button
             type="button"
-            onClick={() => void handleCreateBoard("Project Whiteboard")}
+            onClick={() => void handleCreateBoard("Project Sketchboard")}
             className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-hover"
           >
-            <Plus className="h-3.5 w-3.5" /> Create Whiteboard
+            <Plus className="h-3.5 w-3.5" /> Create Sketchboard
           </button>
         </div>
       ) : (
@@ -298,13 +313,15 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           searchQuery={searchQuery}
           highlightedNodeIds={whiteboardHighlightedNodeIds}
           focusRequest={whiteboardFocusRequest}
+          fitRequest={fitRequest}
           onMutate={handleMutate}
           onUndo={() => void handleUndo()}
           onRedo={() => void handleRedo()}
           onOpenFile={(path) => {
             if (activeSession) openFileTab(activeSession.id, path);
           }}
-          onDiscussInChat={handleDiscussInChat}
+          onDiscussInChat={quote}
+          onCopyCardLink={copyLink}
           onPromoteToFact={handlePromoteToFact}
         />
       )}

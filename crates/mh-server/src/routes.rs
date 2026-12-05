@@ -1524,13 +1524,22 @@ async fn create_session_workspace(
     }
 }
 
+#[derive(Deserialize)]
+pub struct ForkSessionQuery {
+    through_seq: Option<i64>,
+}
+
 pub async fn fork_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<ForkSessionQuery>,
 ) -> ApiResult<Value> {
     // Keep the snapshot and its cleanup running if the requesting tab disconnects.
     let session = tokio::spawn(async move {
-        let session = state.switch.fork_group_chat(&session_id).await?;
+        let session = state
+            .switch
+            .fork_group_chat_at(&session_id, query.through_seq)
+            .await?;
         let _ = state.switch.events_tx.send(WsEvent::SessionUpdated {
             session: session.clone(),
         });
@@ -1545,6 +1554,106 @@ pub async fn fork_session(
 #[derive(Deserialize)]
 pub struct SessionDetailQuery {
     pub view: Option<String>,
+}
+
+fn require_group_chat(state: &AppState, id: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    let session = state
+        .switch
+        .store
+        .get_session(id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    if session.side_chat_parent_id.is_some() {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "Side chats use a fixed read-only workspace and agent.",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn list_side_chats(
+    State(state): State<AppState>,
+    AxumPath(parent_id): AxumPath<String>,
+) -> ApiResult<Value> {
+    let sessions = state
+        .switch
+        .store
+        .list_side_chats(&parent_id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({"sessions": sessions})))
+}
+
+#[derive(Deserialize)]
+pub struct CreateSideChatRequest {
+    member: Option<String>,
+    title: Option<String>,
+}
+
+pub async fn create_side_chat(
+    State(state): State<AppState>,
+    AxumPath(parent_id): AxumPath<String>,
+    Json(body): Json<CreateSideChatRequest>,
+) -> ApiResult<Value> {
+    let runtime = state
+        .switch
+        .runtime(&parent_id)
+        .await
+        .map_err(map_switch_err)?;
+    let _lifecycle = runtime.lifecycle_lock.lock().await;
+    let store = &state.switch.store;
+    let parent = store
+        .get_session(&parent_id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    if parent.archived_at.is_some() || parent.side_chat_parent_id.is_some() {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "Open an active group chat to start a side chat.",
+        ));
+    }
+    let cfg = state.switch.config.read().await.clone();
+    let ready = state.switch.chat_adapter_ids(&cfg).await;
+    let mut members = store
+        .list_members(&parent_id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    members.retain(|member| ready.contains(&member.adapter_id));
+    let member = if let Some(handle) = body.member.as_deref() {
+        members
+            .iter()
+            .find(|member| member.handle == handle.trim_start_matches('@'))
+    } else {
+        members
+            .iter()
+            .find(|member| Some(member.handle.as_str()) == parent.orchestrator_member.as_deref())
+            .or_else(|| members.first())
+    }
+    .ok_or_else(|| {
+        err_resp(
+            StatusCode::CONFLICT,
+            "The selected agent is unavailable for a side chat.",
+        )
+    })?;
+    let title: String = body
+        .title
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(70)
+        .collect();
+    let title = if title.is_empty() {
+        format!("Side chat with @{}", member.handle)
+    } else {
+        title
+    };
+    let session = store
+        .create_side_chat(&parent, member, &title)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({"session": session})))
 }
 
 pub async fn get_session(
@@ -1568,6 +1677,7 @@ pub async fn get_session(
     // Add newly available defaults and preserve the member records and history of signed-out adapters.
     for (id, a) in &cfg.adapters {
         if sess.forked_from.is_none()
+            && sess.side_chat_parent_id.is_none()
             && ready.contains(id)
             && !all_members.iter().any(|m| m.handle == *id)
             && let Some(created) = state
@@ -1798,6 +1908,7 @@ pub async fn patch_session(
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<PatchSessionRequest>,
 ) -> ApiResult<Value> {
+    require_group_chat(&state, &session_id)?;
     let check_command_override = validate_check_command(body.check_command_override)?;
     let runtime = state
         .switch
@@ -1857,15 +1968,24 @@ pub async fn patch_session(
     let mut archived_at_patch: Option<Option<i64>> = None;
     let mut recovery_warnings = Vec::new();
     let _shell_cleanup;
+    let _reservations;
     if let Some(archive) = body.archived {
         if archive && existing.archived_at.is_none() {
+            for child in state
+                .switch
+                .store
+                .list_side_chats(&session_id)
+                .map_err(SwitchError::from)
+                .map_err(map_switch_err)?
+            {
+                state.switch.cancel_all_in_session(&child.id).await;
+            }
             let repo_root = state
                 .switch
                 .resolve_session_repo_root(&existing)
                 .map_err(map_switch_err)?;
             _shell_cleanup = close_session_processes(&state, &session_id).await?;
-            let _reservations = match reserve_worktree_cleanup(&state, &session_id, &runtime).await
-            {
+            _reservations = match reserve_worktree_cleanup(&state, &session_id, &runtime).await {
                 Ok(reservations) => reservations,
                 Err(error) => {
                     state.switch.supervisor.reopen_session(&session_id).await;
@@ -2092,6 +2212,7 @@ pub async fn patch_member_config(
         || body.writable_paths.is_some()
         || body.read_only_paths.is_some()
     {
+        require_group_chat(&state, &session_id)?;
         let mut access = store
             .get_member(&session_id, &handle)
             .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?
@@ -2226,6 +2347,15 @@ async fn remove_session(
     session: &Session,
 ) -> Result<Vec<String>, (StatusCode, Json<Value>)> {
     let session_id = &session.id;
+    let children = state
+        .switch
+        .store
+        .list_side_chats(session_id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    for child in &children {
+        state.switch.cancel_all_in_session(&child.id).await;
+    }
     let runtime = state
         .switch
         .runtime(session_id)
@@ -2240,6 +2370,9 @@ async fn remove_session(
         }
     };
     let preserved = async {
+        if session.side_chat_parent_id.is_some() {
+            return Ok(Vec::new());
+        }
         let root = state.switch.resolve_session_repo_root(session)?;
         let mut warnings = cleanup_session_checkouts(
             &root,
@@ -2291,13 +2424,27 @@ async fn remove_session(
     warnings.extend(
         sync_harness_conversations(state, session_id, HarnessConversationAction::Delete).await,
     );
+    for child in &children {
+        state.switch.supervisor.shutdown_session(&child.id).await;
+        warnings.extend(
+            sync_harness_conversations(state, &child.id, HarnessConversationAction::Delete).await,
+        );
+    }
     if let Err(error) = state.switch.delete_session_state(session_id).await {
         state.switch.supervisor.reopen_session(session_id).await;
+        for child in &children {
+            state.switch.supervisor.reopen_session(&child.id).await;
+        }
         return Err(with_prior_recovery(map_switch_err(error), &warnings));
     }
     let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
         session_id: session_id.clone(),
     });
+    for child in children {
+        let _ = state.switch.events_tx.send(WsEvent::SessionDeleted {
+            session_id: child.id,
+        });
+    }
     Ok(warnings)
 }
 
@@ -2418,6 +2565,7 @@ pub async fn upsert_session_member(
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<CreateMemberInput>,
 ) -> ApiResult<Value> {
+    require_group_chat(&state, &session_id)?;
     let handle = body.handle.trim_start_matches('@').to_string();
     if handle.is_empty()
         || !handle
@@ -2480,6 +2628,7 @@ pub async fn delete_session_member(
     State(state): State<AppState>,
     AxumPath((session_id, handle)): AxumPath<(String, String)>,
 ) -> ApiResult<Value> {
+    require_group_chat(&state, &session_id)?;
     let runtime = state
         .switch
         .runtime(&session_id)
@@ -3128,6 +3277,7 @@ pub(crate) async fn run_session_preview_command(
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<RunCommandRequest>,
 ) -> ApiResult<Value> {
+    require_group_chat(&state, &session_id)?;
     let _slot = slots.try_acquire_owned().map_err(|_| {
         err_resp(
             StatusCode::TOO_MANY_REQUESTS,

@@ -554,6 +554,12 @@ async fn admit_shell(
         lifecycle = runtime.lifecycle_lock.lock() => lifecycle,
     };
     let session = terminal_session(state, &scope)?;
+    if session.side_chat_parent_id.is_some() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Side chats share a read-only workspace.".into(),
+        ));
+    }
     let cwd = resolve_pty_cwd(state, &session, &runtime, scope.member.as_deref()).await?;
     let (attach, attachments) = mpsc::channel(1);
     let stop = CancellationToken::new();

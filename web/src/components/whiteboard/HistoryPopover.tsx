@@ -25,11 +25,17 @@ export function HistoryPopover({
   onRestore: (revision: number) => void;
   onClose: () => void;
 }) {
+  const seen = new Set<number>();
+  const edits = revisions.filter((entry) => {
+    if (entry.id === 0 || entry.summary === "no changes" || seen.has(entry.revision)) return false;
+    seen.add(entry.revision);
+    return true;
+  });
   return (
     <div
       role="dialog"
-      aria-label="Whiteboard revision history"
-      className="absolute right-0 top-full z-40 mt-1.5 w-80 overflow-hidden rounded-xl border border-line bg-panel shadow-xl"
+      aria-label="Sketchboard revision history"
+      className="absolute right-0 top-full z-40 mt-1.5 w-[min(25rem,calc(100cqw-1rem))] overflow-hidden rounded-xl border border-line bg-panel shadow-xl"
     >
       <div className="flex items-center justify-between border-b border-line px-3 py-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">
@@ -45,13 +51,13 @@ export function HistoryPopover({
         </button>
       </div>
       <div className="max-h-72 overflow-y-auto divide-y divide-line">
-        {loading && revisions.length === 0 && (
+        {loading && edits.length === 0 && (
           <p className="p-4 text-center text-xs text-ink-muted">Loading revisions…</p>
         )}
-        {!loading && revisions.length === 0 && (
+        {!loading && edits.length === 0 && (
           <p className="p-4 text-center text-xs text-ink-muted">No recorded revisions yet.</p>
         )}
-        {revisions.map((entry) => {
+        {edits.map((entry) => {
           const isCurrent = entry.revision === currentRevision;
           const isAgent = entry.actor_kind === "agent";
           return (
@@ -67,7 +73,7 @@ export function HistoryPopover({
                   </span>
                   <span className="text-ink-muted">{formatRelativeTime(entry.created_at)}</span>
                 </div>
-                <p className="truncate text-xs text-ink-soft">{entry.summary || "updated board"}</p>
+                <p className="break-words text-xs leading-relaxed text-ink-soft">{entry.summary || "Updated Sketchboard"}</p>
               </div>
               {isCurrent ? (
                 <span className="shrink-0 rounded-md bg-pos-soft px-1.5 py-0.5 text-[10px] font-medium text-pos">

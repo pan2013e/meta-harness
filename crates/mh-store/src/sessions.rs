@@ -145,6 +145,63 @@ impl Store {
         read_session(&conn, id)
     }
 
+    pub fn create_side_chat(
+        &self,
+        parent: &Session,
+        member: &SessionMember,
+        title: &str,
+    ) -> Result<Session, StoreError> {
+        let id = format!("s_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let now = now_millis();
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let created = tx.execute(
+            "INSERT INTO sessions (id, project_id, title, isolation_mode, max_hops, permission_policy,
+                                  created_at, updated_at, side_chat_parent_id, side_chat_anchor_seq)
+             SELECT ?2, project_id, ?3, 'shared_cwd', 0, 'require_approval', ?4, ?4, id,
+                    COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0)
+             FROM sessions WHERE id = ?1 AND side_chat_parent_id IS NULL AND archived_at IS NULL",
+            params![parent.id, id, title, now],
+        )?;
+        if created == 0 {
+            return Err(StoreError::Validation(
+                "Open an active group chat before starting a side chat.".into(),
+            ));
+        }
+        let mut access = member.access.clone();
+        access.read_only = true;
+        Self::write_member(
+            &tx,
+            &UpsertMemberParams {
+                session_id: id.clone(),
+                handle: member.handle.clone(),
+                adapter_id: member.adapter_id.clone(),
+                display_name: member.display_name.clone(),
+                role: MemberRole::Executor,
+                persona_prompt: member.persona_prompt.clone(),
+                worktree_branch: None,
+                worktree_path: None,
+                access,
+            },
+        )?;
+        tx.execute(
+            "UPDATE session_members SET active_model = ?2, active_effort = ?3 WHERE session_id = ?1",
+            params![id, member.active_model, member.active_effort],
+        )?;
+        let side_chat = read_session(&tx, &id)?;
+        tx.commit()?;
+        Ok(side_chat)
+    }
+
+    pub fn list_side_chats(&self, parent_id: &str) -> Result<Vec<Session>, StoreError> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM sessions WHERE side_chat_parent_id = ?1 ORDER BY updated_at DESC, id",
+        )?;
+        let ids = stmt.query_map([parent_id], |row| row.get::<_, String>(0))?;
+        ids.map(|id| read_session(&conn, &id?)).collect()
+    }
+
     pub fn list_sessions(
         &self,
         project_id: Option<&str>,
@@ -162,8 +219,8 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id
-                 FROM sessions WHERE project_id = ?1{arch_filter} ORDER BY pinned DESC, updated_at DESC"
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                 FROM sessions WHERE project_id = ?1 AND side_chat_parent_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![pid], map_session_row)?;
@@ -174,8 +231,8 @@ impl Store {
                         integration_branch, integration_wt_path, isolation_mode,
                         orchestrator_member, confirm_before_dispatch, max_hops,
                         permission_policy, working_summary, archived_at, created_at, updated_at,
-                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id
-                 FROM sessions WHERE project_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
+                        pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
+                 FROM sessions WHERE project_id IS NULL AND side_chat_parent_id IS NULL{arch_filter} ORDER BY pinned DESC, updated_at DESC"
             );
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map([], map_session_row)?;
@@ -205,7 +262,7 @@ impl Store {
                     integration_branch, integration_wt_path, isolation_mode,
                     orchestrator_member, confirm_before_dispatch, max_hops,
                     permission_policy, working_summary, archived_at, created_at, updated_at,
-                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id
+                    pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
              FROM sessions{where_clause} ORDER BY updated_at DESC"
         );
         let mut stmt = conn.prepare(&sql)?;
@@ -310,6 +367,28 @@ impl Store {
         members: &[SessionMember],
         fresh_contexts: &[String],
     ) -> Result<Session, StoreError> {
+        self.save_session_fork_at(
+            source,
+            id,
+            integration_branch,
+            integration_path,
+            members,
+            fresh_contexts,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_session_fork_at(
+        &self,
+        source: &str,
+        id: &str,
+        integration_branch: &str,
+        integration_path: &str,
+        members: &[SessionMember],
+        fresh_contexts: &[String],
+        through_seq: Option<i64>,
+    ) -> Result<Session, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
@@ -321,9 +400,10 @@ impl Store {
              )
              SELECT ?2, project_id, title || ' (fork)', base_branch, base_commit_sha, ?3, ?4,
                     isolation_mode, orchestrator_member, confirm_before_dispatch, max_hops,
-                    permission_policy, working_summary, ?5, ?5, guidance_mode, id, check_command_override, workspace_backend_override, active_whiteboard_id
+                    permission_policy, CASE WHEN ?6 IS NULL THEN working_summary ELSE '' END,
+                    ?5, ?5, guidance_mode, id, check_command_override, workspace_backend_override, active_whiteboard_id
              FROM sessions WHERE id = ?1",
-            params![source, id, integration_branch, integration_path, now_millis()],
+            params![source, id, integration_branch, integration_path, now_millis(), through_seq],
         )?;
         tx.execute(
             "INSERT INTO turn_trajectories (
@@ -332,23 +412,28 @@ impl Store {
              )
              SELECT ?2 || '_' || turn_id, ?2, member_handle, adapter_id, model, effort, NULL,
                     head_commit_sha, status, summary, touched_files, diff_stat_json, started_at, finished_at
-             FROM turn_trajectories WHERE session_id = ?1",
-            params![source, id],
+             FROM turn_trajectories WHERE session_id = ?1 AND (?3 IS NULL OR turn_id IN (
+                 SELECT turn_id FROM messages WHERE session_id = ?1 AND seq <= ?3
+             ))",
+            params![source, id, through_seq],
         )?;
         tx.execute(
             "INSERT INTO trajectory_events (turn_id, event_kind, payload_json, created_at)
              SELECT ?2 || '_' || e.turn_id, e.event_kind, e.payload_json, e.created_at
              FROM turn_trajectories t JOIN trajectory_events e USING (turn_id)
-             WHERE t.session_id = ?1 ORDER BY e.id",
+             WHERE t.session_id = ?1 AND EXISTS (
+                SELECT 1 FROM turn_trajectories copy WHERE copy.turn_id = ?2 || '_' || t.turn_id
+             ) ORDER BY e.id",
             params![source, id],
         )?;
         // Allocate the chat rows and stream publications in their original
         // timeline order, including publication events without a chat row.
         tx.execute(
             "WITH timeline AS (
-                 SELECT seq AS cursor FROM messages WHERE session_id = ?1
+                 SELECT seq AS cursor FROM messages WHERE session_id = ?1 AND (?3 IS NULL OR seq <= ?3)
                  UNION ALL
                  SELECT context_seq FROM messages WHERE session_id = ?1 AND context_seq IS NOT NULL
+                     AND (?3 IS NULL OR seq <= ?3)
              ), cursor_map AS MATERIALIZED (
                  SELECT cursor, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0)
                      + ROW_NUMBER() OVER (ORDER BY cursor) AS fork_cursor
@@ -364,8 +449,8 @@ impl Store {
              FROM messages
              JOIN cursor_map chat ON chat.cursor = messages.seq
              LEFT JOIN cursor_map publication ON publication.cursor = messages.context_seq
-             WHERE session_id = ?1 ORDER BY messages.seq",
-            params![source, id],
+             WHERE session_id = ?1 AND (?3 IS NULL OR messages.seq <= ?3) ORDER BY messages.seq",
+            params![source, id, through_seq],
         )?;
         tx.execute(
             "UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
@@ -389,8 +474,9 @@ impl Store {
         tx.execute(
             "INSERT INTO message_images (message_id, image_index, mime_type, bytes)
              SELECT ?2 || '_' || i.message_id, i.image_index, i.mime_type, i.bytes
-             FROM messages m JOIN message_images i ON m.id = i.message_id WHERE m.session_id = ?1",
-            params![source, id],
+             FROM messages m JOIN message_images i ON m.id = i.message_id
+             WHERE m.session_id = ?1 AND (?3 IS NULL OR m.seq <= ?3)",
+            params![source, id, through_seq],
         )?;
         for member in members {
             tx.execute(
@@ -446,7 +532,7 @@ impl Store {
                        integration_branch, integration_wt_path, isolation_mode,
                        orchestrator_member, confirm_before_dispatch, max_hops,
                        permission_policy, working_summary, archived_at, created_at, updated_at,
-                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id",
+                       pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq",
         )?;
         let archived: Vec<Session> = stmt
             .query_map([], map_session_row)?
@@ -836,7 +922,7 @@ fn read_session(conn: &rusqlite::Connection, id: &str) -> Result<Session, StoreE
                 integration_branch, integration_wt_path, isolation_mode,
                 orchestrator_member, confirm_before_dispatch, max_hops,
                 permission_policy, working_summary, archived_at, created_at, updated_at,
-                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id
+                pinned, guidance_mode, forked_from, check_command_override, last_check_status_json, workspace_backend_override, active_whiteboard_id, side_chat_parent_id, side_chat_anchor_seq
          FROM sessions WHERE id = ?1",
         [id],
         map_session_row,
@@ -877,6 +963,8 @@ fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
             .as_deref()
             .map(WorkspaceBackendKind::parse),
         active_whiteboard_id: row.get(22)?,
+        side_chat_parent_id: row.get(23)?,
+        side_chat_anchor_seq: row.get(24)?,
     })
 }
 

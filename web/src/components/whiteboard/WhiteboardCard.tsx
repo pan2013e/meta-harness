@@ -13,6 +13,8 @@ import {
   MessageSquarePlus,
   MessageSquareQuote,
   Pencil,
+  Link2,
+  Maximize2,
   Plus,
   StickyNote,
   Trash2,
@@ -30,6 +32,8 @@ import type {
 } from "../../types/api";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
+import { MermaidEditor } from "./MermaidEditor";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 
 export type PortSide = "top" | "right" | "bottom" | "left";
 
@@ -81,6 +85,8 @@ export function WhiteboardCard({
   onOpenFile,
   onDiscussInChat,
   onPromoteToFact,
+  onCopyLink,
+  onFit,
 }: {
   node: WhiteboardNode;
   selected: boolean;
@@ -97,10 +103,12 @@ export function WhiteboardCard({
   onStartConnect: (side: PortSide, event: ReactPointerEvent<HTMLButtonElement>) => void;
   onEndConnect: () => void;
   connectingActive: boolean;
-  onMutate: (ops: WhiteboardMutationOp[]) => Promise<void>;
+  onMutate: (ops: WhiteboardMutationOp[]) => Promise<boolean>;
   onOpenFile: (path: string) => void;
   onDiscussInChat: (node: WhiteboardNode) => void;
   onPromoteToFact: (node: WhiteboardNode) => void;
+  onCopyLink: () => void;
+  onFit: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [mermaidMode, setMermaidMode] = useState<"preview" | "source">("preview");
@@ -113,9 +121,10 @@ export function WhiteboardCard({
 
   const [newTaskText, setNewTaskText] = useState("");
   const [newTaskAssignee, setNewTaskAssignee] = useState("");
-  const [annotationsOpen, setAnnotationsOpen] = useState((node.annotations?.length ?? 0) > 0);
+  const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [newAnnotation, setNewAnnotation] = useState("");
   const [colorMenuOpen, setColorMenuOpen] = useState(false);
+  const { openMenu, contextMenu } = useContextMenu("Card actions");
 
   const Icon = KIND_ICONS[node.kind];
   const colorMeta = COLOR_STYLES[node.color ?? "default"] ?? COLOR_STYLES.default;
@@ -146,7 +155,7 @@ export function WhiteboardCard({
             ...(draftSymbol.trim() ? { symbol: draftSymbol.trim() } : {}),
           }
         : undefined;
-    await onMutate([
+    const saved = await onMutate([
       {
         op: "update_node",
         id: node.id,
@@ -155,7 +164,7 @@ export function WhiteboardCard({
         ...(codeRefPatch !== undefined ? { code_ref: codeRefPatch } : {}),
       },
     ]);
-    setEditing(false);
+    if (saved) setEditing(false);
   };
 
   const cycleStatus = () => {
@@ -207,11 +216,27 @@ export function WhiteboardCard({
   ];
 
   const effectiveZoom = Math.max(0.25, zoom);
+  const overview = zoom < 0.65 && !editing;
 
   return (
     <article
       data-wb-node-id={node.id}
       tabIndex={0}
+      onContextMenu={(event) => {
+        if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onSelect();
+        openMenu(contextMenuLocation(event, event.currentTarget), [
+          { label: node.kind === "mermaid" ? "Edit diagram" : "Edit card", icon: Pencil, action: beginEdit },
+          { label: "Focus card", icon: Maximize2, action: onFit },
+          { label: "Copy card link", icon: Link2, action: onCopyLink },
+          { label: "Quote card in chat", icon: MessageSquareQuote, disabled: !sessionId, action: () => onDiscussInChat(node) },
+          { label: node.locked ? "Unlock card" : "Lock card", icon: node.locked ? Unlock : Lock,
+            action: () => void onMutate([{ op: "update_node", id: node.id, locked: !node.locked }]) },
+          { label: "Remove card", icon: Trash2, tone: "danger", action: () => void onMutate([{ op: "delete_node", id: node.id }]) },
+        ]);
+      }}
       onPointerDown={(e) => {
         if (connectingActive) return;
         e.stopPropagation();
@@ -261,7 +286,7 @@ export function WhiteboardCard({
         className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-[11px] border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
       >
         <Icon className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
-        {editing ? (
+        {editing && node.kind !== "mermaid" ? (
           <input
             type="text"
             aria-label="Card title"
@@ -274,7 +299,8 @@ export function WhiteboardCard({
             className="min-w-0 flex-1 rounded border border-line-strong bg-panel px-1.5 py-0.5 text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
           />
         ) : (
-          <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-ink" title={node.title}>
+          <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink"
+            style={overview ? { fontSize: Math.min(29, 13 / effectiveZoom) } : undefined} title={node.title}>
             {node.title}
           </h3>
         )}
@@ -285,7 +311,7 @@ export function WhiteboardCard({
           </span>
         )}
 
-        {!isGroup && (
+        {!isGroup && !overview && (
           <button
             type="button"
             onClick={cycleStatus}
@@ -300,14 +326,15 @@ export function WhiteboardCard({
 
         <span
           title={node.author_kind === "agent" ? `Created by @${node.author_id}` : `Created by ${node.author_id}`}
-          className="hidden items-center gap-0.5 rounded bg-panel/70 px-1 py-0.5 text-[10px] text-ink-muted sm:inline-flex"
+          className={overview ? "hidden" : "hidden items-center gap-0.5 rounded bg-panel/70 px-1 py-0.5 text-[10px] text-ink-muted sm:inline-flex"}
         >
           {node.author_kind === "agent" ? <Bot className="h-2.5 w-2.5 text-brand-ink" /> : <User className="h-2.5 w-2.5" />}
           {node.author_kind === "agent" ? `@${node.author_id}` : node.author_id}
         </span>
 
         {/* Hover actions */}
-        <div className="relative flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/card:opacity-100">
+        <div className={overview ? "hidden" : `relative flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/card:opacity-100 ${selected || editing
+          ? "" : "max-w-0 overflow-hidden opacity-0 group-focus-within/card:max-w-none group-focus-within/card:opacity-100 group-hover/card:max-w-none group-hover/card:overflow-visible"}`}>
           {node.kind === "mermaid" && !editing && (
             <button
               type="button"
@@ -362,7 +389,7 @@ export function WhiteboardCard({
           )}
           <button
             type="button"
-            title="Discuss in chat"
+              title="Quote card in chat"
             onClick={() => onDiscussInChat(node)}
             className="rounded p-1 text-ink-muted hover:bg-hover hover:text-brand-ink"
           >
@@ -395,7 +422,13 @@ export function WhiteboardCard({
         data-wb-scrollable="true"
         className={`min-h-0 flex-1 overflow-y-auto px-3 py-2 text-xs ${isGroup ? "pointer-events-none" : ""}`}
       >
-        {editing ? (
+        {overview ? (
+          <p className="line-clamp-3 text-ink-soft" style={{ fontSize: Math.min(24, 12 / effectiveZoom) }}>
+            {node.kind === "checklist" ? `${doneCount}/${checklist.length} complete`
+              : node.kind === "mermaid" ? "Mermaid diagram"
+              : node.code_ref?.path ?? node.body}
+          </p>
+        ) : editing && node.kind !== "mermaid" ? (
           <div className="flex h-full flex-col gap-2">
             {node.kind === "code_ref" && (
               <div className="grid grid-cols-12 gap-1.5">
@@ -437,10 +470,8 @@ export function WhiteboardCard({
                 if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); void commitEdit(); }
                 if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
               }}
-              placeholder={node.kind === "mermaid" ? "flowchart LR\n  Client --> API" : "Write notes in Markdown…"}
-              className={`min-h-16 flex-1 resize-none rounded-lg border border-line bg-inset p-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand ${
-                node.kind === "mermaid" ? "font-mono text-[11px]" : ""
-              }`}
+              placeholder="Write notes in Markdown…"
+              className="min-h-16 flex-1 resize-none rounded-lg border border-line bg-inset p-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
             />
             <div className="flex items-center justify-end gap-1.5">
               <button
@@ -602,7 +633,7 @@ export function WhiteboardCard({
       </div>
 
       {/* Annotations Footer */}
-      {!isGroup && (
+      {!isGroup && !overview && (
         <footer className="shrink-0 border-t border-line/70 px-2.5 py-1 text-[11px]">
           <div className="flex items-center justify-between gap-2">
             <button
@@ -615,7 +646,7 @@ export function WhiteboardCard({
             </button>
           </div>
           {annotationsOpen && (
-            <div className="mt-1.5 space-y-1">
+            <div className="mt-1.5 max-h-32 space-y-1 overflow-auto" data-wb-scrollable="true">
               {annotations.map((ann) => (
                 <div key={ann.id} className="rounded-md bg-inset/80 px-2 py-1 text-[11px] text-ink-soft">
                   <span className={`mr-1 font-medium ${ann.author_kind === "agent" ? "text-brand-ink" : "text-ink"}`}>
@@ -665,6 +696,11 @@ export function WhiteboardCard({
           <path d="M10 2L2 10M10 6L6 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </div>
+      {editing && node.kind === "mermaid" && (
+        <MermaidEditor title={draftTitle} source={draftBody} onTitle={setDraftTitle} onSource={setDraftBody}
+          onSave={commitEdit} onClose={() => setEditing(false)} />
+      )}
+      {contextMenu}
     </article>
   );
 }

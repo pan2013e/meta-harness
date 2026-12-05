@@ -109,7 +109,12 @@ mod permission_tests {
 #[derive(Default)]
 struct PendingRequests {
     closed: bool,
-    calls: HashMap<i64, oneshot::Sender<Result<JsonRpcResponse, AcpError>>>,
+    calls: HashMap<i64, PendingRequest>,
+}
+
+struct PendingRequest {
+    waiter: oneshot::Sender<Result<JsonRpcResponse, AcpError>>,
+    config_change: Option<(String, String, Option<String>)>,
 }
 
 impl PendingRequests {
@@ -121,7 +126,7 @@ impl PendingRequests {
             } else {
                 AcpError::ProcessExited("ACP agent stdout closed".into())
             };
-            let _ = waiter.send(Err(error));
+            let _ = waiter.waiter.send(Err(error));
         }
     }
 }
@@ -370,9 +375,29 @@ impl AcpClient {
                         // Response to a Client -> Agent request
                         if let Some(id_num) = id_val.as_i64()
                             && let Ok(resp) = serde_json::from_value::<JsonRpcResponse>(val)
-                            && let Some(tx) = pending_for_reader.lock().await.calls.remove(&id_num)
                         {
-                            let _ = tx.send(Ok(resp));
+                            let request = pending_for_reader.lock().await.calls.remove(&id_num);
+                            if let Some(request) = request {
+                                if let Some((config_id, value, previous)) = request.config_change
+                                    && resp.error.is_none()
+                                    && let Some(this) = weak_for_reader.upgrade()
+                                {
+                                    let mut options = this.config_options.write().await;
+                                    if let Some(raw) = resp
+                                        .result
+                                        .as_ref()
+                                        .and_then(|value| value["configOptions"].as_array())
+                                    {
+                                        *options = parse_config_options(raw);
+                                    } else if let Some(option) =
+                                        options.iter_mut().find(|option| option.id == config_id)
+                                        && option.current_value == previous
+                                    {
+                                        option.current_value = Some(value);
+                                    }
+                                }
+                                let _ = request.waiter.send(Ok(resp));
+                            }
                         }
                     }
                 }
@@ -532,12 +557,8 @@ impl AcpClient {
             config_id: config_id.to_string(),
             value: Value::String(value.to_string()),
         };
-        let res = self
-            .request("session/set_config_option", serde_json::to_value(params)?)
+        self.request("session/set_config_option", serde_json::to_value(params)?)
             .await?;
-        if let Some(raw_opts) = res.get("configOptions").and_then(|v| v.as_array()) {
-            *self.config_options.write().await = parse_config_options(raw_opts);
-        }
         Ok(())
     }
 
@@ -600,6 +621,20 @@ impl AcpClient {
             result => result?,
         }
         Ok(())
+    }
+
+    pub async fn current_model_and_effort(&self) -> (Option<String>, Option<String>) {
+        let options = self.config_options.read().await;
+        let model = find_option_by_category_or_id(&options, &["model"], &["model"]);
+        let effort = find_option_by_category_or_id(
+            &options,
+            &["thought_level", "reasoning_effort"],
+            &["reasoning_effort", "thought_level", "effort"],
+        );
+        (
+            model.and_then(|option| option.current_value.clone()),
+            effort.and_then(|option| option.current_value.clone()),
+        )
     }
 
     pub async fn apply_model_and_effort(
@@ -834,6 +869,22 @@ impl AcpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
+        // Apply setter results on the reader so a later notification cannot be
+        // overwritten by an earlier response handled on a different task.
+        let config_change = if method == "session/set_config_option"
+            && let (Some(id), Some(value)) = (params["configId"].as_str(), params["value"].as_str())
+        {
+            let previous = self
+                .config_options
+                .read()
+                .await
+                .iter()
+                .find(|option| option.id == id)
+                .and_then(|option| option.current_value.clone());
+            Some((id.to_owned(), value.to_owned(), previous))
+        } else {
+            None
+        };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let request = serde_json::to_string(&JsonRpcRequest {
             jsonrpc: "2.0".into(),
@@ -847,7 +898,13 @@ impl AcpClient {
             if pending.closed {
                 return Err(AcpError::ProcessExited("ACP connection is closed".into()));
             }
-            pending.calls.insert(id, tx);
+            pending.calls.insert(
+                id,
+                PendingRequest {
+                    waiter: tx,
+                    config_change,
+                },
+            );
         }
         if let Err(e) = self.write_line(&request).await {
             self.pending.lock().await.calls.remove(&id);
@@ -1252,7 +1309,7 @@ impl AcpClient {
                     {
                         acc.subagent_calls.insert(id.to_owned());
                     }
-                    if !acc.current_segment.trim().is_empty() {
+                    if kind == "tool_call" && !acc.current_segment.trim().is_empty() {
                         acc.after_step_boundary = true;
                     }
                     for event in parse_tool_update(update, kind == "tool_call") {

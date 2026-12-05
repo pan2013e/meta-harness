@@ -41,6 +41,14 @@ impl BlobCache {
         Ok(Self(cache))
     }
 
+    pub fn is_pinned(data_dir: &Path) -> Result<bool, VfsError> {
+        let root = mh_core::normalize_for_create(data_dir)?.join("cache/blobs");
+        let caches = caches().lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(caches
+            .get(&root)
+            .is_some_and(|cache| cache.strong_count() > 0))
+    }
+
     pub fn clear_unpinned(data_dir: &Path) -> Result<bool, VfsError> {
         let root = mh_core::normalize_for_create(data_dir)?.join("cache/blobs");
         let mut caches = caches().lock().unwrap_or_else(PoisonError::into_inner);

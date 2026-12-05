@@ -563,6 +563,25 @@ describe("Opening project folders", () => {
     expect(useAppStore.getState()).toMatchObject({ projects: [project], folderModalOpen: false });
   });
 
+  it("pulls the selected local project and reports the result", async () => {
+    const project = { id: "demo", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
+    useAppStore.setState({ activeProjectId: project.id, projects: [project] });
+    const pull = vi.spyOn(api, "gitPullProject").mockResolvedValueOnce({ message: "Updated main to its upstream." })
+      .mockRejectedValueOnce(new Error("Set an upstream for main before pulling."));
+    render(<Sidebar />);
+    const button = () => screen.getByRole("button", { name: "Pull from upstream" });
+    fireEvent.click(button());
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Pulling…" }).disabled).toBe(true);
+    await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
+      expect.objectContaining({ message: "Updated main to its upstream.", severity: "success" }),
+    ));
+    expect(pull).toHaveBeenCalledWith(project.id);
+    fireEvent.click(button());
+    await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
+      expect.objectContaining({ message: "Set an upstream for main before pulling.", severity: "error" }),
+    ));
+  });
+
   it("searches beyond the first repository page and keeps the selected clone destination", async () => {
     vi.spyOn(api, "listFs").mockResolvedValue({ root: "/workspace", current: "/workspace", parent: null, entries: [] });
     vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
@@ -668,6 +687,10 @@ describe("Opening project folders", () => {
 
   it("opens directly in SSH mode without listing local folders and submits the SSH form", async () => {
     const list = vi.spyOn(api, "listFs").mockResolvedValue({ current: "/workspace", parent: "/", entries: [] });
+    vi.spyOn(api, "checkSshProject").mockResolvedValue({
+      ssh_target: "dev@host", ssh_remote_path: "/repo", repository_state: "ready",
+      driver: { driver: "fuse3", available: true, detail: "FUSE is available." },
+    });
     const onOpenSsh = vi.fn().mockResolvedValue(undefined);
     render(<FolderPickerModal initialMode="ssh" onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
     const target = screen.getByRole<HTMLInputElement>("textbox", { name: "SSH target" });
@@ -682,6 +705,59 @@ describe("Opening project folders", () => {
     expect(onOpenSsh).toHaveBeenCalledExactlyOnceWith({ ssh_target: "dev@host", ssh_remote_path: "/repo" }, expect.any(AbortSignal));
     fireEvent.click(screen.getByRole("tab", { name: "Local Folder" }));
     await waitFor(() => expect(list).toHaveBeenCalledOnce());
+  });
+
+  it.each([
+    ["missing", "The remote folder is not a Git repository.", "Initialize Git", "initialize"],
+    ["empty", "The remote Git repository has no commits.", "Create Initial Commit", "initial_commit"],
+  ] as const)("offers an explicit SSH setup action for a %s repository", async (state, message, actionLabel, action) => {
+    const location = { ssh_target: "dev@host", ssh_remote_path: "/repo" };
+    const driver = { driver: "fuse3" as const, available: true, detail: "FUSE is available." };
+    vi.spyOn(api, "checkSshProject").mockResolvedValue({
+      ...location, driver, repository_state: state, repository_message: message,
+    });
+    const initialize = vi.spyOn(api, "initializeSshProject").mockResolvedValue({
+      ...location, driver, repository_state: "ready",
+    });
+    const onOpenSsh = vi.fn().mockResolvedValue(undefined);
+    render(<FolderPickerModal initialMode="ssh" onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: location.ssh_target } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Remote repository path" }), { target: { value: location.ssh_remote_path } });
+
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open Project" });
+    await act(async () => { fireEvent.click(open); });
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(open.disabled).toBe(true);
+    expect(initialize).not.toHaveBeenCalled();
+
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: actionLabel })); });
+    expect(initialize).toHaveBeenCalledExactlyOnceWith(location, action, expect.any(AbortSignal));
+    expect(open.disabled).toBe(false);
+    await act(async () => { fireEvent.click(open); });
+    expect(onOpenSsh).toHaveBeenCalledExactlyOnceWith(location, expect.any(AbortSignal));
+  });
+
+  it("browses an SSH home, opens a child folder, and returns to its parent", async () => {
+    const home = {
+      current: "/home/dev", parent: "/home", truncated: false,
+      entries: [{ name: "workspace", path: "/home/dev/workspace" }],
+    };
+    const browse = vi.spyOn(api, "browseSshFolders")
+      .mockResolvedValueOnce(home)
+      .mockResolvedValueOnce({ current: "/home/dev/workspace", parent: "/home/dev", entries: [], truncated: false })
+      .mockResolvedValueOnce(home);
+    render(<FolderPickerModal initialMode="ssh" onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={vi.fn()} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: "dev@host" } });
+    const path = screen.getByRole<HTMLInputElement>("textbox", { name: "Remote repository path" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Browse Remote Folders" })); });
+    expect(path.value).toBe("/home/dev");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "workspace" })); });
+    expect(path.value).toBe("/home/dev/workspace");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Up to parent" })); });
+    expect(path.value).toBe("/home/dev");
+    expect(browse.mock.calls.map(([target, path]) => [target, path])).toEqual([
+      ["dev@host", ""], ["dev@host", "/home/dev/workspace"], ["dev@host", "/home/dev"],
+    ]);
   });
 
   it("moves selection and focus together between project location tabs", async () => {
@@ -992,7 +1068,7 @@ describe("Chat approvals and image inputs", () => {
       }],
     });
     render(<WorkspaceTabs><ChatPane /></WorkspaceTabs>);
-    act(() => useAppStore.getState().openWebTab("https://example.org"));
+    act(() => useAppStore.getState().openFileTab(testSession.id, "readme.txt"));
     const approve = () => fireEvent.keyDown(window, { key: "a", code: "KeyA", altKey: true });
     approve();
     expect(resolvePermission).not.toHaveBeenCalled();
@@ -2060,6 +2136,7 @@ describe("UI primitives", () => {
   it.each([
     "Run mcp_meta-harness-switch_chat_read_messages",
     "mcp.meta-harness-switch.chat_read_messages",
+    "meta-harness-switch: chat_read_messages",
   ])("summarizes internal switch activity from %s", (title) => {
     const [entry] = groupTrajectoryEvents([{
       id: 1, turn_id: "turn", event_kind: "tool_call", created_at: 0,
@@ -2069,6 +2146,16 @@ describe("UI primitives", () => {
     expect(screen.getByText("Orchestrator read group chat messages")).toBeTruthy();
     expect(screen.queryByText(title)).toBeNull();
     expect(screen.queryByText("Input")).toBeNull();
+  });
+
+  it("opens GitHub links in a browser tab from a session", () => {
+    const url = "https://github.com/pan2013e/meta-harness/issues/12";
+    render(<MarkdownBlock content={`[GitHub issue](${url})`} sessionId="s_1" />);
+    const link = screen.getByRole("link", { name: "GitHub issue" });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(fireEvent.click(link)).toBe(true);
+    expect(useAppStore.getState().workspaceTabs).toEqual([]);
   });
 
   it("decodes per-terminal directory reports without interpreting other OSC notifications", () => {
@@ -2132,9 +2219,10 @@ describe("UI primitives", () => {
     useAppStore.setState({
       workspaceTabs: [
         { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
-        { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
+        { id: "other", kind: "session", sessionId: testSession.id, projectId: null, title: "Other tab" },
       ],
       activeTabId: "demo",
+      activeSession: testSession,
     });
     const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
     const demoFrame = () => container.querySelector<HTMLIFrameElement>('iframe[title="Port 8000 preview"]');
@@ -2204,8 +2292,8 @@ describe("UI primitives", () => {
     vi.stubGlobal("fetch", request);
     useAppStore.setState({ workspaceTabs: [
       { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
-      { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
-    ], activeTabId: "demo" });
+      { id: "other", kind: "session", sessionId: testSession.id, projectId: null, title: "Other tab" },
+    ], activeTabId: "demo", activeSession: testSession });
     const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
     const frame = () => container.querySelector('iframe[title="Port 8000 preview"]');
     await waitFor(() => expect(frame()).toBeTruthy());
@@ -2375,7 +2463,7 @@ describe("UI primitives", () => {
       started_at: 1, finished_at: null,
     };
     const reply: ChatMessage = {
-      id: "reply", seq: 2, session_id: "session", chain_id: "chain", parent_msg_id: null,
+      id: "reply", seq: 3, session_id: "session", chain_id: "chain", parent_msg_id: null,
       sender_kind: "orchestrator", sender_id: "antigravity", recipients: [],
       kind: "text", content: "I reviewed the workspace.", turn_id: turn.turn_id,
       metadata: { streaming: true }, created_at: 2,
@@ -2388,10 +2476,13 @@ describe("UI primitives", () => {
         orchestrator_member: "antigravity", confirm_before_dispatch: false, max_hops: 6,
         permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
       },
-      messages: [{
-        ...reply, id: "prompt", seq: 1, sender_kind: "user", sender_id: "user",
-        content: "Review the workspace", turn_id: null, metadata: {},
-      }],
+      messages: [
+        {
+          ...reply, id: "prompt", seq: 1, sender_kind: "user", sender_id: "user",
+          content: "Review the workspace", turn_id: null, metadata: {},
+        },
+        { ...reply, seq: 2, content: "" },
+      ],
       memberStatuses: {
         antigravity: { status: "thinking", turnId: turn.turn_id },
         codex: { status: "running_tool", turnId: "codex-turn" },
@@ -3263,7 +3354,7 @@ describe("UI primitives", () => {
       expect(screen.getByText("128.0 KB")).toBeTruthy();
       expect(screen.getByText("Recovered workspaces")).toBeTruthy();
       expect(screen.getByText("64.0 KB")).toBeTruthy();
-      expect(screen.getByText(/Storage totals exclude database backups/)).toBeTruthy();
+      expect(screen.getByText(/Storage totals may omit database backups or workspace recovery files/)).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Delete Archived Sessions/i }));

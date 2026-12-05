@@ -254,7 +254,6 @@ interface AppState {
   setMemoryModalOpen: (open: boolean) => void;
   setDiffModalOpen: (open: boolean) => void;
   openFileTab: (sessionId: string, path: string) => void;
-  openWebTab: (address: string) => void;
   openPortPreviewTab: (sessionId: string, port: number, path: string) => void;
   openShellTab: () => void;
   openWhiteboardTab: (boardId?: string) => Promise<void>;
@@ -385,7 +384,6 @@ function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => 
 export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
   | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string }
-  | { kind: "web"; id: string; url: string; title: string }
   | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
   | { kind: "whiteboard"; id: string; boardId: string; projectId: string | null; sessionId: string | null; title: string }
   | { kind: "draft"; id: string; projectId: string | null; title: string }
@@ -827,13 +825,6 @@ export const useAppStore = create<AppState>((set, get) => {
       const projectId = activeSession?.id === sessionId ? activeSession.project_id : activeProjectId;
       showTab({ id: `file:${sessionId}:${path}`, kind: "file", sessionId, projectId, path,
         title: path.split(/[\\/]/).pop() || path });
-    },
-    openWebTab: (address) => {
-      const url = new URL(address);
-      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === window.location.origin) {
-        throw new Error("Enter an external HTTP or HTTPS URL.");
-      }
-      showTab({ id: `web:${url.href}`, kind: "web", url: url.href, title: url.hostname });
     },
     openPortPreviewTab: (sessionId, port, path) => {
       showTab({ id: `port:${sessionId}:${port}:${path}`, kind: "port", sessionId, port, path, title: `Port ${port} preview` });
@@ -1513,7 +1504,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const selection = sessionRequest;
       const activeTabId = get().activeTabId;
       const { session, harness_warnings } = await api.patchSession(sessionId, { archived });
-      if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
+      if (harness_warnings?.length) notifyInApp(harness_warnings.join(" "), "info");
       set((state) => ({
         sessions: state.sessions.map((item) => item.id === sessionId ? session : item).sort(compareSessions),
         activeSession: state.activeSession?.id === sessionId ? session : state.activeSession,
@@ -1546,7 +1537,7 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const { harness_warnings } = await api.deleteSession(sessionId);
         dropSession(sessionId);
-        if (harness_warnings?.length) get().setError(harness_warnings.join(" "));
+        if (harness_warnings?.length) notifyInApp(harness_warnings.join(" "), "info");
       } finally {
         set((state) => ({ deletingSessionIds: state.deletingSessionIds.filter((id) => id !== sessionId) }));
       }

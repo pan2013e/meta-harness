@@ -45,6 +45,9 @@ import type {
   PreviewPortRange,
   StorageCleanupResult,
   StorageSummary,
+  SshProjectCheck,
+  SshProjectLocation,
+  SshFolderListing,
   TrajectoryEvent,
   TurnTrajectory,
   WhiteboardDetail,
@@ -518,17 +521,30 @@ export const api = {
     apiFetch<{ project: Project }>("/api/projects/clone", {
       method: "POST", body: JSON.stringify({ source, destination, github_repository }), signal,
     }),
-  checkSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) =>
-    apiFetch<import("../types/api").SshProjectLocation & { driver: VfsDriverStatus }>("/api/projects/ssh-check", {
+  checkSshProject: (location: SshProjectLocation, signal?: AbortSignal) =>
+    apiFetch<SshProjectCheck>("/api/projects/ssh-check", {
       method: "POST", body: JSON.stringify(location), signal,
     }),
-  createSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) =>
+  browseSshFolders: (target: string, path: string, signal?: AbortSignal) =>
+    apiFetch<SshFolderListing>("/api/projects/ssh-folders", {
+      method: "POST", body: JSON.stringify({ ssh_target: target, ssh_remote_path: path || null }), signal,
+    }),
+  initializeSshProject: (location: SshProjectLocation, action: "initialize" | "initial_commit", signal?: AbortSignal) =>
+    apiFetch<SshProjectCheck>("/api/projects/ssh-init", {
+      method: "POST", body: JSON.stringify({ ...location, action }), signal,
+    }),
+  createSshProject: (location: SshProjectLocation, signal?: AbortSignal) =>
     apiFetch<{ project: Project }>("/api/projects", {
       method: "POST", body: JSON.stringify({ kind: "ssh", ...location }), signal,
     }),
   gitInitProject: (projectId: string) =>
     apiFetch<{ project: Project }>(
       `/api/projects/${encodeURIComponent(projectId)}/git-init`,
+      { method: "POST" }
+    ),
+  gitPullProject: (projectId: string) =>
+    apiFetch<{ message: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/git-pull`,
       { method: "POST" }
     ),
   deleteProject: (projectId: string) =>
@@ -616,6 +632,10 @@ export const api = {
       { method: "DELETE" }
     ),
   getStorage: () => apiFetch<{ storage: StorageSummary }>("/api/storage"),
+  discardWorkspaceRecovery: (id: string) =>
+    apiFetch<{ discarded: boolean }>(`/api/storage/recovery/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   cleanupStorage: (action: "clear_caches" | "delete_archived") =>
     apiFetch<{ result: StorageCleanupResult; storage: StorageSummary }>(
       "/api/storage/cleanup",

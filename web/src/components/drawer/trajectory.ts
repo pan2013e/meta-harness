@@ -59,7 +59,7 @@ const switchActions: Record<string, [action: string, completed: string]> = {
 type ToolLabelFields = Pick<ToolEntry, "title" | "name" | "status">;
 
 function switchToolName(entry: ToolLabelFields): string | undefined {
-  const switchName = /^(?:Run\s+)?(?:mcp_meta-harness-switch_|mcp__meta-harness-switch__|mcp\.meta-harness-switch\.|meta-harness-switch\/)([a-z][a-z_]+)$/i;
+  const switchName = /^(?:Run\s+)?(?:mcp_meta-harness-switch_|mcp__meta-harness-switch__|mcp\.meta-harness-switch\.|meta-harness-switch[/:]\s*)([a-z][a-z_]+)$/i;
   return (switchName.exec(entry.name ?? "")?.[1] ?? switchName.exec(entry.title ?? "")?.[1])?.toLowerCase();
 }
 

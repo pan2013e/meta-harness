@@ -169,13 +169,13 @@ pub async fn run_mock_acp_agent_stdio(supports_fork: bool) {
                 }
                 if let Some(id) = id {
                     let state = state.lock().await;
-                    write_json(
-                        &stdout,
-                        json!({ "jsonrpc": "2.0", "id": id, "result": {
-                        "configOptions": mock_config_options(&state.model, &state.effort)
-                    } }),
-                    )
-                    .await;
+                    let result = if std::env::var_os("MH_TEST_EMPTY_SET_CONFIG_RESPONSE").is_some()
+                    {
+                        json!({})
+                    } else {
+                        json!({"configOptions": mock_config_options(&state.model, &state.effort)})
+                    };
+                    write_json(&stdout, json!({"jsonrpc":"2.0", "id":id, "result":result})).await;
                 }
             }
             "session/cancel" => {
@@ -751,7 +751,27 @@ async fn handle_prompt(
                 true
             };
             if allowed {
-                match invoke_mcp_bridge(spec, &cwd, &tool, args_json).await {
+                let result = invoke_mcp_bridge(spec, &cwd, &tool, args_json.clone()).await;
+                let server = spec["name"].as_str().unwrap_or_default();
+                let failed = result
+                    .as_ref()
+                    .map_or(true, |value| value["isError"] == true);
+                write_json(&stdout, json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": format!("mock-mcp-{tool}"),
+                            "title": format!("{server}: {tool}"),
+                            "kind": "execute",
+                            "status": if failed { "failed" } else { "completed" },
+                            "rawInput": { "server": server, "tool": tool, "arguments": args_json },
+                        }
+                    }
+                })).await;
+                match result {
                     Ok(res) => reply = format!("MCP {tool} ok: {res}"),
                     Err(e) => reply = format!("MCP {tool} err: {e}"),
                 }
@@ -837,6 +857,35 @@ async fn handle_prompt(
         );
     }
 
+    if directive_text.contains("[MOCK:STATUS_DURING_NARRATION]") {
+        write_json(
+            &stdout,
+            json!({
+                "jsonrpc":"2.0", "method":"session/update",
+                "params": {"sessionId":sid, "update":{
+                    "sessionUpdate":"tool_call", "toolCallId":"background",
+                    "title":"Background test", "kind":"execute", "status":"in_progress"
+                }}
+            }),
+        )
+        .await;
+        emit_update(
+            &stdout,
+            &sid,
+            "agent_message_chunk",
+            json!({
+                "type":"text", "text":"The remaining checks cover the production"
+            }),
+        )
+        .await;
+        write_json(&stdout, json!({
+            "jsonrpc":"2.0", "method":"session/update",
+            "params": {"sessionId":sid, "update":{
+                "sessionUpdate":"tool_call_update", "toolCallId":"background", "status":"completed"
+            }}
+        })).await;
+        reply = " build and Rust behavior.".into();
+    }
     emit_update(
         &stdout,
         &sid,
@@ -938,7 +987,11 @@ async fn invoke_mcp_bridge(
     if let Some(err) = call_resp.get("error") {
         return Err(err.to_string());
     }
-    Ok(call_resp.get("result").cloned().unwrap_or(Value::Null))
+    call_resp
+        .get("result")
+        .filter(|result| result.is_object())
+        .cloned()
+        .ok_or_else(|| "MCP bridge closed without a tool result".to_string())
 }
 
 fn pick_highest_headroom_member(quotas: &Value, default_target: &str) -> String {

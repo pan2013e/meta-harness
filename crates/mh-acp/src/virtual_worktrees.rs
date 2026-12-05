@@ -14,6 +14,10 @@ use crate::{
 };
 pub use mh_vfs::probe_vfs_driver;
 
+pub fn blob_cache_in_use(root: &Path) -> Result<bool, AcpError> {
+    mh_vfs::BlobCache::is_pinned(root).map_err(vfs_error)
+}
+
 pub fn clear_blob_cache(root: &Path) -> Result<bool, AcpError> {
     mh_vfs::BlobCache::clear_unpinned(root).map_err(vfs_error)
 }

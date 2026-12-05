@@ -11,6 +11,8 @@ use mh_vfs::{
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+pub use mh_vfs::ssh::{RemoteFolderListing, RepositoryProbe, RepositorySetup, RepositoryState};
+
 use crate::{
     AcpError, IntegrationWorktree, MemberWorktree, sanitize_ref_component,
     virtual_worktrees::{self, vfs_error},
@@ -76,13 +78,25 @@ pub fn probe_endpoint(target: &str, fixture: &Path) -> Result<SshEndpoint, AcpEr
     SshEndpoint::new(target).map_err(vfs_error)
 }
 
-pub async fn probe_repository(
+pub async fn inspect_repository(
     target: &str,
     path: &str,
     fixture: &Path,
-) -> Result<String, AcpError> {
+    setup: Option<RepositorySetup>,
+) -> Result<RepositoryProbe, AcpError> {
     probe_endpoint(target, fixture)?
-        .probe_repository(path)
+        .inspect_repository(path, setup)
+        .await
+        .map_err(vfs_error)
+}
+
+pub async fn list_folders(
+    target: &str,
+    path: Option<&str>,
+    fixture: &Path,
+) -> Result<RemoteFolderListing, AcpError> {
+    probe_endpoint(target, fixture)?
+        .list_folders(path)
         .await
         .map_err(vfs_error)
 }
@@ -137,6 +151,10 @@ pub fn has_checkout_under(root: &Path) -> bool {
         .unwrap_or_else(PoisonError::into_inner)
         .keys()
         .any(|path| path.starts_with(&root))
+}
+
+pub fn manifest_cache_in_use(data_dir: &Path) -> Result<bool, AcpError> {
+    SshRemoteSource::manifests_in_use(data_dir).map_err(vfs_error)
 }
 
 pub fn clear_manifest_cache(data_dir: &Path) -> Result<bool, AcpError> {

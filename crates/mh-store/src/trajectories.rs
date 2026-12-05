@@ -202,6 +202,19 @@ impl Store {
         Ok(inserted)
     }
 
+    pub fn set_trajectory_settings(
+        &self,
+        turn_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE turn_trajectories SET model = ?2, effort = ?3 WHERE turn_id = ?1",
+            params![turn_id, model, effort],
+        )?;
+        Ok(())
+    }
+
     pub fn finish_trajectory(
         &self,
         turn_id: &str,

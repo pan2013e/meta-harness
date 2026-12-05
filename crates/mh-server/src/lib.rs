@@ -17,6 +17,7 @@ pub mod routes;
 mod service_latency;
 mod settings;
 mod skills;
+mod storage_recovery;
 mod trajectory_image;
 mod web_preview;
 mod whiteboards;
@@ -258,6 +259,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects/clone", post(project_clone::clone_project))
         .route("/api/projects/ssh-check", post(routes::check_ssh_project))
         .route(
+            "/api/projects/ssh-folders",
+            post(routes::browse_ssh_project),
+        )
+        .route(
+            "/api/projects/ssh-init",
+            post(routes::initialize_ssh_project),
+        )
+        .route(
             "/api/projects/{id}",
             delete(routes::delete_project).patch(routes::patch_project),
         )
@@ -272,6 +281,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/projects/{id}/git-init",
             post(routes::git_init_project),
+        )
+        .route(
+            "/api/projects/{id}/git-pull",
+            post(routes::git_pull_project),
         )
         .route(
             "/api/projects/{id}/sessions",
@@ -349,6 +362,10 @@ pub fn build_router(state: AppState) -> Router {
             get(pty::session_pty_ws_handler).delete(pty::close_terminal),
         )
         .route("/api/storage", get(routes::get_storage_handler))
+        .route(
+            "/api/storage/recovery/{id}",
+            delete(storage_recovery::discard),
+        )
         .route(
             "/api/storage/cleanup",
             post(routes::cleanup_storage_handler),

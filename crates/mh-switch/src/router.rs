@@ -45,8 +45,7 @@ pub type BoxTurnFuture<'a> = std::pin::Pin<
 >;
 
 const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
-const META_HARNESS_INTRODUCTION: &str =
-    " Use the role and caller given with each turn as the current session context.";
+const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with each turn as the current session context. Use chat_send_message to hand off work to a peer.";
 
 #[derive(Default)]
 pub struct UserMessageContext {
@@ -91,9 +90,7 @@ pub enum TurnPurpose {
     OrchestratorTriage,
     ExecutorConflictResolution(ConflictResolution),
     ConflictResolution(ConflictResolution),
-    MemoryCuration {
-        deadline: tokio::time::Instant,
-    },
+    MemoryCuration,
     PeerConsult {
         caller: String,
         deadline: tokio::time::Instant,
@@ -104,13 +101,14 @@ impl TurnPurpose {
     fn is_orchestrator_turn(&self) -> bool {
         matches!(
             self,
-            Self::OrchestratorTriage | Self::ConflictResolution(_) | Self::MemoryCuration { .. }
+            Self::OrchestratorTriage | Self::ConflictResolution(_) | Self::MemoryCuration
         )
     }
 }
 
 enum TurnContext {
     FollowUp,
+    PeerHandoff(Arc<ChatMessage>),
     UserMessage(String),
     Resume {
         chain: String,
@@ -203,7 +201,7 @@ fn turn_instructions(
         TurnPurpose::PeerConsult { caller, .. } => format!("another agent (@{caller})"),
         TurnPurpose::ConflictResolution(_)
         | TurnPurpose::ExecutorConflictResolution(_)
-        | TurnPurpose::MemoryCuration { .. } => "Meta-Harness".to_owned(),
+        | TurnPurpose::MemoryCuration => "Meta-Harness".to_owned(),
     };
     let introduction = if first_message {
         META_HARNESS_INTRODUCTION
@@ -260,10 +258,27 @@ pub struct ChainState {
     pub max_hops: u32,
     pub hops_used: u32,
     pub cancelled: bool,
-    pub paused_targets: Vec<DispatchTaskSpec>,
+    paused_targets: Vec<QueuedDispatch>,
+    peer_handoffs: HashMap<String, Vec<Arc<ChatMessage>>>,
+    peer_turn_overrides: HashMap<String, TurnModelSelection>,
     paused_dispatches: Vec<PendingDispatch>,
     paused_conflicts: Vec<(ConflictResolution, ConflictResolver)>,
     in_flight_tasks: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Clone)]
+struct QueuedDispatch {
+    spec: DispatchTaskSpec,
+    peer_message: Option<Arc<ChatMessage>>,
+}
+
+impl From<DispatchTaskSpec> for QueuedDispatch {
+    fn from(spec: DispatchTaskSpec) -> Self {
+        Self {
+            spec,
+            peer_message: None,
+        }
+    }
 }
 
 struct ChainTask(Arc<AtomicUsize>);
@@ -289,6 +304,8 @@ impl ChainState {
             hops_used: 0,
             cancelled: false,
             paused_targets: Vec::new(),
+            peer_handoffs: HashMap::new(),
+            peer_turn_overrides: HashMap::new(),
             paused_dispatches: Vec::new(),
             paused_conflicts: Vec::new(),
             in_flight_tasks: Arc::default(),
@@ -298,6 +315,43 @@ impl ChainState {
     fn reserve(&self) -> ChainTask {
         self.in_flight_tasks.fetch_add(1, Ordering::AcqRel);
         ChainTask(Arc::clone(&self.in_flight_tasks))
+    }
+
+    fn pending_peer_handoffs(
+        &self,
+        target: &str,
+        trigger_seq: i64,
+    ) -> Option<Vec<Arc<ChatMessage>>> {
+        if !self
+            .peer_handoffs
+            .get(target)?
+            .iter()
+            .any(|message| message.seq == trigger_seq)
+        {
+            return None;
+        }
+        let mut messages = self.peer_handoffs.get(target)?.clone();
+        messages.sort_unstable_by_key(|message| message.seq);
+        Some(messages)
+    }
+
+    fn record_peer_handoff_recovery(&mut self, target: &str, batch: &[Arc<ChatMessage>]) {
+        if let Some(messages) = self.peer_handoffs.get_mut(target) {
+            messages.retain(|message| !batch.iter().any(|saved| saved.seq == message.seq));
+            if messages.is_empty() {
+                self.peer_handoffs.remove(target);
+            }
+        }
+    }
+
+    pub fn paused_targets(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.paused_targets
+            .iter()
+            .map(|dispatch| dispatch.spec.target.as_str())
+    }
+
+    pub fn has_pending_turns(&self) -> bool {
+        self.in_flight_tasks.load(Ordering::Acquire) != 0
     }
 
     fn paused(&self) -> bool {
@@ -450,7 +504,7 @@ impl SessionRuntime {
             .map(|dispatch| dispatch.chain_id.as_str())
             .collect::<HashSet<_>>();
         chains.retain(|id, chain| {
-            chain.in_flight_tasks.load(Ordering::Acquire) != 0
+            chain.has_pending_turns()
                 || chain.paused()
                 || pending.contains(id.as_str())
                 || dispatched.contains(id)
@@ -1242,14 +1296,14 @@ impl SwitchEngine {
             .collect()
     }
 
-    async fn validate_dispatch_targets(
+    async fn validate_dispatch_targets<'a>(
         &self,
         session_id: &str,
-        tasks: &[DispatchTaskSpec],
+        targets: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), SwitchError> {
         let members = self.store.list_members(session_id)?;
         let available = self.available_members(&members).await;
-        validate_available_targets(tasks.iter().map(|task| task.target.as_str()), &available)
+        validate_available_targets(targets, &available)
     }
 
     /// Posts a user message and initiates routing (either explicit `@mentions` in parallel
@@ -1939,16 +1993,17 @@ impl SwitchEngine {
         let valid_handles: HashSet<String> = members.iter().map(|m| m.handle.clone()).collect();
         let chain_id = &turn.chain_id;
 
+        let mentioned = parse_mentions(&content, &valid_handles);
         let mut target_handles = Vec::new();
-        for t in &to {
-            if valid_handles.contains(t) && t != caller && !target_handles.contains(t) {
-                target_handles.push(t.clone());
-            }
-        }
-        let parsed = parse_mentions(&content, &valid_handles);
-        for t in parsed.targets {
-            if t.handle != caller && !target_handles.contains(&t.handle) {
-                target_handles.push(t.handle);
+        for handle in to
+            .into_iter()
+            .chain(mentioned.targets.into_iter().map(|target| target.handle))
+        {
+            if valid_handles.contains(&handle)
+                && handle != caller
+                && !target_handles.contains(&handle)
+            {
+                target_handles.push(handle);
             }
         }
         if !target_handles.is_empty() {
@@ -1962,39 +2017,46 @@ impl SwitchEngine {
             SenderKind::Member
         };
 
-        self.require_active_mcp_turn(session_id, caller, Some(turn))
-            .await?;
-        let msg = self.store.append_message(NewMessageParams {
-            id: None,
-            session_id: session_id.to_string(),
-            chain_id: chain_id.clone(),
-            parent_msg_id: None,
-            sender_kind,
-            sender_id: caller.to_string(),
-            recipients: target_handles.clone(),
-            kind: MessageKind::Text,
-            content: content.clone(),
-            turn_id: None,
-            metadata: json!({ "via": "mcp_chat_send_message" }),
-        })?;
+        let mut message = None;
+        self.with_active_mcp_turn(session_id, caller, turn, || {
+            message = Some(self.store.append_message(NewMessageParams {
+                id: None,
+                session_id: session_id.to_string(),
+                chain_id: chain_id.clone(),
+                parent_msg_id: None,
+                sender_kind,
+                sender_id: caller.to_string(),
+                recipients: target_handles.clone(),
+                kind: MessageKind::Text,
+                content,
+                turn_id: Some(turn.turn_id.clone()),
+                metadata: json!({ "via": "mcp_chat_send_message" }),
+            })?);
+            Ok(())
+        })
+        .await?;
+        let msg = message.ok_or(SwitchError::Cancelled)?;
         let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
             message: msg.clone(),
         });
 
-        let specs: Vec<DispatchTaskSpec> = target_handles
-            .into_iter()
-            .map(|h| DispatchTaskSpec {
-                access: Default::default(),
-                target: h,
-                model: None,
-                effort: None,
-                task_brief: content.clone(),
-                mode: "parallel".into(),
-            })
-            .collect();
-
-        if !specs.is_empty() {
-            self.enqueue_hop_dispatches(session_id, chain_id, specs)
+        if !target_handles.is_empty() {
+            let peer_message = Arc::new(msg.clone());
+            let dispatches = target_handles
+                .into_iter()
+                .map(|target| QueuedDispatch {
+                    spec: DispatchTaskSpec {
+                        access: Default::default(),
+                        target,
+                        model: None,
+                        effort: None,
+                        task_brief: String::new(),
+                        mode: "parallel".into(),
+                    },
+                    peer_message: Some(Arc::clone(&peer_message)),
+                })
+                .collect();
+            self.enqueue_dispatch_batch(session_id, chain_id, dispatches, &[])
                 .await?;
         }
 
@@ -2339,8 +2401,11 @@ impl SwitchEngine {
                 .validate()
                 .map_err(|error| SwitchError::Validation(error.to_string()))?;
         }
-        self.validate_dispatch_targets(session_id, &dispatches)
-            .await?;
+        self.validate_dispatch_targets(
+            session_id,
+            dispatches.iter().map(|task| task.target.as_str()),
+        )
+        .await?;
         let chain_id = if let Some(turn) = turn {
             self.require_active_mcp_turn(session_id, caller, Some(turn))
                 .await?
@@ -2531,35 +2596,36 @@ impl SwitchEngine {
         self.enqueue_dispatch_batch(
             session_id,
             &pending.chain_id,
-            pending.dispatches.clone(),
+            pending
+                .dispatches
+                .iter()
+                .cloned()
+                .map(QueuedDispatch::from)
+                .collect(),
             std::slice::from_ref(&pending),
         )
         .await
-    }
-
-    async fn enqueue_hop_dispatches(
-        self: &Arc<Self>,
-        session_id: &str,
-        chain_id: &str,
-        specs: Vec<DispatchTaskSpec>,
-    ) -> Result<(), SwitchError> {
-        self.enqueue_dispatch_batch(session_id, chain_id, specs, &[])
-            .await
     }
 
     async fn enqueue_dispatch_batch(
         self: &Arc<Self>,
         session_id: &str,
         chain_id: &str,
-        specs: Vec<DispatchTaskSpec>,
+        dispatches: Vec<QueuedDispatch>,
         cards: &[PendingDispatch],
     ) -> Result<(), SwitchError> {
         let result = async {
             let runtime = self.runtime(session_id).await?;
             let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
             let task = runtime.chain_task(chain_id, max_hops).await?;
-            self.validate_dispatch_targets(session_id, &specs).await?;
-            self.try_consume_hop(session_id, chain_id, specs.clone(), cards, None)
+            self.validate_dispatch_targets(
+                session_id,
+                dispatches
+                    .iter()
+                    .map(|dispatch| dispatch.spec.target.as_str()),
+            )
+            .await?;
+            self.try_consume_hop(session_id, chain_id, dispatches.clone(), cards, None)
                 .await?;
             Ok(task)
         }
@@ -2578,7 +2644,7 @@ impl SwitchEngine {
         let task = result?;
 
         let mut sequential = Vec::new();
-        for spec in specs {
+        for QueuedDispatch { spec, peer_message } in dispatches {
             if spec.mode == "sequential" {
                 sequential.push(spec);
             } else {
@@ -2589,8 +2655,16 @@ impl SwitchEngine {
                 let queued = task.clone();
                 tokio::spawn(async move {
                     let _task = queued;
+                    let context =
+                        peer_message.map_or(TurnContext::FollowUp, TurnContext::PeerHandoff);
                     match engine
-                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::AgentDispatch)
+                        .execute_member_turn_with_context(
+                            &sid,
+                            &cid,
+                            spec,
+                            TurnPurpose::AgentDispatch,
+                            context,
+                        )
                         .await
                     {
                         Ok(_) | Err(SwitchError::Cancelled) => {}
@@ -2627,7 +2701,7 @@ impl SwitchEngine {
         &self,
         session_id: &str,
         chain_id: &str,
-        pending_specs: Vec<DispatchTaskSpec>,
+        pending_specs: Vec<QueuedDispatch>,
         cards: &[PendingDispatch],
         conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
     ) -> Result<(), SwitchError> {
@@ -2642,8 +2716,10 @@ impl SwitchEngine {
             return Err(SwitchError::Cancelled);
         }
         if chain.hops_used >= chain.max_hops {
-            let mut target_names: Vec<String> =
-                pending_specs.iter().map(|s| s.target.clone()).collect();
+            let mut target_names: Vec<String> = pending_specs
+                .iter()
+                .map(|dispatch| dispatch.spec.target.clone())
+                .collect();
             if let Some((conflict, resolver, target)) = conflict {
                 target_names.push(target.to_owned());
                 chain.paused_conflicts.push((conflict.clone(), resolver));
@@ -2666,6 +2742,15 @@ impl SwitchEngine {
             });
         }
 
+        for dispatch in pending_specs {
+            if let Some(message) = dispatch.peer_message {
+                chain
+                    .peer_handoffs
+                    .entry(dispatch.spec.target)
+                    .or_default()
+                    .push(message);
+            }
+        }
         chain.hops_used += 1;
         Ok(())
     }
@@ -2945,6 +3030,7 @@ impl SwitchEngine {
             for c in chains.values_mut() {
                 c.cancelled = true;
                 c.paused_targets.clear();
+                c.peer_handoffs.clear();
                 c.paused_conflicts.clear();
                 c.paused_dispatches.retain(|card| {
                     match self.update_dispatch_status(card, "cancelled") {
@@ -3033,7 +3119,7 @@ impl SwitchEngine {
         self: &'a Arc<Self>,
         session_id: &'a str,
         chain_id: &'a str,
-        task: DispatchTaskSpec,
+        mut task: DispatchTaskSpec,
         purpose: TurnPurpose,
         context: TurnContext,
     ) -> BoxTurnFuture<'a> {
@@ -3043,8 +3129,7 @@ impl SwitchEngine {
             let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
             let _task = rt.chain_task(chain_id, max_hops).await?;
             let deadline = match &purpose {
-                TurnPurpose::PeerConsult { deadline, .. }
-                | TurnPurpose::MemoryCuration { deadline } => Some(*deadline),
+                TurnPurpose::PeerConsult { deadline, .. } => Some(*deadline),
                 _ => None,
             };
             let (consult_cancellation, borrowed_checkout) = match &context {
@@ -3156,6 +3241,39 @@ impl SwitchEngine {
                 return Err(SwitchError::Cancelled);
             }
 
+            let handoffs = if let TurnContext::PeerHandoff(trigger) = &context {
+                let chains = rt.chains.lock().await;
+                let chain = chains.get(chain_id).ok_or(SwitchError::Cancelled)?;
+                let Some(handoffs) = chain.pending_peer_handoffs(&task.target, trigger.seq) else {
+                    // An earlier turn already has a recovery record for this message.
+                    return Err(SwitchError::Cancelled);
+                };
+                if let Some(settings) = chain.peer_turn_overrides.get(&task.target) {
+                    task.model.clone_from(&settings.model);
+                    task.effort.clone_from(&settings.effort);
+                }
+                let mut brief = if handoffs.len() > 1 {
+                    String::from(
+                        "Handle these queued peer handoffs in order. Address each distinct request.\n\n",
+                    )
+                } else {
+                    String::new()
+                };
+                for (index, message) in handoffs.iter().enumerate() {
+                    if index != 0 {
+                        brief.push_str("\n\n");
+                    }
+                    brief.push_str(&format!(
+                        "From @{} (chat message {}):\n{}",
+                        message.sender_id, message.seq, message.content
+                    ));
+                }
+                task.task_brief = brief;
+                handoffs
+            } else {
+                Vec::new()
+            };
+
             let project_root = self.resolve_session_repo_root(&session)?;
             if session.project_id.is_none() && !project_root.join(".git").exists() {
                 tokio::fs::create_dir_all(&project_root).await?;
@@ -3178,6 +3296,12 @@ impl SwitchEngine {
                     "Waiting for the harness",
                 )
                 .await?
+            };
+            // Queue time does not consume the curation turn's execution budget.
+            let deadline = if matches!(purpose, TurnPurpose::MemoryCuration) {
+                Some(tokio::time::Instant::now() + Duration::from_secs(25))
+            } else {
+                deadline
             };
             let cfg = self.config.read().await.clone();
             let adapter_cfg = cfg
@@ -3241,7 +3365,7 @@ impl SwitchEngine {
                 && !mh_acp::ssh_worktrees::is_remote(&project_root);
             let visible_turn = !matches!(
                 purpose,
-                TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+                TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
             );
             let mut fs_isolation = self
                 .worker_fs_policy(
@@ -3512,8 +3636,20 @@ impl SwitchEngine {
                 closed: AtomicBool::new(false),
                 callbacks: Arc::clone(&callbacks),
             };
-            if worker_git_stage.is_some() && visible_turn {
-                stream_listener.start_recovery_segment().await?;
+            if visible_turn
+                && (worker_git_stage.is_some() || !handoffs.is_empty())
+                && let Err(error) = stream_listener.start_recovery_segment().await
+            {
+                let startup_error = AcpError::Io(std::io::Error::other(error.to_string()));
+                stream_listener
+                    .finish_failed_turn(&turn_id, &startup_error, "recovery")
+                    .await?;
+                return Err(error);
+            }
+            if !handoffs.is_empty()
+                && let Some(chain) = rt.chains.lock().await.get_mut(chain_id)
+            {
+                chain.record_peer_handoff_recovery(&task.target, &handoffs);
             }
 
             let profile_dir = adapter_cfg.profile_dir.clone();
@@ -3624,7 +3760,7 @@ impl SwitchEngine {
                         .and_then(|p| p.default_model.as_deref())
                 });
             let wanted_effort = match &purpose {
-                TurnPurpose::MemoryCuration { .. } => Some("low"),
+                TurnPurpose::MemoryCuration => Some("low"),
                 _ => task
                     .effort
                     .as_deref()
@@ -3674,6 +3810,23 @@ impl SwitchEngine {
                 }
             };
 
+            let (reported_model, reported_effort) = managed.client.current_model_and_effort().await;
+            let effective_model = reported_model.as_deref().or(applied_model.as_deref());
+            let effective_effort = reported_effort.as_deref().or(applied_effort.as_deref());
+            if visible_turn
+                && handoffs.is_empty()
+                && (task.model.is_some() || task.effort.is_some())
+                && let Some(chain) = rt.chains.lock().await.get_mut(chain_id)
+            {
+                chain.peer_turn_overrides.insert(
+                    member.handle.clone(),
+                    TurnModelSelection {
+                        model: task.model.clone(),
+                        effort: task.effort.clone(),
+                    },
+                );
+            }
+
             let new_acp_sid = managed
                 .client
                 .acp_session_id
@@ -3706,6 +3859,32 @@ impl SwitchEngine {
                 }
             }
 
+            // Build token-conscious delta prompt
+            let fresh_context = new_acp_sid != member.acp_session_id;
+            let snapshot = self
+                .store
+                .set_trajectory_settings(&turn_id, effective_model, effective_effort)
+                .and_then(|()| {
+                    self.store.list_prompt_messages(
+                        session_id,
+                        (!fresh_context).then_some(member.last_seen_msg_seq),
+                        50,
+                    )
+                });
+            let (mut unseen, max_seen_seq) = match snapshot {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    *managed.active_turn_id.write().await = None;
+                    stream_listener
+                        .finish_failed_turn(
+                            &turn_id,
+                            &AcpError::Io(std::io::Error::other(error.to_string())),
+                            "context",
+                        )
+                        .await?;
+                    return Err(error.into());
+                }
+            };
             self.set_member_status(
                 session_id,
                 &member.handle,
@@ -3714,23 +3893,11 @@ impl SwitchEngine {
             )
             .await;
 
-            // Build token-conscious delta prompt
-            let fresh_context = new_acp_sid != member.acp_session_id;
-            let mut unseen = if fresh_context {
-                self.store.list_messages(session_id, None, 50)
-            } else {
-                self.store
-                    .list_unseen_deltas(session_id, member.last_seen_msg_seq, 50)
-            }
-            .unwrap_or_default();
-            let max_seen_seq = unseen
-                .last()
-                .map(|m| m.seq)
-                .unwrap_or(member.last_seen_msg_seq);
             if let TurnContext::UserMessage(message_id) = &context {
                 // The brief already carries this message. Keep its sequence in the cursor.
                 unseen.retain(|message| &message.id != message_id);
             }
+            unseen.retain(|message| !handoffs.iter().any(|handoff| message.seq == handoff.seq));
 
             let brief = if original_chain.is_some() {
                 format!(
@@ -3765,8 +3932,8 @@ impl SwitchEngine {
             }
 
             if let Some(chat) = &mut stream_listener.chat {
-                chat.metadata["model"] = json!(applied_model.as_deref().or(wanted_model));
-                chat.metadata["effort"] = json!(applied_effort.as_deref().or(wanted_effort));
+                chat.metadata["model"] = json!(effective_model);
+                chat.metadata["effort"] = json!(effective_effort);
             }
             let stream_listener = Arc::new(stream_listener);
 
@@ -3856,7 +4023,7 @@ impl SwitchEngine {
             if prompt_res.is_ok() && rt.turn_cancelled(&turn).await {
                 prompt_res = Err(AcpError::Cancelled);
             }
-            let family = TokenizerFamily::for_model(applied_model.as_deref().or(wanted_model));
+            let family = TokenizerFamily::for_model(effective_model.or(wanted_model));
             drop(turn_role);
             *managed.active_turn_id.write().await = None;
             self.close_questions(session_id, Some(&turn_id)).await;
@@ -4177,7 +4344,7 @@ impl SwitchEngine {
                     if preserve_workspace
                         && !access.read_only
                         && session.isolation_mode == IsolationMode::WorktreePerMember
-                        && !matches!(purpose, TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. })
+                        && !matches!(purpose, TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. })
                         && let Ok(message) = self.store.append_message(NewMessageParams {
                             id: None,
                             session_id: session_id.to_owned(),
@@ -4351,7 +4518,7 @@ impl SwitchEngine {
 
         if !matches!(
             purpose,
-            TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
         ) {
             buf.push_str(INTERACTIVE_QUESTIONS);
         }
@@ -4374,7 +4541,7 @@ impl SwitchEngine {
             ));
         }
 
-        if !matches!(purpose, TurnPurpose::MemoryCuration { .. }) {
+        if !matches!(purpose, TurnPurpose::MemoryCuration) {
             let enabled_skills: Vec<&SkillSummary> =
                 scope.skills.iter().filter(|s| s.enabled).collect();
             let available_xml = crate::skills::format_available_skills_xml(&enabled_skills);
@@ -4405,7 +4572,7 @@ impl SwitchEngine {
         buf.push_str(&updates);
         accounting.mechanisms.push_str(&update_overhead);
 
-        let whiteboard_cursors = if !matches!(purpose, TurnPurpose::MemoryCuration { .. }) {
+        let whiteboard_cursors = if !matches!(purpose, TurnPurpose::MemoryCuration) {
             let (wb_block, cursors) = build_whiteboard_context_block(
                 &self.store,
                 session,
@@ -4488,7 +4655,7 @@ impl SwitchEngine {
         turn: &ActiveMemberTurn,
         read_only: bool,
         preserve_workspace: bool,
-        skip_mention_routing: bool,
+        already_dispatched: bool,
         has_published_worker_git: bool,
     ) {
         let Some(rt) = self.get_runtime(&session.id).await else {
@@ -4496,7 +4663,7 @@ impl SwitchEngine {
         };
         if matches!(
             purpose,
-            TurnPurpose::MemoryCuration { .. } | TurnPurpose::PeerConsult { .. }
+            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
         ) {
             return;
         }
@@ -4774,7 +4941,7 @@ impl SwitchEngine {
         // both for Executor turns AND substantive direct Orchestrator turns.
         let should_curate = !conflict_triggered
             && (!matches!(purpose, TurnPurpose::OrchestratorTriage)
-                || (!skip_mention_routing
+                || (!already_dispatched
                     && (!merged_files.is_empty() || reply_text.chars().count() >= 80)));
         if should_curate {
             self.trigger_post_job_memory_curation(
@@ -4789,36 +4956,6 @@ impl SwitchEngine {
                 turn,
             )
             .await;
-        }
-
-        if !skip_mention_routing
-            && !rt.turn_cancelled(turn).await
-            && !matches!(
-                purpose,
-                TurnPurpose::ConflictResolution(_) | TurnPurpose::ExecutorConflictResolution(_)
-            )
-        {
-            let members = self.store.list_members(&session.id).unwrap_or_default();
-            let valid_handles: HashSet<String> = members.into_iter().map(|m| m.handle).collect();
-            let parsed = parse_mentions(reply_text, &valid_handles);
-            let specs: Vec<DispatchTaskSpec> = parsed
-                .targets
-                .into_iter()
-                .filter(|t| t.handle != member.handle)
-                .map(|t| DispatchTaskSpec {
-                    access: Default::default(),
-                    target: t.handle,
-                    model: t.model_override,
-                    effort: t.effort_override,
-                    task_brief: reply_text.to_string(),
-                    mode: "parallel".into(),
-                })
-                .collect();
-            if !specs.is_empty() {
-                let _ = self
-                    .enqueue_hop_dispatches(&session.id, chain_id, specs)
-                    .await;
-            }
         }
     }
 
@@ -4914,9 +5051,7 @@ impl SwitchEngine {
                             task_brief: prompt,
                             mode: "parallel".into(),
                         },
-                        TurnPurpose::MemoryCuration {
-                            deadline: tokio::time::Instant::now() + Duration::from_secs(25),
-                        },
+                        TurnPurpose::MemoryCuration,
                     )
                     .await;
 
@@ -4945,7 +5080,13 @@ impl SwitchEngine {
                             &orch_handle,
                         );
                     }
-                    _ => {
+                    outcome => {
+                        let reason = match &outcome {
+                            Ok(_) => "The curator returned no usable summary".to_owned(),
+                            Err(error) => error.to_string(),
+                        };
+                        warn!(session_id = %sid, source_turn_id = %tid, orchestrator = %orch_handle,
+                            %reason, "Using deterministic memory curation fallback");
                         engine.record_job_with_summary(
                             &pid, &sid, &tid, &m_clone, &brief, &reply, &files, "system",
                         );
@@ -5960,7 +6101,7 @@ mod reclamation_tests {
             .insert("mock".into(), Arc::clone(&member));
         let blocked = member.lock_owned().await;
         let mut paused = ChainState::new("paused", 2);
-        paused.paused_targets.push(task());
+        paused.paused_targets.push(task().into());
         {
             let mut chains = runtime.chains.lock().await;
             chains.insert("finished".into(), ChainState::new("finished", 2));
@@ -6290,6 +6431,54 @@ mod prompt_and_tool_scope_tests {
     }
 
     #[test]
+    fn peer_handoff_batch_stays_pending_until_recovery_is_saved() {
+        let mut chain = ChainState::new("chain", 6);
+        let handoff = |seq| Arc::new(message(seq, "peer", format!("Task {seq}")));
+        chain
+            .peer_handoffs
+            .insert("codex".into(), vec![handoff(2), handoff(1)]);
+
+        let first_attempt = chain.pending_peer_handoffs("codex", 1).unwrap();
+        assert_eq!(
+            first_attempt
+                .iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        // A setup failure leaves the full batch for the next queued trigger.
+        let second_attempt = chain.pending_peer_handoffs("codex", 2).unwrap();
+        assert_eq!(second_attempt.len(), first_attempt.len());
+        assert!(
+            second_attempt
+                .iter()
+                .zip(&first_attempt)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+        );
+        chain
+            .peer_handoffs
+            .get_mut("codex")
+            .unwrap()
+            .push(handoff(3));
+        chain
+            .peer_handoffs
+            .get_mut("codex")
+            .unwrap()
+            .push(handoff(0));
+        chain.record_peer_handoff_recovery("codex", &second_attempt);
+        assert!(chain.pending_peer_handoffs("codex", 1).is_none());
+        assert!(chain.pending_peer_handoffs("codex", 2).is_none());
+        let remaining = chain.pending_peer_handoffs("codex", 3).unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|message| message.seq)
+                .collect::<Vec<_>>(),
+            [0, 3]
+        );
+    }
+
+    #[test]
     fn preserves_large_peer_handoff_even_with_later_own_message() {
         let handoff = "界".repeat(2_500);
         let batch = [
@@ -6525,25 +6714,42 @@ mod prompt_and_tool_scope_tests {
                 ..listener.chat.clone().unwrap()
             })
             .unwrap();
-        let unseen_before = engine.store.list_unseen_deltas(&session.id, 0, 10).unwrap();
-        assert_eq!(unseen_before.last().unwrap().seq, later.seq);
+        let (unseen_before, cursor) = engine
+            .store
+            .list_prompt_messages(&session.id, Some(0), 10)
+            .unwrap();
+        assert_eq!(unseen_before.len(), 1);
+        assert_eq!(cursor, later.seq);
         let chat = listener.chat.as_mut().unwrap();
         chat.metadata["model"] = json!("applied-model");
         chat.metadata["effort"] = json!("applied-effort");
         listener
             .on_text_delta(&turn, "Before completion".into(), false)
             .await;
-        let unseen = engine
+        let first_text = engine.store.get_message(&anchor.id).unwrap();
+        assert_eq!(first_text.content, "Before completion");
+        assert_eq!(first_text.metadata["model"], "applied-model");
+        assert_eq!(first_text.metadata["effort"], "applied-effort");
+        assert_eq!(first_text.metadata["resume_anchor_seq"], anchor.seq);
+        assert!(first_text.metadata.get("stream_revision").is_none());
+        let newer = engine
             .store
-            .list_unseen_deltas(&session.id, later.seq, 10)
+            .append_message(NewMessageParams {
+                sender_id: "peer".into(),
+                content: "Newer finalized message".into(),
+                turn_id: None,
+                metadata: json!({}),
+                ..listener.chat.clone().unwrap()
+            })
             .unwrap();
-        assert_eq!(unseen.len(), 1);
-        assert_eq!(unseen[0].id, anchor.id);
-        assert_eq!(unseen[0].content, "Before completion");
-        assert_eq!(unseen[0].metadata["model"], "applied-model");
-        assert_eq!(unseen[0].metadata["effort"], "applied-effort");
-        assert_eq!(unseen[0].metadata["resume_anchor_seq"], anchor.seq);
-        assert!(unseen[0].metadata.get("stream_revision").is_none());
+        let (unseen, cursor) = engine
+            .store
+            .list_prompt_messages(&session.id, Some(cursor), 10)
+            .unwrap();
+        assert_eq!(
+            unseen.iter().map(|message| message.seq).collect::<Vec<_>>(),
+            [newer.seq]
+        );
         listener
             .on_text_delta(&turn, " plus one".into(), false)
             .await;
@@ -6573,9 +6779,25 @@ mod prompt_and_tool_scope_tests {
             .await;
         listener.finish_chat(None).await.unwrap();
         let messages = engine.store.list_messages(&session.id, None, 10).unwrap();
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 3);
         assert_eq!(messages[1].content, "Before completion plus one plus two");
-        assert_eq!(messages[1].seq, unseen[0].seq);
+        assert_eq!(messages[1].seq, first_text.seq);
+        let (delta, new_cursor) = engine
+            .store
+            .list_prompt_messages(&session.id, Some(cursor), 10)
+            .unwrap();
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0].id, anchor.id);
+        assert_eq!(delta[0].content, messages[1].content);
+        assert!(new_cursor > newer.seq);
+        assert!(
+            engine
+                .store
+                .list_prompt_messages(&session.id, Some(new_cursor), 10)
+                .unwrap()
+                .0
+                .is_empty()
+        );
         assert_eq!(messages[1].metadata["stream_revision"], 2);
         assert_eq!(messages[1].metadata["streaming"], false);
         assert_eq!(messages[1].metadata["turn_complete"], true);
@@ -7327,7 +7549,7 @@ impl SwitchStreamListener {
         metadata["turn_complete"] = json!(turn_complete);
         let message = engine
             .store
-            .update_message(id, &message.content, Some(metadata))?;
+            .complete_stream_message(id, &message.content, &metadata)?;
         let _ = engine
             .events_tx
             .send(WsEvent::ChatMessageCompleted { message });
@@ -7454,10 +7676,11 @@ impl SwitchStreamListener {
                 let existing = engine.store.get_message(id)?;
                 if existing.content.trim() == detail.trim() {
                     params.metadata["continuation"] = existing.metadata["continuation"].clone();
-                    let message =
-                        engine
-                            .store
-                            .update_message(id, &params.content, Some(params.metadata))?;
+                    let message = engine.store.complete_stream_message(
+                        id,
+                        &params.content,
+                        &params.metadata,
+                    )?;
                     let _ = engine
                         .events_tx
                         .send(WsEvent::ChatMessageCompleted { message });

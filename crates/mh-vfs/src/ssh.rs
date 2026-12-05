@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use mh_core::process::{ProcessTreeGuard, prepare_isolated_command};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
 };
@@ -34,11 +34,8 @@ pub fn validate_remote_path(path: &str) -> Result<&str, VfsError> {
             "Enter an absolute POSIX repository path.".into(),
         ));
     }
-    Ok(if path == "/" {
-        path
-    } else {
-        path.trim_end_matches('/')
-    })
+    let path = path.trim_end_matches('/');
+    Ok(if path.is_empty() { "/" } else { path })
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +43,55 @@ pub struct SshEndpoint {
     program: PathBuf,
     prefix: Vec<OsString>,
     target: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositoryState {
+    Missing,
+    Empty,
+    Ready,
+}
+
+impl RepositoryState {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => {
+                "The remote folder is not a Git repository. Initialize Git to open it."
+            }
+            Self::Empty => {
+                "The remote Git repository has no commits. Create an initial commit to open it."
+            }
+            Self::Ready => "The remote Git repository is ready.",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepositorySetup {
+    Initialize,
+    InitialCommit,
+}
+
+#[derive(Debug)]
+pub struct RepositoryProbe {
+    pub path: String,
+    pub state: RepositoryState,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct RemoteFolderEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct RemoteFolderListing {
+    pub current: String,
+    pub parent: Option<String>,
+    pub entries: Vec<RemoteFolderEntry>,
+    pub truncated: bool,
 }
 
 impl SshEndpoint {
@@ -129,39 +175,226 @@ impl SshEndpoint {
         command
     }
 
-    pub async fn probe_repository(&self, path: &str) -> Result<String, VfsError> {
-        let path = validate_remote_path(path)?;
-        let git = git(path);
-        let script = format!(
-            r#"
-format=$({git} config --local --no-includes --get extensions.refStorage)
-case "$?" in
-  0) if [ "$format" != files ]; then
-       printf 'SSH worktrees require Git files ref storage. Choose a repository using the files backend.\n' >&2
-       exit 125
-     fi ;;
-  1) ;;
-  *) exit 125 ;;
-esac
-{git} rev-parse --show-toplevel && {git} rev-parse --verify HEAD >/dev/null"#
-        );
-        let child = self
-            .command(&script)
+    async fn capture(&self, script: &str) -> Result<Vec<u8>, VfsError> {
+        let mut child = self
+            .command(script)
             .stdin(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
         let _guard = ProcessTreeGuard::attach(&child);
-        let output = child.wait_with_output().await?;
-        if !output.status.success() {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Missing SSH stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| io::Error::other("Missing SSH stderr"))?;
+        let (status, stdout, stderr) = tokio::try_join!(
+            child.wait(),
+            read_bounded(stdout, 256 * 1024),
+            read_bounded(stderr, CONTROL_STDERR_LIMIT),
+        )?;
+        if !status.success() {
             return Err(VfsError::Ssh(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
+                String::from_utf8_lossy(&stderr).trim().into(),
             ));
         }
-        let root = std::str::from_utf8(&output.stdout)
+        Ok(stdout)
+    }
+
+    pub async fn list_folders(&self, path: Option<&str>) -> Result<RemoteFolderListing, VfsError> {
+        let directory = path
+            .map(validate_remote_path)
+            .transpose()?
+            .map(quote)
+            .unwrap_or_default();
+        let script = format!(
+            r#"
+export LC_ALL=C
+CDPATH=''
+cd {directory} >/dev/null 2>&1 || {{
+  printf 'The remote folder does not exist or cannot be accessed.\n' >&2
+  exit 125
+}}
+current=$(pwd -P) || exit 125
+printf '%s\000' "$current"
+count=0
+more=0
+for entry in ./* ./.[!.]* ./..?*; do
+  [ "$entry" != './.git' ] && [ -d "$entry" ] || continue
+  if [ "$count" -ge 400 ]; then more=1; break; fi
+  printf '%s\000' "${{entry#./}}"
+  count=$((count+1))
+done
+printf '%s\000' "$more""#
+        );
+        let output = self.capture(&script).await?;
+        let output = output.strip_suffix(&[0]).ok_or_else(|| {
+            VfsError::Ssh("The SSH host did not return a directory listing.".into())
+        })?;
+        let mut fields = output.split(|&byte| byte == 0);
+        let current = fields
+            .next()
+            .and_then(|root| std::str::from_utf8(root).ok())
+            .ok_or_else(|| VfsError::Ssh("The remote folder path must be UTF-8.".into()))?;
+        let current = validate_remote_path(current)?.to_owned();
+        let truncated = match fields.next_back() {
+            Some(b"1") => true,
+            Some(b"0") => false,
+            _ => {
+                return Err(VfsError::Ssh(
+                    "The SSH host returned an incomplete directory listing.".into(),
+                ));
+            }
+        };
+        let parent = if current == "/" {
+            None
+        } else {
+            current.rsplit_once('/').map(|(parent, _)| {
+                if parent.is_empty() {
+                    "/".into()
+                } else {
+                    parent.into()
+                }
+            })
+        };
+        let mut entries: Vec<_> = fields
+            .take(400)
+            .filter_map(|entry| {
+                let name = std::str::from_utf8(entry).ok()?;
+                if name.is_empty()
+                    || name.contains('/')
+                    || matches!(name, "." | "..")
+                    || name.chars().any(char::is_control)
+                {
+                    return None;
+                }
+                Some(RemoteFolderEntry {
+                    name: name.into(),
+                    path: format!("{}/{name}", current.trim_end_matches('/')),
+                })
+            })
+            .collect();
+        entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        Ok(RemoteFolderListing {
+            current,
+            parent,
+            entries,
+            truncated,
+        })
+    }
+
+    pub async fn probe_repository(&self, path: &str) -> Result<String, VfsError> {
+        let result = self.inspect_repository(path, None).await?;
+        if result.state != RepositoryState::Ready {
+            return Err(VfsError::Ssh(result.state.message().into()));
+        }
+        Ok(result.path)
+    }
+
+    pub async fn inspect_repository(
+        &self,
+        path: &str,
+        setup: Option<RepositorySetup>,
+    ) -> Result<RepositoryProbe, VfsError> {
+        let path = quote(validate_remote_path(path)?);
+        let action = match setup {
+            Some(RepositorySetup::Initialize) => "initialize",
+            Some(RepositorySetup::InitialCommit) => "initial_commit",
+            None => "inspect",
+        };
+        let script = format!(
+            r#"
+export LC_ALL=C
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+fail() {{ printf '%s\n' "$1" >&2; exit 125; }}
+cd {path} 2>/dev/null || fail 'The remote folder does not exist or cannot be accessed.'
+selected=$(pwd -P) || exit 125
+command -v git >/dev/null || fail 'Git is not installed on the SSH host.'
+repo_git() {{ git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }}
+if root=$(repo_git rev-parse --show-toplevel 2>&1); then
+  root=$(cd "$root" && pwd -P) || exit 125
+  state=ready
+else
+  case "$root" in
+    *'not a git repository'*)
+      if [ -e .git ] || [ -L .git ]; then
+        fail 'Git could not read the existing repository metadata in this folder.'
+      fi
+      root=$selected
+      state=missing ;;
+    *'must be run in a work tree'*)
+      fail 'Choose a working tree on the SSH host. Bare repositories cannot be opened as projects.' ;;
+    *) fail "$root" ;;
+  esac
+fi
+if [ "$state" != missing ]; then
+  format=$(repo_git config --local --no-includes --get extensions.refStorage)
+  case "$?" in
+    0) [ "$format" = files ] || fail 'SSH worktrees require Git files ref storage.' ;;
+    1) ;;
+    *) exit 125 ;;
+  esac
+  if ! repo_git rev-parse --verify --quiet 'HEAD^{{commit}}' >/dev/null; then
+    branch=$(repo_git symbolic-ref --quiet HEAD) || fail 'Git could not identify the current branch.'
+    repo_git show-ref --verify --quiet "$branch"
+    case "$?" in
+      1) state=empty ;;
+      *) fail 'The current Git branch is unreadable. Repair the repository on the SSH host.' ;;
+    esac
+  fi
+fi
+case '{action}':"$state" in
+  initialize:missing)
+    unset GIT_DEFAULT_REF_FORMAT
+    repo_git -c init.defaultRefFormat=files init --template= --initial-branch=main >/dev/null || exit 125 ;;
+  initial_commit:empty)
+    prefix=$(repo_git rev-parse --show-prefix) || exit 125
+    [ -z "$prefix" ] || fail 'Select the Git repository root before creating its initial commit.' ;;
+  *) printf '%s\n%s\n' "$root" "$state"; exit 0 ;;
+esac
+branch=$(repo_git symbolic-ref --quiet HEAD) || fail 'Git could not identify the branch to initialize.'
+tree=$(repo_git hash-object -w -t tree --stdin </dev/null) || exit 125
+commit=$(repo_git -c user.name=Meta-Harness -c user.email=meta-harness@local -c commit.gpgSign=false \
+  commit-tree "$tree" -m 'Initialize Meta-Harness workspace') || exit 125
+repo_git update-ref "$branch" "$commit" '' || fail 'Git could not create the first commit. Test the connection again.'
+printf '%s\nready\n' "$root""#
+        );
+        let output = self.capture(&script).await?;
+        let result = std::str::from_utf8(&output)
             .map_err(|_| VfsError::Ssh("The repository path must be UTF-8.".into()))?
             .trim_end_matches(['\r', '\n']);
-        Ok(validate_remote_path(root)?.to_owned())
+        let (root, state) = result.rsplit_once('\n').ok_or_else(|| {
+            VfsError::Ssh("The SSH host did not report repository status.".into())
+        })?;
+        let state = match state {
+            "missing" => RepositoryState::Missing,
+            "empty" => RepositoryState::Empty,
+            "ready" => RepositoryState::Ready,
+            _ => {
+                return Err(VfsError::Ssh(
+                    "The SSH host reported an unknown repository status.".into(),
+                ));
+            }
+        };
+        Ok(RepositoryProbe {
+            path: validate_remote_path(root.trim_end_matches('\r'))?.to_owned(),
+            state,
+        })
     }
+}
+
+async fn read_bounded(stream: impl AsyncRead + Unpin, max_bytes: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stream
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() > max_bytes {
+        return Err(io::Error::other("The SSH command returned too much output"));
+    }
+    Ok(bytes)
 }
 
 pub fn git(path: &str) -> String {
@@ -236,6 +469,16 @@ impl SshRemoteSource {
             head_manifest: Mutex::default(),
             manifest_dir,
         })
+    }
+
+    pub fn manifests_in_use(data_dir: &Path) -> Result<bool, VfsError> {
+        let root = mh_core::normalize_for_create(data_dir)?.join("cache/ssh-manifests");
+        let caches = manifest_caches()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(caches
+            .get(&root)
+            .is_some_and(|cache| cache.strong_count() > 0))
     }
 
     pub fn clear_manifests_if_unused(data_dir: &Path) -> Result<bool, VfsError> {

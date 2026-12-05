@@ -86,6 +86,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
   const hopWrites = useRef(Promise.resolve());
   const [confirmArchivedDelete, setConfirmArchivedDelete] = useState(false);
+  const [confirmRecovery, setConfirmRecovery] = useState<string | null>(null);
+  const [discardingRecovery, setDiscardingRecovery] = useState(false);
   const [showUninstalled, setShowUninstalled] = useState(false);
   const [buildInfo, setBuildInfo] = useState<Awaited<ReturnType<typeof api.buildInfo>> | null>(null);
 
@@ -246,13 +248,36 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
     try {
       const res = await cleanupStorage(action);
       if (action === "clear_caches") {
-        notifyInApp(`Cleared ${res.removed_dirs} orphan/cache directories (freed ${formatBytes(res.freed_bytes)}).`, "success");
+        const freed = res.cache_freed_bytes ?? res.freed_bytes;
+        const remaining = res.remaining_cache_bytes ?? 0;
+        const retained = res.retained_cache_bytes ?? 0;
+        const report = freed > 0
+          ? `Reclaimed ${formatBytes(freed)} from caches and orphan directories.`
+          : "Cache cleanup reclaimed 0 B.";
+        const detail = remaining > 0
+          ? ` ${formatBytes(remaining)} remains, including ${formatBytes(retained)} in protected or in-use caches.`
+          : " The cache and orphan inventory is empty.";
+        notifyInApp(report + detail, freed > 0 ? "success" : "info");
       } else {
         notifyInApp(`Deleted ${res.removed_sessions} archived sessions & ${res.removed_dirs} worktree dirs (freed ${formatBytes(res.freed_bytes)}).`, "success");
       }
       if (res.harness_warnings?.length) notifyInApp(res.harness_warnings.join(" "), "warning");
     } catch (cause) {
       reportInAppError(cause);
+    }
+  };
+
+  const discardRecovery = async (id: string) => {
+    setDiscardingRecovery(true);
+    try {
+      await api.discardWorkspaceRecovery(id);
+      setConfirmRecovery(null);
+      await loadStorage();
+      notifyInApp("Discarded the selected recovery bundle.", "success");
+    } catch (cause) {
+      reportInAppError(cause);
+    } finally {
+      setDiscardingRecovery(false);
     }
   };
 
@@ -458,7 +483,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     </div>
 
                     {storageSummary.accounting_incomplete && (
-                      <p className="text-ink-muted text-xs">Storage totals exclude database backups because their inventory is unavailable.</p>
+                      <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="rounded-xl border border-line bg-inset p-3">
@@ -500,6 +525,44 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           <p className="text-ink-muted text-xs mt-1">Cleanup retains these files and excludes them from reclaimed space.</p>
                         </div>
                       )}
+                      {!!storageSummary.workspace_recovery_bundles?.length && (
+                        <div className="space-y-2 rounded-xl border border-line bg-inset p-3 sm:col-span-2">
+                          <div>
+                            <div className="text-ink-muted text-[11px]">Private session recovery bundles</div>
+                            <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
+                              {formatBytes(storageSummary.workspace_recovery_bytes ?? 0)}
+                            </div>
+                            <p className="mt-1 text-xs text-ink-muted">
+                              Review the files at the saved path before discarding a bundle. Cache cleanup keeps them.
+                            </p>
+                          </div>
+                          {storageSummary.workspace_recovery_bundles.map((bundle) => (
+                            <div key={bundle.id} className="space-y-2 border-t border-line pt-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-medium">{bundle.id} · {formatBytes(bundle.bytes)}</div>
+                                  <div className="select-text break-all font-mono text-[11px] text-ink-muted">{bundle.path}</div>
+                                </div>
+                                {confirmRecovery !== bundle.id && (
+                                  <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
+                                    className="rounded-lg border border-line px-2 py-1 text-xs text-neg hover:bg-hover">
+                                    Discard
+                                  </button>
+                                )}
+                              </div>
+                              {confirmRecovery === bundle.id && (
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span>Permanently discard this recovery bundle?</span>
+                                  <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(null)}
+                                    className="rounded-lg px-2 py-1 hover:bg-hover">Cancel</button>
+                                  <button type="button" disabled={discardingRecovery} onClick={() => void discardRecovery(bundle.id)}
+                                    className="rounded-lg bg-neg-soft px-2 py-1 text-neg">Discard bundle</button>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
                         <div>
                           <div className="text-ink-muted text-[11px]">
@@ -508,6 +571,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                             {formatBytes(storageSummary.cache_and_orphans_bytes)}
                           </div>
+                          {storageSummary.reclaimable_cache_bytes != null && (
+                            <p className="mt-1 text-xs text-ink-muted">
+                              {formatBytes(storageSummary.reclaimable_cache_bytes)} eligible for cleanup · {formatBytes(storageSummary.retained_cache_bytes ?? 0)} protected or in use
+                            </p>
+                          )}
                         </div>
                         {storageSummary.blob_cache_bytes != null && <div className="text-right">
                           <div className="text-ink-muted text-[11px]">Git Blob Cache</div>

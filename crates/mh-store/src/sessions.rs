@@ -342,25 +342,48 @@ impl Store {
              WHERE t.session_id = ?1 ORDER BY e.id",
             params![source, id],
         )?;
+        // Allocate the chat rows and stream publications in their original
+        // timeline order, including publication events without a chat row.
         tx.execute(
-            "INSERT INTO messages (
-                id, session_id, chain_id, parent_msg_id, sender_kind, sender_id, recipients_json,
-                kind, content, turn_id, metadata_json, created_at
+            "WITH timeline AS (
+                 SELECT seq AS cursor FROM messages WHERE session_id = ?1
+                 UNION ALL
+                 SELECT context_seq FROM messages WHERE session_id = ?1 AND context_seq IS NOT NULL
+             ), cursor_map AS MATERIALIZED (
+                 SELECT cursor, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0)
+                     + ROW_NUMBER() OVER (ORDER BY cursor) AS fork_cursor
+                 FROM timeline
              )
-             SELECT ?2 || '_' || id, ?2, ?2 || '_' || chain_id, ?2 || '_' || parent_msg_id,
+             INSERT INTO messages (
+                seq, id, session_id, chain_id, parent_msg_id, sender_kind, sender_id, recipients_json,
+                kind, content, turn_id, metadata_json, created_at, context_seq
+             )
+             SELECT chat.fork_cursor, ?2 || '_' || id, ?2, ?2 || '_' || chain_id, ?2 || '_' || parent_msg_id,
                     sender_kind, sender_id, recipients_json, kind, content, ?2 || '_' || turn_id,
-                    json_set(metadata_json, '$.forked_history', json('true')), created_at
-             FROM messages WHERE session_id = ?1 ORDER BY seq",
+                    json_set(metadata_json, '$.forked_history', json('true')), created_at, publication.fork_cursor
+             FROM messages
+             JOIN cursor_map chat ON chat.cursor = messages.seq
+             LEFT JOIN cursor_map publication ON publication.cursor = messages.context_seq
+             WHERE session_id = ?1 ORDER BY messages.seq",
             params![source, id],
+        )?;
+        tx.execute(
+            "UPDATE sqlite_sequence SET seq = MAX(seq, COALESCE(
+                (SELECT MAX(context_seq) FROM messages WHERE session_id = ?1), 0))
+             WHERE name = 'messages'",
+            params![id],
         )?;
         // Message sequence numbers change when copying history. The resolution
         // marker and each member's read cursor must refer to the same timeline.
         tx.execute(
             "UPDATE messages AS question
-             SET metadata_json = json_set(question.metadata_json, '$.resolved_after_seq', forked.seq)
+             SET metadata_json = json_set(question.metadata_json, '$.resolved_after_seq',
+                 CASE WHEN json_extract(question.metadata_json, '$.resolved_after_seq') = original.context_seq
+                     THEN forked.context_seq ELSE forked.seq END)
              FROM messages original JOIN messages forked ON forked.id = ?2 || '_' || original.id
              WHERE question.session_id = ?2 AND question.kind = 'user_question'
-               AND original.session_id = ?1 AND original.seq = json_extract(question.metadata_json, '$.resolved_after_seq')",
+               AND original.session_id = ?1 AND
+                   json_extract(question.metadata_json, '$.resolved_after_seq') IN (original.seq, original.context_seq)",
             params![source, id],
         )?;
         tx.execute(
@@ -377,8 +400,11 @@ impl Store {
                     read_only, writable_paths_json, read_only_paths_json
                  )
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, COALESCE(
-                    (SELECT dst.seq FROM messages src JOIN messages dst ON dst.id = ?1 || '_' || src.id
-                     WHERE src.session_id = ?12 AND src.seq <= ?13 ORDER BY src.seq DESC LIMIT 1), 0),
+                    (SELECT MAX(MAX(
+                         CASE WHEN src.seq <= ?13 THEN dst.seq ELSE 0 END,
+                         CASE WHEN src.context_seq <= ?13 THEN dst.context_seq ELSE 0 END))
+                     FROM messages src JOIN messages dst ON dst.id = ?1 || '_' || src.id
+                     WHERE src.session_id = ?12), 0),
                     ?14, ?15, ?16)",
                 params![
                     id, member.handle, member.adapter_id, member.display_name, member.role.as_str(),

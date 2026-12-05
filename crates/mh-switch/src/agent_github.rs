@@ -183,11 +183,24 @@ impl SwitchEngine {
         Ok(())
     }
 
-    pub fn agent_tool_cache_bytes(&self) -> io::Result<u64> {
+    pub fn agent_tool_cache_usage(&self, revocation_pending: bool) -> io::Result<(u64, u64)> {
         if !cfg!(target_os = "linux") || self.remote_project_root.is_none() {
-            return Ok(0);
+            return Ok((0, 0));
         }
-        cache_bytes(&mh_core::normalize_for_create(&self.app_paths.data_dir)?.join("worker-caches"))
+        let root = mh_core::normalize_for_create(&self.app_paths.data_dir)?.join("worker-caches");
+        let total = cache_bytes(&root)?;
+        let mut reclaimable = 0u64;
+        visit_stale_tool_caches(
+            &root,
+            self.agent_github.cache_epoch,
+            revocation_pending,
+            self.supervisor.agent_github_generation(),
+            |path| {
+                reclaimable = reclaimable.saturating_add(cache_bytes(&path)?);
+                Ok(())
+            },
+        )?;
+        Ok((total, reclaimable.min(total)))
     }
 
     pub async fn clear_stale_agent_tool_caches(&self) -> Result<(), SwitchError> {
@@ -252,6 +265,18 @@ fn prune_tool_caches(
     pending: bool,
     active: Option<u64>,
 ) -> io::Result<()> {
+    visit_stale_tool_caches(root, current, pending, active, |path| {
+        fs::remove_dir_all(path)
+    })
+}
+
+fn visit_stale_tool_caches(
+    root: &Path,
+    current: uuid::Uuid,
+    pending: bool,
+    active: Option<u64>,
+    mut visit: impl FnMut(PathBuf) -> io::Result<()>,
+) -> io::Result<()> {
     for instance in cache_entries(root)? {
         let Some(id) = instance
             .file_name()
@@ -266,20 +291,24 @@ fn prune_tool_caches(
         }
         if id == current {
             if !pending {
-                prune_revoked_github_caches(&instance, active)?;
+                visit_revoked_github_caches(&instance, active, &mut visit)?;
             }
         } else {
             // A different backend may still be using the same app data directory.
             let lease = scoped_file::open_private_lock_file(&marker)?;
             if lease.try_lock().is_ok() {
-                fs::remove_dir_all(instance)?;
+                visit(instance)?;
             }
         }
     }
     Ok(())
 }
 
-fn prune_revoked_github_caches(instance: &Path, active: Option<u64>) -> io::Result<()> {
+fn visit_revoked_github_caches(
+    instance: &Path,
+    active: Option<u64>,
+    visit: &mut impl FnMut(PathBuf) -> io::Result<()>,
+) -> io::Result<()> {
     for session in cache_entries(instance)?
         .into_iter()
         .filter(|path| scoped_file::open_directory(path).is_ok())
@@ -298,7 +327,7 @@ fn prune_revoked_github_caches(instance: &Path, active: Option<u64>) -> io::Resu
                     && generation != active
                     && scoped_file::open_directory(&cache).is_ok()
                 {
-                    fs::remove_dir_all(cache)?;
+                    visit(cache)?;
                 }
             }
         }

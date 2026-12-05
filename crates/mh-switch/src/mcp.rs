@@ -375,10 +375,7 @@ pub async fn execute_mcp_tool(
                 .require_active_mcp_turn(session_id, caller, None)
                 .await?,
         )
-    } else if matches!(
-        tool_name,
-        "trajectory_read" | "skill_list" | "skill_read" | "whiteboard_read"
-    ) {
+    } else if matches!(tool_name, "skill_list" | "skill_read" | "whiteboard_read") {
         engine
             .require_active_mcp_turn(session_id, caller, None)
             .await
@@ -404,7 +401,8 @@ pub async fn execute_mcp_tool(
                         .get(&m.handle)
                         .cloned()
                         .unwrap_or((mh_core::MemberStatus::Hibernated, None));
-                    json!({
+                    let turn = turn_id.as_deref().map(|id| engine.store.get_trajectory(id)).transpose()?;
+                    Ok::<_, mh_store::StoreError>(                    json!({
                         "handle": m.handle,
                         "adapter_id": m.adapter_id,
                         "display_name": m.display_name,
@@ -412,12 +410,14 @@ pub async fn execute_mcp_tool(
                         "available": true,
                         "status": st,
                         "current_turn_id": turn_id,
-                        "active_model": m.active_model,
-                        "active_effort": m.active_effort,
+                        "active_model": turn.as_ref().and_then(|turn| turn.model.as_deref()).or(m.active_model.as_deref()),
+                        "active_effort": turn.as_ref().and_then(|turn| turn.effort.as_deref()).or(m.active_effort.as_deref()),
+                        "default_model": m.active_model,
+                        "default_effort": m.active_effort,
                         "worktree_branch": m.worktree_branch,
-                    })
+                    }))
                 })
-                .collect();
+                .collect::<Result<_, _>>()?;
             Ok(json!({ "peers": list }))
         }
         "chat_read_messages" => {
@@ -572,42 +572,6 @@ pub async fn execute_mcp_tool(
             let res = engine
                 .store
                 .read_trajectory_paginated(turn_id, detail, page, 16_384)?;
-
-            // Emit subtle inline activity pill when reading a peer's trajectory
-            if res.trajectory.member_handle != caller
-                && let Some(turn) = &active_turn
-            {
-                engine
-                    .with_active_mcp_turn(session_id, caller, turn, || {
-                        let pill = engine.store.append_message(NewMessageParams {
-                            id: None,
-                            session_id: session_id.to_string(),
-                            chain_id: turn.chain_id.clone(),
-                            parent_msg_id: None,
-                            sender_kind: SenderKind::System,
-                            sender_id: caller.to_string(),
-                            recipients: vec![res.trajectory.member_handle.clone()],
-                            kind: MessageKind::ActivityPill,
-                            content: format!(
-                                "@{} read @{}'s trajectory ({})",
-                                caller, res.trajectory.member_handle, detail_str
-                            ),
-                            turn_id: Some(turn_id.to_string()),
-                            metadata: json!({
-                                "reader": caller,
-                                "owner": res.trajectory.member_handle,
-                                "detail": detail_str,
-                                "page": page,
-                            }),
-                        })?;
-                        let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
-                            session_id: session_id.to_string(),
-                            message: pill,
-                        });
-                        Ok(())
-                    })
-                    .await?;
-            }
 
             Ok(json!({
                 "trajectory": res.trajectory,

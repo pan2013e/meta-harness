@@ -74,6 +74,17 @@ export interface Project {
 }
 
 export interface SshProjectLocation { ssh_target: string; ssh_remote_path: string }
+export interface SshProjectCheck extends SshProjectLocation {
+  driver: VfsDriverStatus;
+  repository_state?: "missing" | "empty" | "ready";
+  repository_message?: string;
+}
+export interface SshFolderListing {
+  current: string;
+  parent: string | null;
+  entries: { name: string; path: string }[];
+  truncated: boolean;
+}
 
 export type WorkspaceBackend = "native" | "vfs";
 export interface VfsDriverStatus { driver: string; available: boolean; detail: string }
@@ -322,6 +333,10 @@ export interface StorageSummary {
   cache_and_orphans_bytes: number;
   blob_cache_bytes?: number;
   recovered_workspace_bytes?: number;
+  workspace_recovery_bytes?: number;
+  workspace_recovery_bundles?: { id: string; path: string; bytes: number }[];
+  reclaimable_cache_bytes?: number;
+  retained_cache_bytes?: number;
   accounting_incomplete?: boolean;
   orphan_dirs_count: number;
   data_dir: string;
@@ -334,6 +349,9 @@ export interface StorageCleanupResult {
   removed_sessions: number;
   removed_dirs: number;
   freed_bytes: number;
+  cache_freed_bytes?: number;
+  remaining_cache_bytes?: number;
+  retained_cache_bytes?: number;
 }
 
 export interface AdapterModelPref {

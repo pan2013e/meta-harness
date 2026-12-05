@@ -30,7 +30,7 @@ Every design decision must uphold these core specifications (finalized during de
      - **Synchronous Mid-Turn Consults** (`peer_consult`), allowing an active harness to pause mid-turn and await an answer from an idle peer, protected by a **Wait-For Graph cycle detector** so circular consults never deadlock.
      - **Peer Trajectory Inspection** (`trajectory_list` / `trajectory_read`).
      - **User questions** through session-scoped `elicitation/create` forms or `user_ask_question`. Keep answers explicit and cancel open requests with their turns.
-   - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads), while `trajectory_read` calls appear as subtle inline activity pills (`@claude read @codex's trajectory`).
+   - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads). Trajectory reads appear in the reader's turn Steps.
    - Scope the MCP catalog and call authorization to the member's current turn role, session isolation, and access to project memory. A configured orchestrator can take an executor turn with the executor catalog.
 4. **`@mention` Routing + Autonomous Quota-Aware Orchestrator**:
    - A leading `@<handle>` recipient list routes directly to those members. Keep body mentions in the instruction. Ambiguous inline references may use a short, hidden orchestrator pass constrained to the mentioned session members.
@@ -119,7 +119,7 @@ web/src/
 ├── store/        # Normalized Zustand store (`useAppStore.ts`: projects, sessions, chat, diff, trajectories, quotas, memory, skills)
 ├── components/
 │   ├── sidebar/  # Project picker, Quick Sessions, session list, and session actions
-│   ├── chat/     # Virtualized message list, collapsible consult threads, trajectory-read pills, Dispatch & Permission cards, @mention composer
+│   ├── chat/     # Virtualized messages, consult threads, turn Steps, dispatch and permission cards, and @mention composer
 │   ├── drawer/   # Trajectory rendering and event grouping
 │   ├── modals/   # Global settings, memory, diff review, folder picker, and file previews
 │   └── common/   # Accessible UI primitives, keyboard shortcuts, status badges

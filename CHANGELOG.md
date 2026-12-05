@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Combine queued peer handoffs from the same chat chain, preserve recipient model and effort overrides, and use explicit peer sends for routing. Deliver completed reply segments to agent context in publication order while keeping their original chat positions.
+- Show live activity on the current reply segment and link peer sends to their source turn. Start the memory curation time budget once the orchestrator has acquired its turn reservations.
+- Keep narration continuous through background tool status updates. Open external chat links in the browser, show trajectory reads in Steps, and let a clean local project fast-forward from its configured upstream.
+- Show private recovery bundles and cache eligibility in Storage & Data. Recovering files during successful cleanup now shows a notice. Discarding a private recovery bundle requires selecting and confirming it.
+- Add an executor-safe fixture runner for Meta-Harness development in Docker. Preserve the executor's Git state while tests use an executable temporary directory.
+- Retry SSH Web Shell cleanup when its first result arrives during archive or deletion. Report dispatch, turn, and curation state when the parallel-worktree fixture times out.
+- Browse remote SSH folders from the repository picker. Explain when a folder lacks Git or a first commit and offer to initialize it with an empty commit.
+
 - Preserve virtual checkouts and their backing when mount rollback cannot remove them. Allow a skill uninstall to finish on retry after its files have already been removed.
 
 - Keep a virtual worktree's blob cache pinned until a background write finishes, including when the request is cancelled.

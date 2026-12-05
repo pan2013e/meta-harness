@@ -26,9 +26,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { WorkspaceMenu } from "./WorkspaceMenu";
+import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
-import { notifyInApp } from "../../inAppNotifications";
+import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import type { Session } from "../../types/api";
 import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
 
@@ -88,6 +89,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   })));
 
   const [projDropdownOpen, setProjDropdownOpen] = useState(false);
+  const [pullingProject, setPullingProject] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -99,6 +101,18 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     location: MenuLocation;
   } | null>(null);
   const closeContextMenu = useCallback(() => setContextMenu(null), []);
+
+  const pullProject = async (projectId: string) => {
+    setPullingProject(true);
+    try {
+      const { message } = await api.gitPullProject(projectId);
+      notifyInApp(message, "success");
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      setPullingProject(false);
+    }
+  };
 
   useEffect(() => {
     if (deleteTarget && !deleteDialog.current?.open) deleteDialog.current?.showModal();
@@ -332,6 +346,22 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             </>
           )}
         </div>
+
+        {activeProject?.is_git_repo && activeProject.kind !== "ssh" && (
+          <button
+            type="button"
+            title="Fast-forward the project checkout from its configured upstream"
+            disabled={pullingProject}
+            aria-busy={pullingProject || undefined}
+            onClick={() => void pullProject(activeProject.id)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50"
+          >
+            {pullingProject
+              ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
+              : <Download aria-hidden="true" className="h-3.5 w-3.5" />}
+            {pullingProject ? "Pulling…" : "Pull from upstream"}
+          </button>
+        )}
 
         {activeProject && !activeProject.is_git_repo && (
           <div className="rounded-xl bg-warn-soft border border-warn/30 p-2.5 text-[11px] text-warn space-y-1.5">

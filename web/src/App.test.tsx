@@ -563,6 +563,25 @@ describe("Opening project folders", () => {
     expect(useAppStore.getState()).toMatchObject({ projects: [project], folderModalOpen: false });
   });
 
+  it("pulls the selected local project and reports the result", async () => {
+    const project = { id: "demo", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
+    useAppStore.setState({ activeProjectId: project.id, projects: [project] });
+    const pull = vi.spyOn(api, "gitPullProject").mockResolvedValueOnce({ message: "Updated main to its upstream." })
+      .mockRejectedValueOnce(new Error("Set an upstream for main before pulling."));
+    render(<Sidebar />);
+    const button = () => screen.getByRole("button", { name: "Pull from upstream" });
+    fireEvent.click(button());
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Pulling…" }).disabled).toBe(true);
+    await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
+      expect.objectContaining({ message: "Updated main to its upstream.", severity: "success" }),
+    ));
+    expect(pull).toHaveBeenCalledWith(project.id);
+    fireEvent.click(button());
+    await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
+      expect.objectContaining({ message: "Set an upstream for main before pulling.", severity: "error" }),
+    ));
+  });
+
   it("searches beyond the first repository page and keeps the selected clone destination", async () => {
     vi.spyOn(api, "listFs").mockResolvedValue({ root: "/workspace", current: "/workspace", parent: null, entries: [] });
     vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
@@ -992,7 +1011,7 @@ describe("Chat approvals and image inputs", () => {
       }],
     });
     render(<WorkspaceTabs><ChatPane /></WorkspaceTabs>);
-    act(() => useAppStore.getState().openWebTab("https://example.org"));
+    act(() => useAppStore.getState().openFileTab(testSession.id, "readme.txt"));
     const approve = () => fireEvent.keyDown(window, { key: "a", code: "KeyA", altKey: true });
     approve();
     expect(resolvePermission).not.toHaveBeenCalled();
@@ -2060,6 +2079,7 @@ describe("UI primitives", () => {
   it.each([
     "Run mcp_meta-harness-switch_chat_read_messages",
     "mcp.meta-harness-switch.chat_read_messages",
+    "meta-harness-switch: chat_read_messages",
   ])("summarizes internal switch activity from %s", (title) => {
     const [entry] = groupTrajectoryEvents([{
       id: 1, turn_id: "turn", event_kind: "tool_call", created_at: 0,
@@ -2069,6 +2089,16 @@ describe("UI primitives", () => {
     expect(screen.getByText("Orchestrator read group chat messages")).toBeTruthy();
     expect(screen.queryByText(title)).toBeNull();
     expect(screen.queryByText("Input")).toBeNull();
+  });
+
+  it("opens GitHub links in a browser tab from a session", () => {
+    const url = "https://github.com/pan2013e/meta-harness/issues/12";
+    render(<MarkdownBlock content={`[GitHub issue](${url})`} sessionId="s_1" />);
+    const link = screen.getByRole("link", { name: "GitHub issue" });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(fireEvent.click(link)).toBe(true);
+    expect(useAppStore.getState().workspaceTabs).toEqual([]);
   });
 
   it("decodes per-terminal directory reports without interpreting other OSC notifications", () => {
@@ -2132,9 +2162,10 @@ describe("UI primitives", () => {
     useAppStore.setState({
       workspaceTabs: [
         { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
-        { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
+        { id: "other", kind: "session", sessionId: testSession.id, projectId: null, title: "Other tab" },
       ],
       activeTabId: "demo",
+      activeSession: testSession,
     });
     const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
     const demoFrame = () => container.querySelector<HTMLIFrameElement>('iframe[title="Port 8000 preview"]');
@@ -2204,8 +2235,8 @@ describe("UI primitives", () => {
     vi.stubGlobal("fetch", request);
     useAppStore.setState({ workspaceTabs: [
       { id: "demo", kind: "port", sessionId: "cached-chat", port: 8000, path: "/", title: "Port 8000 preview" },
-      { id: "other", kind: "web", url: "https://example.test", title: "Other tab" },
-    ], activeTabId: "demo" });
+      { id: "other", kind: "session", sessionId: testSession.id, projectId: null, title: "Other tab" },
+    ], activeTabId: "demo", activeSession: testSession });
     const { container } = render(<WorkspaceTabs>Chat</WorkspaceTabs>);
     const frame = () => container.querySelector('iframe[title="Port 8000 preview"]');
     await waitFor(() => expect(frame()).toBeTruthy());

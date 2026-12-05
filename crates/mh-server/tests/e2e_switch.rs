@@ -2963,6 +2963,120 @@ async fn start_test_server(
 }
 
 #[tokio::test]
+async fn pull_fast_forwards_only_the_clean_project_checkout() {
+    let (base, switch, _, server) = start_test_server(false).await;
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = temp.path().join("upstream");
+    let checkout = temp.path().join("checkout");
+    let session = temp.path().join("session");
+    std::fs::create_dir(&upstream).unwrap();
+    std::fs::write(upstream.join("tracked"), "original").unwrap();
+    init_git_repo(&upstream).await.unwrap();
+    recovery_fixture_git(
+        temp.path(),
+        &["clone", "--origin", "custom", "upstream", "checkout"],
+    )
+    .await;
+    recovery_fixture_git(&checkout, &["worktree", "add", "--detach", "../session"]).await;
+    let original = recovery_fixture_git(&checkout, &["rev-parse", "HEAD"]).await;
+    let project = switch
+        .store
+        .upsert_project("Checkout", checkout.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let pull = || {
+        http.post(format!("{base}/api/projects/{}/git-pull", project.id))
+            .send()
+    };
+    let branch = recovery_fixture_git(&checkout, &["branch", "--show-current"]).await;
+    let remote = recovery_fixture_git(
+        &checkout,
+        &["config", "--get", &format!("branch.{branch}.merge")],
+    )
+    .await;
+    recovery_fixture_git(&checkout, &["branch", "--unset-upstream"]).await;
+    let response = pull().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    assert!(response.text().await.unwrap().contains("Set an upstream"));
+    recovery_fixture_git(
+        &checkout,
+        &["config", &format!("branch.{branch}.remote"), "custom"],
+    )
+    .await;
+    recovery_fixture_git(
+        &checkout,
+        &["config", &format!("branch.{branch}.merge"), &remote],
+    )
+    .await;
+
+    std::fs::write(upstream.join("tracked"), "upstream change").unwrap();
+    recovery_fixture_git(&upstream, &["commit", "-am", "Advance upstream"]).await;
+    std::fs::write(checkout.join("untracked"), "local data").unwrap();
+    let response = pull().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("uncommitted changes")
+    );
+    assert_eq!(
+        recovery_fixture_git(&checkout, &["rev-parse", "HEAD"]).await,
+        original
+    );
+    std::fs::remove_file(checkout.join("untracked")).unwrap();
+
+    assert!(pull().await.unwrap().status().is_success());
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("tracked")).unwrap(),
+        "upstream change"
+    );
+    assert_eq!(
+        recovery_fixture_git(&session, &["rev-parse", "HEAD"]).await,
+        original
+    );
+    assert!(
+        pull()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("up to date")
+    );
+
+    recovery_fixture_git(
+        &checkout,
+        &["commit", "--allow-empty", "-m", "Local commit"],
+    )
+    .await;
+    let local = recovery_fixture_git(&checkout, &["rev-parse", "HEAD"]).await;
+    assert!(
+        pull()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("ahead of its upstream")
+    );
+    recovery_fixture_git(
+        &upstream,
+        &["commit", "--allow-empty", "-m", "Remote commit"],
+    )
+    .await;
+    let response = pull().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    assert!(response.text().await.unwrap().contains("have diverged"));
+    assert_eq!(
+        recovery_fixture_git(&checkout, &["rev-parse", "HEAD"]).await,
+        local
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn internal_mcp_uses_the_current_turn_role_and_session_scope() {
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
     let repo = temp.path().join("scope-project");
@@ -4527,7 +4641,7 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         rt.wait_for_graph.lock().await.clear();
     }
 
-    // 5. Verify trajectory_read produces an inline ActivityPill
+    // 5. Verify trajectory_read appears in turn steps without a standalone chat row.
     let trajs = switch
         .store
         .list_trajectories(&session_id, Some("codex"), 10)
@@ -4565,10 +4679,23 @@ async fn e2e_parallel_worktrees_consult_cycle_trajectory_orchestrator_and_promot
         .unwrap();
     let msgs_after_read = switch.store.list_messages(&session_id, None, 100).unwrap();
     assert!(
-        msgs_after_read.iter().any(
-            |m| m.kind == MessageKind::ActivityPill && m.content.contains("claude read @codex")
-        )
+        !msgs_after_read
+            .iter()
+            .any(|m| m.kind == MessageKind::ActivityPill)
     );
+    let read_turn = switch
+        .store
+        .list_trajectories(&session_id, Some("claude"), 1)
+        .unwrap()
+        .remove(0);
+    let events = switch
+        .store
+        .list_trajectory_events(&read_turn.turn_id)
+        .unwrap();
+    assert!(events.iter().any(|event| event.payload["title"]
+        == "meta-harness-switch: trajectory_read"
+        && event.payload["status"] == "completed"
+        && event.payload["rawInput"]["arguments"]["turn_id"] == codex_turn));
 
     // 6. Test Orchestrator quota-aware dispatch + 429 cooldown avoidance + curated memory
     switch.quota.mark_rate_limited("codex", 600).await;

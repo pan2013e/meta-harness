@@ -175,6 +175,8 @@ export function ChatPane() {
       if (m.kind === "permission_card" && !pendingIds.has(String(m.metadata.request_id))) continue;
       if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
       if (m.turn_id && (m.kind === "text" || m.kind === "user_question")) turns.add(m.turn_id);
+      // Older sessions stored a chat row for each trajectory page. Steps already show the calls.
+      if (m.kind === "activity_pill" && typeof m.metadata.reader === "string" && typeof m.metadata.owner === "string") continue;
       if (m.kind === "activity_pill" && typeof m.metadata.skill_id === "string") {
         if (m.turn_id) {
           const names = legacySkills.get(m.turn_id) ?? [];

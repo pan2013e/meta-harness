@@ -900,6 +900,43 @@ pub async fn git_init_project(
     })))
 }
 
+pub async fn git_pull_project(
+    State(state): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+) -> ApiResult<Value> {
+    // Finish any in-flight checkout update even if the browser disconnects.
+    tokio::spawn(async move {
+        let project = state
+            .switch
+            .store
+            .get_project(&project_id)
+            .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+        if project.kind == mh_core::ProjectKind::Ssh || !project.is_git_repo {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Pull requires a local Git project.",
+            ));
+        }
+        let root = state
+            .switch
+            .project_directory(&project.root_path)
+            .map_err(map_switch_err)?;
+        require_repository_root(&root).await?;
+        let message =
+            mh_acp::worktree::pull_project_checkout(&root, state.auth.workspace_root.is_some())
+                .await
+                .map_err(|error| match error {
+                    mh_acp::AcpError::Timeout(_) => {
+                        err_resp(StatusCode::GATEWAY_TIMEOUT, error.to_string())
+                    }
+                    _ => err_resp(StatusCode::CONFLICT, error.to_string()),
+                })?;
+        Ok(Json(json!({ "message": message })))
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
 pub async fn delete_project(
     State(state): State<AppState>,
     AxumPath(project_id): AxumPath<String>,

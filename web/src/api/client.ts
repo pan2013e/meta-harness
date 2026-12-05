@@ -531,6 +531,11 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/git-init`,
       { method: "POST" }
     ),
+  gitPullProject: (projectId: string) =>
+    apiFetch<{ message: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/git-pull`,
+      { method: "POST" }
+    ),
   deleteProject: (projectId: string) =>
     apiFetch<{ deleted: boolean; harness_warnings?: string[] }>(
       `/api/projects/${encodeURIComponent(projectId)}`,

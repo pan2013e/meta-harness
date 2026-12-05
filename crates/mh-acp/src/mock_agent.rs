@@ -751,7 +751,27 @@ async fn handle_prompt(
                 true
             };
             if allowed {
-                match invoke_mcp_bridge(spec, &cwd, &tool, args_json).await {
+                let result = invoke_mcp_bridge(spec, &cwd, &tool, args_json.clone()).await;
+                let server = spec["name"].as_str().unwrap_or_default();
+                let failed = result
+                    .as_ref()
+                    .map_or(true, |value| value["isError"] == true);
+                write_json(&stdout, json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": format!("mock-mcp-{tool}"),
+                            "title": format!("{server}: {tool}"),
+                            "kind": "execute",
+                            "status": if failed { "failed" } else { "completed" },
+                            "rawInput": { "server": server, "tool": tool, "arguments": args_json },
+                        }
+                    }
+                })).await;
+                match result {
                     Ok(res) => reply = format!("MCP {tool} ok: {res}"),
                     Err(e) => reply = format!("MCP {tool} err: {e}"),
                 }

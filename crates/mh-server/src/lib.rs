@@ -274,6 +274,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::git_init_project),
         )
         .route(
+            "/api/projects/{id}/git-pull",
+            post(routes::git_pull_project),
+        )
+        .route(
             "/api/projects/{id}/sessions",
             get(routes::list_sessions).post(routes::create_session),
         )

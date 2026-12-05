@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Open external chat links in the browser, and show trajectory reads in turn steps with readable Codex switch tool labels.
+- Add **Pull from upstream** for local Git projects. The primary checkout can fast-forward without changing session worktrees.
+
 - Preserve virtual checkouts and their backing when mount rollback cannot remove them. Allow a skill uninstall to finish on retry after its files have already been removed.
 
 - Keep a virtual worktree's blob cache pinned until a background write finishes, including when the request is cancelled.

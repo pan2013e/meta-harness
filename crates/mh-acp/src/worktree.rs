@@ -1985,12 +1985,9 @@ async fn project_checkout(
     .iter()
     .any(|name| git_dir.join(name).exists())
     {
-        Some(
-            "Finish the Git operation already in progress in this checkout before promoting."
-                .into(),
-        )
+        Some("Finish the Git operation already in progress in this checkout.".into())
     } else if dirty {
-        Some("The checkout has uncommitted changes. Commit or stash them before promoting.".into())
+        Some("The checkout has uncommitted changes. Commit or stash them before continuing.".into())
     } else if let Some(head) = &head_sha {
         if head == baseline {
             None
@@ -2029,6 +2026,115 @@ async fn clean_target(
         return Err(AcpError::Git("The target branch changed after review. Refresh the diff and review the new target before promoting.".into()));
     }
     Ok(head)
+}
+
+/// Fetch the checked-out branch's upstream and advance only the primary checkout.
+pub async fn pull_project_checkout(
+    root: &Path,
+    remote_container: bool,
+) -> Result<String, AcpError> {
+    let branch = git_value(root, &["branch", "--show-current"]).await?;
+    if branch.is_empty() {
+        return Err(AcpError::Git("Check out a branch before pulling.".into()));
+    }
+    let head = git_value(root, &["rev-parse", "--verify", "HEAD"]).await?;
+    clean_target(root, &branch, &head, Some(&head)).await?;
+
+    let upstream_fields = git_value(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await?;
+    let fields: Vec<_> = upstream_fields.split('\0').collect();
+    let [remote, source, upstream] = fields.as_slice() else {
+        return Err(AcpError::Git(
+            "Could not resolve the configured upstream.".into(),
+        ));
+    };
+    if remote.is_empty() || source.is_empty() || upstream.is_empty() {
+        return Err(AcpError::Git(format!(
+            "Set an upstream for {branch} before pulling."
+        )));
+    }
+    if *remote != "." {
+        if !upstream.starts_with("refs/remotes/") || !source.starts_with("refs/heads/") {
+            return Err(AcpError::Git(
+                "Pull requires an upstream remote-tracking branch.".into(),
+            ));
+        }
+        let refspec = format!("+{source}:{upstream}");
+        let mut fetch = workspace_git(
+            root,
+            &[
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--no-prune",
+                "--no-recurse-submodules",
+                "--no-auto-gc",
+                "--no-write-fetch-head",
+                "--refmap=",
+                "--",
+                remote,
+                &refspec,
+            ],
+        );
+        let protocols = if !remote_container {
+            "https:http:ssh:file"
+        } else if std::env::var_os("MH_ALLOW_REMOTE_SSH").as_deref() == Some("1".as_ref()) {
+            fetch.env(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
+            );
+            "https:http:ssh"
+        } else {
+            "https:http"
+        };
+        fetch
+            .env("GIT_ALLOW_PROTOCOL", protocols)
+            .env("GIT_TERMINAL_PROMPT", "0");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            review::git_prefix(fetch, 8192),
+        )
+        .await
+        .map_err(|_| AcpError::Timeout("Fetching the project upstream".into()))??;
+    }
+    let target = git_value(
+        root,
+        &["rev-parse", "--verify", &format!("{upstream}^{{commit}}")],
+    )
+    .await?;
+    let output = git_output(root, &["merge-base", &head, &target]).await?;
+    let base = String::from_utf8_lossy(&output.stdout);
+    let ancestor = match output.status.code() {
+        Some(0) => base.trim(),
+        Some(1) => "",
+        _ => {
+            return Err(AcpError::Git(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+    };
+    if ancestor == target {
+        clean_target(root, &branch, &head, Some(&head)).await?;
+        return Ok(if head == target {
+            format!("{branch} is up to date.")
+        } else {
+            format!("{branch} is ahead of its upstream. No update needed.")
+        });
+    }
+    if ancestor != head {
+        return Err(AcpError::Git(format!(
+            "{branch} and its upstream have diverged. Pull requires a fast-forward."
+        )));
+    }
+    update_checkout(root, &branch, &head, &target, Some(&target)).await?;
+    Ok(format!("Updated {branch} to its upstream."))
 }
 
 /// Hold Git's actual index.lock across both checkout and ref publication. A

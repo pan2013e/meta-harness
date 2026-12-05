@@ -55,7 +55,7 @@ Set `MH_MAX_BACKEND_MEMORY_MIB` before launch or pass `--max-backend-memory-mib`
 
 ![Example group chat with an orchestrator dispatch and a conversation between agents](docs/media/workspace-chat.png)
 
-Use the tabs in the header to switch between a chat, its previews, and its shell.
+Use the tabs in the header to switch between a chat, its previews, its whiteboard, and its shell.
 
 ### Connect GitHub
 
@@ -63,7 +63,7 @@ Open **Settings → GitHub** to sign in with [GitHub CLI](https://cli.github.com
 
 Container agents have a separate access switch that defaults to off. Review the [GitHub account and permission details](docs/USAGE.md#connect-github) before enabling it. An SSH workspace uses the SSH host's own Git credentials.
 
-The [usage guide](docs/USAGE.md) covers approvals, follow-up questions, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
+The [usage guide](docs/USAGE.md) covers approvals, follow-up questions, whiteboards, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
 
 ### Upgrades and support
 

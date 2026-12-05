@@ -29,8 +29,9 @@ Every design decision must uphold these core specifications (finalized during de
      - **Async Group-Chat Messaging** (`@mention` / `chat_send_message`, queued if recipient is busy). Show direct peer recipients in chat and preserve chronological reply segments under one trajectory per turn.
      - **Synchronous Mid-Turn Consults** (`peer_consult`), allowing an active harness to pause mid-turn and await an answer from an idle peer, protected by a **Wait-For Graph cycle detector** so circular consults never deadlock.
      - **Peer Trajectory Inspection** (`trajectory_list` / `trajectory_read`).
+     - **Collaborative Whiteboards** (`whiteboard_list`, `whiteboard_read`, `whiteboard_mutate`, `whiteboard_create_board`), enforcing optimistic revision checks, human-card lock protection, and zero-token prompt injection when boards are empty or unchanged.
      - **User questions** through session-scoped `elicitation/create` forms or `user_ask_question`. Keep answers explicit and cancel open requests with their turns.
-   - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads). Trajectory reads appear in the reader's turn Steps.
+   - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads). Whiteboard edits post clickable update pills in chat. Trajectory reads appear in the reader's turn Steps.
    - Scope the MCP catalog and call authorization to the member's current turn role, session isolation, and access to project memory. A configured orchestrator can take an executor turn with the executor catalog.
 4. **`@mention` Routing + Autonomous Quota-Aware Orchestrator**:
    - A leading `@<handle>` recipient list routes directly to those members. Keep body mentions in the instruction. Ambiguous inline references may use a short, hidden orchestrator pass constrained to the mentioned session members.
@@ -101,7 +102,7 @@ Keep crates decoupled with strict unidirectional dependencies:
 ```text
 mh-core       (domain DTOs, mention parsing, wait-for graph, paths & scoped file access, configuration, token estimation)
   ▲
-mh-store      (SQLite + FTS5 schema, migrations, sessions, members, messages, trajectories, episodic memory)
+mh-store      (SQLite + FTS5 schema, migrations, sessions, members, messages, trajectories, episodic memory, whiteboards)
   ▲
 mh-vfs        (TreeSource, blob cache, sparse overlay, filesystem drivers)
   ▲
@@ -116,13 +117,14 @@ Frontend (`web/`):
 ```text
 web/src/
 ├── api/          # Typed REST client, auth token handler & multiplexed WS client with auto-reconnect
-├── store/        # Normalized Zustand store (`useAppStore.ts`: projects, sessions, chat, diff, trajectories, quotas, memory, skills)
+├── store/        # Normalized Zustand store (`useAppStore.ts`: projects, sessions, chat, diff, trajectories, quotas, memory, whiteboards, skills)
 ├── components/
-│   ├── sidebar/  # Project picker, Quick Sessions, session list, and session actions
-│   ├── chat/     # Virtualized messages, consult threads, turn Steps, dispatch and permission cards, and @mention composer
-│   ├── drawer/   # Trajectory rendering and event grouping
-│   ├── modals/   # Global settings, memory, diff review, folder picker, and file previews
-│   └── common/   # Accessible UI primitives, keyboard shortcuts, status badges
+│   ├── sidebar/    # Project picker, Quick Sessions, session list, and session actions
+│   ├── chat/       # Virtualized messages, consult threads, turn Steps, dispatch and permission cards, and @mention composer
+│   ├── drawer/     # Trajectory rendering and event grouping
+│   ├── whiteboard/ # Collaborative pan/zoom canvas, cards, Mermaid diagrams, history, and export
+│   ├── modals/     # Global settings, memory, diff review, folder picker, and file previews
+│   └── common/     # Accessible UI primitives, workspace tabs, keyboard shortcuts, status badges
 └── types/        # Shared wire DTOs mirroring Rust serde types
 ```
 

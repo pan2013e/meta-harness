@@ -1,6 +1,6 @@
 # Meta-Harness Usage Guide
 
-This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, reviewing diffs, previewing files, using the built-in terminal, and configuring profiles, personas, memory, and storage.
+This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, reviewing diffs, previewing files, collaborating on project whiteboards, using the built-in terminal, and configuring profiles, personas, memory, and storage.
 
 ---
 
@@ -73,7 +73,7 @@ Storage totals include those recovered Quick Session files. Moving a repository 
 
 Use **Pin** in the same menu to keep a chat above unpinned chats in the project, **Export** to download the transcript, trajectories, and images as JSON, or **Copy Session ID** to paste a linked reference in another chat. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. For other participants, including Antigravity CLI versions without ACP fork support, the fork names the affected agents in chat. They start fresh native conversations using the copied transcript on their next turn.
 
-Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. Web links in chat open web tabs, which offer **Open in browser** for sites that block embedded viewing.
+Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. External web links in chat open in your browser.
 
 **New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs during the current app session. The chat appears in the sidebar after the first message is sent.
 
@@ -113,8 +113,8 @@ Harnesses start from their assigned worktree or the shared workspace. Commit pro
 
 While working concurrently, harnesses collaborate through Meta-Harness's built-in switch:
 
-- **Async Handoffs** A harness can `@mention` peers in group chat to trigger follow-up turns, up to the session's hop limit. Direct messages sent through the switch show a **To @handle** label. Agents see longer previews of recent handoffs and can retrieve the full text from chat when a preview is clipped.
-- **Synchronous Consults (`Sync Consult`)** In isolated worktrees, an active harness can ask an idle peer a question mid-turn and receive the answer before continuing. The switch rejects deadlock cycles. Shared-folder chats use async handoffs.
+- **Async Handoffs:** A harness can `@mention` peers in group chat to trigger follow-up turns, up to the session's hop limit. Direct messages sent through the switch show a **To @handle** label. Agents see longer previews of recent handoffs and can retrieve the full text from chat when a preview is clipped.
+- **Synchronous Consults (`Sync Consult`):** In isolated worktrees, an active harness can ask an idle peer a question mid-turn and receive the answer before continuing. The switch rejects deadlock cycles. Shared-folder chats use async handoffs.
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
 - **Trajectory inspection.** When an active harness reads a peer's recorded turn activity, the call appears in the reader's turn Steps.
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, Codex image inspections, and skills are shown in those steps.
@@ -126,7 +126,7 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
 
 - **Atomic Pills:** `@mentions`, `/commands`, and `/skills` convert into indivisible pills (delete cleanly with a single `Backspace` or click `×`).
   - **Workflow pills** *(passed cleanly as directives)*: `/plan`, `/review`, `/test`, `/fix`
-  - **Action pills** *(execute workspace actions immediately)*: `/compact` *(condense older chat context into working summary)*, `/diff`, `/shell`, `/memory`, `/new`, `/archive`
+  - **Action pills** *(execute workspace actions immediately)*: `/compact` *(condense older chat context into working summary)*, `/diff`, `/shell`, `/whiteboard`, `/memory`, `/new`, `/archive`
   - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read enabled skills automatically during a turn.
 - **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab.
 - **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too when the addressed harness supports image inputs.
@@ -187,7 +187,9 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 
 ---
 
-## 5. Project Memory
+## 5. Project Memory & Collaborative Whiteboards
+
+### Project Memory
 
 Open **Memory** in the top header (or type `/memory`) to view and curate project-wide knowledge stored locally for the project:
 
@@ -195,6 +197,15 @@ Open **Memory** in the top header (or type `/memory`) to view and curate project
 
 - **Recent Jobs ("Who Did What"):** Automatically summarizes completed turns across sessions, including the responsible harness, model, touched modules, and outcome. Pin important entries to keep them prioritized.
 - **Pinned Architecture & Rules:** Record durable team conventions, ownership notes, or API contracts. Use **Edit fact** to update a note in place or delete it when it no longer applies. Agents can revise their own and other agent-authored facts using the current revision. Search covers both current facts and historical jobs.
+
+### Project Whiteboard
+
+Open **Whiteboard** in the top header (or type `/whiteboard`) to collaborate visually with your agents on a shared canvas. Project boards are shared across all sessions of the same project; Quick Sessions get their own local boards.
+
+- **Side-by-side or tabbed view:** On wide screens, toggle the resizable split pane to keep the whiteboard beside the chat. On narrower viewports, the whiteboard opens as a workspace tab.
+- **Rich visual cards & connections:** Pan and zoom across an infinite canvas with Markdown notes, interactive task checklists (with `@member` assignees), clickable file/line code references, Mermaid diagrams, group frames, and labeled connectors. Click a code reference card to jump straight to that file preview.
+- **Live agent collaboration & lock protection:** Agents can read and update the active board during their turns, posting clickable update pills in chat that jump directly to changed cards. Cards you create or edit are lock-protected so agents cannot overwrite or delete them without permission.
+- **History, export, & promotion:** Browse revision history and restore an earlier snapshot at any time, export a board as Markdown or JSON, or promote a project board card directly into **Project Memory** as a pinned fact.
 
 ---
 
@@ -213,20 +224,21 @@ Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** me
 - **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
 - **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
   - **Git skill updates:** Use **Check for updates** on a Git-installed skill. Review any local-edit notice before applying an update, which replaces that skill’s files and preserves its enabled setting.
-- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, tune **Agent hop limit** (`2–16`), and prune saved command allow-rules.
+- **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), configure post-merge checks, seed directories, and **Workspace backend** (native vs. virtual worktrees), and prune saved command allow-rules.
 - **Appearance:** Switch between **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, and **Paper Daylight**.
 - **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
 - **Network:** Shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup; Docker Compose supports `MH_OUTBOUND_PROXY`.
   - **Browser to Meta-Harness** *(browser UI)*: Click **Test connection** to measure median round-trip latency between the browser and the server.
   - **Service latency:** Measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
   - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
+- **GitHub:** Sign in via GitHub CLI for **Clone repository**, optionally configure Git HTTPS credentials (`gh auth setup-git`), and (in Docker) manage the opt-in **Allow container agents to use GitHub** switch. [Connect GitHub](#connect-github)
 - **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
 - **Storage & Data:**
-  - View itemized disk usage across the session database, active project worktrees, Quick Sessions, archived sessions, and orphan caches.
-  - Run **Clear Caches & Orphans** or **Delete Archived Sessions**.
+  - View itemized disk usage across the session database (including upgrade backups), active project worktrees, Quick Sessions, archived sessions, blob cache, and orphan caches.
+  - Review or discard **Private session recovery bundles**, and run **Clear Caches & Orphans** or **Delete Archived Sessions**.
   - **Settings backup:** Export/import versioned JSON containing your theme, harness model defaults, quota preferences, global personas, and active-profile harness configuration files edited in Meta-Harness *(store backups privately, as edited harness configs may contain credentials)*.
-- **About:** Displays app version, 6-character build commit, and repository link. Open third-party license notices in the read-only viewer.
+- **About:** Displays app version, 6-character build commit, and repository link. Check for updates (macOS), run **Export diagnostics**, or open third-party license notices in the read-only viewer.
 
 ### Session settings
 

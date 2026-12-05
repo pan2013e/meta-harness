@@ -33,9 +33,13 @@ npm --prefix web ci
 Because Meta-Harness uses Git worktrees (`.meta-harness/worktrees/<session_id>/_integration` and `_exec_<handle>`):
 
 1. **Use a separate development instance.** Set `MH_DATA_DIR`, `MH_CONFIG_DIR`, and `MH_WORKSPACE_DIR` to test directories. Launch with `--bind 127.0.0.1:<FREE_PORT> --no-open --no-tray`. The instance then uses its own settings and database and leaves any existing server on port `4410` available. For hot reload, run `npm --prefix web run dev`. Set both proxy targets in your local `web/vite.config.ts` to the test backend port when it differs from `4410`.
-2. **Rebuild `web/dist` before embedding:** `crates/mh-server/src/lib.rs` embeds `../../web/dist` via `RustEmbed` at compile time. Whenever files under `web/` change, run `npm --prefix web run build` BEFORE `cargo build` or `cargo test --locked --workspace`.
-3. **Mirror DTO changes across Rust & TypeScript:** Keep serde field names in `crates/mh-core/src/domain.rs` (and `crates/mh-core/src/skills.rs`) aligned 1:1 with `web/src/types/api.ts` and `web/src/api/client.ts`.
-4. **Normalize paths and skill hashes across operating systems.** Use `/` for workspace-relative paths in stored or wire data. Normalize CRLF to LF when hashing skill text so repository checkout settings yield the same skill fingerprint.
+2. **Inside a Docker agent executor, use `scripts/test-in-executor.sh`:** Container executors run with private Git state (`GIT_DIR`/`GIT_INDEX_FILE`), so running tests that create temporary Git fixtures directly can conflict with the executor's Git environment. Use the checkout's fixture runner instead:
+   - `bash scripts/test-in-executor.sh --probe` — check executor fixture readiness.
+   - `bash scripts/test-in-executor.sh --check` — run version check, frontend checks/build, Rust fmt/clippy, and `mh-core`/`mh-store` tests.
+   - `bash scripts/test-in-executor.sh -- <cmd>` — run targeted tests in an isolated `target/` fixture dir with repository-specific Git variables cleared only in the subprocess, while verifying the executor's `HEAD` and status remain unchanged. Keep ordinary Git operations in the executor's original environment.
+3. **Rebuild `web/dist` before embedding:** `crates/mh-server/src/lib.rs` embeds `../../web/dist` via `RustEmbed` at compile time. Whenever files under `web/` change, run `npm --prefix web run build` BEFORE `cargo build` or `cargo test --locked --workspace`.
+4. **Mirror DTO changes across Rust & TypeScript:** Keep serde field names in `crates/mh-core/src/domain.rs`, `crates/mh-core/src/whiteboard.rs`, and `crates/mh-core/src/skills.rs` aligned 1:1 with `web/src/types/api.ts` and `web/src/api/client.ts`.
+5. **Normalize paths and skill hashes across operating systems.** Use `/` for workspace-relative paths in stored or wire data. Normalize CRLF to LF when hashing skill text so repository checkout settings yield the same skill fingerprint.
 
 ---
 

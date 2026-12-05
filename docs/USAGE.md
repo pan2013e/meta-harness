@@ -1,6 +1,6 @@
 # Meta-Harness Usage Guide
 
-This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, reviewing diffs, previewing files, collaborating on project whiteboards, using the built-in terminal, and configuring profiles, personas, memory, and storage.
+This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, reviewing diffs, previewing files, collaborating on Sketchboards, using the built-in terminal, and configuring profiles, personas, memory, and storage.
 
 ---
 
@@ -73,6 +73,8 @@ Storage totals include those recovered Quick Session files. Moving a repository 
 
 Use **Pin** in the same menu to keep a chat above unpinned chats in the project, **Export** to download the transcript, trajectories, and images as JSON, or **Copy Session ID** to paste a linked reference in another chat. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. For other participants, including Antigravity CLI versions without ACP fork support, the fork names the affected agents in chat. They start fresh native conversations using the copied transcript on their next turn.
 
+Use **Fork from here** below an agent reply in a Git-backed project chat to copy the conversation through that reply. The new chat uses the current committed worktrees and starts fresh harness conversations with the copied history.
+
 Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. External web links in chat open in your browser.
 
 **New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs during the current app session. The chat appears in the sidebar after the first message is sent.
@@ -80,6 +82,8 @@ Chat tabs share the workspace header with the chat controls. Use the close butto
 ---
 
 ## 2. Multi-Agent Group Chat & Routing
+
+Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. The **Side chats** button in the parent group chat lets you open or delete its side chats. The agent uses the parent’s integration folder and can read the parent’s current chat and turn Steps through MCP. Its own conversation is saved separately. Use **Split** on a wide screen or **Chat** to return to the parent.
 
 ### Addressing Harnesses
 
@@ -132,8 +136,8 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
 - **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too when the addressed harness supports image inputs.
 - Start a message with `/compact` to summarize the conversation. Follow it with a task or an image to start the next turn from that summary. You can discuss or quote `/compact` elsewhere in a message.
 - **Approval Modes:**
-  - **Require approval** is the default. Edit files in the workspace and ask before external edits, Internet access, and shell commands that require review.
-  - **Approve for me** uses the harness's automatic review where available. Otherwise, the harness and broker approve routine local operations and can still ask for a decision.
+  - **Require approval** allows workspace edits and asks before operations that require review.
+  - **Approve for me** is the default for new chats and uses the harness's automatic review where available. Otherwise, the harness and broker approve routine local operations and can still ask for a decision.
   - **Full access** lets the harness edit files and use the network without routine prompts, subject to any provider or administrator restrictions.
   - The mode applies to each persona's next turn. Built-in Meta-Harness collaboration tools are approved automatically in every mode, subject to role and dispatch checks.
   - Use `Alt+A` to allow once or `Alt+R` to deny. The card disappears after the decision.
@@ -198,14 +202,15 @@ Open **Memory** in the top header (or type `/memory`) to view and curate project
 - **Recent Jobs ("Who Did What"):** Automatically summarizes completed turns across sessions, including the responsible harness, model, touched modules, and outcome. Pin important entries to keep them prioritized.
 - **Pinned Architecture & Rules:** Record durable team conventions, ownership notes, or API contracts. Use **Edit fact** to update a note in place or delete it when it no longer applies. Agents can revise their own and other agent-authored facts using the current revision. Search covers both current facts and historical jobs.
 
-### Project Whiteboard
+### Sketchboard
 
-Open **Whiteboard** in the top header (or type `/whiteboard`) to collaborate visually with your agents on a shared canvas. Project boards are shared across all sessions of the same project; Quick Sessions get their own local boards.
+Open **Sketchboard** in the top header or type `/sketchboard`. Project chats share their project's boards, and Quick Sessions have their own boards.
 
-- **Side-by-side or tabbed view:** On wide screens, toggle the resizable split pane to keep the whiteboard beside the chat. On narrower viewports, the whiteboard opens as a workspace tab.
+- **Workspace view:** Sketchboard opens in a full tab. On wide screens, use **Split** to keep it beside the chat. **Return to chat** takes you back to the conversation.
 - **Rich visual cards & connections:** Pan and zoom across an infinite canvas with Markdown notes, interactive task checklists (with `@member` assignees), clickable file/line code references, Mermaid diagrams, group frames, and labeled connectors. Click a code reference card to jump straight to that file preview.
-- **Live agent collaboration & lock protection:** Agents can read and update the active board during their turns, posting clickable update pills in chat that jump directly to changed cards. Cards you create or edit are lock-protected so agents cannot overwrite or delete them without permission.
-- **History, export, & promotion:** Browse revision history and restore an earlier snapshot at any time, export a board as Markdown or JSON, or promote a project board card directly into **Project Memory** as a pinned fact.
+- **Live agent collaboration & lock protection:** Agents can use the board during their turns. Open a turn's **Steps** to see clickable board updates. Cards you create or edit are protected from agent overwrites and deletion.
+- **Editing and sharing:** Right-click the canvas, a card, or a connection for editing actions. The Mermaid editor includes controls for adding flowchart nodes and connections. Quote a board or card to insert a linked pill into the composer.
+- **History, export, & promotion:** Review what each revision changed and restore an earlier snapshot. Export a board as Markdown or JSON, or promote a project board card into **Project Memory** as a pinned fact.
 
 ---
 

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.2.0
+
+Meta-Harness 1.2.0 improves Sketchboard editing and adds read-only side chats within group chats.
+
+### Install or upgrade
+
+- **Apple Silicon** — Download the unsigned `meta-harness-desktop-macos-arm64.dmg` from the release assets. Follow the [installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.2.0/README.md#install-on-apple-silicon).
+- **Linux AMD64 and ARM64** — Use `ghcr.io/pan2013e/meta-harness:1.2.0` and follow the [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.2.0/docs/REMOTE.md). Back up persistent volumes before upgrading.
+- **Windows x64** — Install through the [Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC). The signed AppX is attached to the release after the matching Store version is public.
+
+### Sketchboard and chat
+
+- Call collaborative boards Sketchboards in the app. Open them in full tabs, edit flowcharts with diagram controls and a live preview, and use right-click actions on cards, connections, and the canvas. History names edit actions and omits no-ops. New cards avoid overlap, Arrange recenters the view, and wheel zoom stays on the canvas.
+- Link or quote Sketchboards and cards in chat, and open agent edits from their turn Steps. Agents may use Sketchboard proactively for plans, diagrams, and checklists.
+- Copy a completed agent reply as Markdown, reply with the agent already mentioned, or fork a Git-backed project chat from that reply.
+- Start a read-only side chat with `/btw` or `/side`. Its agent uses the parent's integration folder and can read the latest parent messages and trajectories. Sketchboard, side chats, and Web Shell can split beside chat on wide screens.
+- Use **Approve for me** as the default for new chats, regroup Settings, and keep browser-level pan and zoom from moving the app.
+
 ## 1.1.1
 
 Meta-Harness 1.1.1 adds collaborative whiteboards and improves SSH project setup, agent handoffs, and workspace recovery.

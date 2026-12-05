@@ -454,6 +454,7 @@ details[open] > summary .details-chevron {
 .sign-in button:disabled { opacity: .55; }
 
 html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; }
+html { touch-action: pan-x pan-y; }
 html { background: var(--mh-panel); }
 body { margin: 0; }
 .app-frame {
@@ -497,4 +498,17 @@ body { margin: 0; }
   @keyframes mh-appear { from { opacity: 0; translate: 0 3px; } to { opacity: 1; translate: 0 0; } }
   @keyframes mh-drawer { from { opacity: .55; translate: -14px 0; } to { opacity: 1; translate: 0 0; } }
   @keyframes mh-loading { from { opacity: .55; } to { opacity: 1; } }
+}
+.sketchboard-pane {
+  container: sketchboard / inline-size;
+}
+
+.sketchboard-label {
+  display: none;
+}
+
+@container sketchboard (min-width: 630px) {
+  .sketchboard-label {
+    display: inline;
+  }
 }

@@ -352,6 +352,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::compact_session_handler),
         )
         .route("/api/sessions/{id}/fork", post(routes::fork_session))
+        .route(
+            "/api/sessions/{id}/side-chats",
+            get(routes::list_side_chats).post(routes::create_side_chat),
+        )
         .route("/api/sessions/{id}/export", get(routes::export_session))
         .route(
             "/api/sessions/{id}/reference",

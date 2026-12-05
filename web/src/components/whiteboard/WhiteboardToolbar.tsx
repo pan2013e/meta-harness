@@ -8,6 +8,8 @@ import {
   Download,
   History,
   LayoutGrid,
+  Link2,
+  MessageSquareQuote,
   Maximize2,
   Pencil,
   Pin,
@@ -20,6 +22,7 @@ import {
 } from "lucide-react";
 import type { WhiteboardDetail, WhiteboardRevisionEntry, WhiteboardSummary } from "../../types/api";
 import { HistoryPopover } from "./HistoryPopover";
+import { sketchboardTitle } from "../../sketchboardLinks";
 
 export function WhiteboardToolbar({
   boards,
@@ -49,6 +52,8 @@ export function WhiteboardToolbar({
   onRestoreRevision,
   onExportDownload,
   onCopyMarkdown,
+  onCopyLink,
+  onQuote,
   onToggleSplit,
   onCloseSplit,
 }: {
@@ -79,6 +84,8 @@ export function WhiteboardToolbar({
   onRestoreRevision: (revision: number) => void;
   onExportDownload: (format: "markdown" | "json") => void;
   onCopyMarkdown: () => void;
+  onCopyLink: () => void;
+  onQuote: () => void;
   onToggleSplit: () => void;
   onCloseSplit?: () => void;
 }) {
@@ -93,7 +100,7 @@ export function WhiteboardToolbar({
   const isSessionFocused = Boolean(activeBoard && sessionActiveBoardId === activeBoard.id);
 
   return (
-    <div className="relative z-30 flex flex-wrap items-center justify-between gap-2 border-b border-line bg-panel px-2.5 py-1.5">
+    <div className="relative z-30 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line bg-panel px-2 py-1.5">
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Board selector dropdown */}
         <div className="relative">
@@ -107,7 +114,7 @@ export function WhiteboardToolbar({
             }}
             className="inline-flex max-w-52 items-center gap-1.5 rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-hover"
           >
-            <span className="truncate">{activeBoard?.title ?? "Select Whiteboard"}</span>
+            <span className="truncate">{activeBoard ? sketchboardTitle(activeBoard.title) : "Select Sketchboard"}</span>
             {activeBoard && (
               <span className="shrink-0 font-mono text-[10px] text-ink-muted">
                 r{activeBoard.revision}
@@ -186,7 +193,7 @@ export function WhiteboardToolbar({
                             className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
                           >
                             <span className="truncate font-medium">
-                              {b.title}
+                              {sketchboardTitle(b.title)}
                               {b.archived_at != null && " (archived)"}
                             </span>
                             <span className="shrink-0 font-mono text-[10px] text-ink-muted">
@@ -287,12 +294,12 @@ export function WhiteboardToolbar({
             }`}
           >
             <Pin className="h-3 w-3" />
-            <span className="hidden sm:inline">{isSessionFocused ? "Session active" : "Focus"}</span>
+            <span className="sketchboard-label">{isSessionFocused ? "Session active" : "Focus"}</span>
           </button>
         )}
 
         {/* Quick Search */}
-        <div className="relative hidden sm:block">
+        <div className="relative sketchboard-label">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-muted" />
           <input
             type="search"
@@ -336,7 +343,7 @@ export function WhiteboardToolbar({
           className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
         >
           <LayoutGrid className="h-3.5 w-3.5" />
-          <span className="hidden xl:inline">Arrange</span>
+          <span className="sketchboard-label">Arrange</span>
         </button>
 
         <div className="relative">
@@ -354,7 +361,7 @@ export function WhiteboardToolbar({
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
           >
             <History className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">History</span>
+            <span className="sketchboard-label">History</span>
           </button>
           {historyOpen && activeBoard && (
             <HistoryPopover
@@ -373,7 +380,7 @@ export function WhiteboardToolbar({
         <div className="relative">
           <button
             type="button"
-            title="Export whiteboard"
+            title="Export Sketchboard"
             disabled={!activeBoard}
             onClick={() => {
               setExportOpen((o) => !o);
@@ -383,10 +390,18 @@ export function WhiteboardToolbar({
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Export</span>
+            <span className="sketchboard-label">Export</span>
           </button>
           {exportOpen && activeBoard && (
             <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-line bg-panel p-1 shadow-xl">
+              <button type="button" onClick={() => { setExportOpen(false); onCopyLink(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
+                <Link2 className="h-3.5 w-3.5" /> Copy board link
+              </button>
+              <button type="button" onClick={() => { setExportOpen(false); onQuote(); }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
+                <MessageSquareQuote className="h-3.5 w-3.5" /> Quote board in chat
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -424,7 +439,7 @@ export function WhiteboardToolbar({
         {canSplit && (
           <button
             type="button"
-            title={isSplit ? "Open whiteboard as full tab" : "Dock whiteboard beside chat"}
+            title={isSplit ? "Open Sketchboard as full tab" : "Dock Sketchboard beside chat"}
             onClick={onToggleSplit}
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
           >
@@ -436,8 +451,8 @@ export function WhiteboardToolbar({
         {isSplit && onCloseSplit && (
           <button
             type="button"
-            aria-label="Close whiteboard split"
-            title="Close whiteboard pane"
+            aria-label="Close Sketchboard split"
+            title="Close Sketchboard pane"
             onClick={onCloseSplit}
             className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
           >

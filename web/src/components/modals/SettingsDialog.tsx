@@ -47,16 +47,16 @@ import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
 
 const allSections = [
+  ["session", "Session", Sliders],
   ["harnesses", "Harnesses & Models", Terminal],
   ["personas", "Global Personas", UserPlus],
   ["skills", "Skills", Sparkles],
-  ["session", "Session", Sliders],
-  ["appearance", "Appearance", Palette],
-  ["notifications", "Notifications", Bell],
-  ["network", "Network", Globe],
   ["github", "GitHub", Github],
+  ["network", "Network", Globe],
   ["authentication", "Authentication", KeyRound],
   ["packages", "Packages", Package],
+  ["appearance", "Appearance", Palette],
+  ["notifications", "Notifications", Bell],
   ["storage", "Storage & Data", HardDrive],
   ["about", "About", Info],
 ] as const satisfies ReadonlyArray<[SettingsSection, string, typeof X]>;
@@ -366,7 +366,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <nav
             ref={sectionNav}
             aria-label="Settings sections"
-            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-3 flex sm:flex-col gap-1 overflow-x-auto"
+            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-3 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
           >
             {sections.map(([id, label, Icon]) => (
               <button

@@ -1,19 +1,24 @@
 import { DownloadLink } from "./FileDownload";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Crown, Download, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
+import { Brain, Columns2, Crown, Download, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { ApiError, loadPortPreview, sessionFileUrl, type PortPreviewOpenResult } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type WorkspaceTab } from "../../store/useAppStore";
 import { FilePreview } from "../modals/FilePreviewModal";
-import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
+import { sketchboardTitle } from "../../sketchboardLinks";
 
 const WhiteboardPane = lazy(() => import("../whiteboard/WhiteboardPane").then((m) => ({ default: m.WhiteboardPane })));
+const loadWebShell = () => import("../chat/WebShellPane");
+const WebShellPane = lazy(() => loadWebShell().then((m) => ({ default: m.WebShellPane })));
+const loadSideChats = () => import("../chat/SideChatPane");
+const SideChatPane = lazy(() => loadSideChats().then((m) => ({ default: m.SideChatPane })));
+const SideChatsMenu = lazy(() => loadSideChats().then((m) => ({ default: m.SideChatsMenu })));
 
-const warmTerminal = () => { void preloadTerminal().catch(() => undefined); };
-const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, port: Globe, shell: Terminal, whiteboard: LayoutTemplate };
+const warmTerminal = () => { void loadWebShell().then((m) => m.preloadTerminal()).catch(() => undefined); };
+const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, port: Globe, shell: Terminal, whiteboard: LayoutTemplate, side: MessageCircle };
 const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-md p-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink sm:px-2";
 
-function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
+function returnToChat(tab: { projectId: string | null; sessionId: string }) {
   const state = useAppStore.getState();
   return state.activeProjectId === tab.projectId
     ? state.openSessionTab(tab.sessionId)
@@ -115,7 +120,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const {
     tabs, activeId, activateTab, closeTab, openShellTab, activeProjectId, activeSession, sessionLoading,
     pendingTitle, projectName, members, orchestrator, sessionDiff, memoryCount,
-    whiteboardSplitOpen, whiteboardSplitWidthPct, setWhiteboardSplitWidthPct,
+    whiteboardSplitOpen, whiteboardSplitWidthPct, setWhiteboardSplitWidthPct, splitWorkspaceTabId, setWorkspaceSplit,
     toggleWhiteboardWorkspace, activeWhiteboard, whiteboards,
     setSettingsOpen, setMemoryModalOpen, setDiffModalOpen, dockedCollapsed, toggleSidebar,
   } = useAppStore(useShallow((state) => ({
@@ -136,6 +141,8 @@ export function WorkspaceTabs({ children, navigation }: {
     sessionDiff: state.sessionDiffSummary,
     memoryCount: state.memoryJobs.length + state.memoryFacts.length,
     whiteboardSplitOpen: state.whiteboardSplitOpen,
+    splitWorkspaceTabId: state.splitWorkspaceTabId,
+    setWorkspaceSplit: state.setWorkspaceSplit,
     whiteboardSplitWidthPct: state.whiteboardSplitWidthPct,
     setWhiteboardSplitWidthPct: state.setWhiteboardSplitWidthPct,
     toggleWhiteboardWorkspace: state.toggleWhiteboardWorkspace,
@@ -163,7 +170,20 @@ export function WorkspaceTabs({ children, navigation }: {
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
   const showWhiteboardButton = activeProjectId != null || activeSession != null;
   const whiteboardCardCount = activeWhiteboard?.node_count ?? whiteboards[0]?.node_count ?? 0;
-  const showSplit = chatVisible && whiteboardSplitOpen && wideViewport && showWhiteboardButton;
+  const splitTab = tabs.find((tab) => tab.id === splitWorkspaceTabId);
+  const showExternalSplit = chatVisible && wideViewport && splitTab != null
+    && (splitTab.kind === "shell" || splitTab.kind === "side") && splitTab.sessionId === activeSession?.id;
+  const showBoardSplit = chatVisible && whiteboardSplitOpen && wideViewport && showWhiteboardButton;
+  const showSplit = showExternalSplit || showBoardSplit;
+  useEffect(() => {
+    if (wideViewport || !chatVisible) return;
+    if (splitTab && (splitTab.kind === "shell" || splitTab.kind === "side") && splitTab.sessionId === activeSession?.id) {
+      setWorkspaceSplit(null);
+      void activateTab(splitTab.id);
+    } else if (whiteboardSplitOpen && showWhiteboardButton) {
+      void useAppStore.getState().openWhiteboard({ preferSplit: false });
+    }
+  }, [wideViewport, chatVisible, splitTab, activeSession?.id, setWorkspaceSplit, activateTab, whiteboardSplitOpen, showWhiteboardButton]);
   const collapsed = navigation?.collapsed ?? dockedCollapsed;
   const stat = sessionDiff?.diff_stat;
   const showDiff = activeSession?.isolation_mode === "worktree_per_member" &&
@@ -178,7 +198,7 @@ export function WorkspaceTabs({ children, navigation }: {
       const tab = state.workspaceTabs.find(({ id }) => id === state.activeTabId);
       if (tab?.kind === "shell") {
         event.preventDefault();
-        void returnToShellChat(tab);
+        void returnToChat(tab);
       } else if ((!tab || tab.kind === "session") && state.activeSession && !state.sessionLoading) {
         event.preventDefault();
         state.openShellTab();
@@ -206,6 +226,7 @@ export function WorkspaceTabs({ children, navigation }: {
           const selected = tab.id === activeId;
           const loading = tab.kind === "session" && sessionLoading?.sessionId === tab.sessionId;
           const Icon = loading ? Loader2 : TAB_ICONS[tab.kind];
+          const title = tab.kind === "whiteboard" ? sketchboardTitle(tab.title) : tab.title;
           return (
             <div key={tab.id}
               onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
@@ -215,14 +236,14 @@ export function WorkspaceTabs({ children, navigation }: {
                 closeTab(tab.id);
               }}
               className={`flex max-w-52 shrink-0 items-center rounded-md ${selected ? "bg-brand-soft text-ink" : "text-ink-muted hover:bg-hover"}`}>
-              <button type="button" ref={selected ? selectedTab : undefined} title={tab.title} aria-current={selected ? "page" : undefined}
+              <button type="button" ref={selected ? selectedTab : undefined} title={title} aria-current={selected ? "page" : undefined}
                 aria-busy={loading || undefined}
                 className="flex min-w-0 items-center gap-1.5 py-1.5 pl-2 pr-1 text-xs"
                 onClick={() => void activateTab(tab.id)}>
                 <Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${loading ? "motion-safe:animate-spin" : ""}`} />
-                <span className="truncate">{tab.title}</span>
+                <span className="truncate">{title}</span>
               </button>
-              <button type="button" aria-label={`Close ${tab.title} tab`} onClick={() => closeTab(tab.id)}
+              <button type="button" aria-label={`Close ${title} tab`} onClick={() => closeTab(tab.id)}
                 className="mr-1 rounded p-1 hover:bg-hover hover:text-ink">
                 <X className="h-3 w-3" />
               </button>
@@ -258,18 +279,31 @@ export function WorkspaceTabs({ children, navigation }: {
             </button>
           )}
           {showWhiteboardButton && (
-            <button type="button" aria-label="Whiteboard" aria-pressed={showSplit} title="Toggle Project Whiteboard"
-              className={`${actionClass} ${showSplit ? "bg-brand-soft text-brand-ink" : ""}`}
+            <button type="button" aria-label="Sketchboard" aria-pressed={showBoardSplit} title="Open Sketchboard"
+              className={`${actionClass} ${showBoardSplit ? "bg-brand-soft text-brand-ink" : ""}`}
               onClick={() => void toggleWhiteboardWorkspace()}>
-              <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Whiteboard</span>
+              <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
               {whiteboardCardCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{whiteboardCardCount}</span>}
             </button>
           )}
+          {activeSession && !sessionLoading && <Suspense fallback={null}>
+            <SideChatsMenu key={activeSession.id} parent={activeSession} />
+          </Suspense>}
         </>}
-        {active?.kind === "shell" && (
-          <button type="button" aria-label="Return to chat" title="Return to chat (Ctrl+`)" className={actionClass}
-            onClick={() => void returnToShellChat(active)}>
+        {(active?.kind === "shell" || active?.kind === "side" || active?.kind === "whiteboard") && (
+          <button type="button" aria-label="Return to chat" title={active.kind === "shell" ? "Return to chat (Ctrl+`)" : "Return to chat"} className={actionClass}
+            onClick={() => {
+              if (active.kind !== "whiteboard") void returnToChat(active);
+              else if (activeSession) void useAppStore.getState().openSessionTab(activeSession.id);
+              else useAppStore.getState().startSessionDraft();
+            }}>
             <MessageSquare className="h-3.5 w-3.5" /><span className="hidden md:inline">Chat</span>
+          </button>
+        )}
+        {wideViewport && (active?.kind === "shell" || active?.kind === "side") && (
+          <button type="button" aria-label="Split beside chat" title="Split beside chat"
+            className={actionClass} onClick={() => setWorkspaceSplit(active.id)}>
+            <Columns2 className="h-3.5 w-3.5" /><span className="hidden md:inline">Split</span>
           </button>
         )}
         {active?.kind === "file" && (
@@ -291,14 +325,14 @@ export function WorkspaceTabs({ children, navigation }: {
         )}
       </div>
     </header>
-    <div ref={splitContainerRef} hidden={!chatVisible} className={chatVisible ? "flex min-h-0 flex-1 overflow-hidden" : "hidden"}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+    <div ref={splitContainerRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div hidden={!chatVisible} className={chatVisible ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>{children}</div>
       {showSplit && (
         <>
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize whiteboard pane"
+            aria-label="Resize split pane"
             onPointerDown={(event) => {
               event.preventDefault();
               const container = splitContainerRef.current;
@@ -322,37 +356,52 @@ export function WorkspaceTabs({ children, navigation }: {
             }}
             className="w-1.5 shrink-0 cursor-col-resize bg-line/40 transition-colors hover:bg-brand/60"
           />
-          <aside
+          {showBoardSplit && <aside
             style={{ width: `${whiteboardSplitWidthPct}%` }}
             className="flex min-h-0 min-w-[320px] shrink-0 flex-col border-l border-line"
           >
-            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading whiteboard…</div>}>
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading Sketchboard…</div>}>
               <WhiteboardPane mode="split" />
             </Suspense>
-          </aside>
+          </aside>}
         </>
       )}
-    </div>
     {tabs.map((tab) => {
       if (tab.kind === "session" || tab.kind === "draft") return null;
-      const visible = tab.id === activeId;
+      const docked = showExternalSplit && tab.id === splitWorkspaceTabId;
+      const visible = tab.id === activeId || docked;
       return (
-        <section key={tab.id} className={visible ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+        <section key={tab.id} hidden={!visible} style={docked ? { width: `${whiteboardSplitWidthPct}%` } : undefined}
+          className={docked ? "flex min-h-0 min-w-[320px] shrink-0 flex-col border-l border-line" : visible ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
+          {docked && <div className="flex items-center justify-between gap-2 border-b border-line px-2 py-1">
+            <span className="min-w-0 truncate text-xs text-ink-soft">{tab.title}</span>
+            <div className="flex shrink-0 gap-1">
+              <button type="button" className={actionClass} onClick={() => { setWorkspaceSplit(null); void activateTab(tab.id); }}>Full tab</button>
+              <button type="button" className={actionClass} aria-label="Close split pane"
+                onClick={() => setWorkspaceSplit(null)}><X className="h-3.5 w-3.5" /></button>
+            </div>
+          </div>}
           {tab.kind === "file" && <FilePreview sessionId={tab.sessionId} path={tab.path} />}
           {tab.kind === "whiteboard" && (
-            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading whiteboard…</div>}>
+            <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading Sketchboard…</div>}>
               <WhiteboardPane mode="tab" boardId={tab.boardId} />
             </Suspense>
           )}
           {tab.kind === "port" && <PortPreview {...tab} visible={visible}
             refreshRequest={portRefresh?.id === tab.id ? portRefresh.request : 0} />}
           {tab.kind === "shell" && (
+            <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading Web Shell…</p>}>
               <WebShellPane sessionId={tab.sessionId} visible={visible} shared={tab.shared}
                 defaultCwd={tab.defaultCwd} members={activeSession?.id === tab.sessionId ? members : tab.members}
                 onEmpty={() => closeTab(tab.id)} />
+            </Suspense>
           )}
+          {tab.kind === "side" && <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading side chat…</p>}>
+            <SideChatPane sideId={tab.sideId} visible={visible} />
+          </Suspense>}
         </section>
       );
     })}
+    </div>
   </>;
 }

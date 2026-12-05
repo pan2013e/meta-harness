@@ -274,14 +274,16 @@ pub async fn mutate_whiteboard(
             body.ops,
         )
         .map_err(map_store_err)?;
-    broadcast_whiteboard_update(
-        &state,
-        &outcome.board,
-        WhiteboardAuthorKind::User,
-        "user",
-        &outcome.revision_entry.changed_node_ids,
-        &outcome.revision_entry.summary,
-    );
+    if outcome.revision_entry.id != 0 {
+        broadcast_whiteboard_update(
+            &state,
+            &outcome.board,
+            WhiteboardAuthorKind::User,
+            "user",
+            &outcome.revision_entry.changed_node_ids,
+            &outcome.revision_entry.summary,
+        );
+    }
     Ok(Json(json!({
         "whiteboard": outcome.board,
         "revision_entry": outcome.revision_entry,

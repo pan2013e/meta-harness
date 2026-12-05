@@ -3,13 +3,10 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use mh_core::{
-    DispatchTaskSpec, IsolationMode, MessageKind, SenderKind, TrajectoryDetailLevel,
-    WhiteboardAuthorKind, WhiteboardDetail, WhiteboardEdgeDirection, WhiteboardMutationOp,
-    WhiteboardNode, WsEvent,
+    DispatchTaskSpec, IsolationMode, TrajectoryDetailLevel, WhiteboardAuthorKind, WhiteboardDetail,
+    WhiteboardEdgeDirection, WhiteboardMutationOp, WhiteboardNode, WsEvent,
 };
-use mh_store::{
-    CreateWhiteboardParams, NewMessageParams, PatchSessionParams, RecordEpisodicJobParams,
-};
+use mh_store::{CreateWhiteboardParams, PatchSessionParams, RecordEpisodicJobParams};
 
 use crate::orchestrator::truncate_str;
 use crate::{SwitchEngine, SwitchError};
@@ -19,6 +16,7 @@ pub struct SwitchToolScope {
     pub is_orchestrator: bool,
     pub isolation_mode: IsolationMode,
     pub has_project_memory: bool,
+    pub is_side_chat: bool,
 }
 
 const NO_PROJECT_MEMORY: &str = "Project memory is available only in project sessions.";
@@ -29,6 +27,23 @@ fn no_project_memory() -> SwitchError {
 
 impl SwitchToolScope {
     fn denial(self, tool: &str) -> Option<&'static str> {
+        if self.is_side_chat
+            && !matches!(
+                tool,
+                "chat_list_peers"
+                    | "chat_read_messages"
+                    | "trajectory_list"
+                    | "trajectory_read"
+                    | "whiteboard_list"
+                    | "whiteboard_read"
+                    | "memory_recall"
+                    | "skill_list"
+                    | "skill_read"
+                    | "quota_get_status"
+            )
+        {
+            return Some("Side chats have read-only tools.");
+        }
         match tool {
             "orchestrator_dispatch" if !self.is_orchestrator => {
                 Some("Only the session orchestrator can dispatch agents.")
@@ -282,12 +297,12 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "whiteboard_list",
-            "description": "List available non-archived whiteboards for this project or Quick Session with revision and card counts.",
+            "description": "List available Sketchboards for this project or Quick Session with revision and card counts. Link to a board in chat with [Board title](#sketchboard/<board_id>).",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "whiteboard_read",
-            "description": "Read cards and arrows from a whiteboard (defaults to active board, summary detail, omitting layout coordinates to save tokens). Pass detail=\"full\", group_id, or node_ids for full card text.",
+            "description": "Read Sketchboard cards and arrows (defaults to the active board and omits layout coordinates). Pass detail=\"full\", group_id, or node_ids for full card text. Link to a card in chat with [Card title](#sketchboard/<board_id>/<card_id>).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -356,6 +371,12 @@ pub async fn execute_mcp_tool(
     args: Value,
 ) -> Result<Value, SwitchError> {
     let session = engine.store.get_session(session_id)?;
+    let parent = session
+        .side_chat_parent_id
+        .as_deref()
+        .map(|id| engine.store.get_session(id))
+        .transpose()?;
+    let reference_session = parent.as_ref().unwrap_or(&session);
     if let Some(reason) = engine.tool_scope(&session, caller).await.denial(tool_name) {
         return Err(SwitchError::Validation(reason.into()));
     }
@@ -390,9 +411,9 @@ pub async fn execute_mcp_tool(
 
     match tool_name {
         "chat_list_peers" => {
-            let members = engine.store.list_members(session_id)?;
+            let members = engine.store.list_members(&reference_session.id)?;
             let available = engine.available_members(&members).await;
-            let statuses = engine.get_member_statuses(session_id).await;
+            let statuses = engine.get_member_statuses(&reference_session.id).await;
             let list: Vec<Value> = members
                 .into_iter()
                 .filter(|m| available.contains(&m.handle))
@@ -423,7 +444,9 @@ pub async fn execute_mcp_tool(
         "chat_read_messages" => {
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(40) as u32;
             let before_seq = args.get("before_seq").and_then(|v| v.as_i64());
-            let msgs = engine.store.list_messages(session_id, before_seq, limit)?;
+            let msgs = engine
+                .store
+                .list_messages(&reference_session.id, before_seq, limit)?;
             Ok(json!({ "messages": msgs }))
         }
         "user_ask_question" => {
@@ -551,7 +574,9 @@ pub async fn execute_mcp_tool(
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim_start_matches('@'));
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as u32;
-            let list = engine.store.list_trajectories(session_id, member, limit)?;
+            let list = engine
+                .store
+                .list_trajectories(&reference_session.id, member, limit)?;
             Ok(json!({ "trajectories": list }))
         }
         "trajectory_read" => {
@@ -559,7 +584,7 @@ pub async fn execute_mcp_tool(
                 .get("turn_id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| SwitchError::Validation("missing `turn_id`".into()))?;
-            if engine.store.get_trajectory(turn_id)?.session_id != session_id {
+            if engine.store.get_trajectory(turn_id)?.session_id != reference_session.id {
                 return Err(SwitchError::NotFound(format!("trajectory {turn_id}")));
             }
             let detail_str = args
@@ -834,12 +859,12 @@ pub async fn execute_mcp_tool(
             Ok(json!({ "job": job }))
         }
         "whiteboard_list" => {
-            let (owner_proj, owner_sess) = whiteboard_owner(&session);
+            let (owner_proj, owner_sess) = whiteboard_owner(reference_session);
             let boards = engine
                 .store
                 .list_whiteboards(owner_proj, owner_sess, false)
                 .map_err(map_wb_err)?;
-            let active_id = session
+            let active_id = reference_session
                 .active_whiteboard_id
                 .as_deref()
                 .filter(|id| boards.iter().any(|b| b.id == *id))
@@ -861,7 +886,8 @@ pub async fn execute_mcp_tool(
         }
         "whiteboard_read" => {
             let explicit_id = args.get("board_id").and_then(Value::as_str);
-            let Some(board) = resolve_target_whiteboard(engine, &session, explicit_id, false)?
+            let Some(board) =
+                resolve_target_whiteboard(engine, reference_session, explicit_id, false)?
             else {
                 return Ok(json!({ "board": null, "message": "No whiteboards exist yet." }));
             };
@@ -881,7 +907,9 @@ pub async fn execute_mcp_tool(
                 _ if group_id.is_some() || node_ids.is_some() => "full",
                 _ => "summary",
             };
-            if let Some(turn) = active_turn.as_ref() {
+            if parent.is_none()
+                && let Some(turn) = active_turn.as_ref()
+            {
                 engine
                     .with_active_mcp_turn(session_id, caller, turn, || {
                         engine.store.set_member_whiteboard_cursor(
@@ -938,46 +966,25 @@ pub async fn execute_mcp_tool(
                         &outcome.board.summary.id,
                         outcome.board.summary.revision,
                     );
-                    let changed_nodes = outcome.revision_entry.changed_node_ids.clone();
-                    let rev_summary = outcome.revision_entry.summary.clone();
-                    let _ = engine.events_tx.send(WsEvent::WhiteboardUpdated {
-                        project_id: outcome.board.summary.project_id.clone(),
-                        session_id: outcome.board.summary.session_id.clone(),
-                        board: outcome.board.clone(),
-                        actor_kind: WhiteboardAuthorKind::Agent,
-                        actor_id: caller.to_string(),
-                        changed_node_ids: changed_nodes.clone(),
-                        summary: rev_summary.clone(),
-                    });
-                    if rev_summary != "no changes" {
-                        let pill = engine.store.append_message(NewMessageParams {
-                            id: None,
-                            session_id: session_id.to_string(),
-                            chain_id: turn.chain_id.clone(),
-                            parent_msg_id: None,
-                            sender_kind: SenderKind::System,
-                            sender_id: caller.to_string(),
-                            recipients: Vec::new(),
-                            kind: MessageKind::ActivityPill,
-                            content: format!(
-                                "@{caller} updated whiteboard \"{}\" ({rev_summary})",
-                                outcome.board.summary.title
-                            ),
-                            turn_id: Some(turn.turn_id.clone()),
-                            metadata: json!({
-                                "kind": "whiteboard_update",
-                                "actor": caller,
-                                "board_id": outcome.board.summary.id,
-                                "board_title": outcome.board.summary.title,
-                                "revision": outcome.board.summary.revision,
-                                "changed_node_ids": changed_nodes,
-                                "summary": rev_summary,
-                            }),
-                        })?;
-                        let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
-                            session_id: session_id.to_string(),
-                            message: pill,
+                    if outcome.revision_entry.id != 0 {
+                        let revision = &outcome.revision_entry;
+                        let _ = engine.events_tx.send(WsEvent::WhiteboardUpdated {
+                            project_id: outcome.board.summary.project_id.clone(),
+                            session_id: outcome.board.summary.session_id.clone(),
+                            board: outcome.board.clone(),
+                            actor_kind: WhiteboardAuthorKind::Agent,
+                            actor_id: caller.to_string(),
+                            changed_node_ids: revision.changed_node_ids.clone(),
+                            summary: revision.summary.clone(),
                         });
+                        record_sketchboard_step(
+                            engine,
+                            session_id,
+                            &turn.turn_id,
+                            &outcome.board,
+                            &revision.summary,
+                            &revision.changed_node_ids,
+                        )?;
                     }
                     outcome_slot = Some(outcome);
                     Ok(())
@@ -1052,34 +1059,14 @@ pub async fn execute_mcp_tool(
                         project_id: board.summary.project_id.clone(),
                         session_id: board.summary.session_id.clone(),
                     });
-                    let pill = engine.store.append_message(NewMessageParams {
-                        id: None,
-                        session_id: session_id.to_string(),
-                        chain_id: turn.chain_id.clone(),
-                        parent_msg_id: None,
-                        sender_kind: SenderKind::System,
-                        sender_id: caller.to_string(),
-                        recipients: Vec::new(),
-                        kind: MessageKind::ActivityPill,
-                        content: format!(
-                            "@{caller} created whiteboard \"{}\"",
-                            board.summary.title
-                        ),
-                        turn_id: Some(turn.turn_id.clone()),
-                        metadata: json!({
-                            "kind": "whiteboard_update",
-                            "actor": caller,
-                            "board_id": board.summary.id,
-                            "board_title": board.summary.title,
-                            "revision": board.summary.revision,
-                            "changed_node_ids": [],
-                            "summary": "created board",
-                        }),
-                    })?;
-                    let _ = engine.events_tx.send(WsEvent::SwitchActivityPill {
-                        session_id: session_id.to_string(),
-                        message: pill,
-                    });
+                    record_sketchboard_step(
+                        engine,
+                        session_id,
+                        &turn.turn_id,
+                        &board,
+                        "Created Sketchboard",
+                        &[],
+                    )?;
                     created_slot = Some(board);
                     Ok(())
                 })
@@ -1097,6 +1084,39 @@ pub async fn execute_mcp_tool(
             "unknown switch MCP tool: {other}"
         ))),
     }
+}
+
+fn record_sketchboard_step(
+    engine: &SwitchEngine,
+    session_id: &str,
+    turn_id: &str,
+    board: &WhiteboardDetail,
+    summary: &str,
+    node_ids: &[String],
+) -> Result<(), SwitchError> {
+    let data = json!({
+        "toolCallId": format!("mh-sketchboard-{}-{}", board.summary.id, board.summary.revision),
+        "title": "Updated Sketchboard",
+        "status": "completed",
+        "rawOutput": {
+            "kind": "sketchboard_update",
+            "board_id": board.summary.id,
+            "board_title": board.summary.title,
+            "summary": summary,
+            "changed_node_ids": node_ids
+        }
+    });
+    for event in engine
+        .store
+        .append_trajectory_events(turn_id, &[(mh_core::TrajectoryEventKind::ToolCall, data)])?
+    {
+        let _ = engine.events_tx.send(WsEvent::TrajectoryEvent {
+            session_id: session_id.into(),
+            turn_id: turn_id.into(),
+            event,
+        });
+    }
+    Ok(())
 }
 
 fn whiteboard_owner(session: &mh_core::Session) -> (Option<&str>, Option<&str>) {

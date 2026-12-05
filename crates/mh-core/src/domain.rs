@@ -145,6 +145,10 @@ pub struct Session {
     pub workspace_backend_override: Option<WorkspaceBackendKind>,
     #[serde(default)]
     pub active_whiteboard_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_anchor_seq: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }

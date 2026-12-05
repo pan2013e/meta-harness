@@ -616,11 +616,17 @@ export const api = {
     apiFetch<{ message: ChatMessage }>(`/api/sessions/${encodeURIComponent(sessionId)}/check-fix`, {
       method: "POST", body: JSON.stringify({ commit_sha: commitSha }),
     }),
-  forkSession: (sessionId: string) =>
+  forkSession: (sessionId: string, throughSeq?: number) =>
     apiFetch<{ session: Session }>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/fork`,
+      `/api/sessions/${encodeURIComponent(sessionId)}/fork${throughSeq === undefined ? "" : `?through_seq=${throughSeq}`}`,
       { method: "POST" }
     ),
+  listSideChats: (sessionId: string) =>
+    apiFetch<{ sessions: Session[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/side-chats`),
+  createSideChat: (sessionId: string, member?: string, title?: string) =>
+    apiFetch<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}/side-chats`, {
+      method: "POST", body: JSON.stringify({ member, title }),
+    }),
   compactSession: (sessionId: string) =>
     apiFetch<{ message: ChatMessage }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/compact`,

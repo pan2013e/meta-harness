@@ -177,6 +177,7 @@ export function ChatPane() {
       if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
       // Older sessions stored a chat row for each trajectory page. Steps already show the calls.
       if (m.kind === "activity_pill" && typeof m.metadata.reader === "string" && typeof m.metadata.owner === "string") continue;
+      if (m.kind === "activity_pill" && m.metadata.kind === "whiteboard_update") continue;
       if (m.turn_id && m.kind === "user_question") questions.add(m.turn_id);
       if (m.kind === "text" && m.turn_id && m.metadata.via !== "mcp_chat_send_message") {
         if (m.metadata.streaming === true && !m.content.trim()) continue;
@@ -483,6 +484,11 @@ export function ChatPane() {
                           && replyByTurn.has(msg.turn_id) && !bottomTurnIds.has(msg.turn_id)
                           ? viewSourceTurn : undefined}
                         onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
+                        onReply={activeSession.archived_at == null
+                          ? (handle) => useAppStore.getState().insertComposerText(`@${handle}`, true) : undefined}
+                        onForkPoint={activeSession.archived_at == null && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
+                          ? (seq) => void useAppStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
+                          : undefined}
                         legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
                         consultReplies={
                           repliesByParent.get(msg.id) ?? NO_CONSULT_REPLIES

@@ -585,15 +585,17 @@ mod tests {
         ));
         std::fs::copy(&other, &lookalike).unwrap();
 
-        old.execute("ALTER TABLE messages ADD COLUMN context_seq INTEGER", [])
-            .unwrap();
+        old.execute_batch(
+            "CREATE TRIGGER reject_migration BEFORE INSERT ON schema_migrations
+             BEGIN SELECT RAISE(ABORT, 'test migration failure'); END;",
+        )
+        .unwrap();
         drop(old);
         assert!(Store::open(&path).is_err());
         assert_eq!(backups.inventory().unwrap().count, 6);
 
         let old = Connection::open(&path).unwrap();
-        old.execute("ALTER TABLE messages DROP COLUMN context_seq", [])
-            .unwrap();
+        old.execute("DROP TRIGGER reject_migration", []).unwrap();
         drop(old);
         let store = Store::open(&path).unwrap();
         let inventory = store.backup_inventory().unwrap();

@@ -30,6 +30,7 @@ import type {
 import { HarnessAvatar, QuotaSnapshotSummary } from "../common/Badges";
 import { HelpBubble } from "../common/HelpBubble";
 import { APPROVAL_MODES } from "../common/approvalModes";
+import { markdownSketchboardLink } from "../../sketchboardLinks";
 import {
   DEFAULT_SLASH_COMMANDS,
   MentionEditor,
@@ -69,7 +70,9 @@ const SLASH_ITEMS: Array<{
   { command: "diff", kind: "action", desc: "Open cumulative diff viewer" },
   { command: "shell", kind: "action", desc: "Toggle WebShell PTY terminal" },
   { command: "memory", kind: "action", desc: "Open project memory" },
-  { command: "whiteboard", kind: "action", desc: "Open project whiteboard" },
+  { command: "sketchboard", kind: "action", desc: "Open the Sketchboard" },
+  { command: "btw", kind: "action", desc: "Start a read-only side chat" },
+  { command: "side", kind: "action", desc: "Start a read-only side chat" },
   { command: "new", kind: "action", desc: "Start a new session" },
   { command: "archive", kind: "action", desc: "Archive current session" },
 ];
@@ -221,6 +224,7 @@ export const Composer = memo(function Composer({
     openShellTab,
     setMemoryModalOpen,
     toggleWhiteboardWorkspace,
+    openSideChatTab,
     composerInsertRequest,
     setError,
   } = useAppStore(useShallow((state) => ({
@@ -253,6 +257,7 @@ export const Composer = memo(function Composer({
     openShellTab: state.openShellTab,
     setMemoryModalOpen: state.setMemoryModalOpen,
     toggleWhiteboardWorkspace: state.toggleWhiteboardWorkspace,
+    openSideChatTab: state.openSideChatTab,
     composerInsertRequest: state.composerInsertRequest,
     setError: state.setError,
   })));
@@ -323,8 +328,13 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!composerInsertRequest || composerInsertRequest.seq <= lastInsertSeqRef.current) return;
     lastInsertSeqRef.current = composerInsertRequest.seq;
-    const prefix = text.trim().length > 0 ? `${text.trimEnd()}\n` : "";
-    setText(`${prefix}${composerInsertRequest.text}`);
+    if (composerInsertRequest.prepend) {
+      const prefix = composerInsertRequest.text.trim();
+      if (text.trim().split(/\s+/, 1)[0] !== prefix) setText(`${prefix} ${text.trimStart()}`);
+    } else {
+      const prefix = text.trim().length > 0 ? `${text.trimEnd()}\n` : "";
+      setText(`${prefix}${composerInsertRequest.text}`);
+    }
     editorRef.current?.focus();
   }, [composerInsertRequest, setText, text]);
 
@@ -510,16 +520,17 @@ export const Composer = memo(function Composer({
   }, [slashQuery, menuDismissed, allSlashItems]);
 
   const draft = text.trim();
-  const quotedText = useMemo(() => quotes.map(({ text }) =>
-    text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")
+  const quotedText = useMemo(() => quotes.map(({ text, href }) =>
+    href ? markdownSketchboardLink(text, href) : text.split("\n").map((line) => line ? `> ${line}` : ">").join("\n")
   ).join("\n\n"), [quotes]);
   const raw = [draft, quotedText].filter(Boolean).join("\n\n");
   const compactMatch = raw.match(COMPACT_COMMAND);
   const lowerRaw = raw.toLowerCase();
-  const sessionAction = compactMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
+  const sideMatch = draft.match(/^\/(?:btw|side)(?:\s+(?:@([\w-]+)(?=\s|$)\s*)?([\s\S]*))?$/i);
+  const sessionAction = compactMatch !== null || sideMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
   const canSend = Boolean(raw || images.length) && !sending && !sessionLoading && !workspaceLoadError && (sessionAction
     ? activeSession !== null
-    : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/whiteboard" || lowerRaw === "/new");
+    : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/whiteboard" || lowerRaw === "/sketchboard" || lowerRaw === "/new");
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
   const roster = activeSession ? members : availableMembers;
   const routingHandles = useMemo(() => new Set(roster.map((member) => member.handle.toLowerCase())), [roster]);
@@ -744,6 +755,35 @@ export const Composer = memo(function Composer({
       if (draft) updateComposerDraft(draftKey, ({ text }) => ({ text: text ? `${draft}\n${text}` : draft }));
     };
 
+    if (sideMatch && activeSession) {
+      if (images.length) {
+        setError("Start the side chat with text, then add any supporting details there.");
+        return;
+      }
+      setSending(true);
+      try {
+        const question = [sideMatch[2]?.trim(), quotedText].filter(Boolean).join("\n\n");
+        const { session } = await api.createSideChat(activeSession.id, sideMatch[1], sideMatch[2]?.trim());
+        openSideChatTab(activeSession.id, session.id, session.title);
+        setText("");
+        clearSentQuotes();
+        if (question) {
+          const sideDraft = composerDraftKey(session.id, null);
+          try {
+            await api.postMessage(session.id, question, { client_message_id: crypto.randomUUID() });
+          } catch (error) {
+            updateComposerDraft(sideDraft, () => ({ text: question }));
+            throw error;
+          }
+        }
+      } catch (error) {
+        setError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
     if (lowerRaw === "/diff") {
       if (activeSession) {
         setText("");
@@ -763,7 +803,7 @@ export const Composer = memo(function Composer({
       setMemoryModalOpen(true);
       return;
     }
-    if (lowerRaw === "/whiteboard") {
+    if (lowerRaw === "/whiteboard" || lowerRaw === "/sketchboard") {
       setText("");
       void toggleWhiteboardWorkspace();
       return;
@@ -921,7 +961,15 @@ export const Composer = memo(function Composer({
         <div className="composer-field space-y-2 rounded-2xl border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand">
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
-              {quotes.map((quote, index) => (
+              {quotes.map((quote, index) => quote.href ? (
+                <span key={quote.id} className="mr-1 inline-flex max-w-full items-center gap-1 rounded-full bg-brand-soft px-2 py-1 text-xs text-brand-ink">
+                  <Quote aria-hidden="true" className="h-3 w-3 shrink-0" /><span className="truncate">{quote.text}</span>
+                  <button type="button" aria-label={`Remove Sketchboard quote ${quote.text}`} disabled={sending}
+                    onClick={() => updateComposerDraft(draftKey, (draft) => ({ quotes: draft.quotes.filter((item) => item.id !== quote.id) }))}>
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ) : (
                 <figure key={quote.id} className="min-w-0 rounded-lg border border-l-2 border-line border-l-brand/65 bg-elevated/60 px-3 py-2">
                   <figcaption className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-soft">
                     <Quote aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />

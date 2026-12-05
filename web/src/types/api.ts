@@ -113,6 +113,8 @@ export interface Session {
   last_check_status?: GitCheckStatus | null;
   workspace_backend_override?: WorkspaceBackend | null;
   active_whiteboard_id?: string | null;
+  side_chat_parent_id?: string | null;
+  side_chat_anchor_seq?: number | null;
   created_at: number;
   updated_at: number;
 }

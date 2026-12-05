@@ -1,9 +1,11 @@
 import { memo, useState } from "react";
-import { ChevronRight, FileCode, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
+import { ChevronRight, FileCode, LayoutTemplate, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
 import { DiffViewer } from "../common/DiffViewer";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { asRecord, groupTrajectoryEvents, questionOutcome, switchToolLabel, type TrajectoryEntry } from "./trajectory";
 import type { ChatMessage, QuestionField } from "../../types/api";
+import { useAppStore } from "../../store/useAppStore";
+import { sketchboardTitle } from "../../sketchboardLinks";
 
 function QuestionStep({ message }: { message: ChatMessage }) {
   const state = message.metadata.question_state;
@@ -60,6 +62,22 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
   const [expanded, setExpanded] = useState(false);
   if (entry.type === "question") return <QuestionStep message={entry.message} />;
   if (entry.type === "tool") {
+    const result = asRecord(entry.result);
+    if (result.kind === "sketchboard_update" && typeof result.board_id === "string") {
+      const boardId = result.board_id;
+      const focusNodeIds = Array.isArray(result.changed_node_ids)
+        ? result.changed_node_ids.filter((item): item is string => typeof item === "string") : [];
+      return (
+        <button type="button" onClick={() => void useAppStore.getState().openWhiteboard({ boardId, focusNodeIds })}
+          className="flex w-full items-start gap-2 rounded-xl border border-line bg-elevated/40 px-3 py-2 text-left text-xs hover:bg-hover">
+          <LayoutTemplate aria-hidden="true" size={15} className="shrink-0 text-brand-ink" />
+          <span className="min-w-0 space-y-0.5 break-words">
+            <span className="block font-medium">{sketchboardTitle(String(result.board_title ?? "Sketchboard"))}</span>
+            <span className="block text-ink-muted">{String(result.summary ?? "")}</span>
+          </span>
+        </button>
+      );
+    }
     const activity = switchToolLabel(entry, actor);
     if (activity) {
       return (

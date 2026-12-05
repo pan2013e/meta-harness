@@ -8,9 +8,11 @@ import {
   Copy,
   Crown,
   GitCommitHorizontal,
+  GitFork,
   LayoutTemplate,
   Play,
   Quote,
+  Reply,
   Send,
   ShieldAlert,
   Sparkles,
@@ -35,6 +37,8 @@ interface Props {
   legacySkills?: string[];
   showTimeline?: boolean;
   onViewSourceTurn?: (turnId: string) => void;
+  onReply?: (handle: string) => void;
+  onForkPoint?: (seq: number) => void;
 }
 
 function TurnOutcome({ title, cancelled = false, message, detail, onResume, resuming }: {
@@ -104,7 +108,7 @@ function readTurnOutcome(message: ChatMessage) {
   return { title: titles[reason] ?? fallbackTitle, message: detail ? content : undefined, detail: detail ?? content };
 }
 
-export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn }: Props) {
+export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const failedCheckCommit = useAppStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useAppStore((state) => {
@@ -153,6 +157,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined} resuming={resuming} />
   );
   const turnRunning = !outcome && streaming;
+  const finalResponse = message.kind === "text" && message.metadata.turn_complete === true
+    && (message.sender_kind === "member" || message.sender_kind === "orchestrator")
+    && !outcome && Boolean(message.content.trim());
   const waitingForApproval = useAppStore((state) =>
     turnRunning && state.pendingPermissions.some((prompt) =>
       prompt.session_id === message.session_id &&
@@ -173,11 +180,11 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         <div className="px-6 py-1 flex items-center justify-center">
           <button
             type="button"
-            onClick={() => void useAppStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds, preferSplit: true })}
+            onClick={() => void useAppStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds })}
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
           >
             <LayoutTemplate className="w-3 h-3 text-brand-ink shrink-0" />
-            <span>{message.content}</span>
+            <span>{message.content.replace(/\bupdated whiteboard\b/i, "updated Sketchboard")}</span>
           </button>
         </div>
       );
@@ -430,6 +437,23 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           {!outcome && message.content.trim() && (
             <div onContextMenu={handleTextMenu}>
               <MarkdownBlock content={message.content} sessionId={message.session_id} />
+            </div>
+          )}
+          {finalResponse && (
+            <div aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
+              <button type="button" aria-label="Copy message as Markdown" title="Copy Markdown"
+                className="rounded p-1.5 hover:bg-hover hover:text-ink"
+                onClick={() => void copyPlainText(message.content).catch(reportInAppError)}>
+                <Copy className="h-4 w-4" />
+              </button>
+              {onForkPoint && <button type="button" aria-label="Fork chat from this message" title="Fork from here"
+                className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onForkPoint(message.seq)}>
+                <GitFork className="h-4 w-4" />
+              </button>}
+              {onReply && <button type="button" aria-label={`Reply to @${message.sender_id}`} title={`Reply to @${message.sender_id}`}
+                className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onReply(message.sender_id)}>
+                <Reply className="h-4 w-4" />
+              </button>}
             </div>
           )}
         </div>

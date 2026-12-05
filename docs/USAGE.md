@@ -13,7 +13,7 @@ Use **Open Project** to work in an existing folder or **Start Quick Session** to
 Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
-- **SSH workspaces (Beta).** Choose **Open SSH repository (Beta)** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host` and the Git repository’s absolute path on the host. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp on Windows).
+- **SSH workspaces (Beta).** Choose **Open SSH repository (Beta)** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host`, then paste the repository’s absolute path or choose **Browse Remote Folders**. With a blank path, the navigator opens in the SSH account’s home directory. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp on Windows).
 - **Non-Git folders.** Sessions in a folder without Git use **Shared Working Directory** mode and run turns in sequence. When Git is installed, choose **Initialize Git** from the sidebar or welcome screen to enable worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
 
@@ -23,9 +23,13 @@ Managed Git worktrees require Git's `files` reference storage. If your repositor
 
 To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
+For an open local Git project, choose **Pull from upstream** in the project sidebar. The current branch needs an upstream and a clean checkout. Meta-Harness fetches that upstream and fast-forwards the project checkout when possible. Existing session worktrees keep their branches and baselines.
+
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
 SSH projects use the harness profiles on the machine running Meta-Harness. Configure a working identity and verified `known_hosts` entry for that machine's OpenSSH client before testing the connection. The Docker operator also enables SSH with `MH_ALLOW_REMOTE_SSH=1`. Workspace files open through local mounts. ACP terminal commands, Web Shell, and post-merge checks run on the SSH host with the SSH account’s permissions. Meta-Harness sends changed files and deletions before starting a command and pulls back tracked changes and new files that Git does not ignore when it exits. Use **Diff Review & Promote** to update the remote primary checkout. A harness needs unrestricted workspace access to launch an ACP terminal over SSH. [SSH workspace setup in Docker](REMOTE.md#connect-to-a-git-repository-over-ssh)
+
+For an existing remote folder, choose **Initialize Git** if it has no repository or **Create Initial Commit** if Git has been initialized without a commit. Either action creates an empty first commit and preserves staged and untracked files. Commit the files you want to appear in session worktrees on the SSH host before starting the session.
 
 ### Connect GitHub
 
@@ -112,7 +116,7 @@ While working concurrently, harnesses collaborate through Meta-Harness's built-i
 - **Async Handoffs** A harness can `@mention` peers in group chat to trigger follow-up turns, up to the session's hop limit. Direct messages sent through the switch show a **To @handle** label. Agents see longer previews of recent handoffs and can retrieve the full text from chat when a preview is clipped.
 - **Synchronous Consults (`Sync Consult`)** In isolated worktrees, an active harness can ask an idle peer a question mid-turn and receive the answer before continuing. The switch rejects deadlock cycles. Shared-folder chats use async handoffs.
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
-- **Trajectory inspection.** When an active harness reads a peer's recorded turn activity, an inline pill appears in chat, such as `@claude read @codex's trajectory`.
+- **Trajectory inspection.** When an active harness reads a peer's recorded turn activity, the call appears in the reader's turn Steps.
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, Codex image inspections, and skills are shown in those steps.
 - **Long turns.** A collapsed turn shows a short live summary. Expand it to load recent steps. Use **Load earlier steps** to go back and **Latest steps** to return to current activity. The session JSON export includes the complete recorded history, including detail shortened in the interactive view.
 
@@ -255,6 +259,8 @@ These snapshots cover the database only. Keep separate backups of repositories, 
 Each active Git session checks out one integration copy of the tracked files. An executor gets a separate checkout when it first needs one. The checkouts share the repository’s Git object database. Their working files and any dependencies or build outputs created inside them occupy additional disk space. Archive idle sessions to reclaim the managed checkouts while retaining the transcript and branches.
 
 **Settings → Storage & Data → Recalculate** totals logical file sizes in the managed workspace directories. Files in your original project and its shared Git object store are outside these totals. For a managed Quick Session, its own repository is inside the workspace and is included. Filesystem compression, hard links, and allocation overhead can make the OS’s free-space change differ from this estimate.
+
+**Private session recovery bundles** lists copies preserved from ignored files or a virtual worktree overlay. Review the saved path and its `recovery.json` before choosing **Discard** for a bundle. Cache cleanup keeps the bundles and reports both the space it reclaimed and the cache space still in use.
 
 Chat loads changed-file and line totals first. Opening diff review requests up to 256 KiB of patch text along with the complete totals. A partial diff notice means there are additional changes to inspect in the integration checkout.
 

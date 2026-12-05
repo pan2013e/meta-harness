@@ -717,22 +717,86 @@ pub struct CheckSshProjectRequest {
     pub ssh_remote_path: String,
 }
 
+#[derive(Deserialize)]
+pub struct BrowseSshProjectRequest {
+    ssh_target: String,
+    ssh_remote_path: Option<String>,
+}
+
+pub async fn browse_ssh_project(
+    State(state): State<AppState>,
+    Json(body): Json<BrowseSshProjectRequest>,
+) -> ApiResult<Value> {
+    state
+        .switch
+        .allow_ssh_projects()
+        .map_err(|error| err_resp(StatusCode::FORBIDDEN, error.to_string()))?;
+    let path = body
+        .ssh_remote_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+    let folders = tokio::time::timeout(
+        Duration::from_secs(25),
+        mh_acp::ssh_worktrees::list_folders(body.ssh_target.trim(), path, &state.switch.self_exe),
+    )
+    .await
+    .map_err(|_| {
+        err_resp(
+            StatusCode::REQUEST_TIMEOUT,
+            "Reading remote folders timed out.",
+        )
+    })?
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(json!(folders)))
+}
+
 pub async fn check_ssh_project(
     State(state): State<AppState>,
     Json(body): Json<CheckSshProjectRequest>,
 ) -> ApiResult<Value> {
-    let (target, path) =
-        verify_ssh_project(&state, &body.ssh_target, &body.ssh_remote_path).await?;
-    Ok(Json(
-        json!({"ssh_target": target, "ssh_remote_path": path, "driver": mh_acp::virtual_worktrees::probe_vfs_driver()}),
-    ))
+    ssh_project_status(&state, &body, None).await
+}
+
+#[derive(Deserialize)]
+pub struct InitializeSshProjectRequest {
+    #[serde(flatten)]
+    location: CheckSshProjectRequest,
+    action: mh_acp::ssh_worktrees::RepositorySetup,
+}
+
+pub async fn initialize_ssh_project(
+    State(state): State<AppState>,
+    Json(body): Json<InitializeSshProjectRequest>,
+) -> ApiResult<Value> {
+    ssh_project_status(&state, &body.location, Some(body.action)).await
+}
+
+async fn ssh_project_status(
+    state: &AppState,
+    location: &CheckSshProjectRequest,
+    setup: Option<mh_acp::ssh_worktrees::RepositorySetup>,
+) -> ApiResult<Value> {
+    let (target, probe) = verify_ssh_project(
+        state,
+        &location.ssh_target,
+        &location.ssh_remote_path,
+        setup,
+    )
+    .await?;
+    Ok(Json(json!({
+        "ssh_target": target, "ssh_remote_path": probe.path,
+        "repository_state": probe.state, "repository_message": probe.state.message(),
+        "driver": mh_acp::virtual_worktrees::probe_vfs_driver()
+    })))
 }
 
 async fn verify_ssh_project(
     state: &AppState,
     target: &str,
     path: &str,
-) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    setup: Option<mh_acp::ssh_worktrees::RepositorySetup>,
+) -> Result<(String, mh_acp::ssh_worktrees::RepositoryProbe), (StatusCode, Json<Value>)> {
     state
         .switch
         .allow_ssh_projects()
@@ -740,7 +804,12 @@ async fn verify_ssh_project(
     let target = target.trim();
     let path = tokio::time::timeout(
         Duration::from_secs(25),
-        mh_acp::ssh_worktrees::probe_repository(target, path.trim(), &state.switch.self_exe),
+        mh_acp::ssh_worktrees::inspect_repository(
+            target,
+            path.trim(),
+            &state.switch.self_exe,
+            setup,
+        ),
     )
     .await
     .map_err(|_| {
@@ -785,12 +854,17 @@ pub async fn create_project(
         if !driver.available {
             return Err(err_resp(StatusCode::CONFLICT, driver.detail));
         }
-        let (target, path) = verify_ssh_project(
+        let (target, probe) = verify_ssh_project(
             &state,
             body.ssh_target.as_deref().unwrap_or_default(),
             body.ssh_remote_path.as_deref().unwrap_or_default(),
+            None,
         )
         .await?;
+        if probe.state != mh_acp::ssh_worktrees::RepositoryState::Ready {
+            return Err(err_resp(StatusCode::CONFLICT, probe.state.message()));
+        }
+        let path = probe.path;
         let _registration = state.switch.workspace_paths_lock.lock().await;
         let parent = mh_core::normalize_for_create(&state.switch.app_paths.workspaces_dir)
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
@@ -898,6 +972,43 @@ pub async fn git_init_project(
         "project": updated,
         "repo_status": status,
     })))
+}
+
+pub async fn git_pull_project(
+    State(state): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+) -> ApiResult<Value> {
+    // Finish any in-flight checkout update even if the browser disconnects.
+    tokio::spawn(async move {
+        let project = state
+            .switch
+            .store
+            .get_project(&project_id)
+            .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+        if project.kind == mh_core::ProjectKind::Ssh || !project.is_git_repo {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Pull requires a local Git project.",
+            ));
+        }
+        let root = state
+            .switch
+            .project_directory(&project.root_path)
+            .map_err(map_switch_err)?;
+        require_repository_root(&root).await?;
+        let message =
+            mh_acp::worktree::pull_project_checkout(&root, state.auth.workspace_root.is_some())
+                .await
+                .map_err(|error| match error {
+                    mh_acp::AcpError::Timeout(_) => {
+                        err_resp(StatusCode::GATEWAY_TIMEOUT, error.to_string())
+                    }
+                    _ => err_resp(StatusCode::CONFLICT, error.to_string()),
+                })?;
+        Ok(Json(json!({ "message": message })))
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 pub async fn delete_project(
@@ -1494,15 +1605,21 @@ pub async fn get_session(
     }
     let runtime = state.switch.get_runtime(&session_id).await;
     let hop_paused = if let Some(runtime) = runtime {
-        runtime.chains.lock().await.values()
-        .filter(|chain| !chain.cancelled && !chain.paused_targets.is_empty())
-        .min_by_key(|chain| &chain.chain_id)
-        .map(|chain| json!({
-            "chain_id": chain.chain_id,
-            "hops_used": chain.hops_used,
-            "max_hops": chain.max_hops,
-            "pending_targets": chain.paused_targets.iter().map(|task| &task.target).collect::<Vec<_>>()
-        }))
+        runtime
+            .chains
+            .lock()
+            .await
+            .values()
+            .filter(|chain| !chain.cancelled && chain.paused_targets().len() > 0)
+            .min_by_key(|chain| &chain.chain_id)
+            .map(|chain| {
+                json!({
+                    "chain_id": chain.chain_id,
+                    "hops_used": chain.hops_used,
+                    "max_hops": chain.max_hops,
+                    "pending_targets": chain.paused_targets().collect::<Vec<_>>()
+                })
+            })
     } else {
         None
     };
@@ -3562,7 +3679,7 @@ pub async fn delete_memory_job(
     Ok(Json(json!({ "deleted": true })))
 }
 
-fn storage_link(metadata: &std::fs::Metadata) -> bool {
+pub(crate) fn storage_link(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -3641,7 +3758,9 @@ async fn compute_storage_summary(
     scan: StorageScan,
 ) -> Result<StorageReport, mh_store::StoreError> {
     let switch = Arc::clone(switch);
-    tokio::task::spawn_blocking(move || scan_storage(&switch, scan))
+    let revocation_pending =
+        scan != StorageScan::Archived && switch.supervisor.agent_github_revocation_pending().await;
+    tokio::task::spawn_blocking(move || scan_storage(&switch, scan, revocation_pending))
         .await
         .map_err(std::io::Error::other)?
 }
@@ -3649,11 +3768,63 @@ async fn compute_storage_summary(
 struct StorageReport {
     storage: StorageSummary,
     backup_bytes: u64,
+    quick_recovery: Vec<(String, u64)>,
+}
+
+impl StorageReport {
+    fn recovery_entries(&self) -> impl Iterator<Item = (&str, u64)> {
+        self.quick_recovery
+            .iter()
+            .map(|(id, bytes)| (id.as_str(), *bytes))
+            .chain(
+                self.storage
+                    .workspace_recovery_bundles
+                    .iter()
+                    .map(|bundle| (bundle.id.as_str(), bundle.bytes)),
+            )
+    }
+
+    fn newly_preserved_bytes(
+        &self,
+        before: &Self,
+        session_ids: &std::collections::BTreeSet<String>,
+    ) -> u64 {
+        let existing: std::collections::HashSet<_> =
+            before.recovery_entries().map(|(id, _)| id).collect();
+        self.recovery_entries()
+            .filter(|(id, _)| {
+                id.split_once('-')
+                    .is_some_and(|(session, _)| session_ids.contains(session))
+                    && !existing.contains(id)
+            })
+            .fold(0u64, |total, (_, bytes)| total.saturating_add(bytes))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn storage_cleanup_only_attributes_recovery_for_its_sessions() {
+    let report = |quick_recovery| StorageReport {
+        storage: StorageSummary::default(),
+        backup_bytes: 0,
+        quick_recovery,
+    };
+    let before = report(vec![("s_fixture-existing".into(), 10)]);
+    let after = report(vec![
+        ("s_fixture-existing".into(), 10),
+        ("s_fixture-new".into(), 40),
+        ("s_other-concurrent".into(), 100),
+    ]);
+    assert_eq!(
+        after.newly_preserved_bytes(&before, &["s_fixture".into()].into()),
+        40
+    );
 }
 
 fn scan_storage(
     switch: &mh_switch::SwitchEngine,
     scan: StorageScan,
+    revocation_pending: bool,
 ) -> Result<StorageReport, mh_store::StoreError> {
     let db_path = switch.app_paths.db_path();
     let mut database_bytes = 0u64;
@@ -3729,27 +3900,73 @@ fn scan_storage(
             }
         }
     }
+    let data = &switch.app_paths.data_dir;
+    let mut retained_cache_bytes = 0u64;
     if scan != StorageScan::Archived {
         for sub in ["cache", "logs"] {
             cache_and_orphans_bytes = cache_and_orphans_bytes
                 .saturating_add(dir_size_bytes(switch.app_paths.data_dir.join(sub)));
         }
-        cache_and_orphans_bytes =
-            cache_and_orphans_bytes.saturating_add(switch.agent_tool_cache_bytes()?);
+        let (worker_bytes, reclaimable_worker_bytes) =
+            switch.agent_tool_cache_usage(revocation_pending)?;
+        cache_and_orphans_bytes = cache_and_orphans_bytes.saturating_add(worker_bytes);
+        retained_cache_bytes = worker_bytes.saturating_sub(reclaimable_worker_bytes);
     }
 
-    let recovered_quick_bytes = dir_size_bytes(ws_root.join(".mh-recovered"));
+    // macOS temporary directories and configured workspace roots can be
+    // aliases. Resolve the workspace root before opening its private child.
+    let quick_inventory = mh_core::normalize_for_create(ws_root).and_then(|root| {
+        let quick_root = root.join(".mh-recovered");
+        mh_core::scoped_file::read_dir_names(&quick_root).map(|entries| (quick_root, entries))
+    });
+    let quick_incomplete = quick_inventory
+        .as_ref()
+        .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
+    let quick_recovery: Vec<_> = quick_inventory
+        .ok()
+        .into_iter()
+        .flat_map(|(root, entries)| {
+            entries.into_iter().filter_map(move |name| {
+                let id = name.to_str()?.to_owned();
+                Some((id, dir_size_bytes(root.join(name))))
+            })
+        })
+        .collect();
+    let recovered_quick_bytes = quick_recovery
+        .iter()
+        .fold(0u64, |total, (_, bytes)| total.saturating_add(*bytes));
+    let inventory = crate::storage_recovery::inventory(data).unwrap_or_else(|error| {
+        tracing::warn!(%error, "Could not read the workspace recovery inventory");
+        crate::storage_recovery::RecoveryInventory {
+            bundles: Vec::new(),
+            incomplete: true,
+        }
+    });
+    let workspace_recovery_bundles = inventory.bundles;
+    let workspace_recovery_bytes = workspace_recovery_bundles
+        .iter()
+        .fold(0u64, |total, bundle| total.saturating_add(bundle.bytes));
     let total_bytes = database_bytes
         .saturating_add(active_worktrees_bytes)
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
         .saturating_add(cache_and_orphans_bytes)
-        .saturating_add(recovered_quick_bytes);
+        .saturating_add(recovered_quick_bytes)
+        .saturating_add(workspace_recovery_bytes);
     let blob_cache_bytes = if scan == StorageScan::Archived {
         0
     } else {
-        dir_size_bytes(switch.app_paths.data_dir.join("cache/blobs"))
+        dir_size_bytes(data.join("cache/blobs"))
     };
+    if scan != StorageScan::Archived {
+        if mh_acp::virtual_worktrees::blob_cache_in_use(data).unwrap_or(true) {
+            retained_cache_bytes = retained_cache_bytes.saturating_add(blob_cache_bytes);
+        }
+        if mh_acp::ssh_worktrees::manifest_cache_in_use(data).unwrap_or(true) {
+            retained_cache_bytes = retained_cache_bytes
+                .saturating_add(dir_size_bytes(data.join("cache/ssh-manifests")));
+        }
+    }
 
     let storage = StorageSummary {
         total_bytes,
@@ -3763,7 +3980,11 @@ fn scan_storage(
         cache_and_orphans_bytes,
         blob_cache_bytes,
         recovered_workspace_bytes: recovered_quick_bytes,
-        accounting_incomplete: backups.is_err(),
+        workspace_recovery_bytes,
+        workspace_recovery_bundles,
+        reclaimable_cache_bytes: cache_and_orphans_bytes.saturating_sub(retained_cache_bytes),
+        retained_cache_bytes,
+        accounting_incomplete: backups.is_err() || inventory.incomplete || quick_incomplete,
         orphan_dirs_count,
         data_dir: dunce::simplified(&switch.app_paths.data_dir)
             .to_string_lossy()
@@ -3775,6 +3996,7 @@ fn scan_storage(
     Ok(StorageReport {
         storage,
         backup_bytes,
+        quick_recovery,
     })
 }
 
@@ -3834,6 +4056,7 @@ pub async fn cleanup_storage_handler(
     let mut removed_sessions = 0usize;
     let mut removed_dirs = 0usize;
     let mut harness_warnings = std::collections::BTreeSet::new();
+    let mut recovery_sessions = std::collections::BTreeSet::new();
 
     if action == "clear_caches" {
         let _workspaces = state.switch.workspace_paths_lock.lock().await;
@@ -3862,6 +4085,7 @@ pub async fn cleanup_storage_handler(
                     }
                     let name = entry.file_name().to_string_lossy().into_owned();
                     if is_managed_workspace_name(&name, false) && !sessions.contains_key(&name) {
+                        recovery_sessions.insert(name.clone());
                         let cleanup = async {
                             let warnings = cleanup_session_checkouts(
                                 &project_root,
@@ -3906,6 +4130,7 @@ pub async fn cleanup_storage_handler(
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
                 if is_managed_workspace_name(&name, true) && !sessions.contains_key(&name) {
+                    recovery_sessions.insert(name.clone());
                     let cleanup = async {
                         let warnings = cleanup_session_checkouts(
                             &p,
@@ -3968,6 +4193,7 @@ pub async fn cleanup_storage_handler(
                 continue;
             };
             if session.archived_at.is_some() {
+                recovery_sessions.insert(session.id.clone());
                 let prior = harness_warnings.iter().cloned().collect::<Vec<_>>();
                 let warnings = remove_session(&state, &session)
                     .await
@@ -3992,6 +4218,7 @@ pub async fn cleanup_storage_handler(
     let after = compute_storage_summary(&state.switch, StorageScan::All)
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let recovered_delta = after.newly_preserved_bytes(&before, &recovery_sessions);
     let freed_bytes = scan
         .bytes(&before.storage)
         .saturating_sub(before.backup_bytes)
@@ -3999,16 +4226,16 @@ pub async fn cleanup_storage_handler(
             scan.bytes(&after.storage)
                 .saturating_sub(after.backup_bytes),
         )
-        .saturating_sub(
-            after
-                .storage
-                .recovered_workspace_bytes
-                .saturating_sub(before.storage.recovered_workspace_bytes),
-        );
+        .saturating_sub(recovered_delta);
+    let cache_freed_bytes = before
+        .storage
+        .cache_and_orphans_bytes
+        .saturating_sub(after.storage.cache_and_orphans_bytes)
+        .saturating_sub(recovered_delta);
     let accounting_incomplete =
         before.storage.accounting_incomplete || after.storage.accounting_incomplete;
     if accounting_incomplete {
-        harness_warnings.insert("Storage accounting is incomplete because the database backup inventory could not be read.".into());
+        harness_warnings.insert("Storage totals may omit database backups or workspace recovery files that could not be read.".into());
     }
     Ok(Json(json!({
         "result": {
@@ -4016,6 +4243,10 @@ pub async fn cleanup_storage_handler(
             "removed_sessions": removed_sessions,
             "removed_dirs": removed_dirs,
             "freed_bytes": freed_bytes,
+            "recovered_bytes": recovered_delta,
+            "cache_freed_bytes": cache_freed_bytes,
+            "remaining_cache_bytes": after.storage.cache_and_orphans_bytes,
+            "retained_cache_bytes": after.storage.retained_cache_bytes,
             "harness_warnings": harness_warnings,
             "accounting_incomplete": accounting_incomplete,
         },

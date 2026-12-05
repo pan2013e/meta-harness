@@ -165,16 +165,23 @@ export function ChatPane() {
   const readyCount = probes.filter((p) => chatAdapterAvailable(p, remoteAccess)).length;
   const showDoctor = readyCount === 0 || (!doctorDismissed && projects.length === 0 && sessions.length === 0);
 
-  const { visibleMessages, repliesByParent, legacySkillsByTurn, turnsWithText } = useMemo(() => {
+  const { visibleMessages, repliesByParent, legacySkillsByTurn, replyByTurn, turnsWithQuestion } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
     const legacySkills = new Map<string, string[]>();
     const pendingIds = new Set(pendingPermissions.map((prompt) => prompt.request_id));
-    const turns = new Set<string>();
+    const repliesWithTurn = new Map<string, { message: ChatMessage; index: number }>();
+    const questions = new Set<string>();
     const visible: ChatMessage[] = [];
     for (const m of messages) {
       if (m.kind === "permission_card" && !pendingIds.has(String(m.metadata.request_id))) continue;
       if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
-      if (m.turn_id && (m.kind === "text" || m.kind === "user_question")) turns.add(m.turn_id);
+      // Older sessions stored a chat row for each trajectory page. Steps already show the calls.
+      if (m.kind === "activity_pill" && typeof m.metadata.reader === "string" && typeof m.metadata.owner === "string") continue;
+      if (m.turn_id && m.kind === "user_question") questions.add(m.turn_id);
+      if (m.kind === "text" && m.turn_id && m.metadata.via !== "mcp_chat_send_message") {
+        if (m.metadata.streaming === true && !m.content.trim()) continue;
+        repliesWithTurn.set(m.turn_id, { message: m, index: visible.length });
+      }
       if (m.kind === "activity_pill" && typeof m.metadata.skill_id === "string") {
         if (m.turn_id) {
           const names = legacySkills.get(m.turn_id) ?? [];
@@ -191,13 +198,18 @@ export function ChatPane() {
         visible.push(m);
       }
     }
-    return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, turnsWithText: turns };
+    return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, replyByTurn: repliesWithTurn, turnsWithQuestion: questions };
   }, [messages, pendingPermissions]);
 
   const liveTurns = Object.entries(memberStatuses).flatMap(([handle, { status, turnId }]) => {
     const label = LIVE_ACTIVITY_LABELS[status];
-    return label && turnId && !turnsWithText.has(turnId) ? [{ handle, status, turnId, label }] : [];
+    const message = turnId ? replyByTurn.get(turnId)?.message : undefined;
+    const attached = message?.metadata.streaming === true || message?.metadata.turn_complete === true;
+    return label && turnId && !attached && !turnsWithQuestion.has(turnId)
+      ? [{ handle, status, turnId, label }]
+      : [];
   });
+  const bottomTurnIds = new Set(liveTurns.map(({ turnId }) => turnId));
 
   const virtualizer = useVirtualizer({
     count: visibleMessages.length,
@@ -210,6 +222,14 @@ export function ChatPane() {
     followOnAppend: true,
     scrollEndThreshold: 80,
   });
+
+  const viewSourceTurn = useCallback((turnId: string) => {
+    const reply = replyByTurn.get(turnId);
+    if (reply) {
+      useAppStore.getState().setTurnStepsExpanded(turnId, true);
+      virtualizer.scrollToIndex(reply.index, { align: "center" });
+    }
+  }, [replyByTurn, virtualizer]);
 
   useEffect(() => {
     virtualizer.scrollToEnd();
@@ -457,6 +477,11 @@ export function ChatPane() {
                     >
                       <MessageRow
                         message={msg}
+                        showTimeline={!!msg.turn_id && replyByTurn.get(msg.turn_id)?.message.id === msg.id
+                          && !bottomTurnIds.has(msg.turn_id)}
+                        onViewSourceTurn={msg.turn_id && msg.metadata.via === "mcp_chat_send_message"
+                          && replyByTurn.has(msg.turn_id) && !bottomTurnIds.has(msg.turn_id)
+                          ? viewSourceTurn : undefined}
                         onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
                         legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
                         consultReplies={

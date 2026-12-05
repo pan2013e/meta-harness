@@ -233,6 +233,52 @@ pub fn remove_empty_dir(path: &Path) -> io::Result<()> {
     dir.remove_dir(name)
 }
 
+pub fn remove_marked_directory(path: &Path, marker: &OsStr) -> io::Result<()> {
+    if Path::new(marker).file_name() != Some(marker) || !valid_name(marker) {
+        return Err(invalid());
+    }
+    let dir = Dir::from_std_file(open_directory(path)?);
+    if !dir.symlink_metadata(marker)?.is_file() {
+        return Err(invalid());
+    }
+    // Leave the marker in place until the payload has been removed so the
+    // caller can retry if removal of a child fails.
+    for entry in dir.entries()? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == marker {
+            continue;
+        }
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            dir.remove_dir_all(&name)?;
+        } else {
+            dir.remove_file(&name)?;
+        }
+    }
+    dir.remove_file(marker)?;
+    if let Err(error) = dir.remove_open_dir() {
+        // Only the empty directory remains. Keep a marker so it stays visible
+        // and can be discarded again after the parent becomes writable.
+        let retry_marker = path.join(marker);
+        match create_new(&retry_marker) {
+            Ok(_) => {}
+            Err(restore_error)
+                if matches!(
+                    restore_error.kind(),
+                    io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound
+                ) => {}
+            Err(restore_error) => {
+                return Err(io::Error::other(format!(
+                    "{error}. Could not restore the retry marker: {restore_error}"
+                )));
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn read_dir_names(path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
     let (dir, name) = parent(path, false)?;
     dir.open_dir_nofollow(name)?

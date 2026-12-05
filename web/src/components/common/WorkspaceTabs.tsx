@@ -1,6 +1,6 @@
 import { DownloadLink } from "./FileDownload";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { Brain, Crown, Download, ExternalLink, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
+import { Brain, Crown, Download, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageSquare, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { ApiError, loadPortPreview, sessionFileUrl, type PortPreviewOpenResult } from "../../api/client";
 import { chatAdapterAvailable, useAppStore, type WorkspaceTab } from "../../store/useAppStore";
@@ -10,7 +10,7 @@ import { WebShellPane, preloadTerminal } from "../chat/WebShellPane";
 const WhiteboardPane = lazy(() => import("../whiteboard/WhiteboardPane").then((m) => ({ default: m.WhiteboardPane })));
 
 const warmTerminal = () => { void preloadTerminal().catch(() => undefined); };
-const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, web: Globe, port: Globe, shell: Terminal, whiteboard: LayoutTemplate };
+const TAB_ICONS = { session: MessageSquare, draft: MessageSquare, file: FileCode2, port: Globe, shell: Terminal, whiteboard: LayoutTemplate };
 const actionClass = "inline-flex shrink-0 items-center gap-1.5 rounded-md p-1.5 text-xs text-ink-soft hover:bg-hover hover:text-ink sm:px-2";
 
 function returnToShellChat(tab: Extract<WorkspaceTab, { kind: "shell" }>) {
@@ -284,11 +284,6 @@ export function WorkspaceTabs({ children, navigation }: {
             <span className="hidden md:inline">Refresh preview</span>
           </button>
         )}
-        {active?.kind === "web" && (
-          <a href={active.url} target="_blank" rel="noopener noreferrer" aria-label="Open in browser" title={active.url} className={actionClass}>
-            <ExternalLink className="h-3.5 w-3.5" /><span className="hidden md:inline">Open in browser</span>
-          </a>
-        )}
         {collapsed && (
           <button type="button" aria-label="Settings" title="Settings" className={actionClass} onClick={() => setSettingsOpen(true)}>
             <Settings2 className="h-4 w-4" />
@@ -351,10 +346,6 @@ export function WorkspaceTabs({ children, navigation }: {
           )}
           {tab.kind === "port" && <PortPreview {...tab} visible={visible}
             refreshRequest={portRefresh?.id === tab.id ? portRefresh.request : 0} />}
-          {tab.kind === "web" && (
-            <iframe title={tab.title} src={tab.url} sandbox="allow-scripts" referrerPolicy="no-referrer"
-              className="min-h-0 w-full flex-1 border-0 bg-white" />
-          )}
           {tab.kind === "shell" && (
               <WebShellPane sessionId={tab.sessionId} visible={visible} shared={tab.shared}
                 defaultCwd={tab.defaultCwd} members={activeSession?.id === tab.sessionId ? members : tab.members}

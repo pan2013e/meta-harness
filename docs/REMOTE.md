@@ -319,6 +319,18 @@ cargo test --locked --workspace
 
 The server embeds the built web assets. Build the web app first whenever they change. On a small machine, lower Cargo parallelism with `CARGO_BUILD_JOBS=2`. Use separate data, configuration, workspace directories, and a different port for a development instance. Keep the running workspace available while testing. For the full Linux mount and SSH integration checks, use a host with FUSE and a loopback OpenSSH server as in CI.
 
+From a Docker **agent executor**, use the checkout's fixture runner at the repository root.
+
+```sh
+bash scripts/test-in-executor.sh --probe
+bash scripts/test-in-executor.sh --check
+bash scripts/test-in-executor.sh -- cargo test --locked -p mh-switch --lib prompt_and_tool_scope_tests
+```
+
+The runner gives each invocation an executable fixture directory under ignored `target/`. It clears repository-specific Git variables in the fixture subprocess only and verifies that the executor's HEAD and status match their starting values. Keep ordinary Git operations and publication in the executor's original environment so they use its private index and refs.
+
+`--check` runs the version check, frontend checks and build, Rust formatting and Clippy, and the core and store tests. Use `--` for targeted tests that fit the executor's permissions. A full `cargo test --locked --workspace` run needs the Linux CI environment or an equivalent separate test host. PTY and Web Shell fixtures need access to a pseudoterminal, virtual worktree tests need a usable FUSE device, loopback SSH tests need an OpenSSH server, and worker-scope tests need their own writable fixture home and supported Landlock scope. The production image and executor can have fewer capabilities than this test environment.
+
 ## Install development tools
 
 The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), Bubblewrap (`bwrap`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx, ripgrep, and standard Linux network, process, and file utilities (`ss`, `ip`, `ping`, `dig`, `nc`, `lsof`, `ps`, `pkill`, `fuser`, `file`, `rsync`, `zip`, `xz`). In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.

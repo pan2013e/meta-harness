@@ -16,7 +16,7 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { GitHubRepositoryPicker } from "./GitHubRepositoryPicker";
-import type { FsEntry, SshProjectLocation, VfsDriverStatus } from "../../types/api";
+import type { FsEntry, SshFolderListing, SshProjectCheck, SshProjectLocation, VfsDriverStatus } from "../../types/api";
 
 const betaBadge = "shrink-0 rounded border border-warn/30 bg-warn-soft px-1 py-0.5 text-[9px] leading-none text-warn";
 
@@ -93,6 +93,9 @@ export function FolderPickerModal({
   const [sshTarget, setSshTarget] = useState("");
   const [sshPath, setSshPath] = useState("");
   const [sshDriver, setSshDriver] = useState<VfsDriverStatus | null>(null);
+  const [sshRepository, setSshRepository] = useState<SshProjectCheck["repository_state"]>();
+  const [sshRepositoryMessage, setSshRepositoryMessage] = useState("");
+  const [sshFolders, setSshFolders] = useState<SshFolderListing | null>(null);
   const [sshError, setSshError] = useState("");
   const location = { ssh_target: sshTarget.trim(), ssh_remote_path: sshPath.trim() };
   const sshReady = Boolean(location.ssh_target && location.ssh_remote_path);
@@ -205,20 +208,65 @@ export function FolderPickerModal({
     setSshDriver(null);
     setSshError(error instanceof Error ? error.message : String(error));
   };
-  const resetSshCheck = () => { setSshDriver(null); setSshError(""); };
+  const resetSshCheck = () => {
+    setSshDriver(null);
+    setSshRepository(undefined);
+    setSshRepositoryMessage("");
+    setSshError("");
+  };
+  const acceptSshCheck = (result: SshProjectCheck) => {
+    if (result.ssh_remote_path !== sshPath) setSshFolders(null);
+    setSshPath(result.ssh_remote_path);
+    setSshDriver(result.driver);
+    setSshRepository(result.repository_state ?? "ready");
+    setSshRepositoryMessage(result.repository_message ?? "");
+  };
+  const browseSsh = (path: string) => {
+    if (!location.ssh_target) return;
+    setSshError("");
+    void submit(async (signal) => {
+      const folders = await api.browseSshFolders(location.ssh_target, path, signal);
+      if (signal.aborted) return;
+      if (folders.current !== location.ssh_remote_path) resetSshCheck();
+      setSshFolders(folders);
+      setSshPath(folders.current);
+    }, (error) => setSshError(error instanceof Error ? error.message : String(error)));
+  };
   const checkSsh = () => {
     if (!sshReady) return;
     resetSshCheck();
     void submit(async (signal) => {
       const result = await api.checkSshProject(location, signal);
       if (signal.aborted) return;
-      setSshPath(result.ssh_remote_path);
-      setSshDriver(result.driver);
+      acceptSshCheck(result);
+    }, showSshError);
+  };
+  const initializeSsh = () => {
+    if (!sshReady || (sshRepository !== "missing" && sshRepository !== "empty")) return;
+    setSshError("");
+    void submit(async (signal) => {
+      const result = await api.initializeSshProject(
+        location, sshRepository === "missing" ? "initialize" : "initial_commit", signal,
+      );
+      if (!signal.aborted) acceptSshCheck(result);
     }, showSshError);
   };
   const submitSsh = () => {
-    if (!onOpenSsh || !sshReady || sshDriver?.available === false) return;
-    void submit((signal) => onOpenSsh(location, signal), showSshError);
+    if (!onOpenSsh || !sshReady || sshDriver?.available === false
+        || (sshRepository && sshRepository !== "ready")) return;
+    setSshError("");
+    void submit(async (signal) => {
+      if (sshRepository === "ready") {
+        await onOpenSsh(location, signal);
+        return;
+      }
+      const result = await api.checkSshProject(location, signal);
+      if (signal.aborted) return;
+      acceptSshCheck(result);
+      if (result.driver.available && (!result.repository_state || result.repository_state === "ready")) {
+        await onOpenSsh({ ssh_target: result.ssh_target, ssh_remote_path: result.ssh_remote_path }, signal);
+      }
+    }, showSshError);
   };
 
   const selectCloneDestination = (path: string) => {
@@ -334,18 +382,65 @@ export function FolderPickerModal({
               <label className="grid gap-1.5">
                 <span className="font-medium">SSH target</span>
                 <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
-                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); }} />
+                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); setSshFolders(null); }} />
               </label>
               <label className="grid gap-1.5">
                 <span className="font-medium">Remote repository path</span>
                 <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" spellCheck={false} autoCapitalize="off"
-                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); }} />
+                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); setSshFolders(null); }} />
               </label>
-              <div><button type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test Connection &amp; Driver</button></div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="settings-button" disabled={!location.ssh_target || submitting}
+                  onClick={() => browseSsh(location.ssh_remote_path)}>Browse Remote Folders</button>
+                <button type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test Connection &amp; Driver</button>
+              </div>
+              {sshFolders && (
+                <section aria-label="Remote folders" className="overflow-hidden rounded-xl border border-line bg-inset">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-2">
+                    <span aria-live="polite" className="select-text break-all font-mono">{sshFolders.current}</span>
+                    <button type="button" className="settings-button" disabled={submitting} onClick={() => browseSsh("")}>
+                      SSH Home
+                    </button>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-line">
+                    {sshFolders.parent && (
+                      <button type="button" disabled={submitting} onClick={() => browseSsh(sshFolders.parent!)}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-hover disabled:opacity-50">
+                        <ArrowUp aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" /> Up to parent
+                      </button>
+                    )}
+                    {sshFolders.entries.map((folder) => (
+                      <button key={folder.path} type="button" disabled={submitting}
+                        onClick={() => browseSsh(folder.path)}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-hover disabled:opacity-50">
+                        <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                        <span className="break-all">{folder.name}</span>
+                      </button>
+                    ))}
+                    {sshFolders.entries.length === 0 && <p className="px-3 py-2 text-ink-muted">No subdirectories here.</p>}
+                  </div>
+                  {sshFolders.truncated && <p className="border-t border-line px-3 py-2 text-ink-muted">
+                    Showing up to 400 folders. Enter a path to open a folder outside this list.
+                  </p>}
+                </section>
+              )}
               {sshError && <p role="alert" className="select-text break-words text-neg">{sshError}</p>}
               {sshDriver && <p role={sshDriver.available ? "status" : "alert"} className={`select-text ${sshDriver.available ? "text-pos" : "text-neg"}`}>
                 SSH connection verified. {sshDriver.detail}
               </p>}
+              {(sshRepository === "missing" || sshRepository === "empty") && (
+                <div className="grid gap-2 rounded-lg border border-line bg-inset p-3">
+                  <p>{sshRepositoryMessage}</p>
+                  <p className="text-ink-muted">
+                    This creates an empty initial commit. Existing files and staged changes stay as they are.
+                  </p>
+                  <div>
+                    <button type="button" className="settings-button" disabled={submitting} onClick={initializeSsh}>
+                      {sshRepository === "missing" ? "Initialize Git" : "Create Initial Commit"}
+                    </button>
+                  </div>
+                </div>
+              )}
             </form>
           </div>
         ) : <div id={canChooseLocation ? `${locationId}-panel` : undefined}
@@ -610,7 +705,7 @@ export function FolderPickerModal({
             <button
               type={cloning || remote ? "submit" : "button"}
               form={remote ? sshFormId : cloning ? cloneFormId : undefined}
-              disabled={(remote ? !sshReady || sshDriver?.available === false : cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
+              disabled={(remote ? !sshReady || sshDriver?.available === false || Boolean(sshRepository && sshRepository !== "ready") : cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
               onClick={remote || cloning ? undefined : () => void submitPath(effectiveTarget)}
               className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >

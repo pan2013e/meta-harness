@@ -259,7 +259,7 @@ pub struct GlobalPersona {
     pub access: crate::AccessScopeSpec,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct TurnModelSelection {
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -658,10 +658,25 @@ pub struct StorageSummary {
     #[serde(default)]
     pub recovered_workspace_bytes: u64,
     #[serde(default)]
+    pub workspace_recovery_bytes: u64,
+    #[serde(default)]
+    pub workspace_recovery_bundles: Vec<WorkspaceRecoveryBundle>,
+    #[serde(default)]
+    pub reclaimable_cache_bytes: u64,
+    #[serde(default)]
+    pub retained_cache_bytes: u64,
+    #[serde(default)]
     pub accounting_incomplete: bool,
     pub orphan_dirs_count: u32,
     pub data_dir: String,
     pub workspaces_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRecoveryBundle {
+    pub id: String,
+    pub path: String,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

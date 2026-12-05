@@ -479,7 +479,7 @@ async fn preserve_ignored(
         }
         let content = serde_json::to_vec_pretty(&serde_json::json!({ "checkout": path.to_string_lossy(), "files": manifest }))?;
         mh_core::scoped_file::replace(&backup.path().join("recovery.json"), &content)?;
-        Ok(backup.keep())
+        publish_recovery(backup).map_err(Into::into)
     }).await.map_err(io::Error::other)??;
     Ok(Some(format!(
         "Preserved ignored files outside Git at {}.",
@@ -505,10 +505,30 @@ fn recovery_storage(data_dir: &Path, prefix: &str) -> io::Result<(tempfile::Temp
             ),
         )
     })?;
-    let backup = tempfile::Builder::new().prefix(prefix).tempdir_in(root)?;
+    let backup = tempfile::Builder::new()
+        .prefix(&format!(".{prefix}"))
+        .tempdir_in(root)?;
     Ok((backup, data))
 }
 
+fn publish_recovery(backup: tempfile::TempDir) -> io::Result<PathBuf> {
+    let path = backup.path();
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix('.'))
+        .ok_or_else(|| io::Error::other("Invalid recovery staging directory"))?;
+    let published = path.with_file_name(name);
+    if published.try_exists()? {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Recovery bundle already exists",
+        ));
+    }
+    // The manifest and payload become visible together after the final rename.
+    mh_core::scoped_file::rename(path, &published)?;
+    Ok(published)
+}
 async fn tidy_session_directory(repo: &Path, session: &str) -> Result<Option<String>, AcpError> {
     let parent = session_worktree_dir(repo, session);
     virtual_worktrees::ensure_native_mount_idle(&parent)?;
@@ -598,7 +618,7 @@ pub(crate) async fn preserve_upper(
             &serde_json::json!({"checkout": path.to_string_lossy(), "head": head}),
         )?;
         mh_core::scoped_file::replace(&backup.path().join("recovery.json"), &manifest)?;
-        Ok(backup.keep())
+        publish_recovery(backup).map_err(Into::into)
     })
     .await
     .map_err(io::Error::other)??;

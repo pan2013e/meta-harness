@@ -427,7 +427,15 @@ mod tests {
             "Which file?",
             json!({"question_state":"pending"}),
         );
+        let early_stream = add(MessageKind::Text, "Streaming.", json!({"streaming": true}));
         let seen = add(MessageKind::Text, "I will check.", json!({}));
+        store
+            .complete_stream_message(
+                &early_stream.id,
+                "Complete stream.",
+                &json!({"streaming": false}),
+            )
+            .unwrap();
         store
             .resolve_question(
                 &question.id,
@@ -443,13 +451,15 @@ mod tests {
                 .get_message(&format!("{prefix}{}", seen.id))
                 .unwrap()
                 .seq;
-            let deltas = store.list_unseen_deltas(session_id, seen_seq, 1).unwrap();
-            assert_eq!(deltas.len(), 2);
+            let deltas = store.list_unseen_deltas(session_id, seen_seq, 2).unwrap();
+            assert_eq!(deltas.len(), 3);
             assert_eq!(deltas[0].metadata["answer"]["file"], "main.rs");
-            assert_eq!(deltas[1].id, format!("{prefix}{}", later.id));
+            assert!(deltas[0].metadata["resolved_after_seq"].as_i64().unwrap() > seen_seq);
+            assert_eq!(deltas[1].id, format!("{prefix}{}", early_stream.id));
+            assert_eq!(deltas[2].id, format!("{prefix}{}", later.id));
             assert!(
                 store
-                    .list_unseen_deltas(session_id, deltas[1].seq, 1)
+                    .list_unseen_deltas(session_id, deltas[2].seq, 1)
                     .unwrap()
                     .is_empty()
             );

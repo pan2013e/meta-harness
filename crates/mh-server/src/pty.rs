@@ -262,7 +262,7 @@ impl PtySessions {
         self: &Arc<Self>,
         terminal: Uuid,
         completion: &watch::Sender<TerminalCompletion>,
-    ) {
+    ) -> bool {
         let mut retry = None;
         completion.send_if_modified(|status| {
             if let TerminalCompletion::Failed(failure) = status
@@ -288,6 +288,9 @@ impl PtySessions {
                 });
                 registration.complete(result);
             });
+            true
+        } else {
+            false
         }
     }
 
@@ -351,19 +354,27 @@ impl PtySessions {
         let mut completions = Vec::with_capacity(terminals.len());
         for (id, terminal) in terminals {
             terminal.stop.cancel();
-            completions.push(terminal.completion.subscribe());
-            self.retry_failed_shell(id, &terminal.completion);
+            let retried = self.retry_failed_shell(id, &terminal.completion);
+            completions.push((id, terminal.completion, retried));
         }
         tokio::time::timeout(timeout, async {
-            for mut completion in completions {
-                let done = completion
-                    .wait_for(|status| !matches!(status, TerminalCompletion::Running))
-                    .await
-                    .map_err(|_| {
-                        PtyCloseError::Unconfirmed("the terminal owner disappeared".into())
-                    })?;
-                if let TerminalCompletion::Failed(error) = &*done {
-                    return Err(PtyCloseError::Unconfirmed(error.message.clone()));
+            for (id, completion, mut retried) in completions {
+                let mut status = completion.subscribe();
+                loop {
+                    let error = match &*status
+                        .wait_for(|state| !matches!(state, TerminalCompletion::Running))
+                        .await
+                        .map_err(|_| {
+                            PtyCloseError::Unconfirmed("the terminal owner disappeared".into())
+                        })? {
+                        TerminalCompletion::Failed(error) => error.message.clone(),
+                        _ => break,
+                    };
+                    // A closing WebSocket can disappear just before its SSH cleanup reports failure.
+                    if retried || !self.retry_failed_shell(id, &completion) {
+                        return Err(PtyCloseError::Unconfirmed(error));
+                    }
+                    retried = true;
                 }
             }
             Ok(())

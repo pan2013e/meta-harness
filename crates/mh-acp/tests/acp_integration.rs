@@ -116,7 +116,7 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
     let command = tmp
         .path()
         .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_mock-acp-agent"), &command).unwrap();
+    link_mock_antigravity(&command);
     let adapter = AdapterConfig {
         extra_env: Default::default(),
         command: command.to_string_lossy().into_owned(),
@@ -137,7 +137,7 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
         .resolve_adapter_catalog("antigravity", &adapter, true)
         .await;
     let verified = supervisor.adapter_probe_status(&config).await;
-    assert!(verified[0].auth_detected);
+    assert!(verified[0].auth_detected, "{:?}", verified[0]);
     assert_eq!(
         verified[0].auth_hint,
         "Antigravity sign-in verified for this profile"
@@ -154,7 +154,7 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
     let command = tmp
         .path()
         .join(format!("agy{}", std::env::consts::EXE_SUFFIX));
-    std::fs::copy(env!("CARGO_BIN_EXE_mock-acp-agent"), &command).unwrap();
+    link_mock_antigravity(&command);
     let adapter = AdapterConfig {
         extra_env: Default::default(),
         command: command.display().to_string(),
@@ -191,7 +191,11 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
         let failed = supervisor
             .get_or_spawn(spec.clone(), callbacks.clone())
             .await;
-        assert!(matches!(failed, Err(AcpError::ModelCatalogUnavailable)));
+        match failed {
+            Err(AcpError::ModelCatalogUnavailable) => {}
+            Err(error) => panic!("{method} failed before the catalog check: {error}"),
+            Ok(_) => panic!("{method} accepted an empty catalog"),
+        }
         assert_eq!(supervisor.active_process_count().await, 0);
         spec.extra_env.clear();
         assert!(
@@ -202,6 +206,14 @@ async fn antigravity_waits_for_live_model_choices_before_becoming_ready() {
         );
         supervisor.retire_member("s_agy", "antigravity").await;
     }
+}
+
+fn link_mock_antigravity(command: &std::path::Path) {
+    let fixture = env!("CARGO_BIN_EXE_mock-acp-agent");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(fixture, command).unwrap();
+    #[cfg(windows)]
+    std::fs::copy(fixture, command).unwrap();
 }
 
 #[tokio::test]
@@ -287,7 +299,7 @@ async fn acp_config_options_diff_capture_and_cancel() {
                 existing_acp_session_id: None,
                 startup_deadline: None,
                 startup_cancel: None,
-                extra_env: Vec::new(),
+                extra_env: vec![("MH_TEST_EMPTY_SET_CONFIG_RESPONSE".into(), "1".into())],
                 mcp_bridge_spec: None,
                 orchestrator_mcp_tools: false,
                 rules: Arc::new(RwLock::new(Vec::new())),
@@ -308,6 +320,7 @@ async fn acp_config_options_diff_capture_and_cancel() {
         .await;
     assert_eq!(m.as_deref(), Some("mock-pro"));
     assert_eq!(e.as_deref(), Some("high"));
+    assert_eq!(managed.client.current_model_and_effort().await, (m, e));
 
     let listener = Arc::new(CollectingListener {
         text: Mutex::new(String::new()),

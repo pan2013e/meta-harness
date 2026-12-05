@@ -6,6 +6,8 @@ Record the commit, version, date, tester, OS and architecture, driver and CLI ve
 
 For 1.0.0 the owner waived the manual soak and authorized publication after automated verification and release review, including the [documented third-party advisory matches](SECURITY-AUDIT.md#container-dependency-inventory). The [candidate CI run](https://github.com/pan2013e/meta-harness/actions/runs/47385838804) and [packaging rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/47385850766) record automated coverage. This checklist makes no claim of manual verification for unchecked items. Virtual worktrees and SSH workspaces retain their Beta labels.
 
+The owner authorized publication of 1.1.1 on December 5, 2026. The [candidate CI run](https://github.com/pan2013e/meta-harness/actions/runs/47488643368) passed on Windows, macOS, and Linux, including real Linux FUSE and loopback OpenSSH. Manual live-account checks, clean-machine package installations, and a deployment soak remain unverified for this candidate.
+
 ## Candidate and CI
 
 - [ ] When running a soak, record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades.

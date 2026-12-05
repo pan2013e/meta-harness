@@ -1,3 +1,4 @@
+import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -11,7 +12,7 @@ import {
   Loader2,
   MessageSquare,
 } from "lucide-react";
-import { chatAdapterAvailable, composerDraftKey, useAppStore, type ComposerDraft } from "../../store/useAppStore";
+import { chatAdapterAvailable, composerDraftKey, type ComposerDraft } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
@@ -85,6 +86,7 @@ function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pendi
 }
 
 export function ChatPane() {
+  const chatStore = useChatStoreApi();
   const {
     projects,
     sessions,
@@ -108,7 +110,7 @@ export function ChatPane() {
     probes,
     remoteAccess,
     memberStatuses,
-  } = useAppStore(useShallow((state) => ({
+  } = useChatStore(useShallow((state) => ({
     projects: state.projects,
     sessions: state.sessions,
     activeProjectId: state.activeProjectId,
@@ -132,7 +134,7 @@ export function ChatPane() {
     remoteAccess: state.remoteAccess,
     memberStatuses: state.memberStatuses,
   })));
-  const pending = useAppStore((state) => state.composerDrafts[composerDraftKey(state.activeSession?.id, state.activeProjectId)]?.pending);
+  const pending = useChatStore((state) => state.composerDrafts[composerDraftKey(state.activeSession?.id, state.activeProjectId)]?.pending);
   const pendingMessage = pending && !messages.some((message) => message.metadata.client_message_id === pending.id)
     ? pending : null;
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -152,10 +154,10 @@ export function ChatPane() {
   };
   const clearDraftPreset = useCallback(() => setDraftPreset(null), []);
   const quoteInComposer = useCallback((sessionId: string, text: string, author: string) => {
-    if (useAppStore.getState().activeSession?.id === sessionId) {
+    if (chatStore.getState().activeSession?.id === sessionId) {
       setDraftPreset({ sessionId, text, author, kind: "quote" });
     }
-  }, []);
+  }, [chatStore]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
   const startingMembers = Object.entries(memberStatuses).filter(
@@ -227,7 +229,7 @@ export function ChatPane() {
   const viewSourceTurn = useCallback((turnId: string) => {
     const reply = replyByTurn.get(turnId);
     if (reply) {
-      useAppStore.getState().setTurnStepsExpanded(turnId, true);
+      chatStore.getState().setTurnStepsExpanded(turnId, true);
       virtualizer.scrollToIndex(reply.index, { align: "center" });
     }
   }, [replyByTurn, virtualizer]);
@@ -251,14 +253,14 @@ export function ChatPane() {
       e.preventDefault();
       void resolvePermission(activeSession.id, top.request_id, option.option_id)
         .catch((error: unknown) =>
-          useAppStore
+          chatStore
             .getState()
             .setError(error instanceof Error ? error.message : String(error))
         );
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [activeSession, pendingPermissions, resolvePermission]);
+  }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
 
   return (
     <main ref={paneRef} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
@@ -368,7 +370,7 @@ export function ChatPane() {
                         {window.metaHarnessDesktop?.selectProjectFolder && (
                           <button type="button" onClick={() => {
                             setProjPickerOpen(false);
-                            useAppStore.getState().setFolderModalOpen(true, "clone");
+                            chatStore.getState().setFolderModalOpen(true, "clone");
                           }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-brand-ink hover:bg-hover">
                             <GitFork aria-hidden="true" className="h-3.5 w-3.5" /> Clone repository…
                           </button>
@@ -381,7 +383,7 @@ export function ChatPane() {
                 {activeProject && !activeProject.is_git_repo && (
                   <button
                     type="button"
-                    onClick={() => void gitInitActiveProject().catch((error: unknown) => useAppStore.getState().setError(String(error)))}
+                    onClick={() => void gitInitActiveProject().catch((error: unknown) => chatStore.getState().setError(String(error)))}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-warn-soft hover:bg-warn/20 border border-warn/30 text-xs font-medium text-warn transition-colors"
                   >
                     <GitBranch className="w-3.5 h-3.5" />
@@ -485,9 +487,9 @@ export function ChatPane() {
                           ? viewSourceTurn : undefined}
                         onQuote={activeSession.archived_at == null ? quoteInComposer : undefined}
                         onReply={activeSession.archived_at == null
-                          ? (handle) => useAppStore.getState().insertComposerText(`@${handle}`, true) : undefined}
-                        onForkPoint={activeSession.archived_at == null && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
-                          ? (seq) => void useAppStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
+                          ? (handle) => chatStore.getState().insertComposerText(`@${handle}`, true) : undefined}
+                        onForkPoint={activeSession.archived_at == null && !activeSession.side_chat_parent_id && activeSession.project_id && activeSession.isolation_mode === "worktree_per_member"
+                          ? (seq) => void chatStore.getState().forkSession(activeSession.id, seq).catch(reportInAppError)
                           : undefined}
                         legacySkills={msg.turn_id ? legacySkillsByTurn.get(msg.turn_id) : undefined}
                         consultReplies={

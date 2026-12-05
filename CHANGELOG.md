@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Keep the iOS workspace usable through rotation, wrap long Project Memory entries, center the mobile Send icon, and group Pull from upstream with project actions.
+- Remember per-chat model and effort choices in the browser. Use group-chat message rows, model controls, and turn Steps in side chats.
+- Let the memory curator skip casual exchanges. Keep deterministic job records for completed file work.
+- Persist Sketchboard card moves, enlarge touch controls and connection ports, support pinch and long press, and protect the last active Sketchboard from archival.
+
 ## 1.2.0
 
 Meta-Harness 1.2.0 improves Sketchboard editing and adds read-only side chats within group chats.

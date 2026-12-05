@@ -1,105 +1,38 @@
-import { useEffect, useRef, useState } from "react";
-import { MessageCircle, Plus, Send, Square, Trash2 } from "lucide-react";
-import { api, WsHubClient, type ChatSnapshot } from "../../api/client";
+import { useEffect, useState } from "react";
+import { MessageCircle, Plus, Trash2 } from "lucide-react";
+import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
-import { composerDraftKey, useAppStore } from "../../store/useAppStore";
+import { ChatStoreContext } from "../../store/chatStore";
+import { createAppStore, useAppStore } from "../../store/useAppStore";
 import type { Session } from "../../types/api";
-import { MarkdownBlock } from "../common/MarkdownBlock";
+import { ChatPane } from "./ChatPane";
 
 export function SideChatPane({ sideId, visible }: { sideId: string; visible: boolean }) {
-  const [snapshot, setSnapshot] = useState<ChatSnapshot | null>(null);
-  const [error, setError] = useState("");
-  const [sending, setSending] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const bottom = useRef<HTMLDivElement>(null);
-  const key = composerDraftKey(sideId, null);
-  const text = useAppStore((state) => state.composerDrafts[key]?.text ?? "");
-  const write = useAppStore((state) => state.updateComposerDraft);
-  const sendPending = useRef(false);
-  const busy = snapshot && Object.values(snapshot.statuses).some(([status]) => !["idle", "error", "hibernated"].includes(status));
-
+  const [store] = useState(createAppStore);
   useEffect(() => {
     if (!visible) return;
-    let timer: number | undefined;
-    const schedule = () => {
-      if (timer !== undefined) return;
-      timer = window.setTimeout(() => {
-        timer = undefined;
-        setRefresh((value) => value + 1);
-      }, 220);
+    const sync = (state: ReturnType<typeof useAppStore.getState>) => {
+      const { adapters, adapterCatalogs, adapterDefaults, composerDrafts, probes, quotas, remoteAccess } = state;
+      store.setState({ adapters, adapterCatalogs, adapterDefaults, composerDrafts, probes, quotas, remoteAccess });
     };
-    const socket = new WsHubClient((event) => {
-      if (event.type.startsWith("chat.") || event.type === "member.status_changed") schedule();
-    }, schedule);
-    socket.connect(sideId);
-    return () => { socket.disconnect(); window.clearTimeout(timer); };
-  }, [sideId, visible]);
-
-  useEffect(() => {
-    if (!visible) return;
-    const request = new AbortController();
-    void api.getSession(sideId, request.signal).then((detail) => {
-      if (!request.signal.aborted) {
-        setSnapshot(detail);
-        setError("");
-      }
-    }).catch((reason) => {
-      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
+    const main = useAppStore.getState();
+    store.setState({
+      updateComposerDraft: main.updateComposerDraft,
+      refreshHarnessProbes: main.refreshHarnessProbes,
+      openWhiteboard: main.openWhiteboard,
     });
-    return () => request.abort();
-  }, [refresh, sideId, visible]);
-
-  useEffect(() => { bottom.current?.scrollIntoView?.({ block: "nearest" }); }, [snapshot?.messages?.length]);
-
-  const send = async () => {
-    const question = text.trim();
-    if (!question || sendPending.current || !snapshot || busy) return;
-    sendPending.current = true;
-    setSending(true);
-    try {
-      await api.postMessage(sideId, question, { client_message_id: crypto.randomUUID() });
-      write(key, (draft) => draft.text.trim() === question ? { text: "" } : {});
-      setRefresh((value) => value + 1);
-    } catch (reason) {
-      reportInAppError(reason);
-    } finally {
-      sendPending.current = false;
-      setSending(false);
-    }
-  };
+    sync(main);
+    const unsubscribe = useAppStore.subscribe(sync);
+    const disconnect = store.getState().connectSideChat(sideId);
+    return () => { unsubscribe(); disconnect(); };
+  }, [store, sideId, visible]);
 
   return (
     <section aria-label="Side chat" className="flex min-h-0 min-w-0 flex-1 flex-col bg-panel">
-      <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2 text-xs">
-        <span className="truncate">Read-only workspace{snapshot?.members[0] ? ` · @${snapshot.members[0].handle}` : ""}</span>
-        {busy && <button type="button" className="settings-button" onClick={() => void api.cancelSession(sideId)
-          .then(() => setRefresh((value) => value + 1)).catch(reportInAppError)}>
-          <Square className="h-3 w-3" /> Stop
-        </button>}
-      </div>
-      <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
-        {error && <p role="alert" className="text-sm text-neg">{error}</p>}
-        {!snapshot && !error && <p className="text-xs text-ink-muted">Loading side chat…</p>}
-        {snapshot && !snapshot.messages?.length && (
-          <p className="text-sm text-ink-muted">Ask about the parent chat or its workspace.</p>
-        )}
-        {snapshot?.messages?.filter((message) => message.content.trim() && (message.kind === "text" || message.kind === "system_notice")).map((message) => (
-          <article key={message.id} className="rounded-lg border border-line bg-elevated/40 p-3">
-            <p className="mb-1 text-xs font-semibold">{message.kind === "system_notice" ? "Meta-Harness" : message.sender_kind === "user" ? "You" : `@${message.sender_id}`}</p>
-            <MarkdownBlock content={message.content} sessionId={sideId} />
-          </article>
-        ))}
-        <div ref={bottom} />
-      </div>
-      <form className="flex items-end gap-2 border-t border-line p-2"
-        onSubmit={(event) => { event.preventDefault(); void send(); }}>
-        <textarea aria-label="Message the side chat" placeholder="Ask a question…" rows={2} value={text}
-          onChange={(event) => write(key, () => ({ text: event.target.value }))}
-          onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }}
-          className="min-w-0 flex-1 resize-y rounded-lg border border-line bg-inset p-2 text-sm" />
-        <button type="submit" aria-label="Send side chat message" disabled={!text.trim() || sending || !snapshot || !!busy}
-          className="rounded-lg bg-brand p-2 text-white disabled:opacity-50"><Send className="h-4 w-4" /></button>
-      </form>
+      <div className="border-b border-line px-3 py-2 text-xs text-ink-muted">Read-only workspace</div>
+      <ChatStoreContext.Provider value={store}>
+        <ChatPane />
+      </ChatStoreContext.Provider>
     </section>
   );
 }
@@ -134,7 +67,7 @@ export function SideChatsMenu({ parent }: { parent: Session }) {
   const remove = async (id: string) => {
     setLoading(true);
     try {
-      await api.deleteSession(id);
+      await useAppStore.getState().deleteSessionById(id);
       closeTab(`side:${id}`);
       setItems((items) => items.filter((item) => item.id !== id));
       setDeleting(null);

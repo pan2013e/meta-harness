@@ -75,7 +75,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
-    <ModalDialog label={"Project Memory"} className="max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+    <ModalDialog label={"Project Memory"} className="w-[calc(100%-2rem)] max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         <header className="px-5 py-4 border-b border-line bg-elevated/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -98,7 +98,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
           </button>
         </header>
 
-        {activeProjectId ? <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+        {activeProjectId ? <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-5 space-y-5 text-xs wrap-anywhere">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-ink-muted absolute left-3 top-2.5" />
             <input
@@ -134,7 +134,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                     key={j.id}
                     className="rounded-xl border border-line bg-inset p-3.5 space-y-2"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold text-brand-ink">
                           @{j.member_handle}

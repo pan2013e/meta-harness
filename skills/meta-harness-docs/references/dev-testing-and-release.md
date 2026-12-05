@@ -64,7 +64,7 @@ Meta-Harness supports deterministic integration testing without external AI subs
 
 ## 4. Mandatory Quality & Verification Gates
 
-Run `node scripts/version.mjs --check` first. Run the frontend checks before the Rust checks so the server embeds the rebuilt web assets. Complete the baseline with zero warnings, failures, or skipped checks.
+During implementation, prefer focused checks for changed modules and their affected dependencies. Run the full baseline before handoff. Run `node scripts/version.mjs --check` first. Run the frontend checks before the Rust checks so the server embeds the rebuilt web assets. Complete the baseline with zero warnings, failures, or skipped checks.
 
 ### Frontend (`web/`)
 ```sh

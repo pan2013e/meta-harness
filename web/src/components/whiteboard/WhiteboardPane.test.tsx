@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -153,6 +153,83 @@ describe("WhiteboardPane and integrations", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("persists a card at the pointer-up coordinates and ignores cancelled drags", async () => {
+    const board = makeBoard();
+    const mutate = vi.spyOn(api, "mutateWhiteboard").mockImplementation(async (_id, ops) => {
+      expect(ops).toEqual([{ op: "update_node", id: "n_note", x: 112, y: 96 }]);
+      const moved = { ...board.document.nodes[0], x: 112, y: 96 };
+      return {
+        whiteboard: { ...board, revision: 3, document: { ...board.document, nodes: [moved, ...board.document.nodes.slice(1)] } },
+        added_node_ids: [], added_edge_ids: [],
+        revision_entry: { id: 0, board_id: board.id, revision: 3, actor_kind: "user", actor_id: "user", summary: "", changed_node_ids: ["n_note"], created_at: 0 },
+      };
+    });
+    render(<WhiteboardPane />);
+    const canvas = screen.getByRole("region", { name: "Auth Design canvas" });
+    Object.assign(canvas, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
+    const card = screen.getByText("Token Policy").closest("article")!;
+    const header = card.querySelector("header")!;
+    const pointer = (target: Element, type: string, x: number, y: number) =>
+      fireEvent(target, Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        button: 0, pointerId: 1, pointerType: "mouse", clientX: x, clientY: y,
+      }));
+    pointer(header, "pointerdown", 100, 100);
+    pointer(canvas, "pointermove", 120, 110);
+    pointer(canvas, "pointercancel", 120, 110);
+    expect(mutate).not.toHaveBeenCalled();
+    pointer(header, "pointerdown", 100, 100);
+    pointer(canvas, "pointerup", 148, 132);
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(1));
+    expect(card.style.left).toBe("112px");
+    expect(card.style.top).toBe("96px");
+  });
+
+  it("pinches the canvas, opens a card menu on hold, and connects through an edge port", async () => {
+    vi.useFakeTimers();
+    const board = makeBoard();
+    const mutate = vi.spyOn(api, "mutateWhiteboard").mockResolvedValue({
+      whiteboard: board, added_node_ids: [], added_edge_ids: ["new-edge"],
+      revision_entry: { id: 0, board_id: board.id, revision: 2, actor_kind: "user", actor_id: "user", summary: "", changed_node_ids: [], created_at: 0 },
+    });
+    render(<WhiteboardPane />);
+    const canvas = screen.getByRole("region", { name: "Auth Design canvas" });
+    Object.assign(canvas, { setPointerCapture: vi.fn(), hasPointerCapture: () => false });
+    const pointer = (target: Element, type: string, pointerId: number, clientX: number, clientY: number) =>
+      fireEvent(target, Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        button: 0, pointerId, pointerType: "touch", clientX, clientY,
+      }));
+    const zoom = screen.getByRole("button", { name: "100%" });
+    pointer(canvas, "pointerdown", 1, 0, 0);
+    pointer(canvas, "pointerdown", 2, 100, 0);
+    pointer(canvas, "pointermove", 2, 150, 0);
+    expect(zoom.textContent).toBe("150%");
+    pointer(canvas, "pointerup", 1, 0, 0);
+    pointer(canvas, "pointerup", 2, 150, 0);
+    fireEvent.click(zoom);
+
+    const source = screen.getByText("Token Policy").closest("article")!;
+    pointer(source, "pointerdown", 1, 100, 100);
+    act(() => vi.advanceTimersByTime(500));
+    expect(screen.getByRole("menuitem", { name: "Edit card" })).toBeTruthy();
+    pointer(canvas, "pointerup", 1, 100, 100);
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    const port = source.querySelector('[aria-label="Connect from right"]')!;
+    pointer(port, "pointerdown", 1, 375, 175);
+    // Drop five pixels outside the next card's left edge.
+    await act(async () => pointer(canvas, "pointerup", 1, 407, 183));
+    expect(mutate).toHaveBeenCalledWith(board.id, [{
+      op: "add_edge", from_node_id: "n_note", to_node_id: "n_check", direction: "directed",
+    }], 2);
+  });
+
+  it("hides archive when the selected board is the only active board", () => {
+    render(<WhiteboardPane />);
+    fireEvent.click(screen.getByRole("button", { name: /^Auth Design/ }));
+    expect(screen.queryByTitle("Archive board")).toBeNull();
   });
 
   it("opens the selected board in its own workspace tab", async () => {

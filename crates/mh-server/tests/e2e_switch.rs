@@ -4644,14 +4644,14 @@ async fn read_only_orchestrator_preserves_dirty_integration_and_routes_its_hando
         .unwrap();
     let peer = tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
-            if let WsEvent::MemoryJobCurated { job } = events.recv().await.unwrap()
-                && job.session_id.as_deref() == Some(sid)
-                && job.member_handle == "claude"
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.session_id == sid
+                && message.chain_id == chain
+                && message.sender_id == "claude"
+                && message.metadata["turn_complete"] == true
+                && let Some(turn_id) = message.turn_id
             {
-                break engine
-                    .store
-                    .get_trajectory(job.turn_id.as_deref().unwrap())
-                    .unwrap();
+                break engine.store.get_trajectory(&turn_id).unwrap();
             }
         }
     })
@@ -4670,7 +4670,7 @@ async fn read_only_orchestrator_preserves_dirty_integration_and_routes_its_hando
             })
     );
 
-    assert!(engine.store.has_job_for_turn(&turn).unwrap());
+    assert!(!engine.store.has_job_for_turn(&turn).unwrap());
     assert_eq!(
         mh_acp::get_head_sha(integration).await.as_deref(),
         Some(head.as_str())
@@ -6666,9 +6666,11 @@ async fn resumed_and_failed_over_tasks_keep_their_access_scope() {
     let resumed = engine.resume_turn(sid, &cancelled.id).await.unwrap();
     tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
-            if let WsEvent::MemoryJobCurated { job } = events.recv().await.unwrap()
-                && job.member_handle == "claude"
-                && job.curated_summary.contains("Web write: false")
+            if let WsEvent::ChatMessageCompleted { message } = events.recv().await.unwrap()
+                && message.chain_id == resumed.chain_id
+                && message.sender_id == "claude"
+                && message.metadata["turn_complete"] == true
+                && message.content.contains("Web write: false")
             {
                 break;
             }

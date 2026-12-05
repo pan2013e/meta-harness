@@ -23,7 +23,7 @@ Managed Git worktrees require Git's `files` reference storage. If your repositor
 
 To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
-For an open local Git project, choose **Pull from upstream** in the project sidebar. The current branch needs an upstream and a clean checkout. Meta-Harness fetches that upstream and fast-forwards the project checkout when possible. Existing session worktrees keep their branches and baselines.
+For an open local Git project, use the **Pull from upstream** icon beside **Open** in the project sidebar. The current branch needs an upstream and a clean checkout. Meta-Harness fetches that upstream and fast-forwards the project checkout when possible. Existing session worktrees keep their branches and baselines.
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
@@ -83,7 +83,7 @@ Chat tabs share the workspace header with the chat controls. Use the close butto
 
 ## 2. Multi-Agent Group Chat & Routing
 
-Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. The **Side chats** button in the parent group chat lets you open or delete its side chats. The agent uses the parent’s integration folder and can read the parent’s current chat and turn Steps through MCP. Its own conversation is saved separately. Use **Split** on a wide screen or **Chat** to return to the parent.
+Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. The **Side chats** button in the parent group chat lets you open or delete its side chats. The agent uses the parent’s integration folder and can read the parent’s current chat and turn Steps through MCP. Its conversation is saved separately and uses the same composer, model and effort controls, and expandable turn Steps as the group chat. Use **Split** on a wide screen or **Chat** to return to the parent.
 
 ### Addressing Harnesses
 
@@ -132,7 +132,7 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
   - **Workflow pills** *(passed cleanly as directives)*: `/plan`, `/review`, `/test`, `/fix`
   - **Action pills** *(execute workspace actions immediately)*: `/compact` *(condense older chat context into working summary)*, `/diff`, `/shell`, `/whiteboard`, `/memory`, `/new`, `/archive`
   - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read enabled skills automatically during a turn.
-- **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab.
+- **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab. Explicit choices are remembered per chat and member in the current browser. Select the default options to follow the configured defaults again.
 - **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too when the addressed harness supports image inputs.
 - Start a message with `/compact` to summarize the conversation. Follow it with a task or an image to start the next turn from that summary. You can discuss or quote `/compact` elsewhere in a message.
 - **Approval Modes:**
@@ -209,7 +209,7 @@ Open **Sketchboard** in the top header or type `/sketchboard`. Project chats sha
 - **Workspace view:** Sketchboard opens in a full tab. On wide screens, use **Split** to keep it beside the chat. **Return to chat** takes you back to the conversation.
 - **Rich visual cards & connections:** Pan and zoom across an infinite canvas with Markdown notes, interactive task checklists (with `@member` assignees), clickable file/line code references, Mermaid diagrams, group frames, and labeled connectors. Click a code reference card to jump straight to that file preview.
 - **Live agent collaboration & lock protection:** Agents can use the board during their turns. Open a turn's **Steps** to see clickable board updates. Cards you create or edit are protected from agent overwrites and deletion.
-- **Editing and sharing:** Right-click the canvas, a card, or a connection for editing actions. The Mermaid editor includes controls for adding flowchart nodes and connections. Quote a board or card to insert a linked pill into the composer.
+- **Editing and sharing:** Right-click or touch and hold the canvas, a card, or a connection for editing actions. Drag a card by its header to move it. Drag an edge port onto another card to connect them. Pinch the canvas with two fingers to zoom. The last active board in a project or Quick Session stays available. The Mermaid editor includes controls for adding flowchart nodes and connections. Quote a board or card to insert a linked pill into the composer.
 - **History, export, & promotion:** Review what each revision changed and restore an earlier snapshot. Export a board as Markdown or JSON, or promote a project board card into **Project Memory** as a pinned fact.
 
 ---

@@ -38,7 +38,18 @@ const GRID = 16;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
+type Point = { x: number; y: number };
+
+function touchSpan([first, second]: Point[]) {
+  return {
+    x: (first.x + second.x) / 2,
+    y: (first.y + second.y) / 2,
+    distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)),
+  };
+}
+
 interface DragState {
+  pointerId: number;
   mode: "pan" | "node" | "resize" | "connect";
   startClientX: number;
   startClientY: number;
@@ -146,6 +157,26 @@ export function WhiteboardCanvas({
   // Optimistic geometry preview during drag/resize so we never hit the server at 60Hz.
   const [previewNodes, setPreviewNodes] = useState<Record<string, { x: number; y: number; w: number; h: number }>>({});
   const dragRef = useRef<DragState | null>(null);
+  const savingGeometry = useRef(false);
+  const touchPoints = useRef(new Map<number, Point>());
+  const pinch = useRef<(ReturnType<typeof touchSpan> & { zoom: number; anchor: Point }) | null>(null);
+  const longPress = useRef<{ timer: number; point: Point } | null>(null);
+  const clearLongPress = useCallback(() => {
+    if (longPress.current) window.clearTimeout(longPress.current.timer);
+    longPress.current = null;
+  }, []);
+  useEffect(() => clearLongPress, [clearLongPress]);
+
+  const saveGeometry = async (ops: WhiteboardMutationOp[], geometry: typeof previewNodes) => {
+    savingGeometry.current = true;
+    setPreviewNodes(geometry);
+    try {
+      await onMutate(ops);
+    } finally {
+      savingGeometry.current = false;
+      setPreviewNodes({});
+    }
+  };
   const fittedBoardRef = useRef<string | null>(null);
   const handledFocusSeq = useRef<number>(0);
   const handledFit = useRef(fitRequest);
@@ -352,13 +383,71 @@ export function WhiteboardCanvas({
     };
   }, [onMutate, onRedo, onUndo, selectedEdgeId, selectedNodeId]);
 
+  const trackTouchStart = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType !== "touch" || !(event.target instanceof Element) ||
+        event.target.closest("button, input, textarea, select, a, [contenteditable], [data-wb-controls]")) return;
+    const point = { x: event.clientX, y: event.clientY };
+    const touches = touchPoints.current;
+    touches.set(event.pointerId, point);
+    clearLongPress();
+    if (touches.size === 1) {
+      const target = event.target;
+      const viewport = event.currentTarget;
+      const pointerId = event.pointerId;
+      longPress.current = {
+        point,
+        timer: window.setTimeout(() => {
+          longPress.current = null;
+          dragRef.current = null;
+          setPreviewNodes((current) => savingGeometry.current ? current : {});
+          viewport.setPointerCapture(pointerId);
+          target.dispatchEvent(new MouseEvent("contextmenu", {
+            bubbles: true, cancelable: true, clientX: point.x, clientY: point.y,
+          }));
+        }, 500),
+      };
+    } else if (touches.size === 2) {
+      const span = touchSpan([...touches.values()]);
+      pinch.current = { ...span, zoom, anchor: clientToWorld(span.x, span.y) };
+      dragRef.current = null;
+      setPreviewNodes((current) => savingGeometry.current ? current : {});
+      for (const id of touches.keys()) event.currentTarget.setPointerCapture(id);
+    }
+  };
+
+  const trackTouchMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const touches = touchPoints.current;
+    if (!touches.has(event.pointerId)) return;
+    const point = { x: event.clientX, y: event.clientY };
+    touches.set(event.pointerId, point);
+    const press = longPress.current;
+    if (press && Math.hypot(point.x - press.point.x, point.y - press.point.y) > 8) clearLongPress();
+    const gesture = pinch.current;
+    if (!gesture || touches.size !== 2) return;
+    const span = touchSpan([...touches.values()]);
+    const rect = event.currentTarget.getBoundingClientRect();
+    const nextZoom = clamp(gesture.zoom * span.distance / gesture.distance, 0.25, 2);
+    setCamera({
+      zoom: nextZoom,
+      pan: { x: span.x - rect.left - gesture.anchor.x * nextZoom, y: span.y - rect.top - gesture.anchor.y * nextZoom },
+    });
+  };
+
+  const trackTouchEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!touchPoints.current.delete(event.pointerId)) return;
+    clearLongPress();
+    if (touchPoints.current.size < 2) pinch.current = null;
+  };
+
   const handleViewportPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button > 1 || dragRef.current || touchPoints.current.size > 1) return;
     if (event.button === 1 || spacePressed || event.target === viewportRef.current || (event.target as Element)?.hasAttribute("data-wb-world")) {
       event.preventDefault();
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
       setEditingEdge(null);
       dragRef.current = {
+        pointerId: event.pointerId,
         mode: "pan",
         startClientX: event.clientX,
         startClientY: event.clientY,
@@ -370,9 +459,10 @@ export function WhiteboardCanvas({
   };
 
   const handleStartNodeDrag = (node: WhiteboardNode, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || dragRef.current || savingGeometry.current || touchPoints.current.size > 1) return;
     if (spacePressed) {
       dragRef.current = {
+        pointerId: event.pointerId,
         mode: "pan",
         startClientX: event.clientX,
         startClientY: event.clientY,
@@ -393,6 +483,7 @@ export function WhiteboardCanvas({
       }
     }
     dragRef.current = {
+      pointerId: event.pointerId,
       mode: "node",
       startClientX: event.clientX,
       startClientY: event.clientY,
@@ -405,10 +496,11 @@ export function WhiteboardCanvas({
   };
 
   const handleStartResize = (node: WhiteboardNode, event: ReactPointerEvent<HTMLElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || dragRef.current || savingGeometry.current || touchPoints.current.size > 1) return;
     event.preventDefault();
     const origNodes = new Map([[node.id, { x: node.x, y: node.y, w: node.w, h: node.h }]]);
     dragRef.current = {
+      pointerId: event.pointerId,
       mode: "resize",
       startClientX: event.clientX,
       startClientY: event.clientY,
@@ -421,9 +513,13 @@ export function WhiteboardCanvas({
   };
 
   const handleStartConnect = (node: WhiteboardNode, side: PortSide, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0 || dragRef.current || touchPoints.current.size > 1) return;
     event.preventDefault();
+    clearLongPress();
+    setSelectedNodeId(node.id);
     const pt = portPoint(node, side);
     dragRef.current = {
+      pointerId: event.pointerId,
       mode: "connect",
       startClientX: event.clientX,
       startClientY: event.clientY,
@@ -437,9 +533,17 @@ export function WhiteboardCanvas({
     viewportRef.current?.setPointerCapture(event.pointerId);
   };
 
+  const dragGeometry = (drag: DragState, x: number, y: number): typeof previewNodes => {
+    const dx = (x - drag.startClientX) / zoom;
+    const dy = (y - drag.startClientY) / zoom;
+    return Object.fromEntries([...(drag.origNodes ?? [])].map(([id, box]) => [id, drag.mode === "resize"
+      ? { ...box, w: clamp(snap(box.w + dx), 192, 1600), h: clamp(snap(box.h + dy), 112, 1600) }
+      : { ...box, x: snap(box.x + dx), y: snap(box.y + dy) }]));
+  };
+
   const handleViewportPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     const dxScreen = event.clientX - drag.startClientX;
     const dyScreen = event.clientY - drag.startClientY;
 
@@ -448,29 +552,8 @@ export function WhiteboardCanvas({
       return;
     }
 
-    const dxWorld = dxScreen / zoom;
-    const dyWorld = dyScreen / zoom;
-
-    if (drag.mode === "node" && drag.origNodes) {
-      const next: Record<string, { x: number; y: number; w: number; h: number }> = {};
-      for (const [id, orig] of drag.origNodes.entries()) {
-        next[id] = { x: snap(orig.x + dxWorld), y: snap(orig.y + dyWorld), w: orig.w, h: orig.h };
-      }
-      setPreviewNodes(next);
-      return;
-    }
-
-    if (drag.mode === "resize" && drag.nodeId && drag.origNodes) {
-      const orig = drag.origNodes.get(drag.nodeId);
-      if (!orig) return;
-      setPreviewNodes({
-        [drag.nodeId]: {
-          x: orig.x,
-          y: orig.y,
-          w: clamp(snap(orig.w + dxWorld), 192, 1600),
-          h: clamp(snap(orig.h + dyWorld), 112, 1600),
-        },
-      });
+    if (drag.mode === "node" || drag.mode === "resize") {
+      setPreviewNodes(dragGeometry(drag, event.clientX, event.clientY));
       return;
     }
 
@@ -484,20 +567,26 @@ export function WhiteboardCanvas({
 
   const finishDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
 
-    if (drag.mode === "node" && drag.nodeId && drag.origNodes) {
+    if (event.type !== "pointerup") {
+      setPreviewNodes((current) => savingGeometry.current ? current : {});
+      return;
+    }
+    const moved = Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) > 3;
+    const geometry = moved ? dragGeometry(drag, event.clientX, event.clientY) : {};
+    if (drag.mode === "node" && drag.nodeId) {
       const ops: WhiteboardMutationOp[] = [];
       const primaryNode = board.document.nodes.find((n) => n.id === drag.nodeId);
-      const primaryPreview = previewNodes[drag.nodeId];
+      const primaryPreview = geometry[drag.nodeId];
       if (primaryNode && primaryPreview) {
         const moved = Math.abs(primaryPreview.x - primaryNode.x) > 1 || Math.abs(primaryPreview.y - primaryNode.y) > 1;
         if (moved) {
-          for (const [id, box] of drag.origNodes.entries()) {
+          for (const [id, box] of Object.entries(geometry)) {
             const base = board.document.nodes.find((n) => n.id === id);
             if (!base) continue;
             let groupPatch: string | null | undefined;
@@ -522,28 +611,32 @@ export function WhiteboardCanvas({
           }
         }
       }
-      setPreviewNodes({});
-      if (ops.length > 0) void onMutate(ops);
+      if (ops.length > 0) void saveGeometry(ops, geometry);
+      else setPreviewNodes({});
       return;
     }
 
     if (drag.mode === "resize" && drag.nodeId) {
-      const box = previewNodes[drag.nodeId];
+      const box = geometry[drag.nodeId];
       const base = board.document.nodes.find((n) => n.id === drag.nodeId);
-      setPreviewNodes({});
       if (box && base && (Math.abs(box.w - base.w) > 1 || Math.abs(box.h - base.h) > 1)) {
-        void onMutate([{ op: "update_node", id: drag.nodeId, w: box.w, h: box.h }]);
-      }
+        void saveGeometry([{ op: "update_node", id: drag.nodeId, w: box.w, h: box.h }], geometry);
+      } else setPreviewNodes({});
       return;
     }
 
     if (drag.mode === "connect" && drag.nodeId) {
       const pt = clientToWorld(event.clientX, event.clientY);
-      const target = [...nodes]
+      const hitId = document.elementFromPoint?.(event.clientX, event.clientY)
+        ?.closest("[data-wb-node-id]")?.getAttribute("data-wb-node-id");
+      // The port straddles the card edge and can sit outside its world geometry.
+      const margin = 12 / zoom;
+      const target = hitId && hitId !== drag.nodeId ? nodeMap.get(hitId) : [...orderedNodes]
         .reverse()
-        .find((n) => n.id !== drag.nodeId && pt.x >= n.x && pt.x <= n.x + n.w && pt.y >= n.y && pt.y <= n.y + n.h);
-      setPreviewNodes({});
-      if (target) {
+        .find((n) => n.id !== drag.nodeId && pt.x >= n.x - margin && pt.x <= n.x + n.w + margin &&
+          pt.y >= n.y - margin && pt.y <= n.y + n.h + margin);
+      setPreviewNodes((current) => ({ ...current }));
+      if (moved && target) {
         void onMutate([{
           op: "add_edge",
           from_node_id: drag.nodeId,
@@ -603,6 +696,7 @@ export function WhiteboardCanvas({
   return (
     <div
       ref={viewportRef}
+      data-wb-viewport
       role="region"
       aria-label={`${sketchboardTitle(board.title)} canvas`}
       tabIndex={0}
@@ -631,17 +725,26 @@ export function WhiteboardCanvas({
           { label: "Fit all cards", icon: Maximize2, action: () => fitNodes(nodes) },
         ]);
       }}
+      onPointerDownCapture={trackTouchStart}
+      onPointerMoveCapture={trackTouchMove}
+      onPointerUpCapture={trackTouchEnd}
+      onPointerCancelCapture={trackTouchEnd}
       onPointerDown={handleViewportPointerDown}
       onPointerMove={handleViewportPointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
+      onLostPointerCapture={(event) => {
+        if (event.target !== event.currentTarget) return;
+        trackTouchEnd(event);
+        finishDrag(event);
+      }}
       onDoubleClick={handleCanvasDoubleClick}
       style={{
         backgroundImage: "radial-gradient(circle, var(--mh-line-strong) 1px, transparent 1px)",
         backgroundSize: `${24 * zoom}px ${24 * zoom}px`,
         backgroundPosition: `${pan.x}px ${pan.y}px`,
       }}
-      className={`relative min-h-0 flex-1 overflow-hidden bg-inset select-none ${
+      className={`relative min-h-0 flex-1 touch-none overflow-hidden bg-inset select-none ${
         spacePressed ? "cursor-grab" : "cursor-default"
       }`}
     >
@@ -805,7 +908,6 @@ export function WhiteboardCanvas({
             onStartDrag={(e) => handleStartNodeDrag(node, e)}
             onStartResize={(e) => handleStartResize(node, e)}
             onStartConnect={(side, e) => handleStartConnect(node, side, e)}
-            onEndConnect={() => undefined}
             connectingActive={connectDrag !== null}
             onMutate={onMutate}
             onOpenFile={onOpenFile}
@@ -857,8 +959,9 @@ export function WhiteboardCanvas({
 
       {/* Floating Bottom Creation & Zoom Dock */}
       <div
+        data-wb-controls
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-full border border-line bg-panel/95 px-1.5 py-1.5 shadow-xl backdrop-blur sm:gap-1"
+        className="sketchboard-dock absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-full border border-line bg-panel/95 px-1.5 py-1.5 shadow-xl backdrop-blur sm:gap-1"
       >
         <button
           type="button"

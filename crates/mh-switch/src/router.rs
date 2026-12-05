@@ -5031,12 +5031,9 @@ impl SwitchEngine {
             return;
         }
 
-        // Trigger Orchestrator LLM memory curation pass (with guaranteed deterministic fallback)
-        // both for Executor turns AND substantive direct Orchestrator turns.
+        // The curator decides whether completed work has lasting project value.
         let should_curate = !conflict_triggered
-            && (!matches!(purpose, TurnPurpose::OrchestratorTriage)
-                || (!already_dispatched
-                    && (!merged_files.is_empty() || reply_text.chars().count() >= 80)));
+            && (!matches!(purpose, TurnPurpose::OrchestratorTriage) || !already_dispatched);
         if should_curate {
             self.trigger_post_job_memory_curation(
                 session,
@@ -5159,37 +5156,31 @@ impl SwitchEngine {
                 }
 
                 match res {
-                    Ok((_, llm_summary))
-                        if !llm_summary.trim().is_empty()
-                            && !llm_summary.trim_start().starts_with('[') =>
-                    {
-                        engine.record_job_with_summary(
-                            &pid,
-                            &sid,
-                            &tid,
-                            &m_clone,
-                            &brief,
-                            llm_summary.trim(),
-                            &files,
-                            &orch_handle,
-                        );
-                    }
+                    Ok((_, decision)) if decision.trim().eq_ignore_ascii_case("SKIP") => {}
                     outcome => {
                         let reason = match &outcome {
-                            Ok(_) => "The curator returned no usable summary".to_owned(),
+                            Ok(_) => {
+                                "The curator returned without saving a record or choosing SKIP"
+                                    .to_owned()
+                            }
                             Err(error) => error.to_string(),
                         };
                         warn!(session_id = %sid, source_turn_id = %tid, orchestrator = %orch_handle,
-                            %reason, "Using deterministic memory curation fallback");
-                        engine.record_job_with_summary(
-                            &pid, &sid, &tid, &m_clone, &brief, &reply, &files, "system",
-                        );
+                            %reason, "The project memory curator could not make a decision");
+                        if !files.is_empty() {
+                            engine.record_job_with_summary(
+                                &pid, &sid, &tid, &m_clone, &brief, &reply, &files, "system",
+                            );
+                        }
                     }
                 }
             });
             return;
         }
 
+        if touched_files.is_empty() {
+            return;
+        }
         self.record_job_with_summary(
             project_id,
             &session.id,

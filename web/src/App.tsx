@@ -103,8 +103,13 @@ function AppContent() {
     const media = window.matchMedia?.(DOCKED_SIDEBAR);
     if (!media) return;
     const onChange = () => { setDocked(media.matches); setDrawerOpen(false); };
+    const closeOnRotate = () => setDrawerOpen(false);
     media.addEventListener("change", onChange);
-    return () => media.removeEventListener("change", onChange);
+    window.addEventListener("orientationchange", closeOnRotate);
+    return () => {
+      media.removeEventListener("change", onChange);
+      window.removeEventListener("orientationchange", closeOnRotate);
+    };
   }, []);
 
   useEffect(() => {

@@ -159,6 +159,7 @@ The Electron launcher lives in `desktop/`. Build and version scripts live in `sc
 
 - Write commit subjects as `type: summary`, using a lowercase type and a short imperative summary. Examples include `feat: add device sessions`, `fix: keep the mobile viewport fixed`, and `docs: update deployment instructions`.
 - Include one SemVer bump in each change commit. Group related edits into a single bump and use `node scripts/version.mjs` to update the Rust, web, and Electron manifests and lockfiles together. Run `node scripts/version.mjs --check` before committing.
+- During implementation of a local module or feature, prefer targeted checks for that module and its affected dependencies. Run the complete verification baseline before handing off the result.
 - Run the version check first, then the web checks, then the Rust checks. The web build supplies the assets the Rust server embeds. Complete the baseline with zero warnings, failures, or skipped checks.
 - Bump **patch** for backward-compatible fixes, docs, and internal maintenance. Bump **minor** for compatible features and breaking changes during the `0.x` series. Bump **major** for breaking changes to a stable public contract starting at 1.0.0. Document breaking changes in the changelog.
 - Record noteworthy changes under **Unreleased** in `CHANGELOG.md` and move them to a versioned section for milestone releases. Tag published releases as `vMAJOR.MINOR.PATCH`.

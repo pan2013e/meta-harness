@@ -165,7 +165,13 @@ export function WorkspaceTabs({ children, navigation }: {
     return () => window.removeEventListener("resize", onResize);
   }, []);
   useEffect(() => {
-    selectedTab.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const tab = selectedTab.current;
+    const strip = tab?.closest("nav");
+    if (!tab || !strip) return;
+    const visible = strip.getBoundingClientRect();
+    const bounds = tab.getBoundingClientRect();
+    const dx = bounds.left < visible.left ? bounds.left - visible.left : Math.max(0, bounds.right - visible.right);
+    if (dx) strip.scrollLeft += dx;
   }, [active?.id]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
   const showWhiteboardButton = activeProjectId != null || activeSession != null;

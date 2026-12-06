@@ -1,0 +1,92 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
+
+type FixtureServer = { url: string; projectPath: string };
+type Workspace = { sessionId: string; title: string };
+
+const sessionTitle = "Browser test session";
+
+export const test = base.extend<{ server: FixtureServer; workspace: Workspace }>({
+  server: async ({}, use) => {
+    const root = fileURLToPath(new URL("../../", import.meta.url));
+    const name = process.platform === "win32" ? "mh-test-fixture.exe" : "mh-test-fixture";
+    const executable = resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "debug", name);
+    const child = spawn(executable, ["browser-server"], {
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    });
+    const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    const failure = new Promise<never>((_, reject) => child.once("error", reject));
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-8000); });
+    child.stdin.on("error", () => { /* The process may already have exited. */ });
+    const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
+
+    try {
+      const [line] = await Promise.race([
+        once(stdout, "line", { signal: AbortSignal.timeout(15_000) }),
+        closed.then(() => { throw new Error("Browser fixture exited before reporting its address"); }),
+        failure,
+      ]);
+      const server: FixtureServer = JSON.parse(line);
+      await use(server);
+    } catch (error) {
+      throw new Error(`Browser fixture or test failed (${executable})${stderr ? "\n" + stderr : ""}`, { cause: error });
+    } finally {
+      stdout.close();
+      child.stdin.end();
+      const forceExit = setTimeout(() => child.kill("SIGKILL"), 3000);
+      await closed;
+      clearTimeout(forceExit);
+    }
+  },
+  baseURL: async ({ server }, use) => {
+    await use(server.url);
+  },
+  workspace: async ({ request, server }, use) => {
+    const created = await request.post("/api/projects", {
+      data: { root_path: server.projectPath, name: "Browser test project" },
+    });
+    await expect(created).toBeOK();
+    const { project }: { project: { id: string } } = await created.json();
+    await expect(await request.patch(`/api/projects/${project.id}`, {
+      data: { check_command: "npm test" },
+    })).toBeOK();
+    const opened = await request.post(`/api/projects/${project.id}/sessions`, {
+      data: { title: sessionTitle, orchestrator_member: "codex" },
+    });
+    await expect(opened).toBeOK();
+    const { session }: { session: { id: string } } = await opened.json();
+    await use({ sessionId: session.id, title: sessionTitle });
+  },
+});
+
+export async function openWorkspace(page: Page, { title }: Workspace, touch: boolean | undefined) {
+  await page.goto("/");
+  if (touch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  await page.getByRole("complementary", { name: "Workspace navigation" }).getByRole("button", { name: title, exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "Open tabs" }).getByRole("button", { name: title, exact: true })).toBeVisible();
+}
+
+export async function sendChatMessage(chat: Page | Locator, text: string, touch: boolean | undefined) {
+  const composer = chat.getByRole("textbox", { name: "Message group chat" });
+  const send = chat.getByRole("button", { name: "Send", exact: true });
+  await composer.fill(text);
+  await expect(send).toBeEnabled();
+  await send.scrollIntoViewIfNeeded();
+  if (touch) {
+    const bounds = await send.boundingBox();
+    expect(bounds?.width).toBeGreaterThanOrEqual(24);
+    expect(bounds?.height).toBeGreaterThanOrEqual(24);
+    await send.tap();
+  } else {
+    await send.focus();
+    await expect(send).toBeFocused();
+    await send.press("Enter");
+  }
+  await expect(composer).toHaveText("");
+}

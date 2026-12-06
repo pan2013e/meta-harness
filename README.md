@@ -97,6 +97,16 @@ cargo run --locked --bin meta-harness -- --no-open --no-tray
 
 Open `http://127.0.0.1:4410` to use the built frontend. For hot reload, leave the backend running and run `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite (normally `http://localhost:5173`).
 
+After building the web assets, run the browser suite from the repository root.
+
+```sh
+cargo build --locked --bin mh-test-fixture
+npm --prefix web exec -- playwright install chromium firefox webkit
+npm --prefix web run test:e2e
+```
+
+On Linux, add `--with-deps` to the browser installation command to install the required system libraries. CI runs the suite on Ubuntu, macOS, and Windows. The projects cover desktop Chromium, Firefox, and WebKit, plus Chromium with an Android profile and WebKit with an iPhone profile. Each test starts an isolated local Meta-Harness fixture with a mock agent. The suite exercises chat, sandboxed file previews, Project Memory, side chats, worktree settings, and Sketchboard navigation. All profiles check accessible controls. Chromium and WebKit also run axe in the settings dialog. The mobile profiles simulate the viewport and touch input. Physical-device checks remain part of manual release testing.
+
 - [Technical specification and API reference](docs/SPECIFICATION.md) *(developers)*
 - [Engineering contract and verification gates](AGENTS.md) *(contributors and coding agents)*
 - [Manual release checklist](docs/RELEASE-CHECKLIST.md)

@@ -40,7 +40,7 @@ These steps approve only this app. See [Apple's guide to opening downloaded apps
 > [!WARNING]
 > **Give access only to the workspace owner.** A paired browser or app bearer token can use an interactive shell as the container's runtime account (`node`). That includes access to workspace files, SQLite history, and signed-in harness credentials.
 >
-> Prefer [Tailnet-only access](docs/REMOTE.md#tailnet-only-access) or an authenticating reverse proxy. If you publish the app over HTTPS, keep pairing URLs private, avoid mounting sensitive host folders into `/workspace`, keep **Require approval** enabled for untrusted repositories, and update the image regularly. Review the [web security audit](docs/SECURITY-AUDIT.md) for deployment limits and third-party dependencies.
+> Prefer [Tailnet-only access](docs/REMOTE.md#tailnet-only-access) or an authenticating reverse proxy. If you publish the app over HTTPS, keep pairing URLs private, avoid mounting sensitive host folders into `/workspace`, use **Require approval** for untrusted repositories, and update the image regularly. Review the [web security audit](docs/SECURITY-AUDIT.md) for deployment limits and third-party dependencies.
 
 Pull the versioned multi-architecture image from GHCR. The image includes the Compose files, update helper, and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. The Docker host or VM needs Landlock signal scoping (ABI 6, introduced in Linux 6.12). Pair once with the printed pairing token, then add a passkey or manage signed-in devices in **Settings → Authentication** (**Log out** is available there and in the bottom-left **Workspace** menu). The image includes Codex, Claude Code, Antigravity, their ACP launchers, Bubblewrap, Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
 
@@ -55,7 +55,7 @@ Set `MH_MAX_BACKEND_MEMORY_MIB` before launch or pass `--max-backend-memory-mib`
 
 ![Example group chat with an orchestrator dispatch and a conversation between agents](docs/media/workspace-chat.png)
 
-Use the tabs in the header to switch between a chat, its previews, its whiteboard, and its shell.
+Use the tabs in the header to switch between a chat, its previews, its Sketchboard, side chats, and its shell.
 
 ### Connect GitHub
 
@@ -63,7 +63,7 @@ Open **Settings → GitHub** to sign in with [GitHub CLI](https://cli.github.com
 
 Container agents have a separate access switch that defaults to off. Review the [GitHub account and permission details](docs/USAGE.md#connect-github) before enabling it. An SSH workspace uses the SSH host's own Git credentials.
 
-The [usage guide](docs/USAGE.md) covers approvals, follow-up questions, whiteboards, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
+The [usage guide](docs/USAGE.md) covers approvals, side chats, follow-up questions, Sketchboards, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
 
 ### Upgrades and support
 

@@ -32,14 +32,14 @@ Every design decision must uphold these core specifications (finalized during de
      - **Collaborative Whiteboards** (`whiteboard_list`, `whiteboard_read`, `whiteboard_mutate`, `whiteboard_create_board`), enforcing optimistic revision checks, human-card lock protection, and zero-token prompt injection when boards are empty or unchanged.
      - **User questions** through session-scoped `elicitation/create` forms or `user_ask_question`. Keep answers explicit and cancel open requests with their turns.
    - **UI Visibility**: Peer messages and consults appear in main Group Chat (with `peer_consult` styled as compact collapsible threads). Sketchboard updates and trajectory reads appear in turn Steps.
-   - Scope the MCP catalog and call authorization to the member's current turn role, session isolation, and access to project memory. A configured orchestrator can take an executor turn with the executor catalog.
+   - Scope the MCP catalog and call authorization to the member's current turn role, session isolation, read-only side-chat status, and access to project memory. A configured orchestrator can take an executor turn with the executor catalog; read-only side chats expose only read-only inspection tools.
 4. **`@mention` Routing + Autonomous Quota-Aware Orchestrator**:
    - A leading `@<handle>` recipient list routes directly to those members. Keep body mentions in the instruction. Ambiguous inline references may use a short, hidden orchestrator pass constrained to the mentioned session members.
    - Unmentioned messages route to the available orchestrator, with a fallback to an available member. The orchestrator can answer directly or dispatch to available targets. Honor `confirm_before_dispatch` when set via the session API. The composer exposes `/plan` for planning requests and per-recipient model and effort choices.
    - Built-in adapters prefer live provider quota probes by default. Honor saved adapter preferences, shared quota pools, cooldowns, and manual calibration. Display unavailable quota windows when the provider supplies no usable data.
 5. **Orchestrator-Curated High-Level Episodic Memory**:
    - Project-wide memory lives in **SQLite (`WAL`) + FTS5** (shared across sessions of the same project).
-   - Curate high-level summaries for completed project work using the orchestrator when configured and available, with deterministic records as a fallback. Store job ownership, touched modules, outcomes, and harness/model notes.
+   - Curate high-level summaries for completed project work using the orchestrator when configured and available (allowing explicit skips for casual/low-value exchanges), with deterministic records as a fallback for completed file work. Store job ownership, touched modules, outcomes, and harness/model notes.
 6. **Approval Modes, Low Footprint & Optional Remote Access**:
    - Approve for me is the default for new group chats. Brokered reads from the project and writes inside the member workspace are allowed. Prompt for external file access and commands requiring approval. Session-scoped command approval applies to an exact direct invocation inside the workspace with no custom environment. Apply the selected mode to each persona through its harness's supported permission settings.
    - Approve registered embedded-switch MCP calls for all session personas. Enforce the switch's own role, routing, and dispatch confirmation checks.
@@ -120,9 +120,9 @@ web/src/
 ├── store/        # Normalized Zustand store (`useAppStore.ts`: projects, sessions, chat, diff, trajectories, quotas, memory, whiteboards, skills)
 ├── components/
 │   ├── sidebar/    # Project picker, Quick Sessions, session list, and session actions
-│   ├── chat/       # Virtualized messages, consult threads, turn Steps, dispatch and permission cards, and @mention composer
+│   ├── chat/       # Virtualized messages, consult threads, turn Steps, side chats, dispatch/permission cards, and @mention composer
 │   ├── drawer/     # Trajectory rendering and event grouping
-│   ├── whiteboard/ # Collaborative pan/zoom canvas, cards, Mermaid diagrams, history, and export
+│   ├── whiteboard/ # Collaborative Sketchboard canvas, cards, Mermaid flowchart editor, history, and export
 │   ├── modals/     # Global settings, memory, diff review, folder picker, and file previews
 │   └── common/     # Accessible UI primitives, workspace tabs, keyboard shortcuts, status badges
 └── types/        # Shared wire DTOs mirroring Rust serde types

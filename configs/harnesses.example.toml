@@ -16,8 +16,8 @@ peer_consult_timeout_secs = 180
 idle_process_ttl_secs = 900
 stream_inactivity_timeout_secs = 300
 # Set stream_inactivity_timeout_secs to 0 to disable the inactivity watchdog.
-# Require approval permits workspace edits and asks before external access and unapproved shell commands.
-default_permission_policy = "require_approval" # "require_approval" | "approve_for_me" | "full_access"
+# Approve for me is the default for new group chats. Use "require_approval" to prompt before external access and unapproved shell commands.
+default_permission_policy = "approve_for_me" # "approve_for_me" | "require_approval" | "full_access"
 
 [git]
 enable_os_cow_reflinks = true

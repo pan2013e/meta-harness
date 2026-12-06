@@ -135,7 +135,7 @@ pub fn build_conflict_escalation_prompt(
          Conflicting files: {}\n\
          The broker aborted the conflicting merge. Merge commit `{member_commit}` from `{member_branch}` into your current worktree, \
          inspect peer trajectories if helpful (`trajectory_read`), resolve the conflicts, \
-         stage and `git commit --no-edit` to complete the merge, and then call `memory_curate_job` summarizing the job.\n\
+         stage and `git commit --no-edit` to complete the merge. Call `memory_curate_job` if the resolution contains durable project knowledge.\n\
          <conflict_diff>\n{}\n</conflict_diff>\n\
          </merge_conflict_escalation>",
         conflicting_files.join(", "),
@@ -168,7 +168,11 @@ pub fn build_memory_curation_prompt(input: MemoryCurationPromptInput<'_>) -> Str
          Task brief: {}\n\
          Touched modules: {}\n\
          Summary excerpt: {}\n\
-         Call `memory_curate_job` with turn_id=\"{}\", member_handle=\"{}\", touched_modules, \
+         Decide whether the exchange is worth recalling in a future project task. Greetings, \
+         routine acknowledgments, and transient conversation should be skipped. File changes are \
+         optional when an exchange contains a durable decision, finding, or useful completed work. \
+         If there is nothing worth saving, reply exactly SKIP without calling a memory write tool.\n\
+         Otherwise call `memory_curate_job` with turn_id=\"{}\", member_handle=\"{}\", touched_modules, \
          and a crisp 1-2 sentence `curated_summary` capturing who did what job, \
          which modules changed, and any notable outcome (plus optional `project_fact`).\n\
          Use `memory_recall` before saving durable project facts. When verified work replaces an older agent-authored fact, call `memory_record_fact` with its `fact_id` and `expected_updated_at` to revise it.\n\

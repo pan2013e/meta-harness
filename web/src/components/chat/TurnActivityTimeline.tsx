@@ -1,6 +1,6 @@
+import { useChatStore } from "../../store/chatStore";
 import { useMemo } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Terminal } from "lucide-react";
-import { useAppStore } from "../../store/useAppStore";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TrajectoryRow } from "../drawer/TrajectoryRow";
 import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel } from "../drawer/trajectory";
@@ -38,19 +38,19 @@ export function TurnActivityTimeline({
   liveLabel?: string;
 }) {
   const expansionKey = turnId;
-  const expanded = useAppStore((state) => state.expandedTurnSteps[expansionKey] === true);
-  const setTurnStepsExpanded = useAppStore((s) => s.setTurnStepsExpanded);
-  const events = useAppStore((s) => expanded ? s.turnEvents[turnId] : undefined);
-  const questions = useAppStore((s) => expanded ? s.turnQuestions[turnId] : undefined);
-  const counters = useAppStore((s) => !compact || expanded ? s.turnCounters[turnId] : undefined);
-  const latestActivity = useAppStore((s) =>
+  const expanded = useChatStore((state) => state.expandedTurnSteps[expansionKey] === true);
+  const setTurnStepsExpanded = useChatStore((s) => s.setTurnStepsExpanded);
+  const events = useChatStore((s) => expanded ? s.turnEvents[turnId] : undefined);
+  const questions = useChatStore((s) => expanded ? s.turnQuestions[turnId] : undefined);
+  const counters = useChatStore((s) => !compact || expanded ? s.turnCounters[turnId] : undefined);
+  const latestActivity = useChatStore((s) =>
     s.turnCounters[turnId]?.latest_activity ?? s.trajectories.find((turn) => turn.turn_id === turnId)?.latest_activity);
-  const snapshotReady = useAppStore((s) => s.turnEventSnapshots[turnId]);
-  const snapshotFailed = useAppStore((s) => s.turnEventErrors[turnId]);
-  const loadTurnEvents = useAppStore((s) => s.loadTurnEvents);
-  const loadEarlierTurnEvents = useAppStore((s) => s.loadEarlierTurnEvents);
-  const window = useAppStore((s) => s.turnEventWindows[turnId]);
-  const loading = useAppStore((s) => s.turnEventLoading[turnId] === true);
+  const snapshotReady = useChatStore((s) => s.turnEventSnapshots[turnId]);
+  const snapshotFailed = useChatStore((s) => s.turnEventErrors[turnId]);
+  const loadTurnEvents = useChatStore((s) => s.loadTurnEvents);
+  const loadEarlierTurnEvents = useChatStore((s) => s.loadEarlierTurnEvents);
+  const window = useChatStore((s) => s.turnEventWindows[turnId]);
+  const loading = useChatStore((s) => s.turnEventLoading[turnId] === true);
 
   const entries = useMemo(() => groupTrajectoryEvents(events ?? [], questions), [events, questions]);
 

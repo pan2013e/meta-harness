@@ -89,7 +89,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
         })}
       </div>
     </fieldset>
-    {session.isolation_mode === "worktree_per_member" && <SessionGitSettings key={session.id} session={session} />}
+    {session.isolation_mode === "worktree_per_member" && <SessionGitSettings key={session.id} session={session} project={project} />}
     {project?.is_git_repo && <ProjectGitSettings key={project.id} project={project} />}
   </>;
 }

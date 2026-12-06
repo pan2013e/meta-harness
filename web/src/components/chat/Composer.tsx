@@ -1,3 +1,4 @@
+import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
@@ -17,7 +18,7 @@ import {
 } from "lucide-react";
 import { useContextMenu } from "../common/ContextMenu";
 import { api } from "../../api/client";
-import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, useAppStore } from "../../store/useAppStore";
+import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides } from "../../store/useAppStore";
 import type {
   ChatImageInput,
   MemberContextBreakdown,
@@ -194,6 +195,7 @@ export const Composer = memo(function Composer({
   draftPreset?: ComposerPreset | null;
   onConsumePreset?: () => void;
 }) {
+  const chatStore = useChatStoreApi();
   const {
     activeSession,
     sessionLoading,
@@ -227,7 +229,7 @@ export const Composer = memo(function Composer({
     openSideChatTab,
     composerInsertRequest,
     setError,
-  } = useAppStore(useShallow((state) => ({
+  } = useChatStore(useShallow((state) => ({
     activeSession: state.activeSession,
     sessionLoading: state.sessionLoading,
     workspaceLoadError: state.workspaceLoadError,
@@ -262,11 +264,14 @@ export const Composer = memo(function Composer({
     setError: state.setError,
   })));
 
-  const draftKey = useAppStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
-  const { text, quotes, sending, images, modelOverrides } = useAppStore(
+  const sideChat = Boolean(activeSession?.side_chat_parent_id);
+  const draftKey = useChatStore((state) => composerDraftKey(state.activeSession?.id, state.activeProjectId));
+  const { text, quotes, sending, images, modelOverrides: draftOverrides } = useChatStore(
     (state) => state.composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT,
   );
-  const updateComposerDraft = useAppStore((state) => state.updateComposerDraft);
+  const savedOverrides = useMemo(() => readComposerModelOverrides(draftKey), [draftKey]);
+  const modelOverrides = draftOverrides === EMPTY_COMPOSER_DRAFT.modelOverrides ? savedOverrides : draftOverrides;
+  const updateComposerDraft = useChatStore((state) => state.updateComposerDraft);
   const setText = useCallback((text: string) => updateComposerDraft(draftKey, () => ({ text })), [draftKey, updateComposerDraft]);
   const setSending = (sending: boolean) => updateComposerDraft(draftKey, () => ({ sending }));
   const imageInput = useRef<HTMLInputElement>(null);
@@ -291,7 +296,7 @@ export const Composer = memo(function Composer({
   const options = useContextMenu("Composer options");
 
   const addImages = (files: File[]) => {
-    const current = useAppStore.getState().composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT;
+    const current = chatStore.getState().composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT;
     if (current.sending || !files.length) return;
     if (current.images.length + files.length > MAX_IMAGES) {
       setError("Attach up to four images per message.");
@@ -494,11 +499,11 @@ export const Composer = memo(function Composer({
         kind: "skill" as SlashCommandKind,
         desc: `${s.name} — ${s.description}`,
       }));
-    const commands = activeSession ? SLASH_ITEMS : SLASH_ITEMS.filter((item) =>
+    const commands = sideChat ? SLASH_ITEMS.filter((item) => item.kind !== "action") : activeSession ? SLASH_ITEMS : SLASH_ITEMS.filter((item) =>
       item.kind !== "action" || item.command === "memory" || item.command === "new"
     );
     return [...commands, ...skillItems];
-  }, [skills, activeSession]);
+  }, [skills, activeSession, sideChat]);
 
   const slashCandidates = useMemo(() => {
     if (slashQuery === null || menuDismissed) return [];
@@ -528,7 +533,8 @@ export const Composer = memo(function Composer({
   const lowerRaw = raw.toLowerCase();
   const sideMatch = draft.match(/^\/(?:btw|side)(?:\s+(?:@([\w-]+)(?=\s|$)\s*)?([\s\S]*))?$/i);
   const sessionAction = compactMatch !== null || sideMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
-  const canSend = Boolean(raw || images.length) && !sending && !sessionLoading && !workspaceLoadError && (sessionAction
+  const projectAction = sideMatch || ["/diff", "/shell", "/archive", "/new", "/memory", "/whiteboard", "/sketchboard"].includes(lowerRaw);
+  const canSend = (!sideChat || !projectAction) && Boolean(raw || images.length) && !sending && !sessionLoading && !workspaceLoadError && (sessionAction
     ? activeSession !== null
     : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/whiteboard" || lowerRaw === "/sketchboard" || lowerRaw === "/new");
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
@@ -737,13 +743,13 @@ export const Composer = memo(function Composer({
   const handleSend = async () => {
     if (!canSend) return;
 
-    const overrides = Object.fromEntries(recipients.flatMap((member) => {
+    const overrides = Object.fromEntries((needsIntent ? mentionedMembers : recipients).flatMap((member) => {
       const selection = modelOverrides[recipientKey(member)];
       return selection?.model || selection?.effort ? [[member.handle, selection]] : [];
     }));
     const opts = Object.keys(overrides).length ? { recipient_overrides: overrides } : undefined;
     const checkSendTarget = () => {
-      const { activeSession, activeProjectId, sessionLoading, workspaceLoadError } = useAppStore.getState();
+      const { activeSession, activeProjectId, sessionLoading, workspaceLoadError } = chatStore.getState();
       if (sessionLoading || workspaceLoadError || composerDraftKey(activeSession?.id, activeProjectId) !== draftKey) {
         throw new Error("The session changed before the message could be sent. Your draft is still in the original session.");
       }
@@ -829,7 +835,7 @@ export const Composer = memo(function Composer({
       return;
     }
 
-    const retry = useAppStore.getState().composerDrafts[draftKey]?.retry;
+    const retry = chatStore.getState().composerDrafts[draftKey]?.retry;
     const overridesKey = JSON.stringify(overrides);
     const imageUrls = images.map(({ url }) => url);
     const id = retry?.content === raw && retry.overrides === overridesKey &&
@@ -865,7 +871,7 @@ export const Composer = memo(function Composer({
     }
     try {
       await api.patchSession(activeSession.id, { permission_policy: policy });
-      if (useAppStore.getState().activeSession?.id === activeSession.id) {
+      if (chatStore.getState().activeSession?.id === activeSession.id) {
         await selectSession(activeSession.id);
       }
     } catch (error) {
@@ -1262,7 +1268,7 @@ export const Composer = memo(function Composer({
                   const anchor = event.currentTarget;
                   const rect = anchor.getBoundingClientRect();
                   options.openMenu({ anchor, x: rect.left, y: rect.top }, [
-                    { label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) },
+                    ...(sideChat ? [] : [{ label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) }]),
                     ...(quotaIds.length ? [{ label: "Subscription usage", icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
                     ...(activeContextBreakdown ? [{ label: "Context · " + formatPercent(contextPct), icon: Gauge, action: () => setContextOpen(true) }] : []),
                   ]);
@@ -1272,6 +1278,7 @@ export const Composer = memo(function Composer({
               <div className="composer-secondary @min-[48rem]:relative">
                 <button
                   type="button"
+                  hidden={sideChat}
                   aria-label="Permission policy"
                   aria-expanded={permOpen}
                   title={approval.label + " approval"}
@@ -1280,7 +1287,7 @@ export const Composer = memo(function Composer({
                     closeAllMenus();
                     setPermOpen(next);
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft hover:text-ink transition-colors"
+                  className={sideChat ? "hidden" : "inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft hover:text-ink transition-colors"}
                 >
                   <approval.Icon aria-hidden="true" className={`w-3 h-3 shrink-0 ${approval.color}`} />
                   <span className="hidden sm:inline">{approval.label}</span>
@@ -1475,7 +1482,7 @@ export const Composer = memo(function Composer({
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white transition-colors"
               >
                 {sending ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <Send aria-hidden="true" className="h-3.5 w-3.5" />}
-                <span className="max-sm:sr-only">{sending ? "Sending…" : "Send"}</span>
+                <span className="max-sm:hidden">{sending ? "Sending…" : "Send"}</span>
                 <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-[10px] opacity-80 font-mono">
                   <CornerDownLeft className="w-2.5 h-2.5" />
                 </kbd>

@@ -3,9 +3,12 @@ name: Build and submit the Windows Store package
 on:
   workflow_dispatch:
     inputs:
+      access_only:
+        description: Read the Partner Center listing without building or submitting a package
+        default: false
+        type: boolean
       tag:
-        description: Published Meta-Harness release tag
-        required: true
+        description: Published Meta-Harness release tag (required unless checking access)
         type: string
       submit:
         description: Send the verified AppX to Microsoft for certification
@@ -27,8 +30,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check-access:
+    if: github.ref == 'refs/heads/main' && inputs.access_only
+    runs-on: windows-latest
+    environment: microsoft-store
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Read the Partner Center listing
+        shell: pwsh
+        env:
+          MH_STORE_TENANT_ID: ${{ secrets.MH_STORE_TENANT_ID }}
+          MH_STORE_CLIENT_ID: ${{ secrets.MH_STORE_CLIENT_ID }}
+          MH_STORE_CLIENT_SECRET: ${{ secrets.MH_STORE_CLIENT_SECRET }}
+        run: scripts/submit-store-appx.ps1 -CheckAccess
+
   package:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.access_only
     runs-on: windows-latest
     timeout-minutes: 50
     outputs:
@@ -112,7 +132,7 @@ jobs:
           retention-days: 14
 
   submit:
-    if: inputs.submit
+    if: inputs.submit && !inputs.access_only
     needs: package
     runs-on: windows-latest
     environment: microsoft-store

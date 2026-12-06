@@ -106,6 +106,25 @@ try {
     $offline = & (Join-Path $PSScriptRoot 'submit-store-appx.ps1') -PackagePath $file -ExpectedVersion '1.2.1.0' | ConvertFrom-Json
     Assert-That ($offline.sha256 -ceq $package.sha256) 'Offline CLI did not return the expected AppX digest.'
     Assert-Rejected { Read-StoreAppx $file '1.2.2.0' } 'package version 1.2.2.0'
+    Assert-Rejected { & (Join-Path $PSScriptRoot 'submit-store-appx.ps1') -CheckAccess -Submit } 'Parameter set cannot be resolved'
+
+    $access = & (Get-Module store-submission) {
+        function Get-StoreAccessToken { 'mock-token' }
+        function Invoke-StoreHttp {
+            param($Client, $Method, $Uri, $Operation, $Content, $Token)
+            if ($Method -cne 'GET' -or $Uri -cne 'https://manage.devcenter.microsoft.com/v1.0/my/applications/9NJWR5NG65RC' -or
+                $null -ne $Content -or $Token -cne 'mock-token') {
+                throw 'The access check made an unexpected request.'
+            }
+            @{
+                id = '9NJWR5NG65RC'
+                packageIdentityName = 'pan2013e.Meta-Harness'
+                publisherName = 'CN=EB6DF389-F6E4-4979-B86E-56C12C4F0020'
+            }
+        }
+        Test-PartnerCenterStoreAccess
+    }
+    Assert-That ($access.readAccess -and $access.appId -ceq $package.appId) 'The access check did not verify the listing.'
 
     $fake = New-StoreTestBackend
     $receipt = Join-Path $scratch.FullName 'submission.json'

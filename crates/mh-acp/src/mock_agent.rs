@@ -1115,10 +1115,17 @@ fn strip_context_blocks(raw: &str) -> String {
 }
 
 fn extract_tag_attr(text: &str, tag: &str, attr: &str) -> Option<String> {
-    let start = text.find(tag)?;
-    let slice = &text[start..];
-    let end = slice.find(']')?;
-    let body = &slice[tag.len()..end];
+    let (_, rest) = text.split_once(tag)?;
+    let mut quoted = false;
+    let end = rest.char_indices().find_map(|(index, ch)| match ch {
+        '"' => {
+            quoted = !quoted;
+            None
+        }
+        ']' if !quoted => Some(index),
+        _ => None,
+    })?;
+    let body = &rest[..end];
 
     let quoted_key = format!("{attr}=\"");
     if let Some(k_pos) = body.find(&quoted_key) {

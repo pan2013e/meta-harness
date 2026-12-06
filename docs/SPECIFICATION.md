@@ -431,6 +431,16 @@ node scripts/build.mjs --store
 
 The build writes `dist/store/meta-harness-store-windows-x64.appx` on x64. Microsoft signs the package after certification and manages updates for the Store installation. Test the installed package before submission, including startup of the bundled backend, discovery and launch of locally installed harnesses, and file access in a selected project. Tell certification testers which external harnesses and sign-ins they need. [Microsoft Store readiness checklist](https://learn.microsoft.com/en-us/windows/apps/publish/store-readiness-checklist)
 
+Use PowerShell 7.3 or later to validate a built package against the reserved Store identity and its four-part version.
+
+```powershell
+./scripts/submit-store-appx.ps1 -PackagePath ./dist/store/meta-harness-store-windows-x64.appx -ExpectedVersion 1.2.1.0
+```
+
+To submit for certification, associate a Microsoft Entra application with the existing Partner Center app, supply `MH_STORE_TENANT_ID`, `MH_STORE_CLIENT_ID`, and `MH_STORE_CLIENT_SECRET` through the environment, and add `-Submit`. Use `-MandatoryAfterUtc` to set a mandatory date in UTC or `-WhatsNewPath` to update the English release notes. The script writes a receipt beside the AppX. Keep both files to resume an upload. The receipt records the package digest and submission ID, and the script checks the status of an interrupted certification request before sending another one. Manage an API-created draft through the API throughout its lifetime. [Microsoft Store submission API](https://learn.microsoft.com/en-us/windows/uwp/monetize/manage-app-submissions)
+
+The [Build and submit the Windows Store package workflow](https://github.com/pan2013e/meta-harness/actions/workflows/store-submit.yml) accepts a published stable GitHub tag. Its default run builds and verifies an unsigned AppX. Enable **Submit** to send that package to Microsoft, with the three credentials configured as secrets in the `microsoft-store` GitHub environment. Rerun the original workflow to reuse its AppX and submission receipt while the artifacts are available.
+
 #### Sign your own build
 
 - **Windows.** Build an AppX with `node scripts/build.mjs --store`. For a local test build, use a unique package identity and set `MH_STORE_PUBLISHER` to the subject of your code-signing certificate, such as `CN=Meta-Harness Development`. Sign the resulting package with `signtool sign /fd SHA256 /sha1 <certificate-thumbprint> <package.appx>` from the Windows SDK. For a self-signed certificate, trust its public certificate in the test machine's **Local Computer → Trusted People** certificate store before installing the package. [Microsoft's AppX signing guide](https://learn.microsoft.com/windows/msix/package/sign-msix-package-guide)

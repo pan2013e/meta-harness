@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a Windows Store submission script and manual workflow with AppX validation and receipts for resuming uploads.
+
 - Run Playwright checks for chat, side chats, file previews, Project Memory, worktree settings, and Sketchboard navigation in desktop and mobile browser profiles on all three CI platforms.
 
 - Keep the iOS workspace usable through rotation, wrap long Project Memory entries, center the mobile Send icon, and group Pull from upstream with project actions.

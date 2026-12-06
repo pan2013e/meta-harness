@@ -1,0 +1,174 @@
+name: Build and submit the Windows Store package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published Meta-Harness release tag
+        required: true
+        type: string
+      submit:
+        description: Send the verified AppX to Microsoft for certification
+        default: false
+        type: boolean
+      mandatory_after_utc:
+        description: Optional mandatory-update time, such as 2026-12-08T01:00:00Z
+        type: string
+      whats_new:
+        description: Optional English (United States) release notes
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: microsoft-store-submission
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the release tag
+        id: release
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Select a stable release tag such as v1.2.1.'
+          }
+          $releaseJson = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $release = $releaseJson | ConvertFrom-Json
+          if ($release.tag_name -cne $env:RELEASE_TAG -or $release.draft -or $release.prerelease) {
+            throw 'The selected tag must have a published stable GitHub release.'
+          }
+          "version=$($env:RELEASE_TAG.Substring(1)).0" >> $env:GITHUB_OUTPUT
+      - name: Check for the verified package from an earlier attempt
+        if: github.run_attempt > 1
+        id: package_artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=windows-store-appx" --jq '[.artifacts[] | select(.expired == false)] | length'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($count -notin '0','1') { throw 'Expected at most one existing AppX artifact.' }
+          "exists=$($count -eq '1')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.package_artifact.outputs.exists != 'true'
+        with:
+          ref: ${{ inputs.tag }}
+          path: package-source
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        if: steps.package_artifact.outputs.exists != 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-source/web/package-lock.json
+            package-source/desktop/package-lock.json
+      - run: rustup update stable
+        if: steps.package_artifact.outputs.exists != 'true'
+      - name: Build the release AppX
+        if: steps.package_artifact.outputs.exists != 'true'
+        working-directory: package-source
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          MH_STORE_IDENTITY_NAME: pan2013e.Meta-Harness
+          MH_STORE_PUBLISHER: CN=EB6DF389-F6E4-4979-B86E-56C12C4F0020
+          MH_STORE_PUBLISHER_DISPLAY_NAME: pan2013e
+        run: |
+          node scripts/release-notes.mjs $env:RELEASE_TAG | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/build.mjs --store
+          exit $LASTEXITCODE
+      - name: Verify the package without Store credentials
+        if: steps.package_artifact.outputs.exists != 'true'
+        shell: pwsh
+        env:
+          STORE_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          scripts/submit-store-appx.ps1 -PackagePath package-source/dist/store/meta-harness-store-windows-x64.appx -ExpectedVersion $env:STORE_VERSION
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.package_artifact.outputs.exists != 'true'
+        with:
+          name: windows-store-appx
+          path: package-source/dist/store/meta-harness-store-windows-x64.appx
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  submit:
+    if: inputs.submit
+    needs: package
+    runs-on: windows-latest
+    environment: microsoft-store
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-store-appx
+          path: store-upload
+      - name: Check for a submission receipt from an earlier attempt
+        if: github.run_attempt > 1
+        id: submission_receipt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=windows-store-submission-receipt" --jq '[.artifacts[] | select(.expired == false)] | length'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($count -notin '0','1') { throw 'Expected at most one existing Store submission receipt.' }
+          "exists=$($count -eq '1')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: steps.submission_receipt.outputs.exists == 'true'
+        with:
+          name: windows-store-submission-receipt
+          path: store-upload
+      - name: Submit the AppX to Partner Center
+        shell: pwsh
+        env:
+          MH_STORE_TENANT_ID: ${{ secrets.MH_STORE_TENANT_ID }}
+          MH_STORE_CLIENT_ID: ${{ secrets.MH_STORE_CLIENT_ID }}
+          MH_STORE_CLIENT_SECRET: ${{ secrets.MH_STORE_CLIENT_SECRET }}
+          STORE_VERSION: ${{ needs.package.outputs.version }}
+          STORE_MANDATORY_AFTER: ${{ inputs.mandatory_after_utc }}
+          STORE_WHATS_NEW: ${{ inputs.whats_new }}
+        run: |
+          $arguments = @{
+            PackagePath = 'store-upload/meta-harness-store-windows-x64.appx'
+            ExpectedVersion = $env:STORE_VERSION
+            ReceiptPath = 'store-upload/submission.json'
+            Submit = $true
+          }
+          if ($env:STORE_MANDATORY_AFTER) { $arguments.MandatoryAfterUtc = $env:STORE_MANDATORY_AFTER }
+          if ($env:STORE_WHATS_NEW) {
+            $notesPath = Join-Path $env:RUNNER_TEMP 'store-whats-new.txt'
+            Set-Content -LiteralPath $notesPath -Value $env:STORE_WHATS_NEW
+            $arguments.WhatsNewPath = $notesPath
+          }
+          scripts/submit-store-appx.ps1 @arguments
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && hashFiles('store-upload/submission.json') != ''
+        with:
+          name: windows-store-submission-receipt
+          path: store-upload/submission.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.2.1
+
+Meta-Harness 1.2.1 improves mobile workspace navigation, Sketchboard editing, and worktree settings.
+
+### Install or upgrade
+
+- **Apple Silicon** — Download the unsigned `meta-harness-desktop-macos-arm64.dmg` from the release assets. Follow the [installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.2.1/README.md#install-on-apple-silicon).
+- **Linux AMD64 and ARM64** — Use `ghcr.io/pan2013e/meta-harness:1.2.1` and follow the [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.2.1/docs/REMOTE.md). Back up persistent volumes before upgrading.
+- **Windows x64** — Install through the [Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC). The signed AppX is attached after Microsoft publishes the matching Store version.
+
+### Changes
+
 - Keep the iOS workspace usable through rotation, wrap long Project Memory entries, center the mobile Send icon, and group Pull from upstream with project actions.
 - Remember per-chat model and effort choices in the browser. Use group-chat message rows, model controls, and turn Steps in side chats.
 - Let the memory curator skip casual exchanges. Keep deterministic job records for completed file work.

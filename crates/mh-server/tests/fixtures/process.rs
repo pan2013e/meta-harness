@@ -1,5 +1,7 @@
 use clap::{Parser, Subcommand};
 
+mod browser;
+
 type FixtureResult = Result<(), Box<dyn std::error::Error>>;
 
 fn invalid(message: impl Into<String>) -> std::io::Error {
@@ -14,6 +16,7 @@ struct Fixture {
 
 #[derive(Subcommand)]
 enum Commands {
+    BrowserServer,
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     PtyChild {
@@ -101,6 +104,7 @@ async fn main() -> FixtureResult {
         return run_mock_ssh(&args).await;
     }
     match Fixture::parse().command {
+        Commands::BrowserServer => browser::serve().await,
         #[cfg(target_os = "linux")]
         Commands::PtyChild {
             guard_signals,

@@ -154,6 +154,7 @@ The Electron launcher lives in `desktop/`. Build and version scripts live in `sc
 
 ### Offline Deterministic Integration Testing
 - Use the deterministic mock in `crates/mh-acp/src/mock_agent.rs`. ACP tests launch `mock-acp-agent`. Server end-to-end tests use `mh-test-fixture` for mock ACP, MCP bridge, and offline SSH subprocesses, with manual quotas. The fixture is excluded from release packages.
+- Run the Playwright suite with `npm --prefix web run test:e2e` after building the web assets and `mh-test-fixture`. Keep browser tests isolated from live accounts. CI runs desktop Chromium, Firefox, and WebKit and the Android and iPhone profiles on each runner.
 
 ### Versions and releases
 

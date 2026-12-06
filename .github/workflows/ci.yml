@@ -27,6 +27,10 @@ jobs:
       - run: rustup update stable
       - run: rustup component add rustfmt clippy
       - run: node scripts/version.mjs --check
+      - name: Test the Microsoft Store submission script
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/test-store-submission.ps1
       - run: npm ci
         working-directory: web
       - run: npm run typecheck

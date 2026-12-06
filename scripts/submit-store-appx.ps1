@@ -1,20 +1,30 @@
 #Requires -Version 7.3
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Package')]
 param(
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Package')]
     [string]$PackagePath,
-    [Parameter(Mandatory)]
+    [Parameter(Mandatory, ParameterSetName = 'Package')]
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0$')]
     [string]$ExpectedVersion,
+    [Parameter(ParameterSetName = 'Package')]
     [string]$ReceiptPath,
+    [Parameter(ParameterSetName = 'Package')]
     [ValidatePattern('^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')]
     [string]$MandatoryAfterUtc,
+    [Parameter(ParameterSetName = 'Package')]
     [string]$WhatsNewPath,
-    [switch]$Submit
+    [Parameter(ParameterSetName = 'Package')]
+    [switch]$Submit,
+    [Parameter(Mandatory, ParameterSetName = 'Access')]
+    [switch]$CheckAccess
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'store-submission.psm1') -Force
+if ($CheckAccess) {
+    Test-PartnerCenterStoreAccess | ConvertTo-Json -Compress
+    return
+}
 $package = Read-StoreAppx $PackagePath $ExpectedVersion
 $whatsNew = if ($WhatsNewPath) { (Get-Content -LiteralPath $WhatsNewPath -Raw).Trim() } else { '' }
 if ($MandatoryAfterUtc) {

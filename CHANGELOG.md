@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add a Windows Store submission script and manual workflow with AppX validation and receipts for resuming uploads.
+- Add a Windows Store submission script and manual workflow with AppX validation, receipts for resuming uploads, and a read-only Partner Center credential check.
 
 - Run Playwright checks for chat, side chats, file previews, Project Memory, worktree settings, and Sketchboard navigation in desktop and mobile browser profiles on all three CI platforms.
 

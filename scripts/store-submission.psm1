@@ -4,6 +4,7 @@ $script:StoreId = '9NJWR5NG65RC'
 $script:StoreIdentity = 'pan2013e.Meta-Harness'
 $script:StorePublisher = 'CN=EB6DF389-F6E4-4979-B86E-56C12C4F0020'
 $script:StoreOrigin = 'https://manage.devcenter.microsoft.com'
+$script:StoreAppUrl = "$script:StoreOrigin/v1.0/my/applications/$script:StoreId"
 $script:AcceptedStates = @('CommitStarted', 'PreProcessing', 'Certification', 'Release', 'PendingPublication', 'Publishing', 'Published')
 
 function Read-StoreAppx {
@@ -156,10 +157,7 @@ function Invoke-StoreSubmission {
         [int]$PollSeconds = 5
     )
     $publishedApp = & $Api GET ''
-    if ($publishedApp.id -cne $script:StoreId -or $publishedApp.packageIdentityName -cne $script:StoreIdentity -or
-        $publishedApp.publisherName -cne $script:StorePublisher) {
-        throw 'Partner Center returned a different app identity.'
-    }
+    Assert-StoreAppIdentity $publishedApp
     $publishedId = Read-StoreSubmissionId $publishedApp.lastPublishedApplicationSubmission.id
     $published = & $Api GET "/submissions/$publishedId"
     $publishedX64 = @($published.applicationPackages | Where-Object { $_.architecture -ieq 'x64' -and $_.fileStatus -ne 'PendingDelete' })
@@ -258,8 +256,25 @@ function Invoke-StoreHttp {
     }
 }
 
-function Invoke-PartnerCenterStoreSubmission {
-    param([hashtable]$Package, [string]$ReceiptPath, [string]$MandatoryAfterUtc, [string]$WhatsNew)
+function Assert-StoreAppIdentity {
+    param([System.Collections.IDictionary]$Application)
+
+    if ($Application.id -cne $script:StoreId -or $Application.packageIdentityName -cne $script:StoreIdentity -or
+        $Application.publisherName -cne $script:StorePublisher) {
+        throw 'Partner Center returned a different app identity.'
+    }
+}
+
+function New-StoreHttpClient {
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [TimeSpan]::FromMinutes(15)
+    $client
+}
+
+function Get-StoreAccessToken {
+    param([Net.Http.HttpClient]$Client)
 
     $tenant = $env:MH_STORE_TENANT_ID
     $clientId = $env:MH_STORE_CLIENT_ID
@@ -268,26 +283,42 @@ function Invoke-PartnerCenterStoreSubmission {
     if (!$secret -or ![guid]::TryParse($tenant, [ref]$identifier) -or ![guid]::TryParse($clientId, [ref]$identifier)) {
         throw 'Set MH_STORE_TENANT_ID, MH_STORE_CLIENT_ID, and MH_STORE_CLIENT_SECRET for the Partner Center service principal.'
     }
+    $credentials = [System.Collections.Generic.Dictionary[string,string]]::new()
+    $credentials.Add('grant_type','client_credentials')
+    $credentials.Add('client_id',$clientId)
+    $credentials.Add('client_secret',$secret)
+    $credentials.Add('resource',$script:StoreOrigin)
+    $token = (Invoke-StoreHttp $Client POST "https://login.microsoftonline.com/$tenant/oauth2/token" 'Store authentication' ([Net.Http.FormUrlEncodedContent]::new($credentials))).access_token
+    if (!$token) { throw 'Microsoft Entra ID did not return a Store access token.' }
+    $token
+}
+
+function Test-PartnerCenterStoreAccess {
+    $client = New-StoreHttpClient
+    try {
+        $token = Get-StoreAccessToken $client
+        $app = Invoke-StoreHttp $client GET $script:StoreAppUrl 'Read the Partner Center listing' $null $token
+        Assert-StoreAppIdentity $app
+        @{ appId = $script:StoreId; readAccess = $true }
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Invoke-PartnerCenterStoreSubmission {
+    param([hashtable]$Package, [string]$ReceiptPath, [string]$MandatoryAfterUtc, [string]$WhatsNew)
+
     $directory = Split-Path -Parent $ReceiptPath
     [IO.Directory]::CreateDirectory($directory) | Out-Null
     $lock = [IO.File]::Open("$ReceiptPath.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    $handler = [Net.Http.HttpClientHandler]::new()
-    $handler.AllowAutoRedirect = $false
-    $client = [Net.Http.HttpClient]::new($handler)
-    $client.Timeout = [TimeSpan]::FromMinutes(15)
+    $client = $null
     try {
-        $credentials = [System.Collections.Generic.Dictionary[string,string]]::new()
-        $credentials.Add('grant_type','client_credentials')
-        $credentials.Add('client_id',$clientId)
-        $credentials.Add('client_secret',$secret)
-        $credentials.Add('resource',$script:StoreOrigin)
-        $token = (Invoke-StoreHttp $client POST "https://login.microsoftonline.com/$tenant/oauth2/token" 'Store authentication' ([Net.Http.FormUrlEncodedContent]::new($credentials))).access_token
-        if (!$token) { throw 'Microsoft Entra ID did not return a Store access token.' }
-        $appUrl = "$script:StoreOrigin/v1.0/my/applications/$script:StoreId"
+        $client = New-StoreHttpClient
+        $token = Get-StoreAccessToken $client
         $api = {
             param($Method, $Suffix, $Body)
             $content = if ($null -ne $Body) { [Net.Http.StringContent]::new(($Body | ConvertTo-Json -Compress -Depth 100), [Text.Encoding]::UTF8, 'application/json') }
-            Invoke-StoreHttp $client $Method "$appUrl$Suffix" "Store $Method $Suffix" $content $token
+            Invoke-StoreHttp $client $Method "$script:StoreAppUrl$Suffix" "Store $Method $Suffix" $content $token
         }
         $upload = {
             param($Location, $Archive)
@@ -310,9 +341,9 @@ function Invoke-PartnerCenterStoreSubmission {
         }
         Invoke-StoreSubmission $Package $ReceiptPath $api $upload $MandatoryAfterUtc $WhatsNew
     } finally {
-        $client.Dispose()
+        if ($null -ne $client) { $client.Dispose() }
         $lock.Dispose()
     }
 }
 
-Export-ModuleMember -Function Read-StoreAppx, Invoke-StoreSubmission, Invoke-PartnerCenterStoreSubmission
+Export-ModuleMember -Function Read-StoreAppx, Invoke-StoreSubmission, Invoke-PartnerCenterStoreSubmission, Test-PartnerCenterStoreAccess

@@ -1,23 +1,24 @@
+import { useChatStoreApi } from "../../store/chatStore";
 import { useState } from "react";
 import { MessageCircleQuestion } from "lucide-react";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
-import { useAppStore } from "../../store/useAppStore";
 import type { ChatMessage, QuestionField, QuestionResponse } from "../../types/api";
 
 const controlClass = "w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink";
 
 export function UserQuestionCard({ message }: { message: ChatMessage }) {
   const [sending, setSending] = useState(false);
-  const [savedValues] = useState(() => useAppStore.getState().questionDrafts[message.id]?.values);
+  const chatStore = useChatStoreApi();
+  const [savedValues] = useState(() => chatStore.getState().questionDrafts[message.id]?.values);
   const fields = Array.isArray(message.metadata.fields) ? message.metadata.fields as QuestionField[] : [];
 
   async function respond(response: QuestionResponse) {
     setSending(true);
     try {
       const { message: updated } = await api.answerQuestion(message.session_id, message.id, response);
-      useAppStore.getState().handleWsEvent({ type: "chat.message_completed", message: updated });
+      chatStore.getState().handleWsEvent({ type: "chat.message_completed", message: updated });
     } catch (error) {
       reportInAppError(error);
     } finally {
@@ -37,7 +38,7 @@ export function UserQuestionCard({ message }: { message: ChatMessage }) {
           const field = event.target;
           if ((field instanceof HTMLSelectElement || field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
               && fields.some((item) => item.key === field.name)) {
-            useAppStore.getState().setQuestionDraftValue(message.session_id, message.id, field.name, field.value);
+            chatStore.getState().setQuestionDraftValue(message.session_id, message.id, field.name, field.value);
           }
         }} onSubmit={(event) => {
           event.preventDefault();

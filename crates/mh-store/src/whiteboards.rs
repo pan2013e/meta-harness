@@ -197,13 +197,26 @@ impl Store {
             detail.summary.description = truncate_chars(desc.trim(), MAX_DESC_CHARS);
         }
         if let Some(archived) = patch.archived_at {
-            detail.summary.archived_at = archived;
-            if archived.is_some() {
+            if archived.is_some() && detail.summary.archived_at.is_none() {
+                let another_active: bool = tx.query_row(
+                    "SELECT EXISTS (
+                        SELECT 1 FROM whiteboards
+                        WHERE project_id IS ?1 AND session_id IS ?2 AND id != ?3 AND archived_at IS NULL
+                    )",
+                    params![detail.summary.project_id, detail.summary.session_id, board_id],
+                    |row| row.get(0),
+                )?;
+                if !another_active {
+                    return Err(StoreError::Conflict(
+                        "Create or restore another Sketchboard before archiving the last active board.".into(),
+                    ));
+                }
                 tx.execute(
                     "UPDATE sessions SET active_whiteboard_id = NULL WHERE active_whiteboard_id = ?1",
                     params![board_id],
                 )?;
             }
+            detail.summary.archived_at = archived;
         }
         detail.summary.updated_by = normalize_actor(&patch.actor_id, "user");
         detail.summary.updated_at = now_millis();
@@ -1779,6 +1792,45 @@ mod tests {
     use super::*;
     use crate::CreateSessionParams;
     use mh_core::{IsolationMode, PermissionPolicy, WhiteboardCardStatus};
+
+    #[test]
+    fn archiving_requires_another_active_board_in_the_same_scope() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project("demo", "/tmp/wb-demo", true).unwrap();
+        let board = store
+            .ensure_default_whiteboard(Some(&project.id), None, WhiteboardAuthorKind::User, "user")
+            .unwrap()
+            .unwrap()
+            .summary;
+        let archive = UpdateWhiteboardMetaParams {
+            archived_at: Some(Some(10)),
+            ..Default::default()
+        };
+
+        assert!(matches!(
+            store.update_whiteboard_meta(&board.id, archive.clone()),
+            Err(StoreError::Conflict(_))
+        ));
+        let other = store
+            .create_whiteboard(CreateWhiteboardParams {
+                project_id: Some(project.id),
+                session_id: None,
+                title: "Alternative".into(),
+                description: String::new(),
+                is_default: false,
+                actor_kind: WhiteboardAuthorKind::User,
+                actor_id: "user".into(),
+            })
+            .unwrap()
+            .summary;
+        store
+            .update_whiteboard_meta(&board.id, archive.clone())
+            .unwrap();
+        assert!(matches!(
+            store.update_whiteboard_meta(&other.id, archive),
+            Err(StoreError::Conflict(_))
+        ));
+    }
 
     #[test]
     fn whiteboard_crud_semantic_layout_lock_protection_history_and_export() {

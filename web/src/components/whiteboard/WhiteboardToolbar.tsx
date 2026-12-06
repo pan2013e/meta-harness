@@ -100,7 +100,7 @@ export function WhiteboardToolbar({
   const isSessionFocused = Boolean(activeBoard && sessionActiveBoardId === activeBoard.id);
 
   return (
-    <div className="relative z-30 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line bg-panel px-2 py-1.5">
+    <div className="sketchboard-toolbar relative z-30 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line bg-panel px-2 py-1.5">
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Board selector dropdown */}
         <div className="relative">
@@ -212,14 +212,14 @@ export function WhiteboardToolbar({
                             >
                               <Pencil className="h-3 w-3" />
                             </button>
-                            <button
+                            {(b.archived_at != null || boards.some((other) => other.id !== b.id && other.archived_at == null)) && <button
                               type="button"
                               title={b.archived_at != null ? "Restore board" : "Archive board"}
                               onClick={() => void onArchiveBoard(b.id, b.archived_at == null)}
                               className="rounded p-1 hover:bg-panel"
                             >
                               {b.archived_at != null ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
-                            </button>
+                            </button>}
                             {!b.is_default && (
                               <button
                                 type="button"

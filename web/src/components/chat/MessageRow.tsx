@@ -1,3 +1,4 @@
+import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { memo, useState } from "react";
 import {
   Activity,
@@ -20,7 +21,6 @@ import {
 import { reportInAppError } from "../../inAppNotifications";
 import { api, messageImageUrl } from "../../api/client";
 import { copyPlainText, selectionRangeWithin } from "../../desktop";
-import { useAppStore } from "../../store/useAppStore";
 import type { ChatMessage, DispatchTaskSpec, PendingPermissionView } from "../../types/api";
 import { HarnessAvatar } from "../common/Badges";
 import { MarkdownBlock } from "../common/MarkdownBlock";
@@ -109,16 +109,17 @@ function readTurnOutcome(message: ChatMessage) {
 }
 
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
-  const failedCheckCommit = useAppStore((state) => state.activeSession?.last_check_status?.status === "failed"
+  const chatStore = useChatStoreApi();
+  const failedCheckCommit = useChatStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
-  const accent = useAppStore((state) => {
+  const accent = useChatStore((state) => {
     const member = state.members.find((m) => m.handle === message.sender_id);
     return (member && state.adapters[member.adapter_id]?.accent_color) || "#6366f1";
   });
   const [resuming, setResuming] = useState(false);
   const consultKey = `consult:${message.id}`;
-  const consultExpanded = useAppStore((state) => state.expandedTurnSteps[consultKey] === true);
-  const setExpanded = useAppStore((state) => state.setTurnStepsExpanded);
+  const consultExpanded = useChatStore((state) => state.expandedTurnSteps[consultKey] === true);
+  const setExpanded = useChatStore((state) => state.setTurnStepsExpanded);
   const { openMenu, contextMenu } = useContextMenu("Message actions");
   const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>, source: ChatMessage = message) => {
     const selection = selectionRangeWithin(event.currentTarget);
@@ -136,7 +137,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const sourceTurnId = message.metadata.via === "mcp_chat_send_message" ? message.turn_id : null;
   const outcome = readTurnOutcome(message);
   const resumeSeq = typeof message.metadata.resume_anchor_seq === "number" ? message.metadata.resume_anchor_seq : message.seq;
-  const canResume = useAppStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
+  const canResume = useChatStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
     message.metadata.forked_history !== true &&
     state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
     !state.messages.some((item) => item.session_id === message.session_id && (
@@ -146,7 +147,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     setResuming(true);
     try {
       const accepted = await api.resumeTurn(message.session_id, message.id);
-      useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: accepted.message });
+      chatStore.getState().handleWsEvent({ type: "chat.message_created", message: accepted.message });
     } catch (error) {
       reportInAppError(error);
     } finally {
@@ -160,7 +161,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const finalResponse = message.kind === "text" && message.metadata.turn_complete === true
     && (message.sender_kind === "member" || message.sender_kind === "orchestrator")
     && !outcome && Boolean(message.content.trim());
-  const waitingForApproval = useAppStore((state) =>
+  const waitingForApproval = useChatStore((state) =>
     turnRunning && state.pendingPermissions.some((prompt) =>
       prompt.session_id === message.session_id &&
       prompt.member_handle === message.sender_id &&
@@ -180,7 +181,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         <div className="px-6 py-1 flex items-center justify-center">
           <button
             type="button"
-            onClick={() => void useAppStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds })}
+            onClick={() => void chatStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds })}
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
           >
             <LayoutTemplate className="w-3 h-3 text-brand-ink shrink-0" />
@@ -481,11 +482,11 @@ function PermissionInlineCard({
   sessionId: string;
   prompt: PendingPermissionView;
 }) {
-  const isPending = useAppStore((state) =>
+  const isPending = useChatStore((state) =>
     state.pendingPermissions.some((p) => p.request_id === prompt.request_id)
   );
-  const setError = useAppStore((state) => state.setError);
-  const resolvePermission = useAppStore((state) => state.resolvePermission);
+  const setError = useChatStore((state) => state.setError);
+  const resolvePermission = useChatStore((state) => state.resolvePermission);
   const [resolving, setResolving] = useState(false);
   const options = Array.isArray(prompt?.options) ? prompt.options : [];
   const allow = options.find((option) => option.kind === "allow_once");

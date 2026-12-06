@@ -9,6 +9,7 @@ import { DiffViewer, parseUnifiedDiff } from "./components/common/DiffViewer";
 import { ChatPane } from "./components/chat/ChatPane";
 import { DOCTOR_DISMISSAL_KEY } from "./components/chat/FirstRunDoctor";
 import { InputContextMenu } from "./components/common/InputContextMenu";
+import { SideChatPane } from "./components/chat/SideChatPane";
 import { Composer } from "./components/chat/Composer";
 import { MentionEditor, serializeMentionDom } from "./components/chat/MentionEditor";
 import { MessageRow } from "./components/chat/MessageRow";
@@ -138,6 +139,7 @@ afterEach(() => {
   vi.useRealTimers();
   useAppStore.setState(useAppStore.getInitialState(), true);
   useInAppNotifications.setState({ items: [] });
+  localStorage.clear();
 });
 
 it("offers browser and device-code sign-in from one Codex control", async () => {
@@ -184,7 +186,7 @@ it("updates the workspace on the first keyboard frame for the composer and text 
   const style = document.documentElement.style;
   expect(style.getPropertyValue("--workspace-height")).toBe("810px");
 
-  fireEvent.focus(screen.getByRole("textbox", { name: "Message group chat" }));
+  act(() => screen.getByRole("textbox", { name: "Message group chat" }).focus());
   Object.assign(viewport, { height: 386, offsetTop: 26, scale: 1.001 });
   act(() => vi.advanceTimersByTime(16));
   expect(style.getPropertyValue("--workspace-height")).toBe("386px");
@@ -202,6 +204,62 @@ it("updates the workspace on the first keyboard frame for the composer and text 
   act(() => vi.advanceTimersByTime(16));
   expect(style.getPropertyValue("--workspace-height")).toBe("400px");
   expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+});
+
+it("discards the old viewport measurements on rotation and ignores the idle scroll offset", () => {
+  vi.useFakeTimers();
+  vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("iPhone");
+  const viewport = Object.assign(new EventTarget(), { height: 810, offsetTop: 0, scale: 1 });
+  vi.stubGlobal("visualViewport", viewport);
+  useAppStore.setState({ bootstrapping: false, init: vi.fn().mockResolvedValue(undefined) });
+  render(<App />);
+  const style = document.documentElement.style;
+  window.dispatchEvent(new Event("orientationchange"));
+  expect(style.getPropertyValue("--workspace-height")).toBe("");
+  Object.assign(viewport, { height: 380, offsetTop: 60 });
+  viewport.dispatchEvent(new Event("resize"));
+  expect(style.getPropertyValue("--workspace-height")).toBe("380px");
+  expect(style.getPropertyValue("--workspace-top")).toBe("0px");
+  Object.assign(viewport, { height: 810, offsetTop: 60 });
+  viewport.dispatchEvent(new Event("resize"));
+  expect(style.getPropertyValue("--workspace-height")).toBe("810px");
+  expect(style.getPropertyValue("--workspace-top")).toBe("0px");
+});
+
+it("sends from the shared side-chat composer without changing the parent chat", async () => {
+  const session = { ...testSession, id: "side", title: "Follow-up", side_chat_parent_id: testSession.id };
+  const member = {
+    session_id: session.id, handle: "codex", display_name: "Codex", adapter_id: "codex", role: "executor" as const,
+    persona_prompt: "", worktree_path: null, worktree_branch: null, acp_session_id: null,
+    active_model: null, active_effort: null, last_seen_msg_seq: 0,
+  };
+  const choice = { model: "gpt-6-astra", effort: "high" };
+  localStorage.setItem("mh_composer_models:side", JSON.stringify({ "codex/codex": choice }));
+  useAppStore.setState({ activeSession: testSession, probes: [{
+    adapter_id: "codex", display_name: "Codex", installed: true, auth_detected: true,
+    auth_hint: "", resolved_command: "codex-acp", accent_color: "", strengths: [],
+  }] });
+  vi.spyOn(WsHubClient.prototype, "connect").mockImplementation(() => undefined);
+  vi.spyOn(api, "getSession").mockResolvedValue({
+    session, members: [member], messages: [], permission_rules: [], statuses: {}, pending_permissions: [],
+  });
+  vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [] });
+  vi.spyOn(api, "getSessionContext").mockRejectedValue(new Error("No report"));
+  const post = vi.spyOn(api, "postMessage").mockResolvedValue({ message: {
+    id: "side-msg", session_id: session.id, seq: 1, chain_id: "side-chain", sender_kind: "user",
+    sender_id: "user", recipients: ["codex"], parent_msg_id: null, turn_id: null, kind: "text", content: "Explain this", created_at: 0, metadata: {},
+  } });
+  render(<SideChatPane sideId={session.id} visible />);
+  const editor = await screen.findByRole("textbox", { name: "Message group chat" });
+  expect(screen.queryByRole("button", { name: "Permission policy" })).toBeNull();
+  editor.textContent = "Explain this";
+  fireEvent.input(editor);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
+  expect(post).toHaveBeenCalledExactlyOnceWith(session.id, "Explain this", {
+    recipient_overrides: { codex: choice }, client_message_id: expect.any(String),
+  });
+  expect(useAppStore.getState().activeSession?.id).toBe(testSession.id);
+  expect(useAppStore.getState().messages).toEqual([]);
 });
 
 it("opens the mention picker before the shared sign-in refresh completes", async () => {
@@ -3002,6 +3060,15 @@ describe("UI primitives", () => {
       },
     });
 
+    await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(true));
+    draft("Ask @codex to coordinate with @reviewer");
+    fireEvent.click(send);
+    expect(sendMessage).toHaveBeenLastCalledWith("Ask @codex to coordinate with @reviewer", {
+      recipient_overrides: {
+        codex: { model: "gpt-6-astra", effort: "ultra" },
+        reviewer: { model: "sonnet", effort: "medium" },
+      },
+    });
     await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(true));
     draft("@orchestrator ask @reviewer to check this");
     const resetMenu = openMenu("codex");

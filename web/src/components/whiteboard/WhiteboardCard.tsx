@@ -79,7 +79,6 @@ export function WhiteboardCard({
   onStartDrag,
   onStartResize,
   onStartConnect,
-  onEndConnect,
   connectingActive,
   onMutate,
   onOpenFile,
@@ -101,7 +100,6 @@ export function WhiteboardCard({
   onStartDrag: (event: ReactPointerEvent<HTMLElement>) => void;
   onStartResize: (event: ReactPointerEvent<HTMLElement>) => void;
   onStartConnect: (side: PortSide, event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onEndConnect: () => void;
   connectingActive: boolean;
   onMutate: (ops: WhiteboardMutationOp[]) => Promise<boolean>;
   onOpenFile: (path: string) => void;
@@ -209,10 +207,10 @@ export function WhiteboardCard({
   };
 
   const portButtons: Array<{ side: PortSide; posClass: string; label: string }> = [
-    { side: "top", posClass: "-top-2 left-1/2 -translate-x-1/2", label: "Connect from top" },
-    { side: "right", posClass: "-right-2 top-1/2 -translate-y-1/2", label: "Connect from right" },
-    { side: "bottom", posClass: "-bottom-2 left-1/2 -translate-x-1/2", label: "Connect from bottom" },
-    { side: "left", posClass: "-left-2 top-1/2 -translate-y-1/2", label: "Connect from left" },
+    { side: "top", posClass: "top-0 left-1/2 -translate-x-1/2 -translate-y-1/2", label: "Connect from top" },
+    { side: "right", posClass: "right-0 top-1/2 translate-x-1/2 -translate-y-1/2", label: "Connect from right" },
+    { side: "bottom", posClass: "bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2", label: "Connect from bottom" },
+    { side: "left", posClass: "left-0 top-1/2 -translate-x-1/2 -translate-y-1/2", label: "Connect from left" },
   ];
 
   const effectiveZoom = Math.max(0.25, zoom);
@@ -242,9 +240,6 @@ export function WhiteboardCard({
         e.stopPropagation();
         onSelect();
       }}
-      onPointerUp={() => {
-        if (connectingActive) onEndConnect();
-      }}
       style={{
         left: node.x,
         top: node.y,
@@ -269,8 +264,12 @@ export function WhiteboardCard({
             e.stopPropagation();
             onStartConnect(port.side, e);
           }}
-          className={`absolute z-30 h-3.5 w-3.5 rounded-full border-2 border-panel bg-brand opacity-0 transition-opacity group-hover/card:opacity-100 hover:scale-125 focus:opacity-100 ${port.posClass}`}
-        />
+          className={`sketchboard-port absolute z-30 grid place-items-center rounded-full transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 ${selected || connectingActive ? "opacity-100" : "opacity-0"} ${port.posClass}`}
+          style={{ width: Math.max(18, 24 / effectiveZoom), height: Math.max(18, 24 / effectiveZoom) }}
+        >
+          <span className="pointer-events-none rounded-full border-2 border-panel bg-brand"
+            style={{ width: 11 / effectiveZoom, height: 11 / effectiveZoom }} />
+        </button>
       ))}
 
       {/* Card Header (Drag handle) */}

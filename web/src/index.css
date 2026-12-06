@@ -370,6 +370,13 @@ details[open] > summary .details-chevron {
       env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   :where(button, select, summary, [role="button"]) { touch-action: manipulation; }
+  .workspace-header { position: relative; z-index: 10; }
+  .workspace-header button, .workspace-header a { min-height: 36px; }
+  .workspace-header > div > button, .workspace-header > div > div > button { min-width: 36px; justify-content: center; }
+  .workspace-header nav { touch-action: pan-x; }
+  .sketchboard-toolbar button, .sketchboard-dock button { min-height: 36px; min-width: 36px; flex-shrink: 0; }
+  .sketchboard-port { opacity: 1; }
+  [data-wb-viewport] { -webkit-touch-callout: none; }
   :where(input:not([type="range"], [type="checkbox"], [type="radio"]), textarea, select, [contenteditable="true"]) {
     font-size: 16px;
   }

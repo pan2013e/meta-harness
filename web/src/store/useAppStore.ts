@@ -103,6 +103,33 @@ export function composerDraftKey(sessionId: string | undefined, projectId: strin
   return sessionId ?? "welcome:" + (projectId ?? "");
 }
 
+export function readComposerModelOverrides(key: string): Record<string, ModelSelection> {
+  if (key.startsWith("welcome:")) return {};
+  try {
+    const values: unknown = JSON.parse(localStorage.getItem("mh_composer_models:" + key) ?? "{}");
+    if (!values || typeof values !== "object") return {};
+    return Object.fromEntries(Object.entries(values).flatMap(([member, selection]) => {
+      if (!selection || typeof selection !== "object") return [];
+      const { model, effort } = selection as Partial<ModelSelection>;
+      if (typeof model !== "string" && typeof effort !== "string") return [];
+      return [[member, {
+        model: typeof model === "string" ? model : null,
+        effort: typeof effort === "string" ? effort : null,
+      }]];
+    }));
+  } catch { return {}; }
+}
+
+function saveComposerModelOverrides(key: string, selections: Record<string, ModelSelection>) {
+  if (key.startsWith("welcome:")) return;
+  try {
+    const storageKey = "mh_composer_models:" + key;
+    const entries = Object.entries(selections).filter(([, choice]) => choice.model || choice.effort);
+    if (entries.length) localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(entries)));
+    else localStorage.removeItem(storageKey);
+  } catch { /* Keep choices for the open workspace if browser storage is unavailable. */ }
+}
+
 export function chatAdapterAvailable(probe: AdapterProbeStatus, remote: boolean): boolean {
   return probe.installed && (!remote || probe.auth_detected);
 }
@@ -294,6 +321,7 @@ interface AppState {
   openSshProject: (location: import("../types/api").SshProjectLocation, signal?: AbortSignal) => Promise<void>;
   gitInitActiveProject: () => Promise<void>;
 
+  connectSideChat: (sessionId: string) => () => void;
   selectSession: (sessionId: string, preload?: ChatSnapshot) => Promise<void>;
   startSessionDraft: () => void;
   renameSession: (sessionId: string, title: string) => Promise<void>;
@@ -409,7 +437,7 @@ const compareSessions = (a: Session, b: Session) =>
 type CachedChat = Pick<AppState, "messages" | "members" | "memberOptions" | "hasOlderMessages" |
   "sessionContext" | "sessionDiffSummary" | "trajectories"> & { activeSession: Session; detailsAt: number };
 
-export const useAppStore = create<AppState>((set, get) => {
+export const createAppStore = () => create<AppState>((set, get) => {
   let initializing = false;
   let projectRequest = 0;
   let projectsRequest = 0;
@@ -660,6 +688,7 @@ export const useAppStore = create<AppState>((set, get) => {
     recentChats.delete(id);
     for (const image of state.composerDrafts[id]?.images ?? []) URL.revokeObjectURL(image.url);
     const composerDrafts = { ...state.composerDrafts }; delete composerDrafts[id];
+    saveComposerModelOverrides(id, {});
     const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts).filter(([, d]) => d.sessionId !== id));
     for (const [project, pending] of pendingDraftSessions) if (pending.id === id) pendingDraftSessions.delete(project);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, questionDrafts,
@@ -763,8 +792,10 @@ export const useAppStore = create<AppState>((set, get) => {
       },
     })),
     updateComposerDraft: (key, update) => set((state) => {
-      const draft = state.composerDrafts[key] ?? EMPTY_COMPOSER_DRAFT;
-      return { composerDrafts: { ...state.composerDrafts, [key]: { ...draft, ...update(draft) } } };
+      const draft = state.composerDrafts[key] ?? { ...EMPTY_COMPOSER_DRAFT, modelOverrides: readComposerModelOverrides(key) };
+      const patch = update(draft);
+      if (patch.modelOverrides) saveComposerModelOverrides(key, patch.modelOverrides);
+      return { composerDrafts: { ...state.composerDrafts, [key]: { ...draft, ...patch } } };
     }),
     sessionLoading: null,
     workspaceLoadError: null,
@@ -1359,6 +1390,23 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
     },
 
+    connectSideChat: (sessionId) => {
+      const ws = new WsHubClient(
+        (event) => get().handleWsEvent(event),
+        () => { void get().selectSession(sessionId); },
+        undefined,
+        (turnIds) => { for (const id of turnIds) void catchUpTurn(id); },
+      );
+      set({ wsClient: ws });
+      ws.connect(sessionId);
+      void get().selectSession(sessionId);
+      return () => {
+        ws.disconnect();
+        set({ wsClient: null });
+        clearSession();
+      };
+    },
+
     selectSession: async (sessionId: string, preload?: ChatSnapshot) => {
       if (get().deletingSessionIds.includes(sessionId)) return;
       const state = get();
@@ -1434,8 +1482,10 @@ export const useAppStore = create<AppState>((set, get) => {
           set({ trajectories });
         }).catch(() => undefined);
         if (!detail.context && (!reuseDetails || !cached.sessionContext)) void get().refreshSessionContext();
-        if (!reuseDetails || !cached.sessionDiffSummary || get().diffModalOpen) void get().refreshSessionDiff(!get().diffModalOpen);
-        if (!detail.session.project_id || detail.session.active_whiteboard_id) {
+        if (!detail.session.side_chat_parent_id && (!reuseDetails || !cached.sessionDiffSummary || get().diffModalOpen)) {
+          void get().refreshSessionDiff(!get().diffModalOpen);
+        }
+        if (!detail.session.side_chat_parent_id && (!detail.session.project_id || detail.session.active_whiteboard_id)) {
           void get().loadWhiteboards({ selectBoardId: detail.session.active_whiteboard_id ?? undefined });
         }
         for (const event of load.events) get().handleWsEvent(event);
@@ -1711,13 +1761,20 @@ export const useAppStore = create<AppState>((set, get) => {
         const canSelect = request === projectRequest && selection === sessionRequest && get().activeTabId === current.activeTabId;
         const welcomeKey = composerDraftKey(undefined, project);
         const followUp = get().composerDrafts[welcomeKey];
-        if (followUp?.sending && followUp.text && (canSelect || get().activeTabId !== current.activeTabId)) {
+        if (followUp) {
+          const transferText = followUp.sending && (canSelect || get().activeTabId !== current.activeTabId);
           set(({ composerDrafts }) => {
             const destination = composerDrafts[created.id] ?? EMPTY_COMPOSER_DRAFT;
+            const modelOverrides = { ...followUp.modelOverrides, ...destination.modelOverrides };
+            saveComposerModelOverrides(created.id, modelOverrides);
             return { composerDrafts: {
               ...composerDrafts,
-              [welcomeKey]: { ...followUp, text: "" },
-              [created.id]: { ...destination, text: [destination.text, followUp.text].filter(Boolean).join("\n") },
+              [welcomeKey]: { ...followUp, text: transferText ? "" : followUp.text, modelOverrides: {} },
+              [created.id]: {
+                ...destination,
+                text: transferText ? [destination.text, followUp.text].filter(Boolean).join("\n") : destination.text,
+                modelOverrides,
+              },
             } };
           });
         }
@@ -2232,3 +2289,5 @@ export const useAppStore = create<AppState>((set, get) => {
     },
   };
 });
+
+export const useAppStore = createAppStore();

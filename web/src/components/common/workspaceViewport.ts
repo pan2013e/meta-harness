@@ -11,17 +11,19 @@ export function trackWorkspaceViewport() {
   if (mobile) root.setAttribute("data-workspace-viewport", "");
   let height = 0, top = 0;
   const resize = () => {
-    if (Math.abs(viewport.scale - 1) > 0.02 || viewport.height <= 0) return;
+    if (Math.abs(viewport.scale - 1) > 0.02 || viewport.height <= 0 ||
+        (mobile && viewport.width > 0 && Math.abs(viewport.width - root.clientWidth) > 2 && root.clientWidth > 0)) return;
     const nextHeight = viewport.height;
-    const nextTop = Math.max(0, viewport.offsetTop);
+    const field = document.activeElement;
+    const editing = field instanceof HTMLElement && field.matches(KEYBOARD_INPUT);
+    const nextTop = editing || !mobile ? Math.max(0, viewport.offsetTop) : 0;
     if (height === nextHeight && top === nextTop) return;
     const shrinking = nextHeight < height;
     height = nextHeight;
     top = nextTop;
     root.style.setProperty("--workspace-height", height + "px");
     root.style.setProperty("--workspace-top", top + "px");
-    const field = document.activeElement;
-    if (shrinking && field instanceof HTMLElement && field.matches(KEYBOARD_INPUT)) {
+    if (shrinking && editing) {
       field.scrollIntoView?.({ block: "nearest", inline: "nearest" });
     }
   };
@@ -38,7 +40,16 @@ export function trackWorkspaceViewport() {
     sampleUntil = performance.now() + 800;
     if (!keyboardFrame) keyboardFrame = requestAnimationFrame(sampleKeyboard);
   };
+  const rotate = () => {
+    height = 0;
+    top = 0;
+    root.style.removeProperty("--workspace-height");
+    root.style.removeProperty("--workspace-top");
+    sampleUntil = performance.now() + 800;
+    if (!keyboardFrame) keyboardFrame = requestAnimationFrame(sampleKeyboard);
+  };
   resize();
+  window.addEventListener("orientationchange", rotate);
   viewport.addEventListener("resize", resize);
   viewport.addEventListener("scroll", resize);
   window.addEventListener("resize", resize);
@@ -61,7 +72,7 @@ export function trackWorkspaceViewport() {
     const dy = touch.clientY - last.y, dx = touch.clientX - last.x;
     last = { x: touch.clientX, y: touch.clientY };
     if (!dy || Math.abs(dx) >= Math.abs(dy) || document.getSelection()?.isCollapsed === false) return;
-    if (e.target instanceof Element && e.target.closest(".xterm, .monaco-editor, input[type=range], select")) return;
+    if (e.target instanceof Element && e.target.closest(".xterm, .monaco-editor, input[type=range], select, .workspace-header, [data-wb-viewport]")) return;
     for (const node of e.composedPath()) {
       if (!(node instanceof HTMLElement)) continue;
       if (!/(auto|scroll|overlay)/.test(getComputedStyle(node).overflowY)) continue;
@@ -74,6 +85,7 @@ export function trackWorkspaceViewport() {
     document.addEventListener("touchmove", move, { passive: false });
   }
   return () => {
+    window.removeEventListener("orientationchange", rotate);
     viewport.removeEventListener("resize", resize);
     viewport.removeEventListener("scroll", resize);
     window.removeEventListener("resize", resize);

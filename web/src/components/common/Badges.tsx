@@ -8,6 +8,12 @@ export const THEMES: Array<{
   swatch: [string, string, string];
 }> = [
   {
+    id: "system",
+    label: "Follow System",
+    desc: "Match your device’s appearance",
+    swatch: ["#090b10", "#ffffff", "#6366f1"],
+  },
+  {
     id: "obsidian",
     label: "Obsidian Studio",
     desc: "Deep slate & indigo",

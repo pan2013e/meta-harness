@@ -4,7 +4,10 @@ use std::{
     fs, io,
     mem::size_of_val,
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-    os::unix::ffi::OsStrExt,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{FileTypeExt, MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -170,7 +173,9 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     for path in temporary_roots {
         grant_if_present(&ruleset, path, READ | WRITE, &protected)?;
     }
-    grant_if_present(&ruleset, Path::new("/dev/null"), READ | WRITE, &protected)?;
+    let device_io = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE;
+    grant_if_present(&ruleset, Path::new("/dev/null"), device_io, &protected)?;
+    grant_pty_io(&ruleset, &protected, device_io)?;
     grant_if_present(&ruleset, &workspace, READ, &private)?;
     if let Some(ssh) = &policy.ssh_config_dir {
         grant_if_present(
@@ -254,6 +259,39 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         grant_if_present(&ruleset, git_dir, READ, &private)?;
     }
     Ok(ruleset)
+}
+
+fn grant_pty_io(ruleset: &OwnedFd, protected: &[PathBuf], rights: u32) -> io::Result<()> {
+    let pts = Path::new("/dev/pts");
+    // Slave devices are created after the worker is confined. Grant only I/O on
+    // the devpts mount, never write access to its containing device filesystem.
+    let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: statfs writes to the supplied valid buffer for the NUL-terminated path.
+    if unsafe { libc::statfs(c"/dev/pts".as_ptr(), info.as_mut_ptr()) } == 0 {
+        // SAFETY: statfs initialized the structure on success.
+        if unsafe { info.assume_init() }.f_type == libc::DEVPTS_SUPER_MAGIC {
+            grant_if_present(ruleset, pts, rights, protected)?;
+        }
+    } else {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    // Some containers expose a separate legacy master device at /dev/ptmx.
+    let master = Path::new("/dev/ptmx");
+    match fs::metadata(master) {
+        Ok(meta)
+            if meta.file_type().is_char_device()
+                && libc::major(meta.rdev()) == 5
+                && libc::minor(meta.rdev()) == 2 =>
+        {
+            grant_if_present(ruleset, master, rights, protected)
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn grant_if_present(
@@ -379,4 +417,96 @@ pub(crate) fn workers_scoped() -> bool {
 /// Enter a new signal domain in a trusted, single-threaded subprocess before launching workers.
 pub fn guard_current_process() -> io::Result<()> {
     enter(ruleset()?.as_raw_fd())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{ffi::CStr, fs::OpenOptions, io::Write};
+
+    #[test]
+    fn confined_worker_can_open_its_pty_without_writing_protected_paths() {
+        // SAFETY: the version query does not read an attribute structure.
+        let abi = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                std::ptr::null::<libc::c_void>(),
+                0,
+                1,
+            )
+        };
+        if abi < 3 && std::env::var_os("MH_REQUIRE_LANDLOCK").is_none() {
+            return;
+        }
+        assert!(abi >= 3, "Landlock ABI 3 or newer is required");
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("checkout");
+        let data = fixture.path().join("app-data");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(&data).unwrap();
+        let protected = data.join("private.txt");
+        let read_only = workspace.join("read-only.txt");
+        fs::write(&protected, "secret").unwrap();
+        fs::write(&read_only, "original").unwrap();
+        let rule = filesystem_ruleset(&FsIsolationPolicy {
+            read_only_workspace: true,
+            workspace_root: workspace,
+            workspace_boundaries: vec![],
+            writable_worktree: None,
+            git_common_dir: None,
+            allowed_profile_dir: None,
+            ssh_config_dir: None,
+            data_dir: data,
+            worktree_git_dir: None,
+            worker_git: None,
+            github: None,
+            tool_cache: None,
+        })
+        .unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    enter(rule.as_raw_fd()).unwrap();
+                    let master = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open("/dev/ptmx")
+                        .unwrap();
+                    let master_fd = master.as_raw_fd();
+                    let mut name = [0; 128];
+                    // SAFETY: master_fd refers to our newly allocated PTY and name is a
+                    // writable buffer whose size is passed to ptsname_r.
+                    unsafe {
+                        assert_eq!(libc::grantpt(master_fd), 0);
+                        assert_eq!(libc::unlockpt(master_fd), 0);
+                        assert_eq!(libc::ptsname_r(master_fd, name.as_mut_ptr(), name.len()), 0);
+                    }
+                    // SAFETY: ptsname_r supplied the NUL-terminated path on success.
+                    let slave = unsafe { CStr::from_ptr(name.as_ptr()) };
+                    let slave = Path::new(std::ffi::OsStr::from_bytes(slave.to_bytes()));
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut tty = OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .custom_flags(libc::O_NOCTTY)
+                        .open(slave)
+                        .unwrap();
+                    tty.write_all(b"pty ready").unwrap();
+                    for path in [&protected, &read_only] {
+                        assert_eq!(
+                            OpenOptions::new()
+                                .write(true)
+                                .open(path)
+                                .unwrap_err()
+                                .kind(),
+                            io::ErrorKind::PermissionDenied,
+                        );
+                    }
+                })
+                .join()
+                .unwrap()
+        });
+        assert_eq!(fs::read_to_string(protected).unwrap(), "secret");
+        assert_eq!(fs::read_to_string(read_only).unwrap(), "original");
+    }
 }

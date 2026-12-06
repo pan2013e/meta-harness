@@ -102,7 +102,7 @@ export function WhiteboardCard({
   onStartConnect: (side: PortSide, event: ReactPointerEvent<HTMLButtonElement>) => void;
   connectingActive: boolean;
   onMutate: (ops: WhiteboardMutationOp[]) => Promise<boolean>;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, startLine?: number, endLine?: number) => void;
   onDiscussInChat: (node: WhiteboardNode) => void;
   onPromoteToFact: (node: WhiteboardNode) => void;
   onCopyLink: () => void;
@@ -513,7 +513,7 @@ export function WhiteboardCard({
                 <button
                   type="button"
                   disabled={!sessionId}
-                  onClick={() => onOpenFile(node.code_ref!.path)}
+                  onClick={() => onOpenFile(node.code_ref!.path, node.code_ref!.start_line ?? undefined, node.code_ref!.end_line ?? undefined)}
                   title={sessionId ? `Open ${node.code_ref.path}` : "Open a session to preview workspace files"}
                   className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand-soft px-2 py-1 font-mono text-[11px] text-brand-ink hover:brightness-110 disabled:opacity-60"
                 >

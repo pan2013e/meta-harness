@@ -1,3 +1,4 @@
+import { SessionReference } from "../common/SessionReference";
 import { ModalDialog } from "./ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
@@ -141,23 +142,23 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                         </span>
                         {j.model && (
                           <span className="font-mono text-[10.5px] px-1.5 py-0.2 rounded bg-elevated border border-line text-ink-soft">
-                            {j.model}
+                            {j.model}{j.effort ? ` · ${j.effort}` : ""}
                           </span>
                         )}
                         <span className="text-[10.5px] text-ink-muted">
                           curated by {j.curated_by}
                         </span>
+                        {j.outcome && <span className="rounded bg-elevated px-1.5 text-xs text-ink-soft">{j.outcome}</span>}
+                        {j.session_id && <SessionReference id={j.session_id} />}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <span className="text-[10px] font-mono text-ink-muted">
-                          {new Date(j.created_at).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
+                          {new Date(j.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
                         </span>
                         <button
                           type="button"
                           title={j.pinned ? "Unpin job" : "Pin job"}
+                          aria-label={j.pinned ? "Unpin job" : "Pin job"}
                           onClick={() => void api.pinJob(j.id, !j.pinned)
                             .then(() => refreshMemory()).catch(reportInAppError)}
                           className={`p-1 rounded hover:bg-hover ${
@@ -169,8 +170,12 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                         <button
                           type="button"
                           title="Delete job entry"
-                          onClick={() => void api.deleteJob(j.id)
-                            .then(() => refreshMemory()).catch(reportInAppError)}
+                          aria-label="Delete job entry"
+                          onClick={() => {
+                            if (window.confirm("Delete this memory entry?")) {
+                              void api.deleteJob(j.id).then(() => refreshMemory()).catch(reportInAppError);
+                            }
+                          }}
                           className="p-1 rounded text-ink-muted hover:text-neg hover:bg-hover"
                         >
                           <Trash2 className="w-3.5 h-3.5" />

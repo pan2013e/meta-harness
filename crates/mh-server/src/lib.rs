@@ -64,6 +64,10 @@ pub fn build_router(state: AppState) -> Router {
         }
     });
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        runtime.spawn(ws::publish_session_activity(
+            Arc::downgrade(&state.switch),
+            state.switch.events_tx.subscribe(),
+        ));
         runtime.spawn(async move {
             let interval = std::time::Duration::from_secs(5 * 60);
             let mut ticks =
@@ -103,6 +107,19 @@ pub fn build_router(state: AppState) -> Router {
     let public_and_authed_api = Router::new()
         .merge(packages::routes())
         .merge(github::routes())
+        .route("/api/search", get(routes::search_messages))
+        .route(
+            "/api/sessions/{id}/diff/file",
+            get(routes::get_file_diff_handler),
+        )
+        .route(
+            "/api/sessions/{id}/tree",
+            get(routes::list_workspace_directory),
+        )
+        .route(
+            "/api/sessions/{id}/files-index",
+            get(routes::workspace_files_index),
+        )
         .route(
             "/api/sessions/{id}/ports/{port}/open",
             get(port_preview::open),
@@ -356,6 +373,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/side-chats",
             get(routes::list_side_chats).post(routes::create_side_chat),
         )
+        .route(
+            "/api/sessions/{id}/member",
+            patch(routes::switch_side_chat_member),
+        )
         .route("/api/sessions/{id}/export", get(routes::export_session))
         .route(
             "/api/sessions/{id}/reference",
@@ -398,6 +419,10 @@ pub fn build_router(state: AppState) -> Router {
             ),
         )
         .route(
+            "/api/sessions/{id}/messages/{message_id}/attachments/{attachment_id}",
+            get(routes::download_attachment),
+        )
+        .route(
             "/api/sessions/{id}/messages/{message_id}/images/{image_index}",
             get(routes::get_message_image),
         )
@@ -436,7 +461,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/sessions/{id}/files/{*path}",
-            get(routes::serve_session_worktree_file),
+            get(routes::serve_session_worktree_file).merge(
+                axum::routing::put(routes::save_workspace_file)
+                    .layer(DefaultBodyLimit::max(13 * 1024 * 1024)),
+            ),
         )
         .route(
             "/api/sessions/{id}/run-command",

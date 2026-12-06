@@ -4,7 +4,20 @@ use serde::{Deserialize, Serialize};
 
 /// Built-in composer slash commands that cannot be shadowed by installed skill slugs.
 pub const RESERVED_SLASH_COMMANDS: &[&str] = &[
-    "plan", "review", "test", "fix", "compact", "diff", "shell", "memory", "new", "archive",
+    "sketchboard",
+    "whiteboard",
+    "btw",
+    "side",
+    "plan",
+    "review",
+    "test",
+    "fix",
+    "compact",
+    "diff",
+    "shell",
+    "memory",
+    "new",
+    "archive",
 ];
 pub const MAX_SKILL_FILE_BYTES: u64 = 512 * 1024;
 
@@ -225,24 +238,36 @@ pub fn ensure_skill_frontmatter(
     )
 }
 
+/// Reads skill text from an authorized path without following replacement links.
+pub fn read_skill_text(path: &Path) -> Result<(String, std::fs::Metadata), String> {
+    use std::io::Read;
+
+    let file = crate::scoped_file::open_read(path)
+        .map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    let too_large = "Skill file exceeds 512 KiB read limit.";
+    if metadata.len() > MAX_SKILL_FILE_BYTES {
+        return Err(too_large.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SKILL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_SKILL_FILE_BYTES {
+        return Err(too_large.into());
+    }
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    Ok((text, metadata))
+}
+
 /// Scans `<dir>/SKILL.md` plus supporting files up to depth 4, returning sorted relative paths
 /// (with `SKILL.md` first) and modification timestamp in milliseconds.
 pub fn scan_skill_dir(
     dir: &Path,
     fallback_slug: &str,
 ) -> Result<(ParsedSkillMeta, Vec<String>, i64), String> {
-    let skill_md = dir.join("SKILL.md");
-    let meta_fs = std::fs::symlink_metadata(&skill_md)
-        .map_err(|e| format!("Failed to stat {}: {e}", skill_md.display()))?;
-    if !meta_fs.is_file() || !crate::is_path_within(&skill_md, dir) {
-        return Err(format!(
-            "SKILL.md must be a regular file in {}",
-            dir.display()
-        ));
-    }
-    if meta_fs.len() > MAX_SKILL_FILE_BYTES {
-        return Err("SKILL.md exceeds 512 KiB size limit.".into());
-    }
+    let skill_md = resolve_skill_file(dir, "SKILL.md")?;
+    let (raw, meta_fs) = read_skill_text(&skill_md)?;
     let updated_at = meta_fs
         .modified()
         .ok()
@@ -250,8 +275,6 @@ pub fn scan_skill_dir(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
-    let raw = std::fs::read_to_string(&skill_md)
-        .map_err(|e| format!("Failed to read {}: {e}", skill_md.display()))?;
     let parsed = parse_skill_markdown(&raw, fallback_slug)?;
 
     let mut rel_files = vec!["SKILL.md".to_string()];
@@ -434,6 +457,9 @@ mod tests {
         );
         assert!(sanitize_skill_slug("plan").is_err());
         assert!(sanitize_skill_slug("memory").is_err());
+        for name in ["sketchboard", "whiteboard", "btw", "side"] {
+            assert!(sanitize_skill_slug(name).is_err());
+        }
         assert!(sanitize_skill_slug("../evil").is_err());
     }
 
@@ -461,4 +487,18 @@ mod tests {
         ]);
         assert_eq!(a, b);
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn bounded_skill_reads_require_regular_files_in_the_scoped_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(directory.path()).unwrap();
+    let file = root.join("SKILL.md");
+    std::fs::write(&file, "safe contents").unwrap();
+    std::os::unix::fs::symlink(&file, root.join("shortcut.md")).unwrap();
+    assert!(read_skill_text(&root.join("shortcut.md")).is_err());
+    assert_eq!(read_skill_text(&file).unwrap().0, "safe contents");
+    std::fs::write(&file, vec![b'a'; MAX_SKILL_FILE_BYTES as usize + 1]).unwrap();
+    assert!(read_skill_text(&file).is_err());
 }

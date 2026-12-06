@@ -157,23 +157,35 @@ impl Store {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let created = tx.execute(
             "INSERT INTO sessions (id, project_id, title, isolation_mode, max_hops, permission_policy,
-                                  created_at, updated_at, side_chat_parent_id, side_chat_anchor_seq)
+                                  created_at, updated_at, side_chat_parent_id, side_chat_anchor_seq, orchestrator_member)
              SELECT ?2, project_id, ?3, 'shared_cwd', 0, 'require_approval', ?4, ?4, id,
-                    COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0)
+                    COALESCE((SELECT MAX(seq) FROM messages WHERE session_id = sessions.id), 0), ?5
              FROM sessions WHERE id = ?1 AND side_chat_parent_id IS NULL AND archived_at IS NULL",
-            params![parent.id, id, title, now],
+            params![parent.id, id, title, now, member.handle],
         )?;
         if created == 0 {
             return Err(StoreError::Validation(
                 "Open an active group chat before starting a side chat.".into(),
             ));
         }
+        Self::copy_side_chat_member(&tx, &id, member, None)?;
+        let side_chat = read_session(&tx, &id)?;
+        tx.commit()?;
+        Ok(side_chat)
+    }
+
+    fn copy_side_chat_member(
+        tx: &rusqlite::Transaction<'_>,
+        id: &str,
+        member: &SessionMember,
+        previous: Option<&SessionMember>,
+    ) -> Result<(), StoreError> {
         let mut access = member.access.clone();
         access.read_only = true;
         Self::write_member(
-            &tx,
+            tx,
             &UpsertMemberParams {
-                session_id: id.clone(),
+                session_id: id.to_owned(),
                 handle: member.handle.clone(),
                 adapter_id: member.adapter_id.clone(),
                 display_name: member.display_name.clone(),
@@ -184,13 +196,73 @@ impl Store {
                 access,
             },
         )?;
+        if previous.is_none_or(|saved| saved.adapter_id != member.adapter_id) {
+            tx.execute(
+                "UPDATE session_members SET acp_session_id = NULL, last_seen_msg_seq = 0,
+                     active_model = ?2, active_effort = ?3 WHERE session_id = ?1 AND handle = ?4",
+                params![id, member.active_model, member.active_effort, member.handle],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE session_members SET active_model = COALESCE(active_model, ?2),
+                     active_effort = COALESCE(active_effort, ?3) WHERE session_id = ?1 AND handle = ?4",
+                params![id, member.active_model, member.active_effort, member.handle],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn switch_side_chat_member(
+        &self,
+        id: &str,
+        member: &SessionMember,
+    ) -> Result<Session, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = read_session(&tx, id)?;
+        if current.side_chat_parent_id.as_deref() != Some(member.session_id.as_str())
+            || current.archived_at.is_some()
+            || read_session(&tx, &member.session_id)?.archived_at.is_some()
+        {
+            return Err(StoreError::Conflict(
+                "Open an active side chat before switching agents.".into(),
+            ));
+        }
+        let parent_member = Self::read_member(&tx, &member.session_id, &member.handle)?;
+        if parent_member.adapter_id != member.adapter_id {
+            return Err(StoreError::Conflict(
+                "The selected agent changed. Choose it again.".into(),
+            ));
+        }
+        let old_title = if let Some(handle) = current.orchestrator_member.as_deref() {
+            Some(format!("Side chat with @{handle}"))
+        } else {
+            tx.query_row(
+                "SELECT handle FROM session_members WHERE session_id = ?1 LIMIT 1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .map(|handle| format!("Side chat with @{handle}"))
+        };
+        let previous = match Self::read_member(&tx, id, &member.handle) {
+            Ok(member) => Some(member),
+            Err(StoreError::NotFound(_)) => None,
+            Err(error) => return Err(error),
+        };
+        Self::copy_side_chat_member(&tx, id, &parent_member, previous.as_ref())?;
+        let title = if old_title.as_deref() == Some(current.title.as_str()) {
+            format!("Side chat with @{}", member.handle)
+        } else {
+            current.title
+        };
         tx.execute(
-            "UPDATE session_members SET active_model = ?2, active_effort = ?3 WHERE session_id = ?1",
-            params![id, member.active_model, member.active_effort],
+            "UPDATE sessions SET orchestrator_member = ?2, title = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, member.handle, title, now_millis()],
         )?;
-        let side_chat = read_session(&tx, &id)?;
+        let session = read_session(&tx, id)?;
         tx.commit()?;
-        Ok(side_chat)
+        Ok(session)
     }
 
     pub fn list_side_chats(&self, parent_id: &str) -> Result<Vec<Session>, StoreError> {
@@ -478,6 +550,24 @@ impl Store {
              WHERE m.session_id = ?1 AND (?3 IS NULL OR m.seq <= ?3)",
             params![source, id, through_seq],
         )?;
+        tx.execute(
+            "INSERT INTO message_attachments (
+                id, message_id, session_id, filename, mime_type, size_bytes, sha256,
+                is_text, text_excerpt, content, created_at
+             )
+             SELECT ?2 || '_' || a.id, copied.id, ?2, a.filename, a.mime_type, a.size_bytes, a.sha256,
+                    a.is_text, a.text_excerpt, a.content, a.created_at
+             FROM message_attachments a JOIN messages copied ON copied.id = ?2 || '_' || a.message_id
+             WHERE a.session_id = ?1 AND copied.session_id = ?2",
+            params![source, id],
+        )?;
+        tx.execute(
+            "UPDATE messages SET metadata_json = json_set(metadata_json, '$.attachments', json((
+                SELECT json_group_array(json_set(item.value, '$.id', ?1 || '_' || json_extract(item.value, '$.id')))
+                FROM json_each(messages.metadata_json, '$.attachments') item
+             ))) WHERE session_id = ?1 AND json_type(metadata_json, '$.attachments') = 'array'",
+            [id],
+        )?;
         for member in members {
             tx.execute(
                 "INSERT INTO session_members (
@@ -636,9 +726,23 @@ impl Store {
     }
 
     pub fn upsert_member(&self, m: UpsertMemberParams) -> Result<SessionMember, StoreError> {
-        let conn = self.conn()?;
-        Self::write_member(&conn, &m)?;
-        Self::read_member(&conn, &m.session_id, &m.handle)
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let duplicate = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_members
+             WHERE session_id = ?1 AND handle = ?2 COLLATE NOCASE AND handle != ?2)",
+            params![m.session_id, m.handle],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if duplicate {
+            return Err(StoreError::Conflict(
+                "Member handles must be unique.".into(),
+            ));
+        }
+        Self::write_member(&tx, &m)?;
+        let member = Self::read_member(&tx, &m.session_id, &m.handle)?;
+        tx.commit()?;
+        Ok(member)
     }
 
     /// Add a newly available harness without replacing an existing persona or
@@ -731,6 +835,26 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![session_id], map_member_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub fn update_member_identity(
+        &self,
+        session_id: &str,
+        handle: &str,
+        display_name: Option<&str>,
+        persona_prompt: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        let updated = conn.execute(
+            "UPDATE session_members SET display_name = COALESCE(?3, display_name),
+             persona_prompt = COALESCE(?4, persona_prompt)
+             WHERE session_id = ?1 AND handle = ?2",
+            params![session_id, handle, display_name, persona_prompt],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!("member @{handle}")));
+        }
+        Ok(())
     }
 
     pub fn update_member_access(
@@ -906,13 +1030,13 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
-    pub fn delete_permission_rule(&self, id: &str) -> Result<(), StoreError> {
+    pub fn delete_permission_rule(&self, session_id: &str, id: &str) -> Result<bool, StoreError> {
         let conn = self.conn()?;
-        conn.execute(
-            "DELETE FROM session_permission_rules WHERE id = ?1",
-            params![id],
+        let removed = conn.execute(
+            "DELETE FROM session_permission_rules WHERE id = ?1 AND session_id = ?2",
+            params![id, session_id],
         )?;
-        Ok(())
+        Ok(removed != 0)
     }
 }
 

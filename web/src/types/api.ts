@@ -1,4 +1,4 @@
-export type ThemeId = "obsidian" | "tokyo-night" | "catppuccin" | "daylight";
+export type ThemeId = "system" | "obsidian" | "tokyo-night" | "catppuccin" | "daylight";
 
 export type SkillSource = "builtin" | "local" | "git" | "custom" | "project";
 
@@ -377,6 +377,7 @@ export interface ModelSelection {
 }
 
 export interface MessageOptions {
+  attachments?: Array<ChatImageInput & { filename: string }>;
   client_message_id?: string;
   model?: string | null;
   effort?: string | null;
@@ -546,7 +547,27 @@ export interface SessionDiffSummary {
   diff_stat: DiffStat;
 }
 
+export interface ChangedFile {
+  path: string;
+  old_path: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface FileDiff {
+  path: string;
+  old_path: string | null;
+  binary: boolean;
+  truncated: boolean;
+  original_content: string | null;
+  modified_content: string | null;
+  unified_diff: string;
+}
+
 export interface SessionDiffReport extends SessionDiffSummary {
+  files?: ChangedFile[];
   base_branch: string;
   base_commit_sha: string;
   project_checkout: { branch: string | null; head_sha: string | null; blocked_reason: string | null } | null;
@@ -561,7 +582,18 @@ export interface FsEntry {
   is_git_repo: boolean;
 }
 
+export interface SessionActivity {
+  session_id: string;
+  project_id: string | null;
+  active_turn_count: number;
+  pending_permission_count: number;
+  pending_question_count: number;
+  hop_paused: boolean;
+  latest_msg_seq: number;
+}
+
 export type WsEvent =
+  | ({ type: "session.activity_updated" } & SessionActivity)
   | { type: "chat.message_created"; message: ChatMessage }
   | {
       type: "chat.message_delta";

@@ -105,6 +105,15 @@ pub async fn select_profile(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<SelectProfile>,
 ) -> ApiResult<Value> {
+    let current = state
+        .switch
+        .config
+        .read()
+        .await
+        .adapters
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown harness"))?;
     let _activity = state
         .switch
         .supervisor
@@ -117,15 +126,6 @@ pub async fn select_profile(
                 "Wait for this harness's active turns or maintenance to finish.",
             )
         })?;
-    let current = state
-        .switch
-        .config
-        .read()
-        .await
-        .adapters
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown harness"))?;
     let data_dir = &state.switch.app_paths.data_dir;
     let path = managed_profile(data_dir, &id)
         .filter(|_| has_saved_profile(data_dir, &id, current.profile_dir.as_deref()))

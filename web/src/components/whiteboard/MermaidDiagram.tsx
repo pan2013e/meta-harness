@@ -12,10 +12,12 @@ export function MermaidDiagram({
   code,
   className = "",
   onOpenSource,
+  safeImage = false,
 }: {
   code: string;
   className?: string;
   onOpenSource?: () => void;
+  safeImage?: boolean;
 }) {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [svg, setSvg] = useState<string>("");
@@ -79,6 +81,14 @@ export function MermaidDiagram({
     };
   }, [code, reactId, themeNonce]);
 
+  const [imageUrl, setImageUrl] = useState("");
+  useEffect(() => {
+    if (!svg || !safeImage) { setImageUrl(""); return; }
+    const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    setImageUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [safeImage, svg]);
+
   if (!code.trim()) {
     return (
       <div className={`flex h-full items-center justify-center p-3 text-xs text-ink-muted ${className}`}>
@@ -115,6 +125,10 @@ export function MermaidDiagram({
         )}
       </div>
     );
+  }
+
+  if (safeImage) {
+    return imageUrl ? <img src={imageUrl} alt="Mermaid diagram" className={`mx-auto max-w-full p-2 ${className}`} /> : null;
   }
 
   return (

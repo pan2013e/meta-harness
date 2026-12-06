@@ -140,7 +140,7 @@ export function WhiteboardCanvas({
   onMutate: (ops: WhiteboardMutationOp[]) => Promise<boolean>;
   onUndo: () => void;
   onRedo: () => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, startLine?: number, endLine?: number) => void;
   onDiscussInChat: (node: WhiteboardNode) => void;
   onPromoteToFact: (node: WhiteboardNode) => void;
   onCopyCardLink: (node: WhiteboardNode) => void;
@@ -338,7 +338,11 @@ export function WhiteboardCanvas({
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!viewportRef.current || viewportRef.current.closest("[hidden]")) return;
+      const viewport = viewportRef.current;
+      if (event.defaultPrevented || !viewport || viewport.closest("[hidden]") ||
+          !viewport.contains(document.activeElement) ||
+          document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') ||
+          (event.target instanceof Element && event.target.closest(".xterm, .monaco-editor"))) return;
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement ||
           event.target instanceof HTMLSelectElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) {
         return;
@@ -375,11 +379,14 @@ export function WhiteboardCanvas({
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === "Space") setSpacePressed(false);
     };
+    const resetSpace = () => setSpacePressed(false);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", resetSpace);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", resetSpace);
     };
   }, [onMutate, onRedo, onUndo, selectedEdgeId, selectedNodeId]);
 
@@ -443,6 +450,7 @@ export function WhiteboardCanvas({
     if (event.button > 1 || dragRef.current || touchPoints.current.size > 1) return;
     if (event.button === 1 || spacePressed || event.target === viewportRef.current || (event.target as Element)?.hasAttribute("data-wb-world")) {
       event.preventDefault();
+      viewportRef.current?.focus({ preventScroll: true });
       setSelectedNodeId(null);
       setSelectedEdgeId(null);
       setEditingEdge(null);
@@ -782,7 +790,10 @@ export function WhiteboardCanvas({
                   stroke="transparent"
                   strokeWidth={14}
                   className="pointer-events-auto cursor-pointer"
-                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    viewportRef.current?.focus({ preventScroll: true });
+                  }}
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedNodeId(null);

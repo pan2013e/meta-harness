@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -96,6 +96,34 @@ export function WhiteboardToolbar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const boardMenu = useRef<HTMLDivElement>(null);
+  const historyMenu = useRef<HTMLDivElement>(null);
+  const exportMenu = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const open = boardMenuOpen ? { root: boardMenu.current, close: setBoardMenuOpen }
+      : historyOpen ? { root: historyMenu.current, close: setHistoryOpen }
+        : exportOpen ? { root: exportMenu.current, close: setExportOpen } : null;
+    if (!open?.root) return;
+    const { root, close } = open;
+    const doc = root.ownerDocument;
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.contains(event.target)) close(false);
+    };
+    const dismissOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented ||
+          (doc.activeElement !== doc.body && !root.contains(doc.activeElement))) return;
+      event.preventDefault();
+      close(false);
+      root.querySelector("button")?.focus();
+    };
+    doc.addEventListener("pointerdown", dismissOutside, true);
+    root.addEventListener("keydown", dismissOnEscape);
+    return () => {
+      doc.removeEventListener("pointerdown", dismissOutside, true);
+      root.removeEventListener("keydown", dismissOnEscape);
+    };
+  }, [boardMenuOpen, exportOpen, historyOpen]);
 
   const isSessionFocused = Boolean(activeBoard && sessionActiveBoardId === activeBoard.id);
 
@@ -103,7 +131,7 @@ export function WhiteboardToolbar({
     <div className="sketchboard-toolbar relative z-30 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line bg-panel px-2 py-1.5">
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Board selector dropdown */}
-        <div className="relative">
+        <div className="relative" ref={boardMenu}>
           <button
             type="button"
             aria-expanded={boardMenuOpen}
@@ -346,9 +374,10 @@ export function WhiteboardToolbar({
           <span className="sketchboard-label">Arrange</span>
         </button>
 
-        <div className="relative">
+        <div className="relative" ref={historyMenu}>
           <button
             type="button"
+            aria-expanded={historyOpen}
             title="Revision history"
             disabled={!activeBoard}
             onClick={() => {
@@ -377,9 +406,10 @@ export function WhiteboardToolbar({
           )}
         </div>
 
-        <div className="relative">
+        <div className="relative" ref={exportMenu}>
           <button
             type="button"
+            aria-expanded={exportOpen}
             title="Export Sketchboard"
             disabled={!activeBoard}
             onClick={() => {

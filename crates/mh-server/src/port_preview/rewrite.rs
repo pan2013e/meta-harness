@@ -17,26 +17,60 @@ static DOCTYPE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(super) fn loopback(url: &reqwest::Url) -> bool {
-    matches!(
-        url.host_str(),
-        Some("localhost" | "127.0.0.1" | "[::1]" | "0.0.0.0")
-    )
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let hostname = host.trim_end_matches('.').to_ascii_lowercase();
+    if hostname == "localhost" || hostname.ends_with(".localhost") {
+        return true;
+    }
+    match host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+    {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback() || ip.is_unspecified(),
+        Ok(std::net::IpAddr::V6(ip)) => {
+            ip.is_loopback()
+                || ip.is_unspecified()
+                || ip
+                    .to_ipv4_mapped()
+                    .is_some_and(|ip| ip.is_loopback() || ip.is_unspecified())
+        }
+        Err(_) => false,
+    }
+}
+
+pub(super) fn safe_path(value: &str) -> bool {
+    let path = value.split(['?', '#']).next().unwrap_or_default();
+    !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| {
+            let decoded = part.to_ascii_lowercase().replace("%2e", ".");
+            matches!(decoded.as_str(), "." | "..")
+                || decoded.contains("%2f")
+                || decoded.contains("%5c")
+        })
+}
+
+pub(super) fn absolute_url(value: &str) -> Option<reqwest::Url> {
+    let value = value.trim();
+    if value.starts_with("//") {
+        reqwest::Url::parse(&format!("http:{value}")).ok()
+    } else {
+        reqwest::Url::parse(value).ok()
+    }
 }
 
 pub(super) fn resource_url(value: &str, port: u16, prefix: &str) -> Option<String> {
     let value = value.trim();
-    if value.contains('\\') || value.starts_with(prefix) {
+    if !safe_path(value) || value.starts_with(prefix) {
         return None;
     }
     if value.starts_with('/') && !value.starts_with("//") {
         return Some(format!("{prefix}{value}"));
     }
-    let absolute = if value.starts_with("//") {
-        format!("http:{value}")
-    } else {
-        value.to_owned()
-    };
-    let url = reqwest::Url::parse(&absolute).ok()?;
+    let url = absolute_url(value)?;
     if !matches!(url.scheme(), "http" | "https")
         || !loopback(&url)
         || url.port_or_known_default() != Some(port)
@@ -166,6 +200,23 @@ pub(super) fn body(source: &str, mime: &str, port: u16, prefix: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_paths_require_safe_segments_and_classify_all_loopback_hosts() {
+        assert!(safe_path("/docs/readme?next=/../index"));
+        assert!(!safe_path("/docs/../index"));
+        assert!(!safe_path("/docs/%2e./index"));
+        for origin in [
+            "//127.3.2.1:4410",
+            "//localhost.:4410",
+            "//demo.LOCALHOST.:4410",
+            "//[::ffff:127.0.0.1]:4410",
+            "//[::]:4410",
+        ] {
+            assert!(loopback(&absolute_url(origin).unwrap()), "{origin}");
+        }
+        assert!(!loopback(&absolute_url("//example.org").unwrap()));
+    }
 
     #[test]
     fn preview_rewrites_common_demo_assets_and_keeps_relative_and_external_urls() {

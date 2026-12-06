@@ -1,3 +1,4 @@
+import type { SessionActivity } from "../types/api";
 import { create } from "zustand";
 import { api, WsHubClient, type ChatSnapshot, type WorkspaceBootstrap } from "../api/client";
 import { showNotification } from "../notifications";
@@ -134,7 +135,7 @@ export function chatAdapterAvailable(probe: AdapterProbeStatus, remote: boolean)
   return probe.installed && (!remote || probe.auth_detected);
 }
 
-const VALID_THEMES: ThemeId[] = ["obsidian", "tokyo-night", "catppuccin", "daylight"];
+const VALID_THEMES: ThemeId[] = ["system", "obsidian", "tokyo-night", "catppuccin", "daylight"];
 
 function getInitialTheme(): ThemeId {
   try {
@@ -146,10 +147,15 @@ function getInitialTheme(): ThemeId {
   return "obsidian";
 }
 
-function applyThemeToDom(theme: ThemeId) {
+export function effectiveTheme(theme: ThemeId): Exclude<ThemeId, "system"> {
+  return theme === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "obsidian" : "daylight") : theme;
+}
+
+export function applyThemeToDom(theme: ThemeId) {
   if (typeof document === "undefined") return;
-  document.documentElement.setAttribute("data-theme", theme);
-  document.documentElement.className = theme === "daylight" ? "light" : "dark";
+  const resolved = effectiveTheme(theme);
+  document.documentElement.setAttribute("data-theme", resolved);
+  document.documentElement.className = resolved === "daylight" ? "light" : "dark";
   const panel = getComputedStyle(document.documentElement).getPropertyValue("--mh-panel").trim();
   if (panel) document.querySelector('meta[name="theme-color"]')?.setAttribute("content", panel);
   try {
@@ -273,6 +279,8 @@ interface AppState {
   skillsLoading: boolean;
 
   wsClient: WsHubClient | null;
+  wsStatus: "connecting" | "connected" | "disconnected";
+  availableUpdate: string | null;
 
   setTheme: (theme: ThemeId) => void;
   toggleSidebar: () => void;
@@ -281,7 +289,8 @@ interface AppState {
   setSettingsSection: (section: SettingsSection) => void;
   setMemoryModalOpen: (open: boolean) => void;
   setDiffModalOpen: (open: boolean) => void;
-  openFileTab: (sessionId: string, path: string) => void;
+  openFileTab: (sessionId: string, path: string, location?: FileLocation) => void;
+  setFileDirty: (sessionId: string, path: string, dirty: boolean) => void;
   openPortPreviewTab: (sessionId: string, port: number, path: string) => void;
   openShellTab: () => void;
   openWhiteboardTab: (boardId?: string) => Promise<void>;
@@ -302,6 +311,12 @@ interface AppState {
   insertComposerText: (text: string, prepend?: boolean) => void;
   clearWhiteboardHighlight: () => void;
   openSessionTab: (sessionId: string) => Promise<void>;
+  sessionActivity: Record<string, SessionActivity>;
+  seenMessageSeq: Record<string, number>;
+  openNotificationSession: (id: string) => Promise<void>;
+  openReferencedChat: (projectId: string | null, chat: string, side?: { id: string; title: string },
+    jump?: { sessionId: string; messageId: string; seq: number }) => Promise<void>;
+  messageJump: { sessionId: string; messageId: string; seq: number } | null;
   activateTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => void;
   openSideChatTab: (parentId: string, sideId: string, title: string) => void;
@@ -412,9 +427,12 @@ function appendInOrder<T>(items: readonly T[], incoming: T, order: (item: T) => 
   return next;
 }
 
+export interface FileLocation { startLine: number; endLine?: number; column?: number }
+
 export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
-  | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string }
+  | { kind: "diff"; id: string; sessionId: string; projectId: string | null; title: string }
+  | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string; location?: FileLocation; dirty?: boolean }
   | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
   | { kind: "whiteboard"; id: string; boardId: string; projectId: string | null; sessionId: string | null; title: string }
   | { kind: "side"; id: string; sessionId: string; sideId: string; projectId: string | null; title: string }
@@ -440,6 +458,8 @@ type CachedChat = Pick<AppState, "messages" | "members" | "memberOptions" | "has
 export const createAppStore = () => create<AppState>((set, get) => {
   let initializing = false;
   let projectRequest = 0;
+  let tabActivation = 0;
+  let referenceRequest = 0;
   let projectsRequest = 0;
   let sessionsRevision = 0;
   const pendingDraftSessions = new Map<string | null, Session>();
@@ -447,6 +467,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
   let sessionFetch: AbortController | undefined;
   let contextRequest = 0;
   let diffRequest = 0;
+  let diffSummaryRequest = 0;
   let memoryRequest = 0;
   let skillsRequest = 0;
   let whiteboardListRequest = 0;
@@ -646,12 +667,27 @@ export const createAppStore = () => create<AppState>((set, get) => {
     return pending ? sessions.filter(({ id }) => id !== pending.id) : sessions;
   };
 
-  const showTab = (tab: WorkspaceTab, activate = true) => set((state) => ({
-    workspaceTabs: state.workspaceTabs.some(({ id }) => id === tab.id)
-      ? state.workspaceTabs.map((item) => item.id === tab.id ? tab : item)
-      : [...state.workspaceTabs, tab],
-    ...(activate && { activeTabId: tab.id }),
-  }));
+  const markChatSeen = (tab: WorkspaceTab | undefined) => {
+    const id = tab?.kind === "side" ? tab.sideId : tab?.kind === "session" ? tab.sessionId : null;
+    if (!id) return;
+    const state = get();
+    const loaded = state.activeSession?.id === id ? state.messages.at(-1)?.seq : undefined;
+    const seq = Math.max(state.sessionActivity[id]?.latest_msg_seq ?? 0, loaded ?? 0);
+    if (seq > (state.seenMessageSeq[id] ?? 0)) {
+      set({ seenMessageSeq: { ...state.seenMessageSeq, [id]: seq } });
+    }
+  };
+
+  const showTab = (tab: WorkspaceTab, activate = true) => {
+    if (activate && get().activeTabId !== tab.id) tabActivation++;
+    set((state) => ({
+      workspaceTabs: state.workspaceTabs.some(({ id }) => id === tab.id)
+        ? state.workspaceTabs.map((item) => item.id === tab.id ? tab : item)
+        : [...state.workspaceTabs, tab],
+      ...(activate && { activeTabId: tab.id }),
+    }));
+    if (activate) markChatSeen(tab);
+  };
 
   const showSessionTab = (session: Session, activate = true) => showTab({
     id: `session:${session.id}`, kind: "session", sessionId: session.id,
@@ -691,7 +727,12 @@ export const createAppStore = () => create<AppState>((set, get) => {
     saveComposerModelOverrides(id, {});
     const questionDrafts = Object.fromEntries(Object.entries(state.questionDrafts).filter(([, d]) => d.sessionId !== id));
     for (const [project, pending] of pendingDraftSessions) if (pending.id === id) pendingDraftSessions.delete(project);
+    const removed = new Set([id, ...state.workspaceTabs.flatMap((tab) =>
+      tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, questionDrafts,
+      sessionActivity: Object.fromEntries(Object.entries(state.sessionActivity).filter(([id]) => !removed.has(id))),
+      seenMessageSeq: Object.fromEntries(Object.entries(state.seenMessageSeq).filter(([id]) => !removed.has(id))),
+      ...(state.splitWorkspaceTabId && !tabs.some((tab) => tab.id === state.splitWorkspaceTabId) ? { splitWorkspaceTabId: null } : {}),
       ...(lostTab && { activeTabId: null }) });
     if (lostTab) {
       const next = tabs.at(-1);
@@ -715,6 +756,10 @@ export const createAppStore = () => create<AppState>((set, get) => {
       version = sessionsRevision;
       list = project ? await api.listSessions(project, true) : await api.listStandaloneSessions(true);
     } while (version !== sessionsRevision);
+    if (list.activity_summary?.length) set((state) => ({
+      sessionActivity: { ...state.sessionActivity, ...Object.fromEntries(list.activity_summary!.map((activity) =>
+        [activity.session_id, activity])) },
+    }));
     return visibleSessions(project, list.sessions);
   };
   const reconcile = async () => {
@@ -765,6 +810,9 @@ export const createAppStore = () => create<AppState>((set, get) => {
     diffModalOpen: false,
     workspaceTabs: [],
     activeTabId: null,
+    messageJump: null,
+    sessionActivity: {},
+    seenMessageSeq: {},
     pickingFolder: false,
     quotasRefreshing: false,
     pendingPermissionPolicy: "approve_for_me",
@@ -843,6 +891,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
     skillsDir: "",
     skillsLoading: false,
     wsClient: null,
+    wsStatus: "connecting",
+    availableUpdate: null,
 
     setTheme: (theme) => {
       applyThemeToDom(theme);
@@ -850,19 +900,33 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
     setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
-    setSettingsOpen: (open) => set({ settingsOpen: open, settingsSection: "harnesses" }),
+    setSettingsOpen: (open) => set({ settingsOpen: open }),
     setSettingsSection: (section) => set({ settingsSection: section }),
     setMemoryModalOpen: (open) => set({ memoryModalOpen: open }),
     setDiffModalOpen: (open) => {
-      set({ diffModalOpen: open });
-      if (open) void get().refreshSessionDiff();
+      const session = get().activeSession;
+      if (!open) {
+        set({ diffModalOpen: false });
+        if (session) get().closeTab(`diff:${session.id}`);
+        return;
+      }
+      if (!session) return;
+      showTab({ kind: "diff", id: `diff:${session.id}`, title: "Review changes", projectId: session.project_id, sessionId: session.id });
+      void get().refreshSessionDiff();
     },
-    openFileTab: (sessionId, path) => {
+    openFileTab: (sessionId, path, location) => {
       set({ diffModalOpen: false });
       const { activeSession, activeProjectId } = get();
       const projectId = activeSession?.id === sessionId ? activeSession.project_id : activeProjectId;
-      showTab({ id: `file:${sessionId}:${path}`, kind: "file", sessionId, projectId, path,
+      const id = `file:${sessionId}:${path}`;
+      const existing = get().workspaceTabs.find((tab) => tab.kind === "file" && tab.id === id);
+      const dirty = existing?.kind === "file" && existing.dirty;
+      showTab({ id, kind: "file", sessionId, projectId, path, location, dirty,
         title: path.split(/[\\/]/).pop() || path });
+    },
+    setFileDirty: (sessionId, path, dirty) => {
+      set((state) => ({ workspaceTabs: state.workspaceTabs.map((tab) => tab.kind === "file" &&
+        tab.sessionId === sessionId && tab.path === path && tab.dirty !== dirty ? { ...tab, dirty } : tab) }));
     },
     openPortPreviewTab: (sessionId, port, path) => {
       showTab({ id: `port:${sessionId}:${port}:${path}`, kind: "port", sessionId, port, path, title: `Port ${port} preview` });
@@ -1125,25 +1189,59 @@ export const createAppStore = () => create<AppState>((set, get) => {
         await get().selectSession(sessionId);
       }
     },
+    openNotificationSession: async (id) => {
+      const request = ++referenceRequest;
+      const [tab, project, chat] = [tabActivation, projectRequest, sessionRequest];
+      const session = await api.sessionReference(id);
+      if (request !== referenceRequest || tab !== tabActivation || project !== projectRequest || chat !== sessionRequest) return;
+      await get().openReferencedChat(session.project_id, session.side_chat_parent_id ?? id,
+        session.side_chat_parent_id ? { id, title: session.title } : undefined);
+    },
+    openReferencedChat: async (projectId, chat, side, jump) => {
+      const request = ++referenceRequest;
+      const opened = get().activeProjectId !== projectId ? get().selectProject(projectId, chat) : get().openSessionTab(chat);
+      const [tab, project] = [tabActivation, projectRequest];
+      await opened;
+      const state = get();
+      if (request !== referenceRequest || tab !== tabActivation || project !== projectRequest ||
+          state.activeProjectId !== projectId || state.activeSession?.id !== chat ||
+          state.activeTabId !== `session:${chat}` || state.workspaceLoadError) return;
+      if (side) state.openSideChatTab(chat, side.id, side.title);
+      if (jump) set({ messageJump: jump });
+    },
     activateTab: async (tabId) => {
       const tab = get().workspaceTabs.find(({ id }) => id === tabId);
       if (!tab) return;
+      const activation = ++tabActivation;
       set({ activeTabId: tabId });
+      markChatSeen(tab);
       if (tab.kind === "session") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
         else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);
+      } else if (tab.kind === "diff") {
+        if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
+        else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);
+        if (activation === tabActivation && get().activeSession?.id === tab.sessionId &&
+            get().workspaceTabs.some(({ id }) => id === tabId)) {
+          set({ activeTabId: tab.id });
+          void get().refreshSessionDiff();
+        }
       } else if (tab.kind === "draft") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, null);
         else get().startSessionDraft();
       } else if (tab.kind === "whiteboard") {
         set({ whiteboardSplitOpen: false });
-        if (tab.projectId && get().activeProjectId !== tab.projectId) {
-          await get().selectProject(tab.projectId);
+        if (get().activeProjectId !== tab.projectId) {
+          await get().selectProject(tab.projectId, tab.sessionId ?? undefined);
         } else if (!tab.projectId && tab.sessionId && get().activeSession?.id !== tab.sessionId) {
           await get().selectSession(tab.sessionId);
         }
+        if (activation !== tabActivation || !get().workspaceTabs.some(({ id }) => id === tabId)) return;
         await get().selectWhiteboard(tab.boardId);
-        if (get().activeWhiteboard?.id === tab.boardId) set({ activeTabId: tab.id });
+        if (activation === tabActivation && get().activeWhiteboard?.id === tab.boardId &&
+            get().workspaceTabs.some(({ id }) => id === tabId)) {
+          set({ activeTabId: tabId });
+        }
       }
     },
     openSideChatTab: (parentId, sideId, title) => {
@@ -1154,7 +1252,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     setWorkspaceSplit: (tabId) => {
       if (!tabId) { set({ splitWorkspaceTabId: null }); return; }
       const tab = get().workspaceTabs.find((candidate) => candidate.id === tabId);
-      if (!tab || (tab.kind !== "shell" && tab.kind !== "side") || window.innerWidth < 1024) return;
+      if (!tab || (tab.kind !== "shell" && tab.kind !== "side" && tab.kind !== "diff") || window.innerWidth < 1024) return;
       set({ splitWorkspaceTabId: tabId, whiteboardSplitOpen: false });
       void get().openSessionTab(tab.sessionId);
     },
@@ -1162,6 +1260,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
       const { workspaceTabs, activeTabId } = get();
       const index = workspaceTabs.findIndex(({ id }) => id === tabId);
       if (index < 0) return;
+      const tab = workspaceTabs[index];
+      if (tab.kind === "file" && tab.dirty && !window.confirm(`Discard unsaved changes to ${tab.title}?`)) return;
       const remaining = workspaceTabs.filter(({ id }) => id !== tabId);
       set({ workspaceTabs: remaining, ...(get().splitWorkspaceTabId === tabId ? { splitWorkspaceTabId: null } : {}) });
       if (activeTabId !== tabId) return;
@@ -1256,17 +1356,48 @@ export const createAppStore = () => create<AppState>((set, get) => {
           (ev) => get().handleWsEvent(ev),
           () => { void reconcile().catch(reportError); },
           () => {
+            clearSession();
             recentChats.clear();
-            set({ authenticated: false, authRequired: true, previewPortRanges: [] });
+            pendingDraftSessions.clear();
+            pendingForks.clear();
+            tabActivation++;
+            projectRequest++;
+            projectsRequest++;
+            sessionsRevision++;
+            catalogRequest++;
+            contextRequest++;
+            diffRequest++;
+            memoryRequest++;
+            whiteboardListRequest++;
+            whiteboardSelectionRequest++;
+            skillsRequest++;
+            for (const draft of Object.values(get().composerDrafts)) {
+              for (const image of draft.images) URL.revokeObjectURL(image.url);
+            }
+            set({
+              authenticated: false, authRequired: true, previewPortRanges: [], wsClient: null,
+              projects: [], activeProjectId: null, sessions: [], deletingSessionIds: [],
+              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {}, seenMessageSeq: {},
+              whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [],
+              whiteboardLoading: false, whiteboardSplitOpen: false,
+              whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
+              memoryJobs: [], memoryFacts: [], skills: [], skillsDir: "", skillsLoading: false,
+              composerDrafts: {}, questionDrafts: {}, composerInsertRequest: null,
+              folderModalOpen: false, pickingFolder: false, settingsOpen: false,
+              memoryModalOpen: false, diffModalOpen: false, storageSummary: null,
+              adapterCatalogs: {}, adapterDefaults: {}, globalPersonas: [], savedProfiles: [],
+            });
             notifyInApp("Session ended. Sign in again.", "warning");
           },
           (turnIds) => { for (const id of turnIds) void catchUpTurn(id); },
+          (wsStatus) => set({ wsStatus }),
         );
         ws.connect(null);
 
         set({
           authRequired: auth.required,
           authenticated: true,
+          sessionActivity: Object.fromEntries((workspace?.activity_summary ?? []).map((entry) => [entry.session_id, entry])) ,
           bootstrapping: false,
           gitStatus: typeof workspace?.git_available === "boolean"
             ? { git_available: workspace.git_available, git_version: workspace.git_version ?? null, ...(workspace.git_inconclusive && { git_inconclusive: true }) }
@@ -1451,6 +1582,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         );
         set({
           activeSession: detail.session,
+          seenMessageSeq: { ...get().seenMessageSeq, [sessionId]: Math.max(get().seenMessageSeq[sessionId] ?? 0, latest?.seq ?? 0) },
           sessionLoading: null,
           workspaceLoadError: null,
           questionDrafts: discardResolvedQuestionDrafts(get().questionDrafts, messages),
@@ -1602,27 +1734,29 @@ export const createAppStore = () => create<AppState>((set, get) => {
     refreshSessionDiff: async (summaryOnly = false) => {
       const sid = get().activeSession?.id;
       if (!sid) return;
-      const request = ++diffRequest;
       const selected = sessionRequest;
+      const summaryRequest = ++diffSummaryRequest;
       if (summaryOnly) {
         try {
           const { diff } = await api.getSessionDiffSummary(sid);
-          if (request === diffRequest && selected === sessionRequest) set({ sessionDiffSummary: diff });
+          if (summaryRequest === diffSummaryRequest && selected === sessionRequest) set({ sessionDiffSummary: diff });
         } catch {
           // A later branch update or a manual review can refresh the header.
         }
         return;
       }
+      const request = ++diffRequest;
       set({ sessionDiffStatus: "loading" });
       try {
         const { diff } = await api.getSessionDiff(sid);
         if (request === diffRequest && selected === sessionRequest) {
           const summary = diff && { integration_branch: diff.integration_branch, ahead_commits: diff.ahead_commits, diff_stat: diff.diff_stat };
-          set({ sessionDiff: diff, sessionDiffSummary: summary, sessionDiffStatus: "ready" });
+          set({ sessionDiff: diff, sessionDiffStatus: "ready",
+            ...(summaryRequest === diffSummaryRequest ? { sessionDiffSummary: summary } : {}) });
         }
       } catch {
         if (request === diffRequest && selected === sessionRequest) {
-          set({ sessionDiff: null, sessionDiffStatus: "error" });
+          set({ sessionDiffStatus: "error" });
         }
       }
     },
@@ -1724,7 +1858,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
 
     sendMessage: async (content, opts) => {
-      if (!content.trim() && !opts?.images?.length) return;
+      if (!content.trim() && !opts?.images?.length && !opts?.attachments?.length) return;
       const current = get();
       if (current.sessionLoading || current.workspaceLoadError) throw new Error("Open the session before sending a message.");
       const project = current.activeProjectId;
@@ -1835,10 +1969,11 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
 
     continueHopChain: async (chainId: string) => {
-      const sid = get().activeSession?.id;
-      if (!sid) return;
+      const session = get().activeSession;
+      if (!session) return;
+      const sid = session.id;
       try {
-        await api.continueChain(sid, chainId, 6);
+        await api.continueChain(sid, chainId, session.max_hops);
         if (get().activeSession?.id === sid && get().hopPaused?.chain_id === chainId) set({ hopPaused: null });
       } catch (error) {
         reportInAppError(error);
@@ -1977,6 +2112,15 @@ export const createAppStore = () => create<AppState>((set, get) => {
     },
 
     handleWsEvent: (ev: WsEvent) => {
+      if (ev.type === "session.activity_updated") {
+        set((state) => ({
+          sessionActivity: { ...state.sessionActivity, [ev.session_id]: ev },
+          ...(state.activeTabId === `session:${ev.session_id}` || state.activeTabId === `side:${ev.session_id}`
+            ? { seenMessageSeq: { ...state.seenMessageSeq,
+              [ev.session_id]: Math.max(state.seenMessageSeq[ev.session_id] ?? 0, ev.latest_msg_seq) } } : {}),
+        }));
+        return;
+      }
       if (ev.type === "projects.changed") { void refreshProjects().catch(reportError); return; }
       if (ev.type === "session.deleted") { ++sessionsRevision; dropSession(ev.session_id); return; }
       if (ev.type === "session.updated") ++sessionsRevision;
@@ -1987,7 +2131,16 @@ export const createAppStore = () => create<AppState>((set, get) => {
         const viewingSession = activeTabId === `session:${ev.session_id}` && document.visibilityState === "visible" && document.hasFocus();
         if (enabled && !viewingSession) {
           const status = approval ? "is waiting for approval" : ev.kind === "turn_failed" ? "could not finish a turn" : "finished a turn";
-          void showNotification(`@${ev.member_handle} ${status}.`, ev.id).catch(() => undefined);
+          const state = get();
+          const session = state.sessions.find((entry) => entry.id === ev.session_id);
+          const title = session?.title ?? state.workspaceTabs.find((tab) => tab.id === `session:${ev.session_id}` ||
+            tab.id === `side:${ev.session_id}`)?.title;
+          const project = state.projects.find((project) => project.id === session?.project_id)?.name;
+          const prefix = [project, title].filter(Boolean).join(" · ");
+          void showNotification(`${prefix ? prefix + " · " : ""}@${ev.member_handle} ${status}.`.slice(0, 200), ev.id, {
+            sessionId: ev.session_id,
+            open: () => void get().openNotificationSession(ev.session_id).catch(reportError),
+          }).catch(() => undefined);
         }
         return;
       }
@@ -2161,7 +2314,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
           if (ev.session_id === activeSid) {
             ++diffRequest;
             set({ sessionDiffSummary: { integration_branch: ev.integration_branch, ahead_commits: ev.ahead_commits, diff_stat: ev.diff_stat } });
-            if (get().diffModalOpen) void get().refreshSessionDiff();
+            if (get().diffModalOpen || get().workspaceTabs.some((tab) => tab.kind === "diff" && tab.sessionId === ev.session_id)) void get().refreshSessionDiff();
           }
           break;
         }
@@ -2229,7 +2382,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         case "session.updated": {
           syncSessionTabs(ev.session);
           set((s) => ({
-            sessions: s.activeProjectId === ev.session.project_id && pendingDraftSessions.get(s.activeProjectId)?.id !== ev.session.id
+            sessions: !ev.session.side_chat_parent_id && s.activeProjectId === ev.session.project_id && pendingDraftSessions.get(s.activeProjectId)?.id !== ev.session.id
               ? [...s.sessions.filter(item => item.id !== ev.session.id), ev.session].sort(compareSessions)
               : s.sessions,
             activeSession:

@@ -69,6 +69,7 @@ pub struct SessionDiffReport {
     pub diff_stat: DiffStat,
     pub unified_diff: String,
     pub truncated: bool,
+    pub files: Vec<review::ChangedFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -119,10 +120,28 @@ fn workspace_git_with_config(
     config: &[&str],
     args: &[&str],
 ) -> tokio::process::Command {
+    checkout_git(dir, None, config, args)
+}
+
+fn checkout_git(
+    dir: &Path,
+    verified: Option<&VerifiedCheckout>,
+    config: &[&str],
+    args: &[&str],
+) -> tokio::process::Command {
     let mut command = crate::platform::background_command("git");
     // The desktop launcher holds the server's stdin open for shutdown signaling.
     command.stdin(std::process::Stdio::null());
-    command.arg("-C").arg(dunce::simplified(dir)).args([
+    command.arg("-C").arg(dunce::simplified(dir));
+    if let Some(verified) = verified {
+        command
+            .arg("--git-dir")
+            .arg(dunce::simplified(verified.git_dir()))
+            .arg("--work-tree")
+            .arg(dunce::simplified(verified.checkout()))
+            .env("GIT_COMMON_DIR", dunce::simplified(verified.common_dir()));
+    }
+    command.args([
         "-c",
         "core.hooksPath=/dev/null",
         // Dirty checks protect files before worktree cleanup, regardless of the user's display preference.
@@ -158,7 +177,26 @@ async fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output, A
     if let Some(output) = crate::ssh_worktrees::git_output(dir, args, false).await? {
         return Ok(output);
     }
-    Ok(workspace_git(dir, args).output().await?)
+    let metadata_only = matches!(args, ["rev-parse", "HEAD" | "--absolute-git-dir"]);
+    wait_for_git(workspace_git(dir, args), metadata_only).await
+}
+
+async fn wait_for_git(
+    mut command: tokio::process::Command,
+    #[cfg_attr(windows, allow(unused_variables))] metadata_only: bool,
+) -> Result<std::process::Output, AcpError> {
+    use std::process::Stdio;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    crate::platform::prepare_process_tree(&mut command);
+    let child = command.spawn()?;
+    let _tree = crate::platform::ProcessTreeGuard::attach(&child);
+    let output = child.wait_with_output().await?;
+    #[cfg(unix)]
+    if metadata_only && output.status.success() {
+        let mut tree = _tree;
+        tree.disarm();
+    }
+    Ok(output)
 }
 
 async fn run_git(dir: &Path, args: &[&str]) -> Result<(bool, String, String), AcpError> {
@@ -172,6 +210,7 @@ pub struct CloneOptions<'a> {
     pub branch: Option<&'a str>,
     pub shallow: bool,
     pub allow_local: bool,
+    pub allow_ssh: bool,
     pub timeout: std::time::Duration,
     pub github_cli: Option<&'a Path>,
 }
@@ -259,6 +298,23 @@ pub async fn clone_repository(
             command.env_remove(name);
         }
     }
+    let mut protocols = String::from(if options.github_cli.is_some() {
+        "https"
+    } else {
+        "https:http"
+    });
+    if options.allow_ssh && options.github_cli.is_none() {
+        protocols.push_str(":ssh");
+        command
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no -o PermitLocalCommand=no",
+            )
+            .env("GIT_SSH_VARIANT", "ssh");
+    }
+    if options.allow_local {
+        protocols.push_str(":file");
+    }
     command.args(["clone", "--no-local", "--no-recurse-submodules"]);
     if options.shallow {
         command.args(["--depth", "1"]);
@@ -269,16 +325,7 @@ pub async fn clone_repository(
     command
         .args(["--", source])
         .arg(dunce::simplified(destination))
-        .env(
-            "GIT_ALLOW_PROTOCOL",
-            if options.github_cli.is_some() {
-                "https"
-            } else if options.allow_local {
-                "https:http:ssh:file"
-            } else {
-                "https:http:ssh"
-            },
-        )
+        .env("GIT_ALLOW_PROTOCOL", protocols)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1583,6 +1630,11 @@ async fn apply_worker_ref_transaction(
 }
 
 mod archive;
+pub(crate) mod files;
+pub use files::{
+    WorkspaceFileEntry, add_workspace_tree_status, commit_file_edit, open_workspace_file,
+    prepare_file_edit, replace_workspace_file, workspace_directory, workspace_file_index,
+};
 mod recovery;
 pub(crate) use archive::preserve_upper;
 pub use archive::{
@@ -1887,8 +1939,11 @@ pub async fn reset_worktree_to_sha(wt_path: &Path, sha: &str) -> Result<(), AcpE
     Ok(())
 }
 
-mod review;
-pub use review::{SessionDiffSummary, get_session_diff, get_session_diff_summary};
+pub(crate) mod review;
+pub use review::{
+    ChangedFile, FileDiff, SessionDiffSummary, get_file_diff, get_session_diff,
+    get_session_diff_summary,
+};
 
 pub(crate) fn parse_numstat(out: &str) -> (DiffStat, Vec<String>) {
     let mut stat = DiffStat::default();
@@ -2088,7 +2143,7 @@ pub async fn pull_project_checkout(
         } else if std::env::var_os("MH_ALLOW_REMOTE_SSH").as_deref() == Some("1".as_ref()) {
             fetch.env(
                 "GIT_SSH_COMMAND",
-                "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
+                "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no -o PermitLocalCommand=no",
             );
             "https:http:ssh"
         } else {

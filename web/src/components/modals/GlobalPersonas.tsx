@@ -167,6 +167,7 @@ export function GlobalPersonas() {
                 <button type="button" aria-label={"Delete global persona @" + persona.handle} disabled={saving}
                   className="rounded-lg p-1.5 text-ink-muted hover:bg-neg-soft hover:text-neg"
                   onClick={() => void run(async () => {
+                    if (!window.confirm(`Delete global persona @${persona.handle}?`)) return;
                     await deleteGlobalPersona(persona.handle);
                     if (editor?.persona.handle === persona.handle) setEditor(null);
                   })}>

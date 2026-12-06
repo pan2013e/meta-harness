@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { saveGeneratedFile } from "../common/FileDownload";
+import { useCallback, useRef, useEffect, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { api } from "../../api/client";
@@ -64,6 +65,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [fitRequest, requestFit] = useState(0);
+  const editingRevision = useRef(false);
   const [undoStacks, setUndoStacks] = useState<Record<string, { undo: number[]; redo: number[] }>>({});
   const [canSplit, setCanSplit] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
 
@@ -93,8 +95,9 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
 
   const handleMutate = useCallback(
     async (ops: WhiteboardMutationOp[]) => {
-      if (!board) return false;
+      if (!board || editingRevision.current) return false;
       const beforeRev = board.revision;
+      editingRevision.current = true;
       try {
         const updated = await mutateWhiteboard(board.id, ops, beforeRev);
         if (!updated) return false;
@@ -111,15 +114,18 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       } catch (err) {
         reportInAppError(err);
         return false;
+      } finally {
+        editingRevision.current = false;
       }
     },
     [board, mutateWhiteboard]
   );
 
   const handleUndo = useCallback(async () => {
-    if (!board || currentStacks.undo.length === 0) return;
+    if (!board || editingRevision.current || currentStacks.undo.length === 0) return;
     const targetRev = currentStacks.undo[currentStacks.undo.length - 1];
     const currentRev = board.revision;
+    editingRevision.current = true;
     try {
       await restoreWhiteboardRevision(board.id, targetRev);
       setUndoStacks((prev) => {
@@ -134,13 +140,16 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       });
     } catch (err) {
       reportInAppError(err);
+    } finally {
+      editingRevision.current = false;
     }
   }, [board, currentStacks.undo, restoreWhiteboardRevision]);
 
   const handleRedo = useCallback(async () => {
-    if (!board || currentStacks.redo.length === 0) return;
+    if (!board || editingRevision.current || currentStacks.redo.length === 0) return;
     const targetRev = currentStacks.redo[currentStacks.redo.length - 1];
     const currentRev = board.revision;
+    editingRevision.current = true;
     try {
       await restoreWhiteboardRevision(board.id, targetRev);
       setUndoStacks((prev) => {
@@ -155,8 +164,22 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       });
     } catch (err) {
       reportInAppError(err);
+    } finally {
+      editingRevision.current = false;
     }
   }, [board, currentStacks.redo, restoreWhiteboardRevision]);
+
+  const handleRestoreRevision = async (revision: number) => {
+    if (!board || editingRevision.current) return;
+    editingRevision.current = true;
+    try {
+      await restoreWhiteboardRevision(board.id, revision);
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      editingRevision.current = false;
+    }
+  };
 
   const handleOpenHistory = useCallback(() => {
     if (!board) return;
@@ -180,12 +203,11 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   const handleExportDownload = useCallback(
     (format: "markdown" | "json") => {
       if (!board) return;
-      const a = document.createElement("a");
-      a.href = api.exportWhiteboardUrl(board.id, format);
-      a.download = "";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const markdown = format === "markdown";
+      void saveGeneratedFile(markdown ? "sketchboard.md" : "sketchboard.json", async () =>
+        new Blob([await api.exportWhiteboardText(board.id, format)], {
+          type: markdown ? "text/markdown;charset=utf-8" : "application/json",
+        })).catch(reportInAppError);
     },
     [board]
   );
@@ -270,7 +292,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           if (saved) requestFit((value) => value + 1);
         })}
         onOpenHistory={handleOpenHistory}
-        onRestoreRevision={(rev) => void restoreWhiteboardRevision(board!.id, rev).catch(reportInAppError)}
+        onRestoreRevision={(rev) => void handleRestoreRevision(rev)}
         onExportDownload={handleExportDownload}
         onCopyMarkdown={() => void handleCopyMarkdown()}
         onCopyLink={() => copyLink()}
@@ -317,8 +339,8 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           onMutate={handleMutate}
           onUndo={() => void handleUndo()}
           onRedo={() => void handleRedo()}
-          onOpenFile={(path) => {
-            if (activeSession) openFileTab(activeSession.id, path);
+          onOpenFile={(path, startLine, endLine) => {
+            if (activeSession) openFileTab(activeSession.id, path, startLine ? { startLine, endLine } : undefined);
           }}
           onDiscussInChat={quote}
           onCopyCardLink={copyLink}

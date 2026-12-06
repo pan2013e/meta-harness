@@ -2,13 +2,15 @@ import { DownloadLink } from "../common/FileDownload";
 import { ModalDialog } from "./ModalDialog";
 import { Suspense, lazy, useEffect, useState } from "react";
 import { Download, X } from "lucide-react";
-import { sessionFileUrl, sessionPreviewUrl } from "../../api/client";
-import { notifyInApp } from "../../inAppNotifications";
+import { api, ApiError, sessionFileUrl, sessionPreviewUrl } from "../../api/client";
+import { useAppStore, type FileLocation } from "../../store/useAppStore";
+import { copyPlainText } from "../../desktop";
+import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 
 const CodePreview = lazy(() => import("./preview/CodePreview"));
 const PdfPreview = lazy(() => import("./preview/PdfPreview"));
 
-const CODE_LANGUAGES: Readonly<Record<string, string>> = {
+export const CODE_LANGUAGES: Readonly<Record<string, string>> = {
   bat: "bat", c: "cpp", cc: "cpp", cpp: "cpp", cs: "csharp", css: "css",
   go: "go", h: "cpp", hpp: "cpp", ini: "ini",
   java: "java", js: "javascript", json: "json", jsx: "javascript",
@@ -26,12 +28,72 @@ type Preview =
   | { type: "code"; value: string; language: string }
   | { type: "unavailable" };
 
-export function FilePreview({ sessionId, path, onClose }: {
+export function FilePreview({ sessionId, path, location, onClose }: {
   sessionId: string;
   path: string;
+  location?: FileLocation;
   onClose?: () => void;
 }) {
   const [preview, setPreview] = useState<Preview>({ type: "loading" });
+  const [refresh, setRefresh] = useState(0);
+  const [editing, setEditing] = useState<{ initialContent: string; savedContent: string; etag: string; documentVersion: number } | null>(null);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [conflictingEtag, setConflictingEtag] = useState<string>();
+  const session = useAppStore((state) => state.activeSession?.id === sessionId ? state.activeSession : null);
+  const canEdit = !onClose && session !== null && session.archived_at == null && !session.side_chat_parent_id;
+  const dirty = editing !== null && draft !== editing.savedContent;
+
+  useEffect(() => {
+    useAppStore.getState().setFileDirty(sessionId, path, dirty);
+  }, [dirty, path, sessionId]);
+
+  const loadEditor = async () => {
+    setSaving(true);
+    if (!conflictingEtag) setSaveError("");
+    try {
+      const file = await api.editableFile(sessionId, path);
+      if (!file.writable) { setSaveError("This workspace file is read-only."); return; }
+      setEditing((current) => ({
+        initialContent: file.content,
+        savedContent: file.content,
+        etag: file.etag,
+        documentVersion: (current?.documentVersion ?? 0) + 1,
+      }));
+      setDraft(file.content);
+      setConflictingEtag(undefined);
+      setSaveError("");
+    } catch (error) { reportInAppError(error); }
+    finally { setSaving(false); }
+  };
+
+  const saveEditor = async (overwrite?: string) => {
+    if (!canEdit || !editing || !dirty || saving) return;
+    const savedText = draft;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const result = await api.saveWorkspaceFile(sessionId, path, savedText, overwrite ?? editing.etag);
+      setEditing((current) => current && { ...current, savedContent: savedText, etag: result.etag });
+      setConflictingEtag(undefined);
+      notifyInApp(result.commit ? "Saved and committed to the integration branch." : "File saved.", "success");
+    } catch (error) {
+      setSaveError(error instanceof ApiError ? error.message : "Could not save the file.");
+      if (error instanceof ApiError && error.currentEtag) setConflictingEtag(error.currentEtag);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const refreshPreview = () => {
+    if (dirty && !window.confirm("Discard unsaved file changes?")) return;
+    setEditing(null);
+    setConflictingEtag(undefined);
+    setSaveError("");
+    setPreview({ type: "loading" });
+    setRefresh((value) => value + 1);
+  };
   const url = sessionFileUrl(sessionId, path);
   const filename = path.split(/[\\/]/).pop() || path;
 
@@ -96,11 +158,40 @@ export function FilePreview({ sessionId, path, onClose }: {
       abort.abort();
       if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
-  }, [filename, path, sessionId, url]);
+  }, [filename, path, refresh, sessionId, url]);
 
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
   const content = (
-      <div className="flex h-full flex-col">
+      <div className="flex h-full flex-col" onKeyDownCapture={(event) => {
+        if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          event.stopPropagation();
+          void saveEditor();
+        }
+      }}>
+        {!onClose && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
+          <span title={path} className="min-w-0 flex-1 truncate font-mono text-ink-soft">{path}</span>
+          <button type="button" className="settings-button" onClick={refreshPreview} disabled={saving}>Refresh</button>
+          {preview.type === "code" && <button type="button" className="settings-button" onClick={() =>
+            void copyPlainText(editing ? draft : preview.value).catch(reportInAppError)}>Copy contents</button>}
+          {canEdit && !editing && (preview.type === "code" || preview.type === "html") &&
+            <button type="button" className="settings-button" disabled={saving} onClick={() => void loadEditor()}>Edit file</button>}
+          {editing && <>
+            <button type="button" className="settings-button" disabled={saving || !dirty || !canEdit} onClick={() => void saveEditor()}>Save</button>
+            <button type="button" className="settings-button" disabled={saving} onClick={refreshPreview}>Discard</button>
+          </>}
+        </div>}
+        {saveError && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-neg">
+          <span>{saveError}</span>
+          {conflictingEtag && <>
+            <button type="button" className="settings-button" disabled={saving || !canEdit} onClick={() => {
+              if (window.confirm("Reload the saved file and discard this draft?")) void loadEditor();
+            }}>Reload file</button>
+            <button type="button" className="settings-button" disabled={saving || !canEdit} onClick={() => {
+              if (window.confirm("Overwrite the newer file with this draft?")) void saveEditor(conflictingEtag);
+            }}>Overwrite</button>
+          </>}
+        </div>}
         {onClose && <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
           <h2 id="file-preview-title" className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{filename}</h2>
           <DownloadLink href={url} download={filename} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover">
@@ -113,6 +204,9 @@ export function FilePreview({ sessionId, path, onClose }: {
         </header>}
         <div className="min-h-0 flex-1 overflow-auto bg-inset">
           <Suspense fallback={loading}>
+            {editing ? <CodePreview key={editing.documentVersion} value={editing.initialContent}
+              language={CODE_LANGUAGES[filename.split(".").at(-1)?.toLowerCase() ?? ""] ?? "plaintext"}
+              filename={filename} location={location} onChange={setDraft} readOnly={!canEdit} /> : <>
             {preview.type === "loading" && loading}
             {preview.type === "unavailable" && <p className="p-5 text-sm text-ink-muted">Preview unavailable. You can still download the file.</p>}
             {preview.type === "html" && (
@@ -129,8 +223,9 @@ export function FilePreview({ sessionId, path, onClose }: {
                   }} />
               </div>
             )}
-            {preview.type === "code" && <CodePreview value={preview.value} language={preview.language} filename={filename} />}
+            {preview.type === "code" && <CodePreview value={preview.value} language={preview.language} filename={filename} location={location} />}
             {preview.type === "pdf" && <PdfPreview file={preview.file} />}
+            </>}
           </Suspense>
         </div>
       </div>

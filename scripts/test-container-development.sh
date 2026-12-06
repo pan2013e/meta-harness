@@ -14,7 +14,7 @@ git archive --format=tar "$revision" | docker run --rm -i --init --read-only \
   PATH=/usr/local/bin:/usr/bin:/bin \
   MH_BUILD_COMMIT="$revision" CI=1 CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 \
   CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
-  MH_REQUIRE_WORKER_DEVELOPMENT=1 \
+  MH_REQUIRE_WORKER_DEVELOPMENT=1 MH_REQUIRE_LANDLOCK=1 \
   /bin/bash -euo pipefail -c '
     case "$1" in
       amd64) rust_target=x86_64-unknown-linux-gnu ;;

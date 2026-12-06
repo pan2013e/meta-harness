@@ -36,8 +36,10 @@ import type {
   QuotaWindow,
   Session,
   SessionContextReport,
+  FileDiff,
   SessionDiffReport,
   SessionDiffSummary,
+  SessionActivity,
   SessionMember,
   SettingsFile,
   SkillDetail,
@@ -58,7 +60,8 @@ import type {
 } from "../types/api";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly retryAfter: number = 0) { super(message); }
+  constructor(message: string, readonly status: number, readonly retryAfter: number = 0,
+    readonly currentEtag?: string) { super(message); }
 }
 
 export interface AdapterListing {
@@ -68,6 +71,28 @@ export interface AdapterListing {
   defaults?: Record<string, AdapterModelPref>;
   global_personas?: GlobalPersona[];
   saved_profiles?: string[];
+}
+
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  kind: "file" | "dir";
+  size: number;
+  modified_ms: number | null;
+  git_status?: "M" | "A" | "D" | "?";
+}
+
+export interface MessageSearchResult {
+  session_id: string;
+  project_id: string | null;
+  session_title: string;
+  message_id: string;
+  seq: number;
+  sender_id: string;
+  sender_kind: ChatMessage["sender_kind"];
+  snippet: string;
+  created_at: number;
+  side_chat_parent_id: string | null;
 }
 
 export interface ChatSnapshot {
@@ -92,6 +117,7 @@ export interface TrajectoryPage {
 }
 
 export interface WorkspaceBootstrap extends Partial<GitStatus> {
+  activity_summary?: SessionActivity[];
   projects: Project[];
   project_id: string | null;
   sessions: Session[];
@@ -121,13 +147,15 @@ async function apiRequest(path: string, init?: RequestInit): Promise<Response> {
   });
   if (!resp.ok) {
     let msg = `${resp.status} ${resp.statusText}`;
+    let currentEtag: string | undefined;
     try {
-      const errBody = (await resp.json()) as { error?: string };
+      const errBody = (await resp.json()) as { error?: string; current_etag?: string };
       if (errBody.error) msg = errBody.error;
+      if (typeof errBody.current_etag === "string") currentEtag = errBody.current_etag;
     } catch {
       // ignore non-json errors
     }
-    throw new ApiError(msg, resp.status, Number(resp.headers.get("Retry-After")) || 0);
+    throw new ApiError(msg, resp.status, Number(resp.headers.get("Retry-After")) || 0, currentEtag);
   }
   return resp;
 }
@@ -149,6 +177,10 @@ function encodeFilePath(relPath: string): string {
 
 export function sessionFileUrl(sessionId: string, relPath: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeFilePath(relPath)}`;
+}
+
+export function messageAttachmentUrl(sessionId: string, messageId: string, attachmentId: string) {
+  return `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
 }
 
 export function messageImageUrl(sessionId: string, messageId: string, index: number): string {
@@ -268,6 +300,30 @@ export interface PackageStatus {
 }
 
 export const api = {
+  exportSession: async (sessionId: string, format: "json" | "markdown") => {
+    const response = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`);
+    if (!response.ok) throw new ApiError(`Export failed (${response.status})`, response.status);
+    return response.blob();
+  },
+  editableFile: (sessionId: string, path: string) =>
+    apiFetch<{ content: string; etag: string; writable: boolean }>(`${sessionFileUrl(sessionId, path)}?edit=true`),
+  saveWorkspaceFile: (sessionId: string, path: string, content: string, expected_etag: string) =>
+    apiFetch<{ etag: string; commit?: string }>(sessionFileUrl(sessionId, path), {
+      method: "PUT", body: JSON.stringify({ content, expected_etag }),
+    }),
+  workspaceDirectory: (sessionId: string, path: string, signal?: AbortSignal) =>
+    apiFetch<{ entries: WorkspaceFileEntry[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/tree?${new URLSearchParams({ path })}`, { signal }),
+  workspaceFileIndex: (sessionId: string, q: string, signal?: AbortSignal) =>
+    apiFetch<{ paths: string[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/files-index?${new URLSearchParams({ q })}`, { signal }),
+  searchMessages: (query: string, options: { sessionId?: string; limit?: number; offset?: number; signal?: AbortSignal } = {}) => {
+    const params = new URLSearchParams({ q: query });
+    if (options.sessionId) params.set("session_id", options.sessionId);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.offset !== undefined) params.set("offset", String(options.offset));
+    return apiFetch<{ results: MessageSearchResult[] }>(`/api/search?${params}`, { signal: options.signal });
+  },
   licensePage: (page: number, signal: AbortSignal) => apiFetch<{ pages: number; text: string }>(`/api/licenses?page=${page}`, { signal }),
   clientLatency: async (signal: AbortSignal) => {
     const samples: number[] = [];
@@ -554,13 +610,13 @@ export const api = {
     ),
 
   listSessions: (projectId: string, includeArchived = false) =>
-    apiFetch<{ sessions: Session[] }>(
+    apiFetch<{ sessions: Session[]; activity_summary?: SessionActivity[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/sessions${
         includeArchived ? "?include_archived=true" : ""
       }`
     ),
   listStandaloneSessions: (includeArchived = false) =>
-    apiFetch<{ sessions: Session[] }>(
+    apiFetch<{ sessions: Session[]; activity_summary?: SessionActivity[] }>(
       `/api/sessions${includeArchived ? "?include_archived=true" : ""}`
     ),
   createSession: (
@@ -591,7 +647,7 @@ export const api = {
   getSession: (sessionId: string, signal?: AbortSignal) =>
     apiFetch<ChatSnapshot>(`/api/sessions/${encodeURIComponent(sessionId)}?view=chat`, { signal }),
   sessionReference: (sessionId: string) =>
-    apiFetch<Pick<Session, "id" | "title" | "project_id">>(`/api/sessions/${encodeURIComponent(sessionId)}/reference`),
+    apiFetch<Pick<Session, "id" | "title" | "project_id" | "side_chat_parent_id">>(`/api/sessions/${encodeURIComponent(sessionId)}/reference`),
   patchSession: (
     sessionId: string,
     payload: {
@@ -626,6 +682,10 @@ export const api = {
   createSideChat: (sessionId: string, member?: string, title?: string) =>
     apiFetch<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}/side-chats`, {
       method: "POST", body: JSON.stringify({ member, title }),
+    }),
+  switchSideChatMember: (sessionId: string, handle: string) =>
+    apiFetch<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}/member`, {
+      method: "PATCH", body: JSON.stringify({ handle }),
     }),
   compactSession: (sessionId: string) =>
     apiFetch<{ message: ChatMessage }>(
@@ -672,7 +732,8 @@ export const api = {
   patchMemberConfig: (
     sessionId: string,
     handle: string,
-    payload: AccessScope & { active_model?: string | null; active_effort?: string | null }
+    payload: AccessScope & { active_model?: string | null; active_effort?: string | null;
+      display_name?: string; persona_prompt?: string }
   ) =>
     apiFetch<{ member: SessionMember }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/members/${encodeURIComponent(handle)}/config`,
@@ -704,15 +765,16 @@ export const api = {
           ...(opts?.model ? { model: opts.model } : {}),
           ...(opts?.effort ? { effort: opts.effort } : {}),
           ...(opts?.recipient_overrides ? { recipient_overrides: opts.recipient_overrides } : {}),
+          ...(opts?.attachments?.length ? { attachments: opts.attachments } : {}),
           ...(opts?.images?.length ? { images: opts.images } : {}),
           ...(opts?.client_message_id ? { client_message_id: opts.client_message_id } : {}),
         }),
       }
     ),
-  cancelSession: (sessionId: string) =>
+  cancelSession: (sessionId: string, handle?: string) =>
     apiFetch<{ cancelled: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/cancel`,
-      { method: "POST" }
+      { method: "POST", body: handle ? JSON.stringify({ handle }) : undefined }
     ),
   answerQuestion: (sessionId: string, questionId: string, answer: QuestionResponse) =>
     apiFetch<{ message: ChatMessage }>(
@@ -758,6 +820,8 @@ export const api = {
       { method: "DELETE" }
     ),
 
+  getFileDiff: (sessionId: string, path: string, signal?: AbortSignal) =>
+    apiFetch<{ diff: FileDiff }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff/file?${new URLSearchParams({ path })}`, { signal }),
   getSessionDiff: (sessionId: string) =>
     apiFetch<{ diff: SessionDiffReport | null }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/diff`
@@ -916,6 +980,7 @@ export class WsHubClient {
     private readonly onConnected?: () => void,
     private readonly onSessionExpired?: () => void,
     private readonly onTrajectorySubscribed?: (turnIds: readonly string[]) => void,
+    private readonly onStatus?: (status: "connecting" | "connected" | "disconnected") => void,
   ) {}
 
   connect(sessionId: string | null) {
@@ -971,12 +1036,15 @@ export class WsHubClient {
 
   private wake = () => {
     if (this.closed || document.visibilityState === "hidden") return;
-    if (!this.ws) this.openSocket();
-    else this.checkConnection();
+    this.checkConnection();
   };
 
   private checkConnection = () => {
-    if (!this.ws || this.closed || !navigator.onLine) return;
+    if (this.closed || !navigator.onLine) return;
+    if (!this.ws) {
+      if (this.reconnectTimer === null) this.openSocket();
+      return;
+    }
     if (Date.now() - this.lastResponse >= 35_000) {
       this.openSocket();
     } else if (this.ws.readyState === WebSocket.OPEN) {
@@ -984,12 +1052,24 @@ export class WsHubClient {
     }
   };
 
+  reconnectNow() {
+    this.openSocket();
+  }
+
+  private retryConnection() {
+    this.onStatus?.("disconnected");
+    const delay = 1500 * 2 ** Math.min(this.reconnectAttempts++, 3);
+    this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
+  }
+
   private openSocket() {
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.closed || !navigator.onLine) return;
+    if (this.closed) return;
+    if (!navigator.onLine) { this.onStatus?.("disconnected"); return; }
+    this.onStatus?.("connecting");
     const previous = this.ws;
     this.ws = null;
     if (previous && previous.readyState <= WebSocket.OPEN) previous.close();
@@ -997,13 +1077,20 @@ export class WsHubClient {
     const params = new URLSearchParams();
     if (this.sessionId) params.set("session_id", this.sessionId);
     const url = `${proto}//${window.location.host}/api/ws?${params.toString()}`;
-    const socket = new WebSocket(url);
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url);
+    } catch {
+      this.retryConnection();
+      return;
+    }
     this.ws = socket;
     this.lastResponse = Date.now();
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.reconnectAttempts = 0;
+      this.onStatus?.("connected");
       this.lastResponse = Date.now();
       this.setSession(this.sessionId);
       this.sendTrajectorySubscription();
@@ -1041,8 +1128,7 @@ export class WsHubClient {
             this.disconnect(); this.onSessionExpired?.();
           }
         }).catch(() => undefined);
-        const delay = 1500 * 2 ** Math.min(this.reconnectAttempts++, 3);
-        this.reconnectTimer = window.setTimeout(() => this.openSocket(), delay);
+        this.retryConnection();
       }
     };
   }

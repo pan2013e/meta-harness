@@ -58,6 +58,7 @@ impl Store {
                     p.writable_paths_json, p.read_only_paths_json
              FROM global_personas p CROSS JOIN sessions s
              WHERE p.handle = ?1 AND s.id = ?2 AND p.adapter_id = ?3 AND s.archived_at IS NULL
+               AND s.side_chat_parent_id IS NULL
                AND NOT EXISTS (SELECT 1 FROM session_members
                    WHERE session_id = s.id AND handle = p.handle COLLATE NOCASE)",
             params![handle, session_id, adapter_id],

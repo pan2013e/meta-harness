@@ -1,3 +1,5 @@
+import { DownloadLink } from "../common/FileDownload";
+import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { memo, useState } from "react";
 import {
@@ -6,7 +8,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleStop,
-  Copy,
+  Copy, Check, RotateCcw,
   Crown,
   GitCommitHorizontal,
   GitFork,
@@ -118,6 +120,11 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   });
   const [resuming, setResuming] = useState(false);
   const consultKey = `consult:${message.id}`;
+  const [copied, setCopied] = useState(false);
+  const copyMessage = () => void copyPlainText(message.content).then(() => {
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  }).catch(reportInAppError);
   const consultExpanded = useChatStore((state) => state.expandedTurnSteps[consultKey] === true);
   const setExpanded = useChatStore((state) => state.setTurnStepsExpanded);
   const { openMenu, contextMenu } = useContextMenu("Message actions");
@@ -349,19 +356,39 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   });
 
   if (isUser) {
+    const attachments = (Array.isArray(message.metadata.attachments) ? message.metadata.attachments : []).flatMap((item: unknown) => {
+      if (!item || typeof item !== "object" || !("id" in item) || !("filename" in item) ||
+          typeof item.id !== "string" || typeof item.filename !== "string") return [];
+      return [{ id: item.id, filename: item.filename }];
+    });
     const images = Array.isArray(message.metadata.images) ? message.metadata.images : [];
     return (
       <article
         aria-label="Your message"
-        className="mx-auto flex max-w-[50rem] justify-end px-4 py-3 sm:px-6"
+        className="group mx-auto flex max-w-[50rem] justify-end px-4 py-3 sm:px-6"
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
           <div className="mb-1.5 flex items-center justify-end gap-2 px-1 text-xs">
+            {message.content.trim() && <div className="flex items-center gap-1 text-ink-muted md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+              <button type="button" className="rounded p-1 hover:bg-hover" onClick={copyMessage}
+                aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
+                {copied ? <Check size={14} /> : <Copy size={14} />}
+              </button>
+              {onReply && <button type="button" className="rounded p-1 hover:bg-hover" aria-label="Re-run message"
+                title="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content)}>
+                <RotateCcw size={14} />
+              </button>}
+            </div>}
             <span className="text-ink-muted">{time}</span>
             <span className="font-medium text-ink-soft">You</span>
           </div>
           <div onContextMenu={handleTextMenu} className="rounded-2xl rounded-tr-md border border-brand/25 bg-brand-soft px-4 py-2.5">
             {message.content.trim() && <MarkdownBlock content={message.content} sessionId={message.session_id} />}
+            {attachments.length > 0 && <div className="flex flex-wrap gap-1 py-1">
+              {attachments.map(({ id, filename }) => <DownloadLink key={id} download={filename}
+                href={messageAttachmentUrl(message.session_id, message.id, id)}
+                className="max-w-full truncate rounded border border-brand/25 bg-panel px-2 py-1 text-xs text-brand-ink hover:underline">{filename}</DownloadLink>)}
+            </div>}
             {images.length > 0 && (
               <div className="flex flex-wrap gap-2 py-1">
                 {images.map((_, index) => (
@@ -444,8 +471,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             <div aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
               <button type="button" aria-label="Copy message as Markdown" title="Copy Markdown"
                 className="rounded p-1.5 hover:bg-hover hover:text-ink"
-                onClick={() => void copyPlainText(message.content).catch(reportInAppError)}>
-                <Copy className="h-4 w-4" />
+                onClick={copyMessage}>
+                {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
               </button>
               {onForkPoint && <button type="button" aria-label="Fork chat from this message" title="Fork from here"
                 className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onForkPoint(message.seq)}>

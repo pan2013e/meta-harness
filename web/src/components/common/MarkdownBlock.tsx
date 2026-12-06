@@ -1,4 +1,4 @@
-import { Children, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, Children, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Copy, ExternalLink, FileCode2, LayoutTemplate } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -11,8 +11,12 @@ import type { PreviewPortRange } from "../../types/api";
 import { portPreviewOpenUrl } from "../../api/client";
 import { parseSketchboardHref } from "../../sketchboardLinks";
 
-function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | null): string | null {
-  let clean = rawHref.trim().split(/[?#]/, 1)[0];
+const HighlightedCode = lazy(() => import("./HighlightedCode"));
+const MermaidDiagram = lazy(() => import("../whiteboard/MermaidDiagram").then(({ MermaidDiagram }) => ({ default: MermaidDiagram })));
+
+function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | null) {
+  const href = rawHref.trim();
+  let clean = href.split(/[?#]/, 1)[0];
   if (/^file:\/\//i.test(clean)) {
     try {
       const file = new URL(clean);
@@ -29,8 +33,20 @@ function extractWorktreeRelativePath(rawHref: string, projectRoot?: string | nul
   }
   clean = clean.replace(/\\/g, "/");
   if (clean.startsWith("//") || (/^[a-z][a-z0-9+.-]*:/i.test(clean) && !/^[a-z]:\//i.test(clean))) return null;
-  clean = clean.replace(/:\d+(?::\d+)?$/, "");
+  const position = clean.match(/:(\d+)(?::(\d+))?$/);
+  const fragment = href.match(/#L(\d+)(?:-L?(\d+))?$/i);
+  if (position) clean = clean.slice(0, position.index);
+  const start = Number(fragment?.[1] ?? position?.[1]);
+  const end = Number(fragment?.[2]);
+  const column = fragment ? undefined : Number(position?.[2]) || undefined;
+  const location = Number.isSafeInteger(start) && start > 0
+    ? { startLine: start, endLine: Number.isSafeInteger(end) && end >= start ? end : undefined, column }
+    : undefined;
+  const path = worktreeRelativePath(clean, projectRoot);
+  return path ? { path, location } : null;
+}
 
+function worktreeRelativePath(clean: string, projectRoot?: string | null): string | null {
   const wtMarker = ".meta-harness/worktrees/";
   const idx = clean.toLowerCase().indexOf(wtMarker);
   if (idx !== -1) {
@@ -104,6 +120,8 @@ export function MarkdownBlock({
 
 function CodeFence({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [showSource, setShowSource] = useState(false);
+  const isMermaid = lang.toLowerCase() === "mermaid";
   const isDiff = lang.toLowerCase() === "diff" || lang.toLowerCase() === "patch";
   const lines = code.split("\n");
 
@@ -124,6 +142,8 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
           <span className="text-ink-soft font-medium">{lang || "code"}</span>
           <span>· {lines.length} lines</span>
         </div>
+        {isMermaid && <button type="button" className="ml-auto mr-3 hover:text-ink"
+          onClick={() => setShowSource((showing) => !showing)}>{showSource ? "Diagram" : "Source"}</button>}
         <button
           type="button"
           onClick={handleCopy}
@@ -137,7 +157,9 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
           <span>{copied ? "Copied" : "Copy"}</span>
         </button>
       </div>
-      <pre className="p-3 text-xs font-mono text-ink overflow-x-auto leading-5">
+      {isMermaid && !showSource ? <Suspense fallback={<p className="p-3">Rendering diagram…</p>}>
+        <MermaidDiagram code={code} safeImage className="max-h-[28rem] min-h-20" />
+      </Suspense> : <pre className="p-3 text-xs font-mono text-ink overflow-x-auto leading-5">
         {isDiff ? (
           <code>
             {lines.map((ln, idx) => {
@@ -155,10 +177,10 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
               );
             })}
           </code>
-        ) : (
-          <code>{code}</code>
-        )}
-      </pre>
+        ) : lang && !isMermaid ? (
+          <Suspense fallback={<code>{code}</code>}><HighlightedCode language={lang} code={code} /></Suspense>
+        ) : <code>{code}</code>}
+      </pre>}
     </div>
   );
 }
@@ -253,7 +275,8 @@ function markdownComponents(
       return (
         <SessionFileLink
           sessionId={sessionId}
-          path={path}
+          path={path.path}
+          location={path.location}
           title={href}
           className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 py-0.2 text-[12.5px] font-medium text-brand-ink hover:underline"
         >

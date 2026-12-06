@@ -16,7 +16,9 @@ pub mod whiteboard;
 
 pub use access::{AccessScopeSpec, EffectiveAccessScope, ScopeViolation};
 pub use chat_image::{
-    ChatImage, ChatImageInput, MAX_CHAT_IMAGES, MAX_CHAT_REQUEST_BYTES, MAX_IMAGE_BYTES,
+    ChatAttachment, ChatAttachmentInput, ChatImage, ChatImageInput, MAX_ATTACHMENT_BYTES,
+    MAX_CHAT_ATTACHMENTS, MAX_CHAT_IMAGES, MAX_CHAT_REQUEST_BYTES, MAX_IMAGE_BYTES,
+    MAX_TOTAL_ATTACHMENT_BYTES,
 };
 pub use config::*;
 pub use dag::WaitForGraph;

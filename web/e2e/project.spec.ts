@@ -48,6 +48,26 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await sendChatMessage(side, '[MOCK:REPLY text="The reply belongs to this side chat"]', hasTouch);
   const reply = page.getByText("The reply belongs to this side chat", { exact: true });
   await expect(reply).toBeVisible();
+  const agent = side.getByRole("combobox", { name: "Side chat agent" });
+  await expect(agent).toHaveValue("codex");
+  // The server can briefly reject a switch while the completed reply's turn
+  // releases its session reservation.
+  await expect(async () => {
+    await expect(agent).toBeEnabled();
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (response) => response.request().method() === "PATCH" && response.url().endsWith("/member"),
+        { timeout: 3_000 },
+      ),
+      agent.selectOption("claude"),
+    ]);
+    expect(response.status(), await response.text()).toBe(200);
+  }).toPass({ timeout: 10_000 });
+  await expect(agent).toHaveValue("claude");
+  await expect(agent).toBeEnabled();
+  await expect(reply).toBeVisible();
+  await sendChatMessage(side, '[MOCK:REPLY text="A second agent joined the side chat"]', hasTouch);
+  await expect(side.getByText("A second agent joined the side chat", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Return to chat" }).click();
   await expect(reply).not.toBeVisible();
   const response = await request.get(`/api/sessions/${workspace.sessionId}/side-chats`);
@@ -57,4 +77,132 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await sideChats.click();
   await menu.getByRole("button", { name: sessions[0].title, exact: true }).click();
   await expect(side.getByText("The reply belongs to this side chat", { exact: true })).toBeVisible();
+  await expect(agent).toHaveValue("claude");
+});
+
+test("searches the transcript and downloads a file attachment from its chat", async ({ page, request, workspace, hasTouch }) => {
+  const messages = `/api/sessions/${workspace.sessionId}/messages`;
+  const sent = await request.post(messages, { data: {
+    content: "Index the orchid evidence.",
+    attachments: [{ filename: "orchid-note.txt", mime_type: "text/plain", data: Buffer.from("Orchid attachment").toString("base64") }],
+  } });
+  await expect(sent).toBeOK();
+  const { message }: { message: { id: string; metadata: { attachments: { id: string }[] } } } = await sent.json();
+  const id = message.metadata.attachments[0].id;
+  const results = await request.get(`/api/search?q=orchid&session_id=${workspace.sessionId}`);
+  await expect(results).toBeOK();
+  expect((await results.json()).results).toContainEqual(expect.objectContaining({ message_id: message.id }));
+  const attachment = await request.get(`${messages}/${message.id}/attachments/${id}`);
+  await expect(attachment).toBeOK();
+  expect(attachment.headers()["content-disposition"]).toContain("attachment");
+  expect(attachment.headers()["x-content-type-options"]).toBe("nosniff");
+  expect(await attachment.text()).toBe("Orchid attachment");
+  await openWorkspace(page, workspace, hasTouch);
+  await expect(page.getByRole("link", { name: "orchid-note.txt" })).toBeVisible();
+  if (!hasTouch) {
+    await page.getByRole("textbox", { name: "Message group chat" }).focus();
+    await page.keyboard.press("Control+f");
+    const find = page.getByRole("searchbox", { name: "Find in chat" });
+    await find.fill("orchid");
+    await expect(page.getByRole("button", { name: "Next match" })).toBeEnabled();
+    await find.press("Enter");
+    await expect(page.getByRole("search", { name: "Find in chat" }).getByText(/1 of/)).toBeVisible();
+    await find.press("Escape");
+    await page.keyboard.press("Control+Shift+n");
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("searchbox").fill("orchid");
+    await palette.getByRole("button", { name: /Index the orchid evidence/i }).first().click();
+    await expect(page.getByRole("link", { name: "orchid-note.txt" })).toBeVisible();
+  }
+
+  const editor = page.getByRole("textbox", { name: "Message group chat" });
+  const accepted = await editor.evaluate((element) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["File only request"], "drop-only.txt", { type: "text/plain" }));
+    const accepted = !element.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    element.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    return accepted;
+  });
+  expect(accepted).toBe(true);
+  const submitted = page.waitForResponse((response) => response.url().endsWith(messages) && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const response = await submitted;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON()).toMatchObject({ content: "", attachments: [{ filename: "drop-only.txt" }] });
+  await expect(page.getByRole("link", { name: "drop-only.txt" })).toBeVisible();
+});
+
+test("checkpoints a workspace edit and reviews the selected file", async ({ page, request, workspace, hasTouch }) => {
+  const base = `/api/sessions/${workspace.sessionId}`;
+  const opened = await request.get(`${base}/files/preview.html?edit=true`);
+  await expect(opened).toBeOK();
+  const { etag, content }: { etag: string; content: string } = await opened.json();
+  const edited = content.replace("Browser test preview", "Browser edit checkpoint");
+  expect(edited).not.toBe(content);
+  const saved = await request.put(`${base}/files/preview.html`, { data: { content: edited, expected_etag: etag } });
+  await expect(saved).toBeOK();
+  expect((await saved.json()).commit).toMatch(/^[a-f0-9]{40}$/);
+  const stale = await request.put(`${base}/files/preview.html`, { data: { content, expected_etag: etag } });
+  expect(stale.status()).toBe(409);
+  const file = await request.get(`${base}/diff/file?path=preview.html`);
+  await expect(file).toBeOK();
+  expect((await file.json()).diff.modified_content).toContain("Browser edit checkpoint");
+  await openWorkspace(page, workspace, hasTouch);
+  await page.getByRole("button", { name: "Review & Promote" }).click();
+  await expect(page.getByRole("region", { name: "File changes" })).toBeVisible();
+  const changedFile = page.getByRole("combobox", { name: "Changed file" });
+  await expect(changedFile).toHaveValue("preview.html");
+  const oldMode = hasTouch ? "Side by side" : "Unified";
+  const nextMode = hasTouch ? "Unified" : "Side by side";
+  await page.getByRole("button", { name: oldMode, exact: true }).click();
+  await page.getByRole("checkbox", { name: "Ignore whitespace" }).check();
+  const tabs = page.getByRole("navigation", { name: "Open tabs" });
+  await page.getByRole("button", { name: "Open in File Tab" }).click();
+  await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
+  const diff = tabs.getByRole("button", { name: "Review changes", exact: true });
+  await diff.click();
+  await expect(page.getByRole("checkbox", { name: "Ignore whitespace" })).toBeChecked();
+  await expect(page.getByRole("button", { name: nextMode, exact: true })).toBeVisible();
+  if (!hasTouch) {
+    await page.getByRole("button", { name: "Split beside chat" }).click();
+    await expect(page.getByRole("textbox", { name: "Message group chat" })).toBeVisible();
+    await expect(changedFile).toHaveValue("preview.html");
+  }
+});
+
+
+test("opens workspace files from the tree and checkpoints an edit from Quick Open", async ({ page, request, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+  await sidebar.getByRole("button", { name: /^files$/i }).click();
+  await sidebar.getByRole("button", { name: /^preview.html/ }).click();
+  const tabs = page.getByRole("navigation", { name: "Open tabs" });
+  await expect(tabs.getByRole("button", { name: "preview.html", exact: true })).toHaveAttribute("aria-current", "page");
+  const frame = page.locator('iframe[title="preview.html webpage"]');
+  await expect(frame.contentFrame().getByRole("heading", { name: "Browser test preview" })).toBeVisible();
+
+  if (!hasTouch) {
+    await tabs.getByRole("button", { name: workspace.title, exact: true }).click();
+    await page.keyboard.press("Control+p");
+    const quickOpen = page.getByRole("dialog", { name: "Quick Open" });
+    await quickOpen.getByRole("searchbox", { name: "Find workspace files" }).fill("preview.html");
+    await quickOpen.getByRole("button", { name: "preview.html", exact: true }).click();
+    await page.getByRole("button", { name: "Edit file" }).click();
+    await page.locator(".monaco-editor .view-lines").click();
+    await page.keyboard.press("ControlOrMeta+a");
+    const replacement = "<!DOCTYPE html><h1>Edited from the keyboard</h1>";
+    await page.keyboard.insertText(replacement);
+    await expect(page.getByRole("button", { name: "Save", exact: true })).toBeEnabled();
+    const saved = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/files/preview.html"));
+    await page.keyboard.press("ControlOrMeta+s");
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    const { content }: { content: string } = response.request().postDataJSON();
+    expect(content).toContain(replacement);
+    const reviewed = await request.get(`/api/sessions/${workspace.sessionId}/diff/file?path=preview.html`);
+    await expect(reviewed).toBeOK();
+    expect((await reviewed.json()).diff.modified_content).toBe(content);
+  }
 });

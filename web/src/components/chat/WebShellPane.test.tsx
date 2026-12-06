@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import axe from "axe-core";
 import { WebShellPane } from "./WebShellPane";
 import { WorkspaceTabs } from "../common/WorkspaceTabs";
 import { useAppStore } from "../../store/useAppStore";
@@ -81,6 +82,8 @@ it("puts clipboard and OS-specific shortcut controls in the terminal tab toolbar
   act(() => { socket.onopen?.(); socket.emit({ type: "ready", terminal: "pty", os: "windows" }); });
   const toolbar = screen.getByRole("group", { name: "Terminal controls" });
   expect(within(toolbar).getByRole("button", { name: "Paste into terminal" })).toBeTruthy();
+  expect(within(toolbar).getByRole("button", { name: "Search terminal output" })).toBeTruthy();
+  expect((await axe.run(toolbar, { runOnly: ["button-name", "aria-valid-attr-value"] })).violations).toEqual([]);
   expect(toolbar.closest("header")?.contains(screen.getByRole("button", { name: "Workspace" }))).toBe(true);
   fireEvent.click(within(toolbar).getByRole("button", { name: "Terminal shortcuts" }));
   const menu = screen.getByRole("menu", { name: "Terminal actions" });

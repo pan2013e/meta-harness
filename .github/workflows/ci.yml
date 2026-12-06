@@ -27,6 +27,7 @@ jobs:
       - run: rustup update stable
       - run: rustup component add rustfmt clippy
       - run: node scripts/version.mjs --check
+      - run: node --test desktop/main.test.cjs
       - name: Test the Microsoft Store submission script
         if: runner.os == 'Windows'
         shell: pwsh
@@ -77,10 +78,30 @@ jobs:
             echo 'The CI user must be able to open /dev/fuse for reading and writing.' >&2
             exit 1
           fi
-          printf '%s\n' MH_REQUIRE_LINUX_FUSE=1 MH_REQUIRE_LOOPBACK_SSH=1 >> "$GITHUB_ENV"
+          printf '%s\n' MH_REQUIRE_LINUX_FUSE=1 MH_REQUIRE_LOOPBACK_SSH=1 MH_REQUIRE_LANDLOCK=1 >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Verify PTY access under Docker worker restrictions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          report=$(cargo test --locked -p mh-acp --lib --no-run --message-format=json)
+          binary=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "mh_acp" and .profile.test) | .executable' <<< "$report")
+          test -x "$binary"
+          docker run --rm --read-only --network none --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --user 1000:1000 --env MH_REQUIRE_LANDLOCK=1 \
+            --mount "type=bind,source=$binary,target=/pty-smoke,readonly" \
+            --entrypoint /pty-smoke node:24-trixie-slim confined_worker_can_open_its_pty --nocapture
+      # GitHub's hosted Windows runner is elevated. Run the Windows smoke on a standard-user desktop.
+      - name: Smoke test native macOS Electron
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          npm ci --prefix desktop
+          cargo build --locked --bin meta-harness
+          node desktop/native-smoke.cjs
       - name: Install Playwright browsers and Linux dependencies
         if: runner.os == 'Linux'
         run: npm exec -- playwright install --with-deps chromium firefox webkit

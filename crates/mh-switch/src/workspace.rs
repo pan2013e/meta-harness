@@ -118,7 +118,7 @@ impl SwitchEngine {
             data_dir: self.app_paths.data_dir.clone(),
             self_exe: self.self_exe.clone(),
             monitor_url,
-            secret: self.member_bridge_token(session_id, &format!("vfs:{checkout}")),
+            secret: self.workspace_capability(b"vfs-monitor\0", session_id, checkout),
             seed_dirs: self
                 .store
                 .get_session(session_id)
@@ -535,6 +535,35 @@ mod tests {
     };
     use mh_core::{AppConfig, AppPaths, PermissionPolicy};
     use mh_store::{CreateSessionParams, Store};
+
+    #[tokio::test]
+    async fn workspace_capabilities_separate_purposes_sessions_and_subjects() {
+        let fixture = tempfile::tempdir().unwrap();
+        let switch = SwitchEngine::new_with_workspace_root(
+            AppConfig::default(),
+            Store::open_in_memory().unwrap(),
+            AcpSupervisor::new(300),
+            Arc::new(QuotaTracker::new()),
+            PathBuf::new(),
+            String::new(),
+            "fixture-bridge-secret".into(),
+            AppPaths {
+                config_dir: fixture.path().join("config"),
+                data_dir: fixture.path().join("data"),
+                workspaces_dir: fixture.path().join("standalone"),
+            },
+            None,
+        );
+
+        let token = switch.member_bridge_token("session", "reviewer");
+        assert_eq!(switch.member_bridge_token("session", "reviewer"), token);
+        assert_ne!(switch.member_bridge_token("session-two", "reviewer"), token);
+        assert_ne!(switch.member_bridge_token("session", "another"), token);
+        assert_ne!(
+            switch.workspace_capability(b"vfs-monitor\0", "session", "reviewer"),
+            token
+        );
+    }
 
     #[tokio::test]
     async fn remote_workers_scope_git_writes_to_the_session_and_prepare_the_active_reflog() {

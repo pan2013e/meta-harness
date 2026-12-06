@@ -1,7 +1,7 @@
 {
   "name": "meta-harness-web",
   "private": true,
-  "version": "1.2.4",
+  "version": "1.3.0",
   "type": "module",
   "allowScripts": {
     "esbuild@0.28.2": true,
@@ -24,8 +24,11 @@
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
     "@tanstack/react-virtual": "^3.13.12",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/addon-web-links": "0.12.0",
     "@xterm/xterm": "^6.0.0",
     "fflate": "^0.8.3",
+    "lowlight": "3.3.0",
     "lucide-react": "^0.554.0",
     "mermaid": "^12.4.1",
     "monaco-editor": "^0.58.0",
@@ -45,6 +48,7 @@
     "@types/react": "^19.1.12",
     "@types/react-dom": "^19.1.9",
     "@vitejs/plugin-react": "^5.0.4",
+    "axe-core": "4.14.1",
     "jsdom": "^27.0.0",
     "tailwindcss": "^4.1.14",
     "typescript": "^5.9.3",

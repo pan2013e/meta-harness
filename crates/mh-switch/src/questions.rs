@@ -16,6 +16,10 @@ pub(crate) struct UserQuestions {
 }
 
 impl UserQuestions {
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     pub(crate) fn is_idle(&self) -> bool {
         self.active_turns.is_empty() && self.pending.is_empty()
     }

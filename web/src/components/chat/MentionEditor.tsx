@@ -46,6 +46,7 @@ interface MentionEditorProps {
   onMentionQuery: (query: string | null) => void;
   onSlashQuery?: (query: string | null) => void;
   onPasteImages?: (files: File[]) => void;
+  onDropFiles?: (files: File[]) => void;
   onPasteError?: (message: string) => void;
   onKeyDown?: (event: React.KeyboardEvent<HTMLDivElement>) => void;
 }
@@ -251,6 +252,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       onMentionQuery,
       onSlashQuery,
       onPasteImages,
+      onDropFiles,
       onPasteError,
       onKeyDown,
     },
@@ -603,6 +605,24 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           onContextMenu={(event) => { if (!window.matchMedia?.("(pointer: coarse)").matches) handleTextMenu(event); }}
           onKeyDown={handleLocalKeyDown}
           onPaste={handlePaste}
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes("Files")) {
+              event.preventDefault();
+              event.dataTransfer.dropEffect = disabled ? "none" : "copy";
+            }
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            if (disabled) return;
+            const files = Array.from(event.dataTransfer.files);
+            if (files.length && onDropFiles) { onDropFiles(files); return; }
+            const images = files.filter((file) => file.type.startsWith("image/"));
+            if (images.length && onPasteImages) {
+              onPasteImages(images);
+            } else if (!event.dataTransfer.files.length) {
+              insertPlainText(event.dataTransfer.getData("text/plain"), selectionRangeWithin(event.currentTarget));
+            }
+          }}
           className="min-h-[46px] w-full bg-transparent text-[13.5px] leading-relaxed text-ink focus:outline-none whitespace-pre-wrap break-words"
         />
         {contextMenu}

@@ -136,7 +136,16 @@ impl Store {
         msg: NewMessageParams,
         images: &[ChatImage],
     ) -> Result<ChatMessage, StoreError> {
-        self.insert_message(msg, images, None)
+        self.insert_message(msg, images, &[], None)
+    }
+
+    pub fn append_message_with_attachments(
+        &self,
+        msg: NewMessageParams,
+        images: &[ChatImage],
+        attachments: &[(mh_core::ChatAttachment, String)],
+    ) -> Result<ChatMessage, StoreError> {
+        self.insert_message(msg, images, attachments, None)
     }
 
     /// Publish an empty recovery anchor at the time its first text arrives.
@@ -148,13 +157,14 @@ impl Store {
         mut msg: NewMessageParams,
     ) -> Result<ChatMessage, StoreError> {
         msg.id = Some(id.to_owned());
-        self.insert_message(msg, &[], Some(id))
+        self.insert_message(msg, &[], &[], Some(id))
     }
 
     fn insert_message(
         &self,
         mut msg: NewMessageParams,
         images: &[ChatImage],
+        attachments: &[(mh_core::ChatAttachment, String)],
         recovery_anchor: Option<&str>,
     ) -> Result<ChatMessage, StoreError> {
         let id = msg
@@ -168,6 +178,11 @@ impl Store {
                     .map(|image| &image.mime_type)
                     .collect::<Vec<_>>()
             );
+        }
+        if !attachments.is_empty() {
+            msg.metadata["attachments"] = serde_json::json!(attachments.iter().map(|(item, _)| serde_json::json!({
+                "id": item.id, "filename": item.filename, "mime_type": item.mime_type, "size_bytes": item.bytes.len(),
+            })).collect::<Vec<_>>());
         }
         let metadata_json = serde_json::to_string(&msg.metadata)?;
 
@@ -213,6 +228,13 @@ impl Store {
             tx.execute("INSERT INTO message_images (message_id, image_index, mime_type, bytes) VALUES (?1, ?2, ?3, ?4)",
                 params![id, index, image.mime_type, image.bytes])?;
         }
+        for (item, sha256) in attachments {
+            tx.execute("INSERT INTO message_attachments
+                (id, message_id, session_id, filename, mime_type, size_bytes, sha256, is_text, text_excerpt, content, created_at)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![item.id, id, msg.session_id, item.filename, item.mime_type, item.bytes.len(),
+                    sha256, item.text_excerpt.is_some(), item.text_excerpt, item.bytes, created_at])?;
+        }
         tx.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
             params![created_at, msg.session_id],
@@ -234,6 +256,45 @@ impl Store {
             metadata: msg.metadata,
             created_at,
         })
+    }
+
+    pub fn download_attachment(
+        &self,
+        session: &str,
+        message: &str,
+        id: &str,
+    ) -> Result<Option<(String, Vec<u8>)>, StoreError> {
+        let conn = self.conn()?;
+        Ok(conn
+            .query_row(
+                "SELECT filename, content FROM message_attachments
+            WHERE session_id = ?1 AND message_id = ?2 AND id = ?3",
+                params![session, message, id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    pub fn attachment_page(
+        &self,
+        session: &str,
+        id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Option<serde_json::Value>, StoreError> {
+        let conn = self.conn()?;
+        Ok(conn.query_row("SELECT filename, mime_type, size_bytes, sha256, substr(content, ?3, ?4)
+            FROM message_attachments WHERE session_id = ?1 AND id = ?2",
+            params![session, id, u64::from(offset) + 1, limit.clamp(1, 16 * 1024)], |row| {
+                let bytes = row.get::<_, Vec<u8>>(4)?;
+                let size = row.get::<_, u64>(2)?;
+                let next = u64::from(offset) + bytes.len() as u64;
+                Ok(serde_json::json!({
+                    "filename": row.get::<_, String>(0)?, "mime_type": row.get::<_, String>(1)?,
+                    "size_bytes": size, "sha256": row.get::<_, String>(3)?, "offset_bytes": offset,
+                    "next_offset_bytes": (next < size).then_some(next), "data_base64": mh_core::ChatAttachment::encode_page(&bytes),
+                }))
+            }).optional()?)
     }
 
     pub fn get_message_image(
@@ -275,6 +336,14 @@ impl Store {
             params![session_id, chain_id],
             |row| row.get(0),
         ).optional()?)
+    }
+
+    pub fn latest_message_seq(&self, session: &str) -> Result<i64, StoreError> {
+        Ok(self.conn()?.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?1",
+            [session],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn has_newer_user_message(&self, session_id: &str, seq: i64) -> Result<bool, StoreError> {
@@ -351,11 +420,55 @@ impl Store {
         )?)
     }
 
+    pub fn search_messages(
+        &self,
+        query: &str,
+        project: Option<&str>,
+        session: Option<&str>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<serde_json::Value>, StoreError> {
+        let Some(query) = crate::memory::build_safe_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let conn = self.conn()?;
+        let mut statement = conn.prepare(
+            "SELECT s.id, s.project_id, s.title, m.id, m.seq, m.sender_id, m.sender_kind,
+                    snippet(messages_fts, 0, '', '', '…', 28), m.created_at, s.side_chat_parent_id
+             FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
+             JOIN sessions s ON s.id = m.session_id
+             WHERE messages_fts MATCH ?1 AND (?2 IS NULL OR s.project_id = ?2)
+               AND (?3 IS NULL OR s.id = ?3)
+             ORDER BY rank, m.seq DESC LIMIT ?4 OFFSET ?5",
+        )?;
+        let rows = statement.query_map(
+            params![query, project, session, limit.clamp(1, 100), offset],
+            |row| {
+                Ok(serde_json::json!({
+                    "session_id": row.get::<_, String>(0)?,
+                    "project_id": row.get::<_, Option<String>>(1)?,
+                    "session_title": row.get::<_, String>(2)?,
+                    "message_id": row.get::<_, String>(3)?,
+                    "seq": row.get::<_, i64>(4)?,
+                    "sender_id": row.get::<_, String>(5)?,
+                    "sender_kind": row.get::<_, String>(6)?,
+                    "snippet": row.get::<_, String>(7)?,
+                    "created_at": row.get::<_, i64>(8)?,
+                    "side_chat_parent_id": row.get::<_, Option<String>>(9)?,
+                }))
+            },
+        )?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn user_shared_session_id(&self, source: &str, target: &str) -> Result<bool, StoreError> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT content FROM messages WHERE session_id = ?1 AND sender_kind = 'user'
-             AND instr(content, ?2) > 0",
+             AND instr(content, ?2) > 0
+             AND CASE WHEN json_valid(metadata_json)
+                 THEN json_extract(metadata_json, '$.check_fix') IS NOT 1
+                 ELSE 0 END",
         )?;
         let rows = stmt.query_map(params![source, target], |row| row.get::<_, String>(0))?;
         for content in rows {
@@ -557,7 +670,9 @@ impl Store {
                          OR CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.compacted_context') = 1 END)
                      AND (kind != 'text' OR (
                          (TRIM(content, char(9, 10, 13, 32)) != '' OR
-                          CASE WHEN json_valid(metadata_json) THEN json_type(metadata_json, '$.images') = 'array' END)
+                          CASE WHEN json_valid(metadata_json) THEN
+                              json_type(metadata_json, '$.images') = 'array'
+                              OR json_type(metadata_json, '$.attachments') = 'array' END)
                          AND CASE WHEN json_valid(metadata_json)
                              THEN json_extract(metadata_json, '$.streaming') IS NOT 1 ELSE 1 END
                      ))

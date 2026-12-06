@@ -12,6 +12,7 @@
     <script>
       try {
         var t = localStorage.getItem("mh_theme") || "obsidian";
+        if (t === "system") t = matchMedia("(prefers-color-scheme: dark)").matches ? "obsidian" : "daylight";
         document.documentElement.setAttribute("data-theme", t);
         document.documentElement.className = t === "daylight" ? "light" : "dark";
       } catch (e) {}

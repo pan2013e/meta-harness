@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 23;
+pub const LATEST_SCHEMA_VERSION: i64 = 26;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -553,6 +553,91 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 24 && latest_version >= 24 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE VIRTUAL TABLE messages_fts USING fts5(
+                 content, content='messages', content_rowid='rowid', tokenize='unicode61'
+             );
+             INSERT INTO messages_fts(rowid, content)
+                 SELECT rowid, content FROM messages WHERE kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question');
+             CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages
+             WHEN new.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+             BEGIN
+                 INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+             END;
+             CREATE TRIGGER messages_fts_update AFTER UPDATE OF content, kind ON messages
+             BEGIN
+                 INSERT INTO messages_fts(messages_fts, rowid, content)
+                     SELECT 'delete', old.rowid, old.content WHERE old.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question');
+                 INSERT INTO messages_fts(rowid, content)
+                     SELECT new.rowid, new.content WHERE new.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question');
+             END;
+             CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages
+             WHEN old.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+             BEGIN
+                 INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+             END;
+             INSERT INTO schema_migrations (version) VALUES (24);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 25 && latest_version >= 25 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE message_attachments (
+                id TEXT PRIMARY KEY,
+                message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL, mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL, is_text INTEGER NOT NULL, text_excerpt TEXT,
+                content BLOB NOT NULL, created_at INTEGER NOT NULL
+             );
+             CREATE INDEX idx_message_attachments_message ON message_attachments(message_id);
+             CREATE INDEX idx_message_attachments_session ON message_attachments(session_id);
+             INSERT INTO schema_migrations (version) VALUES (25);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 26 && latest_version >= 26 {
+        conn.execute_batch(
+            "BEGIN;
+             DROP TRIGGER messages_fts_insert;
+             DROP TRIGGER messages_fts_update;
+             DROP TRIGGER messages_fts_delete;
+             INSERT INTO messages_fts(messages_fts) VALUES ('delete-all');
+             INSERT INTO messages_fts(rowid, content)
+                 SELECT rowid, content FROM messages
+                 WHERE kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+                 AND CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.streaming') IS NOT 1 ELSE 1 END;
+             CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages
+             WHEN new.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+                 AND CASE WHEN json_valid(new.metadata_json) THEN json_extract(new.metadata_json, '$.streaming') IS NOT 1 ELSE 1 END
+             BEGIN
+                 INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
+             END;
+             CREATE TRIGGER messages_fts_update AFTER UPDATE OF content, kind, metadata_json ON messages
+             WHEN old.content IS NOT new.content OR old.kind IS NOT new.kind
+                 OR (CASE WHEN json_valid(old.metadata_json) THEN json_extract(old.metadata_json, '$.streaming') IS 1 ELSE 0 END)
+                    IS NOT (CASE WHEN json_valid(new.metadata_json) THEN json_extract(new.metadata_json, '$.streaming') IS 1 ELSE 0 END)
+             BEGIN
+                 INSERT INTO messages_fts(messages_fts, rowid, content)
+                     SELECT 'delete', old.rowid, old.content WHERE old.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+                         AND CASE WHEN json_valid(old.metadata_json) THEN json_extract(old.metadata_json, '$.streaming') IS NOT 1 ELSE 1 END;
+                 INSERT INTO messages_fts(rowid, content)
+                     SELECT new.rowid, new.content WHERE new.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+                         AND CASE WHEN json_valid(new.metadata_json) THEN json_extract(new.metadata_json, '$.streaming') IS NOT 1 ELSE 1 END;
+             END;
+             CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages
+             WHEN old.kind IN ('text', 'consult_thread', 'dispatch_card', 'user_question')
+                 AND CASE WHEN json_valid(old.metadata_json) THEN json_extract(old.metadata_json, '$.streaming') IS NOT 1 ELSE 1 END
+             BEGIN
+                 INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+             END;
+             INSERT INTO schema_migrations (version) VALUES (26);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -744,6 +829,198 @@ mod tests {
             })
             .unwrap();
         assert!(version >= 17);
+    }
+
+    #[test]
+    fn upgrades_chat_search_and_cascades_attachments() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("v23.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 23).unwrap();
+            conn.execute_batch(
+                "INSERT INTO sessions (id, title, created_at, updated_at)
+                 VALUES ('first', 'First chat', 1, 1), ('second', 'Second chat', 1, 1);
+                 INSERT INTO messages (id, session_id, chain_id, sender_kind, sender_id, kind, content, created_at)
+                 VALUES ('m1', 'first', 'chain', 'user', 'user', 'text', 'historical cactus', 1),
+                        ('m2', 'second', 'chain', 'user', 'user', 'text', 'separate cactus', 1);"
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.schema_version().unwrap(), LATEST_SCHEMA_VERSION);
+        assert_eq!(
+            store
+                .search_messages("cactus", None, Some("first"), 10, 0)
+                .unwrap()[0]["message_id"],
+            "m1"
+        );
+        let conn = store.conn().unwrap();
+        conn.execute_batch(
+            "UPDATE messages SET content = 'new orchid' WHERE id = 'm1';
+             INSERT INTO message_attachments
+                 (id, message_id, session_id, filename, mime_type, size_bytes, sha256, is_text, content, created_at)
+             VALUES ('att', 'm1', 'first', 'notes.txt', 'text/plain', 3, 'digest', 1, X'616263', 1);"
+        ).unwrap();
+        drop(conn);
+        assert_eq!(
+            store
+                .search_messages("cactus", None, None, 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .search_messages("orchid", None, None, 10, 0)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            store
+                .attachment_page("second", "att", 0, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .attachment_page("first", "att", 1, 1)
+                .unwrap()
+                .unwrap()["next_offset_bytes"],
+            2
+        );
+        assert!(
+            store
+                .download_attachment("first", "m2", "att")
+                .unwrap()
+                .is_none()
+        );
+        store.delete_session("first").unwrap();
+        assert!(
+            store
+                .search_messages("orchid", None, None, 10, 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .attachment_page("first", "att", 0, 1)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn permission_rule_deletion_is_scoped_to_the_owner() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("rules.sqlite")).unwrap();
+        store.conn().unwrap().execute_batch(
+            "INSERT INTO sessions (id, title, created_at, updated_at)
+             VALUES ('a', 'First', 1, 1), ('b', 'Second', 1, 1);
+             INSERT INTO session_permission_rules (id, session_id, tool_kind, pattern, decision, created_at)
+             VALUES ('rule', 'a', 'terminal', 'git', 'allow', 1);"
+        ).unwrap();
+        assert!(!store.delete_permission_rule("b", "rule").unwrap());
+        assert_eq!(store.list_permission_rules("a").unwrap().len(), 1);
+        assert!(store.delete_permission_rule("a", "rule").unwrap());
+    }
+
+    #[test]
+    fn keeps_incomplete_replies_out_of_search_until_they_are_published() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stream-search.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            apply_migrations_through(&conn, 25).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('chat', 'Chat', 1, 1);
+                   INSERT INTO messages (id, session_id, chain_id, sender_kind, sender_id, kind, content, metadata_json, created_at)
+                   VALUES ('m', 'chat', 'chain', 'agent', 'one', 'text', 'unpublished oak', '{"streaming":true}', 1);"#
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let matches = |query| store.search_messages(query, None, None, 10, 0).unwrap();
+        assert!(matches("oak").is_empty());
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE messages SET content = 'completed cedar' WHERE id = 'm'",
+                [],
+            )
+            .unwrap();
+        assert!(matches("cedar").is_empty());
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE messages SET metadata_json = '{}' WHERE id = 'm'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(matches("cedar")[0]["message_id"], "m");
+        store
+            .conn()
+            .unwrap()
+            .execute("DELETE FROM messages WHERE id = 'm'", [])
+            .unwrap();
+        assert!(matches("cedar").is_empty());
+    }
+
+    #[test]
+    fn switching_side_chat_preserves_the_transcript_and_read_only_roster() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(&directory.path().join("side.sqlite")).unwrap();
+        store.conn().unwrap().execute_batch(
+            "INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('p', 'Parent', 1, 1);
+             INSERT INTO session_members (session_id, handle, adapter_id, display_name, active_model)
+             VALUES ('p', 'one', 'codex', 'One', 'model-one'), ('p', 'two', 'claude', 'Two', 'model-two');"
+        ).unwrap();
+        let parent = store.get_session("p").unwrap();
+        let first = store.get_member("p", "one").unwrap();
+        let second = store.get_member("p", "two").unwrap();
+        let side = store
+            .create_side_chat(&parent, &first, "Side chat with @one")
+            .unwrap();
+        store.conn().unwrap().execute(
+            "INSERT INTO messages (id, session_id, chain_id, sender_kind, sender_id, kind, content, created_at)
+             VALUES ('m', ?1, 'chain', 'user', 'user', 'text', 'same transcript', 1)", [&side.id]).unwrap();
+        let changed = store.switch_side_chat_member(&side.id, &second).unwrap();
+        assert_eq!(changed.orchestrator_member.as_deref(), Some("two"));
+        assert_eq!(changed.title, "Side chat with @two");
+        let copied = store.get_member(&side.id, "two").unwrap();
+        assert_eq!(copied.active_model.as_deref(), Some("model-two"));
+        assert!(copied.access.read_only);
+        store.conn().unwrap().execute_batch(
+            r#"UPDATE session_members SET adapter_id = 'antigravity', display_name = 'Updated agent',
+                   persona_prompt = 'Updated instructions', active_model = 'new-model', active_effort = 'high',
+                   read_only_paths_json = '["docs/**"]' WHERE session_id = 'p' AND handle = 'one';"#,
+        ).unwrap();
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE session_members SET acp_session_id = 'stale-id', last_seen_msg_seq = 100
+                WHERE session_id = ?1 AND handle = 'one'",
+                [&side.id],
+            )
+            .unwrap();
+        let updated = store.get_member("p", "one").unwrap();
+        store.switch_side_chat_member(&side.id, &updated).unwrap();
+        let copied = store.get_member(&side.id, "one").unwrap();
+        assert_eq!(copied.display_name, "Updated agent");
+        assert_eq!(copied.persona_prompt, "Updated instructions");
+        assert_eq!(copied.adapter_id, "antigravity");
+        assert_eq!(copied.active_model.as_deref(), Some("new-model"));
+        assert_eq!(copied.active_effort.as_deref(), Some("high"));
+        assert_eq!(copied.last_seen_msg_seq, 0);
+        assert!(copied.acp_session_id.is_none());
+        assert!(copied.access.read_only);
+        assert_eq!(copied.access.read_only_paths, vec!["docs/**"]);
+        assert_eq!(
+            store.list_messages(&side.id, None, 10).unwrap()[0].content,
+            "same transcript"
+        );
     }
 
     #[test]

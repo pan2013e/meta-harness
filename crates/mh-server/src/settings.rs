@@ -130,6 +130,7 @@ pub async fn add_persona_to_session(
     State(state): State<AppState>,
     Path((id, handle)): Path<(String, String)>,
 ) -> ApiResult<Value> {
+    crate::routes::require_group_chat(&state, &id)?;
     let handle = handle.to_ascii_lowercase();
     let persona = state
         .switch
@@ -158,6 +159,10 @@ pub async fn add_persona_to_session(
             StoreError::Conflict(message) => err_resp(StatusCode::CONFLICT, message),
             error => store_error(error),
         })?;
+    let _ = state
+        .switch
+        .events_tx
+        .send(mh_core::WsEvent::SessionRosterChanged { session_id: id });
     Ok(Json(json!({ "member": member })))
 }
 
@@ -232,7 +237,7 @@ impl SettingsFile {
         if self.theme.as_deref().is_some_and(|theme| {
             !matches!(
                 theme,
-                "obsidian" | "tokyo-night" | "catppuccin" | "daylight"
+                "system" | "obsidian" | "tokyo-night" | "catppuccin" | "daylight"
             )
         }) {
             return Err("The settings file specifies an unknown theme.");
@@ -241,6 +246,9 @@ impl SettingsFile {
         let mut handles = HashSet::new();
         for persona in &mut self.preferences.global_personas {
             normalize_persona(persona, config)?;
+            persona.access = std::mem::take(&mut persona.access)
+                .validate()
+                .map_err(|_| "The settings file contains invalid persona path permissions.")?;
             if !handles.insert(persona.handle.clone()) {
                 return Err("The settings file contains duplicate personas.");
             }

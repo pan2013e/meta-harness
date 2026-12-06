@@ -5,9 +5,9 @@ use serde_json::json;
 use tracing::warn;
 
 use mh_core::{
-    AppPaths, MAX_SKILL_FILE_BYTES, Session, SkillDetail, SkillSource, SkillSummary,
-    TrajectoryEventKind, WsEvent, compute_skill_tree_hash, is_path_within, normalize_path,
-    resolve_skill_file, sanitize_skill_slug, scan_skill_dir,
+    AppPaths, Session, SkillDetail, SkillSource, SkillSummary, TrajectoryEventKind, WsEvent,
+    compute_skill_tree_hash, is_path_within, normalize_path, resolve_skill_file,
+    sanitize_skill_slug, scan_skill_dir,
 };
 use mh_store::{SkillStateRow, Store};
 
@@ -135,6 +135,7 @@ pub fn reset_builtin_skill(
 fn builtin_skill_dir(paths: &AppPaths) -> Result<PathBuf, SwitchError> {
     let root = paths.skills_dir();
     std::fs::create_dir_all(&root)?;
+    let root = dunce::canonicalize(root)?;
     let dir = root.join(BUILTIN_META_HARNESS_DOCS_ID);
     if !is_path_within(&dir, &root)
         || std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink())
@@ -165,7 +166,7 @@ pub fn disk_skill_tree_hash(dir: &Path) -> Option<String> {
     let (_, rels, _) = scan_skill_dir(dir, BUILTIN_META_HARNESS_DOCS_ID).ok()?;
     let mut contents = Vec::with_capacity(rels.len());
     for rel in &rels {
-        let raw = std::fs::read_to_string(dir.join(rel)).ok()?;
+        let raw = mh_core::read_skill_text(&dir.join(rel)).ok()?.0;
         contents.push((rel.clone(), raw));
     }
     let borrowed: Vec<(&str, &str)> = contents
@@ -198,8 +199,11 @@ pub fn list_skills_with_roots(
     let mut seen_ids: HashSet<String> = HashSet::new();
 
     // 1. Global skills in `<MH_DATA_DIR>/skills/`
-    let global_root = paths.skills_dir();
-    if let Ok(rd) = std::fs::read_dir(&global_root) {
+    // The configured application-data root is trusted. Resolve platform aliases
+    // before opening any candidate skill through no-follow directory handles.
+    if let Ok(global_root) = dunce::canonicalize(paths.skills_dir())
+        && let Ok(rd) = std::fs::read_dir(&global_root)
+    {
         let mut dirs: Vec<_> = rd.flatten().collect();
         dirs.sort_by_key(|e| e.file_name());
         for entry in dirs {
@@ -230,9 +234,8 @@ pub fn list_skills_with_roots(
             } else {
                 false
             };
-            let norm_dir = normalize_path(&dir_path).unwrap_or(dir_path);
-            let skill_dir = dunce::simplified(&norm_dir).to_string_lossy().into_owned();
-            let skill_md_path = dunce::simplified(&norm_dir.join("SKILL.md"))
+            let skill_dir = dunce::simplified(&dir_path).to_string_lossy().into_owned();
+            let skill_md_path = dunce::simplified(&dir_path.join("SKILL.md"))
                 .to_string_lossy()
                 .into_owned();
             seen_ids.insert(id.clone());
@@ -255,10 +258,27 @@ pub fn list_skills_with_roots(
     }
 
     // 2. Repo-local skills in `<active_worktree_or_project_root>/.agents/skills/`
-    let scan_root = active_worktree
+    let project =
+        project_root.map(|root| normalize_path(root).unwrap_or_else(|_| root.to_path_buf()));
+    // Preserve the checkout suffix so an untrusted child link is never resolved
+    // into the root handed to a subsequent skill read.
+    let checkout = active_worktree.map(|root| {
+        if let Some(base) = project_root {
+            if let (Some(project), Ok(relative)) = (&project, root.strip_prefix(base)) {
+                return project.join(relative);
+            }
+        } else if let Ok(relative) = root.strip_prefix(&paths.workspaces_dir)
+            && let Ok(workspaces) = normalize_path(&paths.workspaces_dir)
+        {
+            return workspaces.join(relative);
+        }
+        root.to_path_buf()
+    });
+    let scan_root = checkout
+        .as_deref()
         .filter(|wt| wt.join(".agents").join("skills").is_dir())
-        .or(project_root);
-    let key_root = project_root.or(active_worktree);
+        .or(project.as_deref());
+    let key_root = project.as_deref().or(checkout.as_deref());
     if let (Some(base), Some(key_base)) = (scan_root, key_root) {
         let local_skills_dir = base.join(".agents").join("skills");
         if is_path_within(&local_skills_dir, base)
@@ -283,9 +303,8 @@ pub fn list_skills_with_roots(
                 };
                 let state_key = project_skill_state_key(key_base, &id);
                 let state = states.get(&state_key);
-                let norm_dir = normalize_path(&dir_path).unwrap_or(dir_path);
-                let skill_dir = dunce::simplified(&norm_dir).to_string_lossy().into_owned();
-                let skill_md_path = dunce::simplified(&norm_dir.join("SKILL.md"))
+                let skill_dir = dunce::simplified(&dir_path).to_string_lossy().into_owned();
+                let skill_md_path = dunce::simplified(&dir_path.join("SKILL.md"))
                     .to_string_lossy()
                     .into_owned();
                 seen_ids.insert(id.clone());
@@ -329,19 +348,7 @@ pub fn read_skill_file_from_summary(
         .unwrap_or("SKILL.md");
     let root = Path::new(&skill.skill_dir);
     let candidate = resolve_skill_file(root, chosen_rel).map_err(SwitchError::Validation)?;
-    if !candidate.is_file() {
-        return Err(SwitchError::NotFound(format!(
-            "Skill file '{}' not found in '{}'",
-            chosen_rel, skill.id
-        )));
-    }
-    let meta = std::fs::metadata(&candidate)?;
-    if meta.len() > MAX_SKILL_FILE_BYTES {
-        return Err(SwitchError::Validation(
-            "Skill file exceeds 512 KiB read limit.".into(),
-        ));
-    }
-    let content = std::fs::read_to_string(&candidate)?;
+    let (content, _) = mh_core::read_skill_text(&candidate).map_err(SwitchError::Validation)?;
     Ok(SkillDetail {
         skill: skill.clone(),
         file_path: chosen_rel.replace('\\', "/"),

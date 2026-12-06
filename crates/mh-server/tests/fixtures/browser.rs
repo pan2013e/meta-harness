@@ -31,17 +31,21 @@ pub(super) async fn serve() -> FixtureResult {
     };
     let executable = dunce::canonicalize(std::env::current_exe()?)?;
     let config = AppConfig {
-        adapters: BTreeMap::from([(
-            "codex".into(),
-            AdapterConfig {
-                display_name: "Codex".into(),
-                enabled: true,
-                command: executable.to_string_lossy().into_owned(),
-                args: vec!["mock-agent".into()],
-                quota_provider: "manual".into(),
-                ..Default::default()
+        adapters: BTreeMap::from([("codex", "Codex"), ("claude", "Claude")].map(
+            |(id, display_name)| {
+                (
+                    id.into(),
+                    AdapterConfig {
+                        display_name: display_name.into(),
+                        enabled: true,
+                        command: executable.to_string_lossy().into_owned(),
+                        args: vec!["mock-agent".into()],
+                        quota_provider: "manual".into(),
+                        ..Default::default()
+                    },
+                )
             },
-        )]),
+        )),
         memory: MemoryConfig {
             curation_mode: "deterministic".into(),
         },

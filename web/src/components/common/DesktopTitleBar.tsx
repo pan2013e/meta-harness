@@ -7,14 +7,21 @@ export function DesktopTitleBar() {
 
   useEffect(() => {
     if (!desktop?.windowsTitleBar) return;
-    const frame = requestAnimationFrame(() => {
+    let frame = 0;
+    const refresh = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
       const colors = getComputedStyle(document.documentElement);
       void desktop.setTitleBarColors(
         colors.getPropertyValue("--mh-panel").trim(),
         colors.getPropertyValue("--mh-ink").trim(),
       ).catch(() => undefined);
-    });
-    return () => cancelAnimationFrame(frame);
+      });
+    };
+    const observer = new MutationObserver(refresh);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    refresh();
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
   }, [desktop, theme]);
 
   if (!desktop?.windowsTitleBar) return null;

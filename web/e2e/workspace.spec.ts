@@ -21,6 +21,16 @@ test("saves and restores workspace settings with readable, labeled controls", as
   await expectNoHorizontalOverflow(session);
   await expectNoHorizontalOverflow(project);
 
+  const confirmDispatch = settings.getByRole("switch", { name: "Confirm agent dispatch" });
+  await expect(confirmDispatch).not.toBeChecked();
+  await confirmDispatch.click();
+  await expect(confirmDispatch).toBeChecked();
+  await expect.poll(async () => {
+    const response = await request.get(`/api/sessions/${workspace.sessionId}?view=chat`);
+    await expect(response).toBeOK();
+    return (await response.json()).session.confirm_before_dispatch;
+  }).toBe(true);
+
   const mode = session.getByRole("combobox", { name: "Post-merge check" });
   const save = session.getByRole("button", { name: "Save session settings" });
   await expect(mode).toHaveAccessibleName("Post-merge check");
@@ -63,6 +73,16 @@ test("sends chat from the keyboard or touch and renders a reply from the mock ag
   await openWorkspace(page, workspace, hasTouch);
   await sendChatMessage(page, '[MOCK:REPLY text="Browser check complete"]', hasTouch);
   await expect(page.getByText("Browser check complete", { exact: true })).toBeVisible();
+  const mermaid = ["```mermaid", "flowchart LR", "  A[Draft] --> B[Review]", "```"].join("\n");
+  await sendChatMessage(page, mermaid, hasTouch);
+  const message = page.getByRole("article", { name: "Your message" }).filter({ hasText: "mermaid" });
+  const diagram = message.getByRole("img", { name: "Mermaid diagram" });
+  await expect(diagram).toBeVisible();
+  await expect(diagram).toHaveAttribute("src", /^blob:/);
+  await message.getByRole("button", { name: "Source", exact: true }).click();
+  await expect(message.getByText("A[Draft] --> B[Review]", { exact: false })).toBeVisible();
+  await message.getByRole("button", { name: "Diagram", exact: true }).click();
+  await expect(diagram).toBeVisible();
 });
 
 test("keeps Sketchboard navigation usable in desktop tabs and after mobile rotation", async ({ page, workspace, hasTouch, viewport }) => {

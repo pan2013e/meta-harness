@@ -1,16 +1,93 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, copy, sink};
 use tokio::process::Command;
 
-use super::{SessionDiffReport, project_checkout, workspace_git, workspace_git_with_config};
+use super::{
+    SessionDiffReport, VerifiedCheckout, checkout_git, metadata::managed_root, project_checkout,
+    verify_managed_checkout, workspace_git,
+};
 use crate::AcpError;
 use mh_core::DiffStat;
 
-const MAX_DIFF_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_DIFF_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_MANIFEST_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangedFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: char,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub binary: bool,
+    pub truncated: bool,
+    pub original_content: Option<String>,
+    pub modified_content: Option<String>,
+    pub unified_diff: String,
+}
+
+pub(crate) fn changed_files(names: &str, counts: &str) -> Vec<ChangedFile> {
+    let mut stats = std::collections::HashMap::new();
+    let mut records = counts.split_terminator('\0');
+    while let Some(record) = records.next() {
+        let mut fields = record.splitn(3, '\t');
+        let (Some(add), Some(delete), Some(path)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let path = if path.is_empty() {
+            records.next();
+            records.next().unwrap_or_default()
+        } else {
+            path
+        };
+        stats.insert(
+            path,
+            (
+                add.parse().unwrap_or(0),
+                delete.parse().unwrap_or(0),
+                add == "-",
+            ),
+        );
+    }
+    let mut records = names.split_terminator('\0');
+    let mut files = Vec::new();
+    while let Some(status) = records.next().and_then(|status| status.chars().next()) {
+        let Some(first) = records.next() else {
+            break;
+        };
+        let (path, old_path) = if matches!(status, 'R' | 'C') {
+            let Some(new) = records.next() else {
+                break;
+            };
+            (new, Some(first.to_owned()))
+        } else {
+            (first, None)
+        };
+        let (additions, deletions, binary) = stats.get(path).copied().unwrap_or_default();
+        files.push(ChangedFile {
+            path: path.to_owned(),
+            old_path,
+            status,
+            additions,
+            deletions,
+            binary,
+        });
+    }
+    files
+}
 
 #[derive(Debug, Serialize)]
 pub struct SessionDiffSummary {
@@ -65,13 +142,14 @@ pub async fn get_session_diff(
         .await;
     }
     let review = Review::open(project_root, worktree, base_branch, base_commit).await?;
-    let (summary, (unified_diff, truncated), checkout) = tokio::try_join!(
+    let (summary, (unified_diff, truncated), checkout, files) = tokio::try_join!(
         review.summary(integration_branch),
         git_prefix(
             review.command(&["diff", "--no-color", &review.base, "--"]),
             MAX_DIFF_BYTES
         ),
         project_checkout(project_root, base_branch, &review.base),
+        review.manifest(),
     )?;
     Ok(SessionDiffReport {
         integration_branch: summary.integration_branch,
@@ -82,11 +160,138 @@ pub async fn get_session_diff(
         diff_stat: summary.diff_stat,
         unified_diff,
         truncated,
+        files,
     })
+}
+
+pub async fn get_file_diff(
+    repo: &Path,
+    root: &Path,
+    base_branch: Option<&str>,
+    base_commit: Option<&str>,
+    integration: &str,
+    path: &str,
+) -> Result<FileDiff, AcpError> {
+    if path.is_empty() || !super::files::valid_path(path) {
+        return Err(AcpError::Git("Choose a relative workspace file.".into()));
+    }
+    if crate::ssh_worktrees::is_remote(repo) {
+        return crate::ssh_worktrees::review_diff_file(
+            repo,
+            root,
+            base_branch,
+            base_commit,
+            integration,
+            path,
+        )
+        .await;
+    }
+    let review = Review::open(repo, root, base_branch, base_commit).await?;
+    let item = review
+        .manifest()
+        .await?
+        .into_iter()
+        .find(|entry| entry.path == path)
+        .ok_or_else(|| AcpError::Git("The file is not in the current diff.".into()))?;
+    let mut args = vec!["diff", "--no-color", &review.base, "--", path];
+    if let Some(old) = item.old_path.as_deref() {
+        args.push(old);
+    }
+    let mut command = review.command(&args);
+    command.env("GIT_LITERAL_PATHSPECS", "1");
+    let (unified_diff, mut truncated) = git_prefix(command, MAX_DIFF_BYTES).await?;
+    let mut binary = item.binary;
+    let mut original_content = None;
+    let mut modified_content = None;
+    if !binary && item.status != 'A' {
+        let old = item.old_path.as_deref().unwrap_or(path);
+        let mut command = review.command(&["ls-tree", "-z", &review.base, "--", old]);
+        command.env("GIT_LITERAL_PATHSPECS", "1");
+        let entry = git_text(command).await?;
+        if regular_tree_entry(&entry) {
+            let reference = format!("{}:{old}", review.base);
+            let (bytes, clipped) =
+                git_prefix_bytes(review.command(&["show", &reference]), MAX_FILE_BYTES).await?;
+            truncated |= clipped;
+            original_content = text_content(bytes, clipped);
+            binary |= original_content.is_none();
+        }
+    }
+    if !binary
+        && item.status != 'D'
+        && let Some((text, clipped)) = workspace_diff_content(root, path).await?
+    {
+        truncated |= clipped;
+        binary |= text.is_none();
+        modified_content = text;
+    }
+    Ok(FileDiff {
+        path: item.path,
+        old_path: item.old_path,
+        binary,
+        truncated,
+        original_content,
+        modified_content,
+        unified_diff,
+    })
+}
+
+pub(crate) fn regular_tree_entry(entry: &str) -> bool {
+    matches!(
+        entry.split_ascii_whitespace().next(),
+        Some("100644" | "100755")
+    )
+}
+
+pub(crate) async fn workspace_diff_content(
+    root: &Path,
+    path: &str,
+) -> Result<Option<(Option<String>, bool)>, AcpError> {
+    let regular = if let Some(workspace) = crate::virtual_worktrees::workspace(root) {
+        let relative = mh_vfs::RelPath::try_from(path.to_owned())
+            .map_err(crate::virtual_worktrees::vfs_error)?;
+        workspace
+            .lookup(&relative)
+            .map_err(crate::virtual_worktrees::vfs_error)?
+            .kind
+            == mh_vfs::EntryKind::File
+    } else {
+        let path = mh_core::normalize_path(root)?.join(path);
+        mh_core::scoped_file::symlink_metadata(&path)?.is_file()
+    };
+    if !regular {
+        return Ok(None);
+    }
+    let file = super::files::open_workspace_file(root, path).await?;
+    let mut bytes = Vec::new();
+    tokio::fs::File::from_std(file)
+        .take((MAX_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .await?;
+    let clipped = bytes.len() > MAX_FILE_BYTES;
+    bytes.truncate(MAX_FILE_BYTES);
+    Ok(Some((text_content(bytes, clipped), clipped)))
+}
+
+pub(crate) fn text_content(bytes: Vec<u8>, truncated: bool) -> Option<String> {
+    if bytes.contains(&0) {
+        return None;
+    }
+    match String::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(error) if truncated && error.utf8_error().error_len().is_none() => {
+            let length = error.utf8_error().valid_up_to();
+            let mut bytes = error.into_bytes();
+            bytes.truncate(length);
+            String::from_utf8(bytes).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 struct Review<'a> {
     worktree: &'a Path,
+    verified: Option<VerifiedCheckout>,
     base: String,
     temporary: Option<TempDir>,
 }
@@ -98,6 +303,11 @@ impl<'a> Review<'a> {
         base_branch: Option<&str>,
         base_commit: Option<&str>,
     ) -> Result<Self, AcpError> {
+        let verified = if managed_root(worktree).is_some() {
+            Some(verify_managed_checkout(project_root, worktree).await?)
+        } else {
+            None
+        };
         let base = match base_commit {
             Some(sha) => sha.to_owned(),
             None => git_text(workspace_git(
@@ -110,6 +320,7 @@ impl<'a> Review<'a> {
         };
         let mut review = Self {
             worktree,
+            verified,
             base,
             temporary: None,
         };
@@ -141,7 +352,25 @@ impl<'a> Review<'a> {
             let info = temp.path().join("objects/info");
             tokio::fs::create_dir_all(&info).await?;
             tokio::fs::write(info.join("alternates"), alternate_record(&objects)).await?;
-            let copied = tokio::fs::copy(index, temp.path().join("index")).await;
+            let destination = temp.path().join("index");
+            let copied = if let Some(verified) = &review.verified {
+                if index != verified.git_dir().join("index")
+                    || objects != verified.common_dir().join("objects")
+                {
+                    return Err(AcpError::Git(
+                        "Unexpected managed Git index or object directory.".into(),
+                    ));
+                }
+                tokio::task::spawn_blocking(move || {
+                    let mut source = mh_core::scoped_file::open_read(&index)?;
+                    let mut target = std::fs::File::create(destination)?;
+                    std::io::copy(&mut source, &mut target)
+                })
+                .await
+                .map_err(std::io::Error::other)?
+            } else {
+                tokio::fs::copy(index, destination).await
+            };
             review.temporary = Some(temp);
             if let Err(error) = copied {
                 if error.kind() != std::io::ErrorKind::NotFound {
@@ -181,7 +410,11 @@ impl<'a> Review<'a> {
         } else {
             &[]
         };
-        let mut cmd = workspace_git_with_config(self.worktree, config, args);
+        let directory = self
+            .verified
+            .as_ref()
+            .map_or(self.worktree, VerifiedCheckout::checkout);
+        let mut cmd = checkout_git(directory, self.verified.as_ref(), config, args);
         cmd.env("GIT_OPTIONAL_LOCKS", "0").env("LC_ALL", "C");
         if let Some(temp) = &self.temporary {
             cmd.env(
@@ -194,6 +427,25 @@ impl<'a> Review<'a> {
             );
         }
         cmd
+    }
+
+    async fn manifest(&self) -> Result<Vec<ChangedFile>, AcpError> {
+        let ((names, names_truncated), (counts, counts_truncated)) = tokio::try_join!(
+            git_prefix(
+                self.command(&["diff", "--name-status", "-z", &self.base, "--"]),
+                MAX_MANIFEST_BYTES
+            ),
+            git_prefix(
+                self.command(&["diff", "--numstat", "-z", &self.base, "--"]),
+                MAX_MANIFEST_BYTES
+            ),
+        )?;
+        if names_truncated || counts_truncated {
+            return Err(AcpError::Git(
+                "The changed-file manifest exceeds the review limit.".into(),
+            ));
+        }
+        Ok(changed_files(&names, &counts))
     }
 
     async fn summary(&self, integration_branch: &str) -> Result<SessionDiffSummary, AcpError> {
@@ -339,6 +591,115 @@ mod tests {
         ensure_session_integration_worktree, git_change, git_output, init_git_repo,
     };
 
+    #[test]
+    fn changed_file_manifest_preserves_renames_and_binary_files() {
+        let names = "A\0created.txt\0R100\0old.rs\0new.rs\0M\0image.png\0";
+        let stats = "2\t0\tcreated.txt\0".to_owned() + "0\t0\t\0old.rs\0new.rs\0-\t-\timage.png\0";
+        let files = changed_files(names, &stats);
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].additions, 2);
+        assert_eq!(files[1].old_path.as_deref(), Some("old.rs"));
+        assert_eq!(files[1].path, "new.rs");
+        assert!(files[2].binary);
+    }
+
+    #[tokio::test]
+    async fn managed_review_explicitly_pins_the_verified_checkout_and_metadata() {
+        let project = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(project.path()).unwrap();
+        init_git_repo(&root).await.unwrap();
+        let checkout = ensure_session_integration_worktree(&root, "review-boundary")
+            .await
+            .unwrap();
+        let review = Review::open(&root, &checkout.path, None, Some(&checkout.base_commit_sha))
+            .await
+            .unwrap();
+        let verified = review.verified.as_ref().unwrap();
+        let command = review.command(&["diff", "HEAD"]);
+        let args = command.as_std().get_args().collect::<Vec<_>>();
+        for (option, path) in [
+            ("--git-dir", verified.git_dir()),
+            ("--work-tree", verified.checkout()),
+        ] {
+            assert!(args.windows(2).any(|pair| {
+                pair[0] == option && pair[1] == dunce::simplified(path).as_os_str()
+            }));
+        }
+    }
+
+    #[tokio::test]
+    async fn per_file_diff_returns_both_sides_for_each_change_kind() {
+        let project = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(project.path()).unwrap();
+        for (name, content) in [
+            ("modified.txt", "old content"),
+            ("old-name.txt", "renamed file"),
+            ("removed.txt", "removed content"),
+        ] {
+            std::fs::write(root.join(name), content).unwrap();
+        }
+        init_git_repo(&root).await.unwrap();
+        let checkout = ensure_session_integration_worktree(&root, "file-diff")
+            .await
+            .unwrap();
+        std::fs::write(checkout.path.join("added.txt"), "new file").unwrap();
+        std::fs::write(checkout.path.join("modified.txt"), "new content").unwrap();
+        std::fs::write(checkout.path.join("bytes.bin"), [0, 42, 0]).unwrap();
+        git_change(&checkout.path, &["mv", "old-name.txt", "renamed.txt"])
+            .await
+            .unwrap();
+        git_change(&checkout.path, &["rm", "removed.txt"])
+            .await
+            .unwrap();
+
+        for (name, prior, current, old_path) in [
+            ("added.txt", None, Some("new file"), None),
+            (
+                "modified.txt",
+                Some("old content"),
+                Some("new content"),
+                None,
+            ),
+            (
+                "renamed.txt",
+                Some("renamed file"),
+                Some("renamed file"),
+                Some("old-name.txt"),
+            ),
+            ("removed.txt", Some("removed content"), None, None),
+            ("bytes.bin", None, None, None),
+        ] {
+            let file = get_file_diff(
+                &root,
+                &checkout.path,
+                None,
+                Some(&checkout.base_commit_sha),
+                &checkout.branch,
+                name,
+            )
+            .await
+            .unwrap();
+            assert_eq!(file.path, name);
+            assert_eq!(file.old_path.as_deref(), old_path);
+            assert_eq!(file.original_content.as_deref(), prior);
+            assert_eq!(file.modified_content.as_deref(), current);
+            assert_eq!(file.binary, name == "bytes.bin");
+            assert!(!file.truncated);
+        }
+        assert!(
+            get_file_diff(
+                &root,
+                &checkout.path,
+                None,
+                Some(&checkout.base_commit_sha),
+                &checkout.branch,
+                "../outside.txt"
+            )
+            .await
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn review_includes_untracked_files_outside_a_sparse_index_cone() {
         let project = tempfile::tempdir().unwrap();
@@ -417,6 +778,50 @@ mod tests {
         assert!(report.unified_diff.contains("+new file"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn per_file_review_shows_symlink_patch_without_reading_its_target() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        init_git_repo(root).await.unwrap();
+        std::os::unix::fs::symlink("previous-target", root.join("link")).unwrap();
+        git_change(root, &["add", "link"]).await.unwrap();
+        git_change(
+            root,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@localhost",
+                "commit",
+                "-m",
+                "Add a link",
+            ],
+        )
+        .await
+        .unwrap();
+        let checkout = ensure_session_integration_worktree(root, "links")
+            .await
+            .unwrap();
+        std::fs::remove_file(checkout.path.join("link")).unwrap();
+        std::os::unix::fs::symlink("next-target", checkout.path.join("link")).unwrap();
+        let diff = get_file_diff(
+            root,
+            &checkout.path,
+            Some("main"),
+            Some("HEAD"),
+            &checkout.branch,
+            "link",
+        )
+        .await
+        .unwrap();
+        assert!(diff.unified_diff.contains("+next-target"));
+        assert!(diff.unified_diff.contains("-previous-target"));
+        assert!(!diff.binary);
+        assert!(diff.original_content.is_none());
+        assert!(diff.modified_content.is_none());
+    }
+
     #[tokio::test]
     async fn review_limits_the_patch_and_leaves_large_new_files_out_of_git_storage() {
         let project = tempfile::tempdir().unwrap();
@@ -473,6 +878,19 @@ mod tests {
         assert!(report.unified_diff.len() <= MAX_DIFF_BYTES);
         assert_eq!(report.diff_stat.files_changed, 2);
         assert_eq!(report.diff_stat.insertions, 50_000);
+        assert_eq!(report.files.len(), 2);
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|file| file.path == "binary" && file.binary)
+        );
+        assert!(
+            report
+                .files
+                .iter()
+                .any(|file| file.path == "notes" && file.additions == 50_000)
+        );
         let summary = get_session_diff_summary(
             root,
             worktree,

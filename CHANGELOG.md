@@ -2,9 +2,41 @@
 
 ## Unreleased
 
-- Add a Windows Store submission script and manual workflow with AppX validation, receipts for resuming uploads, and a read-only Partner Center credential check.
+## 1.3.0
 
+Meta-Harness 1.3.0 adds workspace file editing, dockable diff review, transcript search, and more control over agent turns. It also lets Antigravity open pseudo-terminals in Docker.
+
+### Install or upgrade
+
+- **Apple Silicon**. Download the unsigned `meta-harness-desktop-macos-arm64.dmg` from the release assets. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.3.0/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.3.0` and back up persistent volumes before upgrading. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.3.0/docs/REMOTE.md)
+- **Windows x64**. Install from the Microsoft Store. The update becomes available after certification, and the signed AppX is attached to the GitHub release after Store publication. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
+
+### Changes
+
+- Allow Antigravity and other Docker workers to open pseudo-terminals while retaining workspace file restrictions.
+- Keep attachments available in attachment-only messages, forked chats, and read-only side chats.
+- Preserve file edits and review selections during background saves and refreshes. Index chat replies for search when streaming finishes.
+- Keep the default reasoning effort selectable, dismiss Sketchboard menus from the keyboard, and update open code previews and Web Shell when the device appearance changes.
+- Harden Git review, desktop IPC, skill reads, SSH opt-in, workspace capabilities, preview paths, and read-only turns.
+- Search messages across chats and jump to results. Browse workspace files, use Quick Open, and review individual changes in a dockable diff tab.
+- Choose or switch the agent in a read-only side chat, confirm orchestrator dispatches, and cancel an individual agent turn.
+- Checkpoint inline file edits, add downloadable non-image attachments, and export Markdown transcripts.
+- Add system appearance, connection status, session activity indicators, and shortcuts for common workspace actions.
+- Add a Windows Store submission script and GitHub Actions workflow with AppX validation, receipts for resuming uploads, and a read-only Partner Center credential check.
 - Run Playwright checks for chat, side chats, file previews, Project Memory, worktree settings, and Sketchboard navigation in desktop and mobile browser profiles on all three CI platforms.
+
+## 1.2.1
+
+Meta-Harness 1.2.1 improves mobile workspace navigation, Sketchboard editing, and worktree settings.
+
+### Install or upgrade
+
+- **Apple Silicon** — Download the unsigned `meta-harness-desktop-macos-arm64.dmg` from the release assets. Follow the [installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.2.1/README.md#install-on-apple-silicon).
+- **Linux AMD64 and ARM64** — Use `ghcr.io/pan2013e/meta-harness:1.2.1` and follow the [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.2.1/docs/REMOTE.md). Back up persistent volumes before upgrading.
+- **Windows x64** — Install through the [Microsoft Store](https://apps.microsoft.com/detail/9NJWR5NG65RC). The signed AppX is attached after Microsoft publishes the matching Store version.
+
+### Changes
 
 - Keep the iOS workspace usable through rotation, wrap long Project Memory entries, center the mobile Send icon, and group Pull from upstream with project actions.
 - Remember per-chat model and effort choices in the browser. Use group-chat message rows, model controls, and turn Steps in side chats.

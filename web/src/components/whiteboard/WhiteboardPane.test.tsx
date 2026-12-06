@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../api/client";
-import { useAppStore } from "../../store/useAppStore";
+import { createAppStore, useAppStore } from "../../store/useAppStore";
 import type { ChatMessage, WhiteboardDetail } from "../../types/api";
 import { MessageRow } from "../chat/MessageRow";
 import { switchToolLabel } from "../drawer/trajectory";
@@ -154,6 +154,55 @@ describe("WhiteboardPane and integrations", () => {
     cleanup();
     vi.restoreAllMocks();
     vi.useRealTimers();
+  });
+
+  it("dismisses toolbar dropdowns and restores focus on Escape", async () => {
+    vi.spyOn(api, "listWhiteboardRevisions").mockResolvedValue({ revisions: [] });
+    render(<WhiteboardPane />);
+    const boardMenu = screen.getByRole("button", { name: /^Auth Design/ });
+    const history = screen.getByTitle("Revision history");
+    const exportMenu = screen.getByTitle("Export Sketchboard");
+    for (const trigger of [boardMenu, exportMenu]) {
+      trigger.focus();
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      fireEvent.keyDown(trigger, { key: "Escape" });
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(trigger);
+    }
+    await act(async () => { fireEvent.click(history); });
+    expect(history.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.pointerDown(document.body);
+    expect(history.getAttribute("aria-expanded")).toBe("false");
+  }, 15_000);
+
+  it("opens a Quick Session board without letting a stale load reclaim the active tab", async () => {
+    const store = createAppStore();
+    const board = makeBoard({ id: "quick-board", project_id: null, session_id: "quick-session" });
+    const boardTab = {
+      kind: "whiteboard", id: "whiteboard:quick-board", boardId: board.id,
+      projectId: null, sessionId: "quick-session", title: "Quick board",
+    } as const;
+    const foreground = { kind: "port", id: "port:foreground", sessionId: "s_1", port: 4173, path: "/", title: "Preview" } as const;
+    const selectProject = vi.fn(async (projectId: string | null) => {
+      store.setState({ activeProjectId: projectId });
+    });
+    const selectWhiteboard = vi.fn(async () => { store.setState({ activeWhiteboard: board }); });
+    store.setState({ activeProjectId: "proj_1", workspaceTabs: [boardTab, foreground], selectProject, selectWhiteboard });
+
+    await store.getState().activateTab(boardTab.id);
+    expect(selectProject).toHaveBeenCalledWith(null, "quick-session");
+    expect(selectWhiteboard).toHaveBeenCalledWith(board.id);
+    expect(store.getState().activeTabId).toBe(boardTab.id);
+
+    let complete!: () => void;
+    selectWhiteboard.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+    store.setState({ activeSession: { ...useAppStore.getState().activeSession!, id: "quick-session", project_id: null } });
+    const slow = store.getState().activateTab(boardTab.id);
+    await store.getState().activateTab(foreground.id);
+    complete();
+    await slow;
+    expect(store.getState().activeTabId).toBe(foreground.id);
   });
 
   it("persists a card at the pointer-up coordinates and ignores cancelled drags", async () => {

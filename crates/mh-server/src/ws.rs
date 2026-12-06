@@ -138,6 +138,50 @@ fn trajectory_subscriptions(
     turns
 }
 
+pub(crate) async fn publish_session_activity(
+    engine: std::sync::Weak<mh_switch::SwitchEngine>,
+    mut events: tokio::sync::broadcast::Receiver<WsEvent>,
+) {
+    use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+    loop {
+        let first = match events.recv().await {
+            Ok(event) => event,
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => return,
+        };
+        let mut sessions = HashSet::new();
+        sessions.extend(activity_session(&first).map(str::to_owned));
+        for _ in 0..127 {
+            match events.try_recv() {
+                Ok(event) => sessions.extend(activity_session(&event).map(str::to_owned)),
+                Err(TryRecvError::Lagged(_)) => continue,
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+        if let Some(engine) = engine.upgrade() {
+            for session in sessions {
+                engine.publish_session_activity(&session).await;
+            }
+        } else {
+            return;
+        }
+    }
+}
+
+fn activity_session(event: &WsEvent) -> Option<&str> {
+    match event {
+        WsEvent::ChatMessageCreated { message } | WsEvent::ChatMessageCompleted { message } => {
+            Some(&message.session_id)
+        }
+        WsEvent::MemberStatusChanged { session_id, .. }
+        | WsEvent::PermissionResolved { session_id, .. }
+        | WsEvent::SwitchHopLimitPaused { session_id, .. }
+        | WsEvent::SwitchDispatchDecided { session_id, .. } => Some(session_id),
+        WsEvent::PermissionRequested { prompt } => Some(&prompt.session_id),
+        _ => None,
+    }
+}
+
 fn should_forward(
     ev: &WsEvent,
     active_session: Option<&str>,
@@ -182,7 +226,8 @@ fn should_forward(
                 session_id.as_deref()
             }
         }
-        WsEvent::QuotaUpdated { .. }
+        WsEvent::SessionActivityUpdated { .. }
+        | WsEvent::QuotaUpdated { .. }
         | WsEvent::MemoryJobCurated { .. }
         | WsEvent::MemoryFactUpdated { .. }
         | WsEvent::ActivityNotification { .. }
@@ -262,6 +307,25 @@ mod tests {
         };
         assert!(should_forward(&quick_ev, Some("q1"), &empty));
         assert!(!should_forward(&quick_ev, Some("q2"), &empty));
+    }
+
+    #[test]
+    fn activity_summary_is_forwarded_to_inactive_authenticated_tabs() {
+        let activity = WsEvent::SessionActivityUpdated {
+            activity: mh_core::SessionActivity {
+                session_id: "background".into(),
+                project_id: Some("project".into()),
+                active_turn_count: 1,
+                pending_permission_count: 1,
+                pending_question_count: 0,
+                hop_paused: false,
+                latest_msg_seq: 5,
+            },
+        };
+        let subscriptions = HashSet::new();
+        for active in [None, Some("foreground"), Some("background")] {
+            assert!(should_forward(&activity, active, &subscriptions));
+        }
     }
 
     #[test]

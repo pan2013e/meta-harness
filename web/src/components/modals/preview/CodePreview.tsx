@@ -1,21 +1,29 @@
 import { useEffect, useRef } from "react";
-import { Uri, editor } from "monaco-editor/editor/editor.api.js";
+import { editor, Range } from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/basic-languages/monaco.contribution.js";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
-import { useAppStore } from "../../../store/useAppStore";
+import type { FileLocation } from "../../../store/useAppStore";
+import { useEffectiveTheme } from "../../common/useEffectiveTheme";
 
 globalThis.MonacoEnvironment ??= { getWorker: () => new EditorWorker() };
 
-export default function CodePreview({ value, language, filename }: {
+export default function CodePreview({ value, language, filename, location, onChange, readOnly }: {
   value: string;
   language: string;
   filename: string;
+  location?: FileLocation;
+  onChange?: (text: string) => void;
+  readOnly?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
-  const theme = useAppStore((state) => state.theme);
+  const change = useRef(onChange);
+  useEffect(() => { change.current = onChange; }, [onChange]);
+  const locked = readOnly ?? onChange === undefined;
+  const code = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const theme = useEffectiveTheme();
   useEffect(() => {
     if (!host.current) return;
-    const model = editor.createModel(value, language, Uri.from({ scheme: "inmemory", path: "/" + filename }));
+    const model = editor.createModel(value, language);
     const instance = editor.create(host.current, {
       model,
       ariaLabel: filename,
@@ -27,11 +35,29 @@ export default function CodePreview({ value, language, filename }: {
       wordWrap: "on",
       fontSize: 12,
     });
+    const subscription = model.onDidChangeContent(() => change.current?.(model.getValue()));
+    code.current = instance;
     return () => {
+      code.current = null;
+      subscription.dispose();
       instance.dispose();
       model.dispose();
     };
   }, [filename, language, value]);
+  useEffect(() => {
+    code.current?.updateOptions({ readOnly: locked, domReadOnly: locked });
+  }, [filename, language, locked, value]);
+  useEffect(() => {
+    const instance = code.current;
+    const model = instance?.getModel();
+    if (!instance || !model || !location) return;
+    const start = model.validatePosition({ lineNumber: location.startLine, column: location.column ?? 1 });
+    const endLine = model.validatePosition({ lineNumber: location.endLine ?? start.lineNumber, column: 1 }).lineNumber;
+    const selection = new Range(start.lineNumber, start.column, location.endLine ? endLine : start.lineNumber,
+      location.endLine ? model.getLineMaxColumn(endLine) : start.column);
+    instance.setSelection(selection);
+    instance.revealRangeInCenter(selection);
+  }, [filename, language, location, value]);
   useEffect(() => {
     editor.setTheme(theme === "daylight" ? "vs" : "vs-dark");
   }, [theme]);

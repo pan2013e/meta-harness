@@ -500,6 +500,8 @@ impl WorkspaceBroker {
             return Err(AcpError::PermissionDenied("SSH terminal commands require an unrestricted member and a directory inside its worktree.".into()));
         }
         let auto_approved = self.ctx.permission_policy == PermissionPolicy::ApproveForMe
+            && !path_scoped
+            && !cfg!(windows)
             && params.env.is_empty()
             && matches!(full_cmd.as_str(), "pwd" | "Get-Location" | "git --version");
         let approval_key = if !params.args.is_empty() && params.env.is_empty() && cwd_inside {
@@ -1931,6 +1933,46 @@ mod tests {
         .await
         .unwrap();
         assert!(waited.is_ok() && stopped.is_ok());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_shell_command_requires_approval_even_for_a_read_only_command_name() {
+        let fixture = tempfile::tempdir().unwrap();
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                session_id: "s1".into(),
+                member_handle: "fixture".into(),
+                project_root: fixture.path().to_path_buf(),
+                member_worktree: fixture.path().to_path_buf(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::ApproveForMe,
+                active_turn_id: Arc::new(RwLock::new(Some("turn".into()))),
+                rules: Default::default(),
+                effective_scope: Default::default(),
+                fs_isolation: None,
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+        let error = broker
+            .handle_terminal_create(TerminalCreateParams {
+                session_id: "s1".into(),
+                command: "git --version".into(),
+                args: Vec::new(),
+                cwd: None,
+                env: Vec::new(),
+                output_byte_limit: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AcpError::PermissionDenied(message) if message == "cancelled by user")
+        );
     }
 
     #[tokio::test]

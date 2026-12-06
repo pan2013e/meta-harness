@@ -1,6 +1,6 @@
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ChevronDown,
@@ -12,13 +12,15 @@ import {
   Loader2,
   MessageSquare,
 } from "lucide-react";
-import { chatAdapterAvailable, composerDraftKey, type ComposerDraft } from "../../store/useAppStore";
+import { chatAdapterAvailable, composerDraftKey, useAppStore, type ComposerDraft } from "../../store/useAppStore";
 import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
 import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
 import { MessageRow } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
+
+const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
 
 const NO_CONSULT_REPLIES: ChatMessage[] = [];
 const NO_NOTES: string[] = [];
@@ -134,6 +136,17 @@ export function ChatPane() {
     remoteAccess: state.remoteAccess,
     memberStatuses: state.memberStatuses,
   })));
+  const messageJump = useChatStore((state) => state.messageJump);
+  const attemptedHistory = useRef<{ jump: typeof messageJump; before?: number }>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [highlightedMessage, setHighlightedMessage] = useState<string | null>(null);
+  const [jumpVisibility, retryMessageJump] = useState(0);
+
+  useEffect(() => {
+    if (highlightedMessage === null) return;
+    const timeout = window.setTimeout(() => setHighlightedMessage(null), 3_000);
+    return () => window.clearTimeout(timeout);
+  }, [highlightedMessage]);
   const pending = useChatStore((state) => state.composerDrafts[composerDraftKey(state.activeSession?.id, state.activeProjectId)]?.pending);
   const pendingMessage = pending && !messages.some((message) => message.metadata.client_message_id === pending.id)
     ? pending : null;
@@ -226,6 +239,42 @@ export function ChatPane() {
     scrollEndThreshold: 80,
   });
 
+  useEffect(() => {
+    if (!activeSession || messageJump?.sessionId !== activeSession.id) return;
+    const pane = paneRef.current;
+    if (pane?.closest("[hidden], [inert]")) {
+      const observer = new MutationObserver(() => {
+        if (!pane.closest("[hidden], [inert]")) retryMessageJump((value) => value + 1);
+      });
+      for (let ancestor: HTMLElement | null = pane; ancestor; ancestor = ancestor.parentElement) {
+        observer.observe(ancestor, { attributes: true, attributeFilter: ["hidden", "inert"] });
+      }
+      return () => observer.disconnect();
+    }
+    const match = visibleMessages.findIndex((message) => message.id === messageJump.messageId ||
+      repliesByParent.get(message.id)?.some(({ id }) => id === messageJump.messageId));
+    if (match >= 0) {
+      setHighlightedMessage(visibleMessages[match].id);
+      requestAnimationFrame(() => virtualizer.scrollToIndex(match, { align: "center" }));
+      chatStore.setState({ messageJump: null });
+      if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
+    } else if (hasOlderMessages && !loadingOlderMessages && !sessionLoading &&
+        (messages[0]?.seq ?? Infinity) > messageJump.seq) {
+      const before = messages[0]?.seq;
+      if (attemptedHistory.current?.jump === messageJump && attemptedHistory.current.before === before) {
+        chatStore.setState({ messageJump: null });
+        if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
+        return;
+      }
+      attemptedHistory.current = { jump: messageJump, before };
+      void loadOlderMessages();
+    } else if (!loadingOlderMessages && !sessionLoading) {
+      chatStore.setState({ messageJump: null });
+      if (useAppStore.getState().messageJump === messageJump) useAppStore.setState({ messageJump: null });
+    }
+  }, [activeSession, chatStore, hasOlderMessages, jumpVisibility, loadOlderMessages, loadingOlderMessages, messageJump,
+      messages, repliesByParent, sessionLoading, virtualizer, visibleMessages]);
+
   const viewSourceTurn = useCallback((turnId: string) => {
     const reply = replyByTurn.get(turnId);
     if (reply) {
@@ -243,6 +292,14 @@ export function ChatPane() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || paneRef.current?.closest("[hidden], [inert]") || document.querySelector("dialog[open], [aria-modal=true]") ||
           (e.target instanceof Element && e.target.closest(".xterm"))) return;
+      if (activeSession && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+        if (e.target instanceof Node && !paneRef.current?.contains(e.target) &&
+            e.target !== document.body) return;
+        if (e.target instanceof Element && e.target.closest(".monaco-editor")) return;
+        e.preventDefault();
+        setSearchOpen(true);
+        return;
+      }
       if (!activeSession || pendingPermissions.length !== 1) return;
       const top = pendingPermissions[0];
       if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat ||
@@ -429,6 +486,11 @@ export function ChatPane() {
           ) : sessionLoading && (
             <p role="status" className="shrink-0 px-4 py-1 text-center text-xs text-ink-muted">Refreshing chat…</p>
           )}
+          {searchOpen && <Suspense fallback={null}><ChatSearch key={activeSession.id} sessionId={activeSession.id}
+            onClose={() => { setSearchOpen(false); setHighlightedMessage(null); }}
+            onSelect={(result) => chatStore.setState({ messageJump: {
+              sessionId: result.session_id, messageId: result.message_id, seq: result.seq,
+            } })} /></Suspense>}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}
@@ -469,6 +531,7 @@ export function ChatPane() {
                     <div
                       key={msg.id}
                       data-index={vItem.index}
+                      className={highlightedMessage === msg.id ? "rounded bg-brand-soft/60" : undefined}
                       ref={virtualizer.measureElement}
                       style={{
                         position: "absolute",
@@ -523,7 +586,7 @@ export function ChatPane() {
                     onClick={() => void continueHopChain(hopPaused.chain_id)}
                     className="px-3 py-1 rounded-lg bg-amber-500 text-zinc-950 font-semibold"
                   >
-                    Continue (+6 hops)
+                    Continue (+{activeSession?.max_hops ?? 6} hops)
                   </button>
                   <button
                     type="button"

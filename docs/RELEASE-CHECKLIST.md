@@ -10,6 +10,8 @@ The owner authorized publication of 1.1.1 on December 5, 2026. The [candidate CI
 
 The owner authorized merging PR #28 and publishing v1.3.0 on December 7, 2026. Candidate verification covers the Windows, macOS, and Linux CI matrix, including FUSE, loopback OpenSSH, browser profiles, and Docker PTY access. The native Electron smoke passed on hosted macOS and a standard-user Windows desktop. Live provider sign-ins, clean-machine package upgrades, and a deployment soak remain unverified. Virtual worktrees and SSH workspaces remain Beta. [Candidate verification](https://github.com/pan2013e/meta-harness/pull/28#issuecomment-7476843193)
 
+The owner authorized merging PR #32 and publishing v1.4.0 on December 7, 2026. Candidate CI records the automated checks, including a registry fixture that verifies unchanged Docker layers by digest. Live provider sign-ins, clean-machine upgrades, and a deployment soak remain unverified for this release. [Candidate verification](https://github.com/pan2013e/meta-harness/pull/32/checks)
+
 ## Candidate and CI
 
 - [ ] When running a soak, record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades.

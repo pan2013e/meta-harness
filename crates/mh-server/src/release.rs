@@ -25,6 +25,10 @@ const RELEASES_URL: &str = "https://github.com/pan2013e/meta-harness/releases";
 const LATEST_URL: &str = "https://api.github.com/repos/pan2013e/meta-harness/releases/latest";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(8 * 60);
+
+#[cfg(any(test, target_os = "macos"))]
+mod macos_update;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseError {
@@ -107,6 +111,30 @@ struct Asset {
     url: String,
     size: u64,
     digest: [u8; 32],
+}
+
+impl GithubAsset {
+    fn verified(&self, tag: &str) -> Option<Asset> {
+        if self.state != "uploaded"
+            || !(1..=MAX_DOWNLOAD_BYTES).contains(&self.size)
+            || !self
+                .name
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || b".-_".contains(&ch))
+        {
+            return None;
+        }
+        let digest = hex::decode(self.digest.as_deref()?.strip_prefix("sha256:")?)
+            .ok()?
+            .try_into()
+            .ok()?;
+        Some(Asset {
+            url: format!("{RELEASES_URL}/download/{tag}/{}", self.name),
+            name: self.name.clone(),
+            size: self.size,
+            digest,
+        })
+    }
 }
 
 pub fn is_release_build() -> bool {
@@ -198,7 +226,7 @@ async fn check(http: &Client, kind: ArtifactKind) -> Result<(UpdateCheck, Option
         return Ok((unsupported_update(), None));
     };
     inspect_release(
-        latest_release(http).await?,
+        latest_release(http).await?.as_ref(),
         &Version::parse(VERSION)?,
         &filename,
     )
@@ -302,7 +330,7 @@ async fn check_container() -> Result<UpdateCheck> {
 }
 
 fn inspect_release(
-    release: Option<GithubRelease>,
+    release: Option<&GithubRelease>,
     current: &Version,
     filename: &str,
 ) -> Result<(UpdateCheck, Option<Asset>)> {
@@ -321,28 +349,11 @@ fn inspect_release(
         let bundle = filename
             .ends_with(".appx")
             .then(|| format!("{filename}bundle"));
-        release.assets.into_iter().find_map(|asset| {
-            if (asset.name != filename && bundle.as_deref() != Some(&asset.name))
-                || asset.state != "uploaded"
-                || asset.size == 0
-                || asset.size > MAX_DOWNLOAD_BYTES
-            {
-                return None;
-            }
-            let digest = hex::decode(asset.digest?.strip_prefix("sha256:")?)
-                .ok()?
-                .try_into()
-                .ok()?;
-            Some(Asset {
-                url: format!(
-                    "https://github.com/{REPOSITORY}/releases/download/{}/{}",
-                    release.tag_name, asset.name
-                ),
-                name: asset.name,
-                size: asset.size,
-                digest,
-            })
-        })
+        release
+            .assets
+            .iter()
+            .filter(|asset| asset.name == filename || bundle.as_deref() == Some(&asset.name))
+            .find_map(|asset| asset.verified(&release.tag_name))
     } else {
         None
     };
@@ -363,10 +374,15 @@ fn inspect_release(
     ))
 }
 
-async fn download(http: &Client, asset: &Asset, destination: &Path) -> Result<()> {
+async fn download(
+    http: &Client,
+    asset: &Asset,
+    destination: &Path,
+    timeout: Duration,
+) -> Result<()> {
     let mut response = http
         .get(Url::parse(&asset.url).map_err(with_context("Invalid release download URL"))?)
-        .timeout(Duration::from_secs(8 * 60))
+        .timeout(timeout)
         .send()
         .await
         .map_err(with_context("Could not download the release"))?
@@ -456,7 +472,7 @@ pub async fn update_cli(check_only: bool) -> Result<()> {
                 .tempdir_in(install_dir)?;
             println!("Downloading and verifying Meta-Harness {version}…");
             let binary = staging.path().join(&asset.name);
-            download(&http, &asset, &binary).await?;
+            download(&http, &asset, &binary, DOWNLOAD_TIMEOUT).await?;
             std::fs::set_permissions(&binary, std::fs::metadata(&exe)?.permissions())?;
             replace_installed_binary(&exe, &binary, staging)?;
             println!(
@@ -504,7 +520,17 @@ fn replace_installed_binary(exe: &Path, binary: &Path, staging: tempfile::TempDi
 pub async fn stage_desktop_update(expected_version: &str) -> Result<PathBuf> {
     require_release_build()?;
     let http = github_client()?;
-    let (report, asset) = check(&http, ArtifactKind::Desktop).await?;
+    let current = Version::parse(VERSION)?;
+    let filename = artifact_name(
+        ArtifactKind::Desktop,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
+    .ok_or_else(|| {
+        ReleaseError::Invalid("Desktop updates are unavailable on this platform.".into())
+    })?;
+    let release = latest_release(&http).await?;
+    let (report, asset) = inspect_release(release.as_ref(), &current, &filename)?;
     if report.latest_version.as_deref() != Some(expected_version) {
         return Err(ReleaseError::Invalid(
             "The GitHub release changed. Check for updates again.".into(),
@@ -516,8 +542,24 @@ pub async fn stage_desktop_update(expected_version: &str) -> Result<PathBuf> {
     let staging = tempfile::Builder::new()
         .prefix("meta-harness-update-")
         .tempdir()?;
-    download(&http, &asset, &staging.path().join(&asset.name)).await?;
-    Ok(staging.keep().join(asset.name))
+    // On macOS the system temporary directory can be rooted at the /var alias.
+    // Resolve our own directory before passing the installer to scoped file APIs.
+    let destination = mh_core::normalize_path(staging.path())?.join(&asset.name);
+    #[cfg(target_os = "macos")]
+    let staged = if filename == "meta-harness-desktop-macos-arm64.dmg"
+        && let Some(release) = &release
+    {
+        macos_update::stage(&http, release, &current, &destination).await
+    } else {
+        false
+    };
+    #[cfg(not(target_os = "macos"))]
+    let staged = false;
+    if !staged {
+        download(&http, &asset, &destination, DOWNLOAD_TIMEOUT).await?;
+    }
+    let _ = staging.keep();
+    Ok(destination)
 }
 
 pub fn install_cli(bin_dir: Option<PathBuf>) -> Result<()> {
@@ -663,13 +705,13 @@ mod tests {
                 UpdateStatus::Available,
             ),
         ] {
-            let (report, asset) = inspect_release(release, &current, &name).unwrap();
+            let (report, asset) = inspect_release(release.as_ref(), &current, &name).unwrap();
             assert_eq!(report.status, expected);
             assert_eq!(asset.is_some(), expected == UpdateStatus::Available);
         }
         assert!(
             inspect_release(
-                Some(parse("v0.6.0-beta.1", &name, Some(&good_digest))),
+                Some(&parse("v0.6.0-beta.1", &name, Some(&good_digest))),
                 &current,
                 &name
             )
@@ -678,7 +720,7 @@ mod tests {
         let appx = artifact_name(ArtifactKind::Desktop, "windows", "x86_64").unwrap();
         let bundle = format!("{appx}bundle");
         let (report, asset) = inspect_release(
-            Some(parse("v0.5.10", &bundle, Some(&good_digest))),
+            Some(&parse("v0.5.10", &bundle, Some(&good_digest))),
             &current,
             &appx,
         )

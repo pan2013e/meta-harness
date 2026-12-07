@@ -27,7 +27,7 @@ jobs:
       - run: rustup update stable
       - run: rustup component add rustfmt clippy
       - run: node scripts/version.mjs --check
-      - run: node --test desktop/main.test.cjs
+      - run: node --test desktop/main.test.cjs scripts/update-container.test.mjs scripts/check-container-layers.test.mjs
       - name: Test the Microsoft Store submission script
         if: runner.os == 'Windows'
         shell: pwsh
@@ -48,6 +48,7 @@ jobs:
           trap 'rm -rf -- "$deployment"' EXIT
           docker buildx build --target deployment --output "type=local,dest=$deployment" .
           bash scripts/test-deployment-compose.sh "$deployment"
+          bash scripts/test-container-refresh.sh
       - name: Prepare Linux FUSE and loopback SSH tests
         if: runner.os == 'Linux'
         shell: bash

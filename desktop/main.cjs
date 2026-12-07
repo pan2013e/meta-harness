@@ -338,7 +338,7 @@ async function prepareDesktopUpdate(event, version) {
     const download = promisify(execFile)(nativeBinary, ["stage-desktop-update", "--version", version], {
       windowsHide: true,
       env: nativeEnvironment(),
-      timeout: 9 * 60 * 1000,
+      timeout: (process.platform === "darwin" ? 19 : 9) * 60 * 1000,
       maxBuffer: 64 * 1024,
     });
     updateDownloader = download.child;

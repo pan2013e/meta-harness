@@ -2,9 +2,24 @@
 
 ## Unreleased
 
+## 1.4.0
+
+Meta-Harness 1.4.0 adds project file browsing without an active chat, refines the workbench and editor controls, and makes updates smaller on Apple Silicon and Docker.
+
+### Install or upgrade
+
+- **Apple Silicon**. Use **Update and Quit** in the desktop app, or download the unsigned DMG from the release assets. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.4.0/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.4.0`. The deployment bundle includes the host update helper. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.4.0/docs/REMOTE.md#update-a-deployment)
+- **Windows x64**. Install from the Microsoft Store. The update becomes available after certification. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
+
+### Changes
+
 - Unify workbench form controls (`Select`, `Switch`, `Checkbox`, `SearchInput`, `Disclosure`), group Settings navigation, slim down file and side-chat headers, show full code block language labels, add desktop tab-bar separation, fold mobile header controls into a menu, optically center the mobile Send button, and streamline browser project actions.
 - Keep `Files` browsing and `Ctrl+P` Quick Open accessible in read-only mode when a local project has no active chats (`/api/projects/{id}/tree`, `/files-index`, `/files/{*path}`).
 - Add Monaco editor font-size configuration, opt-in auto-save for edited workspace files, selectable dark themes for **Follow System** appearance, remaining-quota subscription rings, a Keyboard Shortcuts cheatsheet modal, and an automated Playwright UI screenshot review script (`scripts/capture-ui-screenshots.mjs`).
+- Use smaller macOS update downloads automatically when a matching cached installer is available.
+- Reuse Docker runtime and harness layers across app releases.
+- Refresh bundled Docker harnesses under an existing version tag. Detect changed images by ID and restore the prior image if replacement fails.
 - Preserve existing package IDs when updating or resuming a Microsoft Store submission.
 - Encrypt detailed Partner Center validation errors when diagnosing a rejected Store update.
 - Resume a Microsoft Store submission with its verified AppX and receipt. Update the Partner Center draft before uploading the package archive.

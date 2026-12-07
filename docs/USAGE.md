@@ -345,7 +345,7 @@ In Docker web shells, the Bash prompt shows `Integration`, `@member` or `Workspa
 ### Updates and removal
 
 - **Windows desktop.** The Microsoft Store manages updates. Remove the app in **Settings → Apps → Installed apps**. To move from an older EXE installation to the Store build, install the Store package.
-- **macOS desktop.** Open **Settings → About → Check for updates**. **Update and quit** downloads and verifies the disk image. Drag its app into Applications to replace the existing copy. To uninstall, quit the app and move it to the Trash.
+- **macOS desktop.** Open **Settings → About → Check for updates**. **Update and quit** automatically tries a smaller download when the previous installer is cached and a matching delta is available. Otherwise it downloads a full installer. It verifies the disk image and opens it. Drag the app into Applications to replace the existing copy. To uninstall, quit the app and move it to the Trash.
 - **Docker deployment.** Update the image tag and recreate the services with Docker Compose. [Container updates](REMOTE.md#update-a-deployment)
 - **Standalone binary built from source.** Build the desired tag and run the new binary with `install`, then restart. Use `meta-harness uninstall` to remove the installed copy. If you supplied `--bin-dir` during installation, supply the same directory for removal.
 

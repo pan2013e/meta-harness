@@ -1632,8 +1632,9 @@ async fn apply_worker_ref_transaction(
 mod archive;
 pub(crate) mod files;
 pub use files::{
-    WorkspaceFileEntry, add_workspace_tree_status, commit_file_edit, open_workspace_file,
-    prepare_file_edit, replace_workspace_file, workspace_directory, workspace_file_index,
+    WorkspaceFileEntry, WorkspaceFileOperation, add_workspace_tree_status, commit_file_edit,
+    mutate_workspace_tree, open_workspace_file, prepare_file_edit, replace_workspace_file,
+    workspace_directory, workspace_file_index,
 };
 mod recovery;
 pub(crate) use archive::preserve_upper;

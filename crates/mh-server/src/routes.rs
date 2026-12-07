@@ -3526,6 +3526,59 @@ pub async fn list_workspace_directory(
     Ok(Json(json!({"entries": entries})))
 }
 
+#[derive(Deserialize)]
+pub struct WorkspaceTreeRequest {
+    path: String,
+    #[serde(flatten)]
+    operation: mh_acp::worktree::WorkspaceFileOperation,
+}
+
+pub async fn mutate_workspace_tree(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<WorkspaceTreeRequest>,
+) -> ApiResult<Value> {
+    tokio::spawn(async move {
+        let runtime = state.switch.runtime(&id).await.map_err(map_switch_err)?;
+        let _lifecycle = runtime.lifecycle_lock.lock().await;
+        let busy = || {
+            err_resp(
+                StatusCode::CONFLICT,
+                "Wait for this workspace’s active turns to finish.",
+            )
+        };
+        let _shared = runtime.try_lock_shared_workspace().map_err(|_| busy())?;
+        let _checkout = runtime
+            .integration_checkout
+            .try_write()
+            .map_err(|_| busy())?;
+        let _git = runtime.git_merge_lock.lock().await;
+        let (session, root) = browser_workspace(&state, &id).await?;
+        if session.side_chat_parent_id.is_some() {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "Side chats use a read-only workspace.",
+            ));
+        }
+        let repo = state
+            .switch
+            .resolve_session_repo_root(&session)
+            .map_err(map_switch_err)?;
+        if mh_acp::ssh_worktrees::is_remote(&repo) {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "File tree changes are available in local workspaces.",
+            ));
+        }
+        let path = mh_acp::worktree::mutate_workspace_tree(&root, &body.path, body.operation)
+            .await
+            .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+        Ok(Json(json!({ "renamed_path": path })))
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
 pub async fn workspace_files_index(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,

@@ -4390,6 +4390,72 @@ async fn runtime_reaper_waits_for_the_mock_acp_client_to_hibernate() {
 }
 
 #[tokio::test]
+async fn workspace_tree_mutations_stay_in_the_active_checkout() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = temp.path().join("tree-mutations");
+    std::fs::create_dir(&root).unwrap();
+    let project = engine
+        .store
+        .upsert_project("Tree mutations", root.to_str().unwrap(), false)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(http.post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"isolation_mode":"shared_cwd","members":[{"handle":"codex","adapter_id":"codex"}]}))
+        .send().await.unwrap()).await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let mutate = |body: Value| {
+        http.post(format!("{base}/api/sessions/{sid}/tree"))
+            .json(&body)
+            .send()
+    };
+    successful_ssh_json(
+        mutate(json!({"operation":"new_folder","path":"docs"}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    successful_ssh_json(
+        mutate(json!({"operation":"new_file","path":"docs/draft.md"}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let renamed = successful_ssh_json(
+        mutate(json!({"operation":"rename","path":"docs/draft.md","name":"readme.md"}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(renamed["renamed_path"], "docs/readme.md");
+    assert!(root.join("docs/readme.md").is_file());
+    for operation in [
+        json!({"operation":"new_file","path":"../outside.txt"}),
+        json!({"operation":"rename","path":"docs/readme.md","name":".git"}),
+        json!({"operation":"delete","path":"docs","directory":true}),
+    ] {
+        assert_eq!(
+            mutate(operation).await.unwrap().status(),
+            reqwest::StatusCode::CONFLICT
+        );
+    }
+    assert!(root.join("docs/readme.md").is_file());
+    successful_ssh_json(
+        mutate(json!({"operation":"delete","path":"docs/readme.md","directory":false}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    successful_ssh_json(
+        mutate(json!({"operation":"delete","path":"docs","directory":true}))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(!root.join("docs").exists());
+    server.abort();
+}
+
+#[tokio::test]
 async fn shared_workspace_file_save_waits_for_a_running_agent() {
     let (base, engine, server, temp, _) = start_test_server_with_paths().await;
     engine.config.write().await.memory.curation_mode = "deterministic".into();

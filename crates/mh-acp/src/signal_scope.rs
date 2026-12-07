@@ -410,7 +410,8 @@ pub(crate) fn guard_command(command: &mut Command) {
     }
 }
 
-pub(crate) fn workers_scoped() -> bool {
+/// Whether this server launches workers in the container’s kernel-enforced scopes.
+pub fn workers_scoped() -> bool {
     WORKER_RULESET.get().is_some()
 }
 

@@ -292,7 +292,7 @@ export function ChatPane() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || paneRef.current?.closest("[hidden], [inert]") || document.querySelector("dialog[open], [aria-modal=true]") ||
           (e.target instanceof Element && e.target.closest(".xterm"))) return;
-      if (activeSession && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      if (activeSession && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f") {
         if (e.target instanceof Node && !paneRef.current?.contains(e.target) &&
             e.target !== document.body) return;
         if (e.target instanceof Element && e.target.closest(".monaco-editor")) return;
@@ -320,7 +320,7 @@ export function ChatPane() {
   }, [activeSession, chatStore, pendingPermissions, resolvePermission]);
 
   return (
-    <main ref={paneRef} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
+    <main ref={paneRef} tabIndex={-1} className="flex-1 flex flex-col min-h-0 min-w-0 bg-app h-full">
       {sessionLoading && !activeSession ? <SessionLoadingSkeleton /> : workspaceLoadError && !activeSession ? (
         <div role="alert" className="m-auto space-y-3 px-4 text-center">
           <p className="text-sm text-ink-soft">{workspaceLoadError.message}</p>

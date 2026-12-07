@@ -43,6 +43,12 @@ const monaco = vi.hoisted(() => {
 
 vi.mock("monaco-editor/editor/editor.api.js", () => ({
   editor: monaco,
+  languages: { register: vi.fn(), setMonarchTokensProvider: vi.fn(), getLanguages: () => [
+    { id: "markdown", extensions: [".md"] },
+    { id: "typescript", extensions: [".ts", ".tsx"] },
+    { id: "html", extensions: [".html"] },
+    { id: "lua", extensions: [".lua"] },
+  ] },
   Range: class {
     constructor(readonly startLineNumber: number, readonly startColumn: number,
       readonly endLineNumber: number, readonly endColumn: number) {}
@@ -181,4 +187,41 @@ it("auto-saves edited files after a pause when enabled and pauses on ETag confli
     await vi.advanceTimersByTimeAsync(1500);
   });
   expect(save).toHaveBeenCalledTimes(2);
+});
+
+it("renders Markdown and lets HTML previews switch to source", async () => {
+  const page = "# Project guide";
+  const html = "<h1>Home</h1>";
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const isHtml = url.includes(".html");
+    const text = isHtml ? html : page;
+    const type = isHtml ? "text/html" : "text/markdown";
+    const response = new Response(init?.method === "HEAD" ? null : text, {
+      headers: { "content-type": type, "x-meta-harness-preview": "fixture-grant" },
+    });
+    vi.spyOn(response, "blob").mockResolvedValue(Object.assign(new Blob([text]), {
+      arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+    }));
+    return response;
+  }));
+  const view = render(<FilePreview projectId="demo" path="README.md" />);
+  expect(await screen.findByRole("heading", { name: "Project guide" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "View source" }));
+  await waitFor(() => expect(monaco.createModel).toHaveBeenLastCalledWith(page, "markdown"));
+  view.unmount();
+  render(<FilePreview sessionId="demo" path="index.html" />);
+  expect((await screen.findByTitle("index.html webpage")).getAttribute("sandbox")).toBe("allow-scripts");
+  fireEvent.click(screen.getByRole("button", { name: "View source" }));
+  await waitFor(() => expect(monaco.createModel).toHaveBeenLastCalledWith(html, "html"));
+});
+
+it("selects Monaco grammars for supported extensions and configuration filenames", () => {
+  render(<>
+    <CodePreview filename="a.lua" value="local x = 1" />
+    <CodePreview filename="Dockerfile.dev" value="FROM scratch" />
+    <CodePreview filename="settings.jsonc" value="{}" />
+  </>);
+  expect(monaco.createModel.mock.calls).toEqual([
+    ["local x = 1", "lua"], ["FROM scratch", "dockerfile"], ["{}", "json"],
+  ]);
 });

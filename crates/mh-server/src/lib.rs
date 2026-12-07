@@ -114,7 +114,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/sessions/{id}/tree",
-            get(routes::list_workspace_directory),
+            get(routes::list_workspace_directory).post(routes::mutate_workspace_tree),
         )
         .route(
             "/api/sessions/{id}/files-index",

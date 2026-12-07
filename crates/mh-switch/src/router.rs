@@ -3577,6 +3577,7 @@ impl SwitchEngine {
             // The harness can request tools while establishing its ACP session.
             let turn_role = rt.enter_turn_role(&task.target, &purpose);
 
+            let workspace_start = std::time::Instant::now();
             let (work_cwd, work_branch) = if let Some(parent) = &side_parent {
                 (self.session_workspace(parent).await?, None)
             } else {
@@ -3603,8 +3604,8 @@ impl SwitchEngine {
                 purpose,
                 TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
             );
-            let mut fs_isolation = self
-                .worker_fs_policy(
+            let (mut fs_isolation, checked_workspace) = self
+                .prepare_worker_fs_policy(
                     side_parent.as_ref().unwrap_or(&session),
                     &project_root,
                     &work_cwd,
@@ -3626,7 +3627,12 @@ impl SwitchEngine {
                 .await?;
             }
             let verified = if managed_local {
-                Some(verify_turn_checkout(&project_root, &work_cwd).await?)
+                let checkout = match checked_workspace {
+                    Some(checkout) => checkout,
+                    None => verify_turn_checkout(&project_root, &work_cwd).await?,
+                };
+                checkout.require_managed_head()?;
+                Some(checkout)
             } else {
                 None
             };
@@ -3634,8 +3640,15 @@ impl SwitchEngine {
             let scope_cwd = verified
                 .as_ref()
                 .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
-            if integration_write && mh_acp::worktree::worktree_has_merge(&work_cwd).await? {
-                return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
+            if integration_write {
+                let unfinished_merge = if let Some(checkout) = &verified {
+                    tokio::fs::try_exists(checkout.git_dir().join("MERGE_HEAD")).await?
+                } else {
+                    mh_acp::worktree::worktree_has_merge(&work_cwd).await?
+                };
+                if unfinished_merge {
+                    return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
+                }
             }
             let private_checkout = verified.as_ref().filter(|_| {
                 cfg!(target_os = "linux")
@@ -3657,6 +3670,14 @@ impl SwitchEngine {
             let turn_id = format!("turn_{}", uuid::Uuid::new_v4().simple());
             let scratch = self.app_paths.data_dir.join("tmp");
             let mut recovery_material = None;
+            #[cfg(target_os = "linux")]
+            let isolated_side_chat = side_parent.is_some()
+                && mh_acp::signal_scope::workers_scoped()
+                && fs_isolation
+                    .as_ref()
+                    .is_some_and(|policy| policy.read_only_workspace);
+            #[cfg(not(target_os = "linux"))]
+            let isolated_side_chat = false;
             let protected_baseline = if let Some(recovery) =
                 resume_git.filter(|resume| resume.scoped)
             {
@@ -3690,6 +3711,9 @@ impl SwitchEngine {
                         "The original rollback baseline or write scope is unavailable.",
                     ));
                 }
+            } else if isolated_side_chat {
+                // Landlock and broker policy keep this checkout read-only from initialization onward.
+                None
             } else if access.read_only && uses_integration {
                 // Concurrent readers must restore from the same pre-turn snapshot.
                 // A nested consult can use it without waiting for the caller's turn.
@@ -3939,6 +3963,8 @@ impl SwitchEngine {
             } else {
                 get_head_sha(&work_cwd).await
             };
+            let workspace_ready_ms = workspace_start.elapsed().as_millis();
+            let launch_start = std::time::Instant::now();
             let mut launched = launch().await;
             for delay in [Duration::from_secs(1), Duration::from_secs(3)] {
                 let Err(error) = &launched else {
@@ -3979,6 +4005,7 @@ impl SwitchEngine {
                 }
             };
 
+            tracing::debug!(adapter = %member.adapter_id, workspace_ready_ms, acp_ready_ms = launch_start.elapsed().as_millis(), "Harness startup timings");
             *managed.active_turn_id.write().await = Some(turn_id.clone());
 
             let adapter_pref = self
@@ -4741,6 +4768,8 @@ impl SwitchEngine {
         buf.push_str(&scope.access.prompt_instructions());
         if let Some(parent) = &session.side_chat_parent_id {
             buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
+            buf.push_str(&mh_acp::read_only_command_hint());
+            buf.push('\n');
             if scope.first_message
                 && let Some(anchor) = session.side_chat_anchor_seq
                 && let Ok(messages) =

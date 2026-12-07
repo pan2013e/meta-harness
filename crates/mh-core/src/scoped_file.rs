@@ -198,7 +198,15 @@ pub fn file_identity(file: &File) -> io::Result<(u64, u64)> {
 }
 
 pub fn create_new(path: &Path) -> io::Result<File> {
-    let (dir, name) = parent(path, true)?;
+    create_new_with_parent(path, true)
+}
+
+pub fn create_new_in_existing_directory(path: &Path) -> io::Result<File> {
+    create_new_with_parent(path, false)
+}
+
+fn create_new_with_parent(path: &Path, create_parents: bool) -> io::Result<File> {
+    let (dir, name) = parent(path, create_parents)?;
     let mut options = OpenOptions::new();
     options
         .write(true)
@@ -314,6 +322,123 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     let (source, old_name) = parent(from, false)?;
     let (destination, new_name) = parent(to, false)?;
     source.rename(old_name, &destination, new_name)
+}
+
+/// Rename an existing entry without overwriting another file or directory.
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let (source, old_name) = parent(from, false)?;
+    let (destination, new_name) = parent(to, false)?;
+    let info = source.symlink_metadata(old_name)?;
+    if info.is_symlink() || !(info.is_file() || info.is_dir()) {
+        return Err(invalid());
+    }
+    rename_entry_new(&source, old_name, &destination, new_name)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_entry_new(source: &Dir, old: &OsStr, destination: &Dir, new: &OsStr) -> io::Result<()> {
+    use std::{
+        ffi::CString,
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    };
+    let old = CString::new(old.as_bytes())?;
+    let new = CString::new(new.as_bytes())?;
+    // SAFETY: Both descriptors pin directory handles, and both names are live,
+    // NUL-terminated single components. The operation must fail if new exists.
+    let result = unsafe {
+        #[cfg(target_os = "linux")]
+        {
+            libc::syscall(
+                libc::SYS_renameat2,
+                source.as_raw_fd(),
+                old.as_ptr(),
+                destination.as_raw_fd(),
+                new.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            ) as i32
+        }
+        #[cfg(target_os = "macos")]
+        {
+            libc::renameatx_np(
+                source.as_raw_fd(),
+                old.as_ptr(),
+                destination.as_raw_fd(),
+                new.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        }
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn rename_entry_new(source: &Dir, old: &OsStr, destination: &Dir, new: &OsStr) -> io::Result<()> {
+    use cap_std::fs::OpenOptionsExt;
+    use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
+    use windows_sys::{
+        Wdk::Storage::FileSystem::{FileRenameInformation, NtSetInformationFile},
+        Win32::{
+            Foundation::{HANDLE, RtlNtStatusToDosError},
+            Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS},
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+
+    #[repr(C)]
+    struct RenameInfo {
+        flags: u32,
+        root: HANDLE,
+        name_bytes: u32,
+        name: [u16; 256],
+    }
+    let file = source.open_with(
+        old,
+        OpenOptions::new()
+            .read(true)
+            .access_mode(DELETE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .follow(FollowSymlinks::No),
+    )?;
+    let name: Vec<_> = new.encode_wide().collect();
+    let mut info = RenameInfo {
+        flags: 0,
+        root: destination.as_raw_handle() as HANDLE,
+        name_bytes: u32::try_from(name.len() * 2).map_err(|_| invalid())?,
+        name: [0; 256],
+    };
+    info.name
+        .get_mut(..name.len())
+        .ok_or_else(invalid)?
+        .copy_from_slice(&name);
+    // SAFETY: The FILE_RENAME_INFORMATION buffer owns the UTF-16 name and
+    // both handles stay live. The source handle is synchronous.
+    let mut result = std::mem::MaybeUninit::<IO_STATUS_BLOCK>::uninit();
+    let status = unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle() as HANDLE,
+            result.as_mut_ptr(),
+            (&info as *const RenameInfo).cast(),
+            std::mem::offset_of!(RenameInfo, name) as u32 + info.name_bytes,
+            FileRenameInformation,
+        )
+    };
+    if status < 0 {
+        // SAFETY: This converts a status value returned by the OS.
+        Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(status) } as i32,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn rename_entry_new(_: &Dir, _: &OsStr, _: &Dir, _: &OsStr) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 pub fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
@@ -494,6 +619,27 @@ mod tests {
         }
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn rename_new_preserves_existing_destinations() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let from = base.join("source");
+        let taken = base.join("taken");
+        let next = base.join("renamed");
+        std::fs::write(&from, "source").unwrap();
+        std::fs::write(&taken, "existing").unwrap();
+        assert_eq!(
+            super::rename_new(&from, &taken).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read_to_string(&taken).unwrap(), "existing");
+        super::rename_new(&from, &next).unwrap();
+        assert_eq!(std::fs::read_to_string(&next).unwrap(), "source");
+        std::fs::create_dir(&from).unwrap();
+        super::rename_new(&from, &base.join("moved-folder")).unwrap();
+        assert!(base.join("moved-folder").is_dir());
     }
 
     #[test]

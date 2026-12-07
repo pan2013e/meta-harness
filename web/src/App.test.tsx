@@ -642,10 +642,18 @@ describe("Opening project folders", () => {
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     const pull = vi.spyOn(api, "gitPullProject").mockResolvedValueOnce({ message: "Updated main to its upstream." })
       .mockRejectedValueOnce(new Error("Set an upstream for main before pulling."));
+    vi.spyOn(api, "projectDirectory").mockResolvedValue({ entries: [] });
     render(<Sidebar />);
-    const button = () => screen.getByRole("button", { name: "Pull from upstream" });
-    fireEvent.click(button());
-    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Pulling…" }).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Pull from upstream" })).toBeNull();
+    const files = screen.getByRole("button", { name: "Files" });
+    fireEvent.click(files);
+    const toolbarButton = await screen.findByRole<HTMLButtonElement>("button", { name: "Pull from upstream" });
+    toolbarButton.focus();
+    fireEvent.keyDown(toolbarButton, { key: "f", ctrlKey: true });
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Filter workspace files" }));
+    const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "Pull from upstream" });
+    fireEvent.click(toolbarButton);
+    expect(button().disabled).toBe(true);
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Updated main to its upstream.", severity: "success" }),
     ));
@@ -3942,4 +3950,18 @@ it("lets users choose which dark theme Follow System resolves to", () => {
   window.localStorage.removeItem("mh_system_dark_theme");
   useAppStore.setState({ theme: "obsidian", systemDarkTheme: "obsidian" });
   document.documentElement.setAttribute("data-theme", "obsidian");
+});
+
+it("clears a closed new-session draft while preserving it across open tabs", () => {
+  const store = useAppStore.getState();
+  useAppStore.setState({ activeProjectId: null, activeSession: null, workspaceTabs: [], composerDrafts: {} });
+  store.startSessionDraft();
+  const draft = useAppStore.getState().activeTabId!;
+  const key = composerDraftKey(undefined, null);
+  store.updateComposerDraft(key, () => ({ text: "an earlier draft", retry: undefined }));
+  store.startSessionDraft();
+  expect(useAppStore.getState().composerDrafts[key]?.text).toBe("an earlier draft");
+  store.closeTab(draft);
+  store.startSessionDraft();
+  expect(useAppStore.getState().composerDrafts[key]).toBeUndefined();
 });

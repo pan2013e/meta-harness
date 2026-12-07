@@ -4,7 +4,6 @@ import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { ChangedFile, FileDiff } from "../../types/api";
 import { Checkbox, SearchInput, Select } from "../common/FormControls";
-import { CODE_LANGUAGES } from "./FilePreviewModal";
 
 const MonacoDiffPreview = lazy(() => import("./preview/MonacoDiffPreview"));
 
@@ -41,7 +40,6 @@ export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: 
   );
 
   if (!files.length) return <p className="p-5 text-sm text-ink-muted">No file changes.</p>;
-  const language = CODE_LANGUAGES[selected?.path.split(".").at(-1)?.toLowerCase() ?? ""] ?? "plaintext";
   return (
     <div className="flex min-h-0 flex-1 flex-col @container">
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line bg-panel/80 px-3 py-1.5">
@@ -144,7 +142,7 @@ export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: 
               {diff.original_content == null && diff.modified_content == null
                 ? <pre className="overflow-auto whitespace-pre-wrap p-4 text-xs">{diff.unified_diff}</pre>
                 : <Suspense fallback={<p className="p-4 text-xs text-ink-muted">Loading editor…</p>}>
-                  <MonacoDiffPreview original={diff.original_content ?? ""} modified={diff.modified_content ?? ""} language={language}
+                  <MonacoDiffPreview original={diff.original_content ?? ""} modified={diff.modified_content ?? ""} filename={selected?.path ?? ""}
                     sideBySide={sideBySide} ignoreWhitespace={ignoreWhitespace} direction={direction} />
                 </Suspense>}
             </>}

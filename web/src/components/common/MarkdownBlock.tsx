@@ -8,7 +8,7 @@ import { copyPlainText } from "../../desktop";
 import { SESSION_ID } from "../../sessionReferences";
 import { SessionReference } from "./SessionReference";
 import type { PreviewPortRange } from "../../types/api";
-import { portPreviewOpenUrl } from "../../api/client";
+import { portPreviewOpenUrl, projectFileUrl, sessionFileUrl } from "../../api/client";
 import { parseSketchboardHref } from "../../sketchboardLinks";
 
 const HighlightedCode = lazy(() => import("./HighlightedCode"));
@@ -71,12 +71,37 @@ function worktreeRelativePath(clean: string, projectRoot?: string | null): strin
   return null;
 }
 
+interface MarkdownFile {
+  path: string;
+  projectId?: string | null;
+}
+
+function relativeDocumentPath(href: string, document: string): string | undefined {
+  if (href.startsWith("#") || href.startsWith("//") || /^[a-z][a-z\d+.-]*:/i.test(href)) return;
+  let path: string;
+  try { path = decodeURIComponent(href.split(/[?#]/, 1)[0]); } catch { return; }
+  if (!path || path.includes("\\") || path.includes("\0")) return;
+  const parts = path.startsWith("/") ? [] : document.split("/").slice(0, -1);
+  for (const part of path.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.length) return;
+      parts.pop();
+    } else {
+      parts.push(part);
+    }
+  }
+  return parts.length ? parts.join("/") : undefined;
+}
+
 export function MarkdownBlock({
   content,
   sessionId: explicitSessionId,
+  file,
 }: {
   content: string;
   sessionId?: string | null;
+  file?: MarkdownFile;
 }) {
   const storeSessionId = useAppStore((s) => s.activeSession?.id ?? null);
   const previewPorts = useAppStore((s) => s.previewPortRanges);
@@ -88,7 +113,9 @@ export function MarkdownBlock({
     s.skills.map((sk) => sk.id.toLowerCase()).join(",")
   );
   const sid = explicitSessionId !== undefined ? explicitSessionId : storeSessionId;
-  const components = useMemo(() => markdownComponents(sid, activeProjectRoot, new Set(skillSlugsKey.split(",")), previewPorts), [sid, activeProjectRoot, skillSlugsKey, previewPorts]);
+  const components = useMemo(() => markdownComponents(
+    sid, activeProjectRoot, new Set(skillSlugsKey.split(",")), previewPorts, file,
+  ), [sid, activeProjectRoot, skillSlugsKey, previewPorts, file]);
   const sections = useMemo(() => splitDetails(content), [content]);
   const renderMarkdown = (source: string) => (
     <Markdown remarkPlugins={markdownPlugins} components={components} urlTransform={linkDestination}>{source}</Markdown>
@@ -366,6 +393,7 @@ function markdownComponents(
   projectRoot: string | null,
   skillSlugs: ReadonlySet<string>,
   previewPorts: readonly PreviewPortRange[],
+  file?: MarkdownFile,
 ): Components {
   const forwarded = (value: string, children: ReactNode) => {
     if (!sessionId) return null;
@@ -386,8 +414,21 @@ function markdownComponents(
   const decorate = (children: ReactNode) =>
     Children.map(children, (child) => typeof child === "string" ? decorateText(child, skillSlugs, forwarded) : child);
 
+  const fileUrl = (path: string) => sessionId ? sessionFileUrl(sessionId, path)
+    : file?.projectId ? projectFileUrl(file.projectId, path) : undefined;
   const renderLink = (href: string | undefined, children: ReactNode) => {
     if (!href) return children;
+    const relative = file && relativeDocumentPath(href, file.path);
+    const url = relative && fileUrl(relative);
+    if (relative && url) {
+      return <a href={url} className="text-brand-ink underline" onClick={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        const store = useAppStore.getState();
+        if (sessionId) store.openFileTab(sessionId, relative);
+        else if (file?.projectId) store.openProjectFileTab(file.projectId, relative);
+      }}>{children}</a>;
+    }
     const sketchboard = parseSketchboardHref(href);
     if (sketchboard) {
       return <a href={href} className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline"
@@ -441,7 +482,14 @@ function markdownComponents(
     li: ({ children }) => <li className="space-y-1 [&>ul]:list-[circle]">{decorate(children)}</li>,
     hr: () => <hr className="my-2 border-line" />,
     a: ({ href, children }) => renderLink(href, children),
-    img: ({ src, alt }) => renderLink(src, alt || "Image"),
+    img: ({ src, alt }) => {
+      const path = file && src && relativeDocumentPath(src, file.path);
+      const url = path && fileUrl(path);
+      return url
+        ? <img src={url + "?preview=true"} alt={alt ?? ""} loading="lazy"
+          referrerPolicy="no-referrer" className="max-w-full rounded-md" />
+        : renderLink(src, alt || "Image");
+    },
     code: ({ children }) => {
       if (typeof children === "string" && SESSION_ID.test(children)) return <SessionReference id={children} />;
       const linked = typeof children === "string" ? forwarded(children, children) : null;

@@ -10,6 +10,8 @@ pub mod mock_agent;
 pub mod platform;
 mod post_merge;
 mod profile;
+mod read_only_command;
+pub use read_only_command::read_only_command_hint;
 #[cfg(target_os = "linux")]
 pub mod signal_scope;
 #[cfg(target_os = "linux")]

@@ -43,6 +43,13 @@ impl VerifiedCheckout {
         self.managed
     }
 
+    pub fn has_isolated_worker_ref(&self) -> bool {
+        // Verification already checked that the flat alias and nested direct ref agree.
+        self.managed
+            && self.attached_ref() == Some(self.managed_ref())
+            && self.managed_ref.ends_with("/head")
+    }
+
     pub fn require_managed_head(&self) -> Result<(), AcpError> {
         if self.managed {
             Ok(())
@@ -224,7 +231,6 @@ pub async fn verify_managed_checkout(
             "checkout is outside the expected managed directory",
         ));
     }
-    super::require_files_ref_backend(&repo).await?;
     let role = role(&checkout).ok_or_else(|| invalid("unknown checkout role"))?;
     let sid = checkout
         .parent()
@@ -233,11 +239,13 @@ pub async fn verify_managed_checkout(
         .ok_or_else(|| invalid("session name missing"))?;
     let flat = format!("refs/heads/mh/{sid}/{role}");
     let nested = format!("refs/heads/mh/{sid}/worktrees/{role}/head");
-    let common = git_value(
-        &repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .await?;
+    let (_, common) = tokio::try_join!(
+        super::require_files_ref_backend(&repo),
+        git_value(
+            &repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"]
+        ),
+    )?;
     let monitor = virtual_worktrees::monitor_hook(&checkout);
     let inactive_virtual = if let Some(marker) = virtual_worktrees::marker(&checkout) {
         tokio::fs::symlink_metadata(marker)

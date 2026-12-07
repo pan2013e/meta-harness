@@ -77,15 +77,17 @@ Use **Fork from here** below an agent reply in a Git-backed project chat to copy
 
 Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. External web links in chat open in your browser.
 
-Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F` or `Cmd+F` to find text in the current chat. Use the command palette (`Ctrl+K` or `Cmd+K`) to search messages across chats and jump to a result.
+Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F` or `Cmd+F` in the sidebar to focus its filter, or in the chat to search the current transcript. Use the command palette (`Ctrl+K` or `Cmd+K`) to search messages across chats and jump to a result.
 
-**New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs during the current app session. The chat appears in the sidebar after the first message is sent.
+**New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs. Closing the draft tab clears its input. The chat appears in the sidebar after the first message is sent.
 
 ---
 
 ## 2. Multi-Agent Group Chat & Routing
 
 Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. Use **Side chats** in the parent chat to open or delete its side chats. The agent can inspect the parent’s integration folder, current chat, and turn steps. The side chat keeps its own transcript. Open its **Model and reasoning effort** menu to switch agents or adjust the model. Use **Split beside chat** on a wide screen or **Return to chat** to go back to the parent.
+
+In local workspaces, side-chat agents can run allowlisted Git inspection commands and utilities such as `ls`, `find`, `grep`, `rg`, `head`, and `wc`. The app checks every stage of a pipe or chain before running any stage. Rejections explain the allowlist. Redirection and background execution are blocked.
 
 ### Addressing Harnesses
 
@@ -178,15 +180,18 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 ![The dashboard preview shows HTTP 503 after simulating a cache outage](media/file-preview.png)
 
-- **HTML & Static Web Apps:** Served through short-lived scoped preview grants in a sandboxed iframe so relative CSS, JS, and assets load accurately.
+- **HTML & Static Web Apps:** Served through short-lived scoped grants in a sandboxed iframe. Use **View source** to inspect the code.
+- **Markdown:** Open a Markdown file to read its rendered content. **View source** opens the same file in Monaco.
 - **Running demos in Docker.** When `MH_PORT_PREVIEW_PORTS` is enabled, localhost links in chat open as authenticated, sandboxed workspace tabs. If a demo is unavailable, restart its server on the indicated port and retry the preview. A page missing from a running demo still uses the demo's own error response. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
 - **Source code, images, and PDFs.** Source opens in a syntax-highlighted viewer. Images and PDFs open in their own viewers.
 
 ### Browse and edit files
 
-Open **Files** in the sidebar to browse the selected workspace. Press `Ctrl+P` or `Cmd+P` for **Quick Open** when you know part of the name. With an active chat, these controls show that session's files. With a local project selected and no active chat, they show the project checkout in read-only mode. Start a chat to browse an SSH project's files.
+Open **Files** in the sidebar to browse the selected workspace. Press `Ctrl+P` or `Cmd+P` for **Quick Open** when you know part of the name. With an active chat, these controls show that session's files. With a local project selected and no active chat, they show the project checkout in read-only mode. Start a chat to browse an SSH project's files. **Pull from upstream** sits beside **Refresh files** for local Git projects.
 
-Open a text or HTML file from an active workspace and choose **Edit file** where workspace editing is available. Choose **Save** to apply it or **Discard** to leave the last saved contents in place. Saving a tracked file in an isolated Git session creates an integration checkpoint. If the file changed on disk while you edited it, choose **Reload file** or review your draft before choosing **Overwrite**. Auto-save is opt-in under **Settings → Appearance → Code Editor**.
+Right-click an entry for actions such as **Open**, **Download**, and **Copy relative path**. In a local session, you can also create files or folders, rename entries, and delete files or empty folders. These operations make working-tree changes.
+
+Open a text or HTML file from an active workspace and choose **Edit file** where workspace editing is available. Choose **Save** to apply it or **Discard** to leave the last saved contents in place. Saving a tracked file in a clean isolated Git workspace creates an integration checkpoint. If the file changed on disk while you edited it, choose **Reload file** or review your draft before choosing **Overwrite**. Auto-save is opt-in under **Settings → Appearance → Code Editor**.
 
 ---
 

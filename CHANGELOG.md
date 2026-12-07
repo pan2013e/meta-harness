@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.5.0
+
+Meta-Harness 1.5.0 shortens harness startup work and improves file browsing, previews, and chat navigation.
+
+### Install or upgrade
+
+- **Apple Silicon**. Use **Update and Quit** in the desktop app or download the unsigned DMG. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.5.0/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.5.0` or update your deployment with `node scripts/update-container.mjs 1.5.0`. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.5.0/docs/REMOTE.md#update-a-deployment)
+- **Windows x64**. The Microsoft Store update becomes available after certification. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
+
+### Changes
+
+- Reduce Git checks before ACP startup in group chats. Kernel-isolated Docker side chats open their read-only workspaces without taking a rollback snapshot.
+- Run allowlisted Git commands, `rg`, `find`, and other inspection commands in local side-chat workspaces. Every stage of a pipe or command chain is checked before execution.
+- Use **Find** to focus the sidebar filter or search the active group chat. **Pull from upstream** is now in the Files toolbar. Closing a new-session tab clears its composer draft.
+- Preview Markdown, switch HTML previews to source, and use broader syntax highlighting in Monaco for files and diffs.
+- Right-click workspace files to open or download them and copy their paths. Local session workspaces also support creating and renaming entries and deleting files or empty folders.
+
 ## 1.4.0
 
 Meta-Harness 1.4.0 adds project file browsing without an active chat, refines the workbench and editor controls, and makes updates smaller on Apple Silicon and Docker.

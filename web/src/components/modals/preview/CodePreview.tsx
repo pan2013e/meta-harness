@@ -1,21 +1,19 @@
 import { useEffect, useRef } from "react";
 import { editor, Range } from "monaco-editor/editor/editor.api.js";
-import "monaco-editor/basic-languages/monaco.contribution.js";
-import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
+import { fileLanguage } from "./monacoLanguages";
 import type { FileLocation } from "../../../store/useAppStore";
 import { useAppStore } from "../../../store/useAppStore";
 import { useEffectiveTheme } from "../../common/useEffectiveTheme";
 
-globalThis.MonacoEnvironment ??= { getWorker: () => new EditorWorker() };
-
-export default function CodePreview({ value, language, filename, location, onChange, readOnly }: {
+export default function CodePreview({ value, language: explicitLanguage, filename, location, onChange, readOnly }: {
   value: string;
-  language: string;
+  language?: string;
   filename: string;
   location?: FileLocation;
   onChange?: (text: string) => void;
   readOnly?: boolean;
 }) {
+  const language = explicitLanguage ?? fileLanguage(filename);
   const host = useRef<HTMLDivElement>(null);
   const change = useRef(onChange);
   useEffect(() => { change.current = onChange; }, [onChange]);

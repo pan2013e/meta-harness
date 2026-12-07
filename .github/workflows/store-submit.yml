@@ -14,6 +14,9 @@ on:
         description: Send the verified AppX to Microsoft for certification
         default: false
         type: boolean
+      resume_run_id:
+        description: Optional ID of the Store workflow run that saved the AppX and submission receipt
+        type: string
       mandatory_after_utc:
         description: Optional mandatory-update time, such as 2026-12-08T01:00:00Z
         type: string
@@ -53,6 +56,7 @@ jobs:
     timeout-minutes: 50
     outputs:
       version: ${{ steps.release.outputs.version }}
+      artifact_run_id: ${{ steps.package_artifact.outputs.run_id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -74,17 +78,49 @@ jobs:
             throw 'The selected tag must have a published stable GitHub release.'
           }
           "version=$($env:RELEASE_TAG.Substring(1)).0" >> $env:GITHUB_OUTPUT
-      - name: Check for the verified package from an earlier attempt
-        if: github.run_attempt > 1
+      - name: Select the verified package artifact
         id: package_artifact
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         run: |
-          $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=windows-store-appx" --jq '[.artifacts[] | select(.expired == false)] | length'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($count -notin '0','1') { throw 'Expected at most one existing AppX artifact.' }
+          $runId = $env:GITHUB_RUN_ID
+          $count = '0'
+          if ($env:RESUME_RUN_ID) {
+            if ($env:RESUME_RUN_ID -notmatch '^[1-9][0-9]{0,18}$' -or $env:RESUME_RUN_ID -eq $runId) {
+              throw 'Select an earlier Store workflow run by its numeric ID.'
+            }
+            $runId = $env:RESUME_RUN_ID
+            $source = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId" | ConvertFrom-Json
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($source.path -cne '.github/workflows/store-submit.yml' -or $source.head_branch -cne 'main' -or
+                $source.event -cne 'workflow_dispatch' -or $source.status -cne 'completed' -or
+                $source.head_repository.full_name -ine $env:GITHUB_REPOSITORY) {
+              throw 'Use a completed run of this workflow on the repository main branch.'
+            }
+          }
+          if ($env:GITHUB_RUN_ATTEMPT -gt 1 -or $env:RESUME_RUN_ID) {
+            $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId/artifacts?name=windows-store-appx" --jq '[.artifacts[] | select(.expired == false)] | length'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($count -notin '0','1') { throw 'Expected at most one existing AppX artifact.' }
+          }
+          if ($env:RESUME_RUN_ID -and $count -ne '1') { throw 'The source run has no available AppX artifact.' }
           "exists=$($count -eq '1')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          "run_id=$runId" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: inputs.resume_run_id != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.package_artifact.outputs.run_id }}
+          name: windows-store-appx
+          path: resume-appx
+      - name: Verify the previous package against the selected release
+        if: inputs.resume_run_id != ''
+        shell: pwsh
+        env:
+          STORE_VERSION: ${{ steps.release.outputs.version }}
+        run: scripts/submit-store-appx.ps1 -PackagePath resume-appx/meta-harness-store-windows-x64.appx -ExpectedVersion $env:STORE_VERSION
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: steps.package_artifact.outputs.exists != 'true'
         with:
@@ -145,22 +181,38 @@ jobs:
         with:
           name: windows-store-appx
           path: store-upload
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.package.outputs.artifact_run_id }}
       - name: Check for a submission receipt from an earlier attempt
-        if: github.run_attempt > 1
+        if: github.run_attempt > 1 || inputs.resume_run_id != ''
         id: submission_receipt
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RESUME_RUN_ID: ${{ inputs.resume_run_id }}
         run: |
-          $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?name=windows-store-submission-receipt" --jq '[.artifacts[] | select(.expired == false)] | length'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          if ($count -notin '0','1') { throw 'Expected at most one existing Store submission receipt.' }
+          $runId = $env:GITHUB_RUN_ID
+          $count = '0'
+          if ($env:GITHUB_RUN_ATTEMPT -gt 1) {
+            $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId/artifacts?name=windows-store-submission-receipt" --jq '[.artifacts[] | select(.expired == false)] | length'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($count -notin '0','1') { throw 'Expected at most one existing Store submission receipt.' }
+          }
+          if ($count -eq '0' -and $env:RESUME_RUN_ID) {
+            $runId = $env:RESUME_RUN_ID
+            $count = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$runId/artifacts?name=windows-store-submission-receipt" --jq '[.artifacts[] | select(.expired == false)] | length'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            if ($count -ne '1') { throw 'The source run must have exactly one available Store submission receipt.' }
+          }
           "exists=$($count -eq '1')".ToLowerInvariant() >> $env:GITHUB_OUTPUT
+          "run_id=$runId" >> $env:GITHUB_OUTPUT
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: steps.submission_receipt.outputs.exists == 'true'
         with:
           name: windows-store-submission-receipt
           path: store-upload
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.submission_receipt.outputs.run_id }}
       - name: Submit the AppX to Partner Center
         shell: pwsh
         env:

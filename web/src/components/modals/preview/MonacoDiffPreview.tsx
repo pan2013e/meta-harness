@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { editor } from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/basic-languages/monaco.contribution.js";
 import "monaco-editor/editor/browser/widget/diffEditor/diffEditor.contribution.js";
+import "monaco-editor/features/codicon/register.js";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import { useEffectiveTheme } from "../../common/useEffectiveTheme";
 import { useAppStore } from "../../../store/useAppStore";

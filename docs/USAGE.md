@@ -1,6 +1,6 @@
 # Meta-Harness Usage Guide
 
-This guide covers day-to-day workflows in Meta-Harness: managing projects and Quick Sessions, orchestrating multi-agent group chats, opening read-only side chats, reviewing diffs, previewing files, collaborating on Sketchboards, using the built-in terminal, and configuring profiles, personas, memory, and storage.
+Use this guide to open a workspace, collaborate with agents, and review their work. See the [README](../README.md#install-and-launch) for native installation and the [remote deployment guide](REMOTE.md) for Docker.
 
 ---
 
@@ -13,7 +13,7 @@ Use **Open Project** to work in an existing folder or **Start Quick Session** to
 Choose a workspace from the left sidebar (`Ctrl+B` / `Cmd+B` to collapse or expand):
 
 - **Git-backed Projects.** Click **Open** in the sidebar to choose a local repository. The desktop app opens the system directory picker. A browser connected to the standalone or Docker server browses folders on the server and can create new child folders directly in the picker. Each session branches from the current `HEAD` into an isolated integration checkout (`mh/<session_id>/integration`) and creates executor checkouts (`mh/<session_id>/exec-<handle>`) as needed.
-- **SSH workspaces (Beta).** Choose **Open SSH repository (Beta)** in the sidebar or **Remote SSH** in the folder picker. Enter a system OpenSSH alias or `user@host`, then paste the repository’s absolute path or choose **Browse Remote Folders**. With a blank path, the navigator opens in the SSH account’s home directory. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp on Windows).
+- **SSH workspaces (Beta).** In the desktop app, choose **Open SSH repository (Beta)** in the sidebar. In the browser, choose **Open**, then **Remote SSH**. Enter a system OpenSSH alias or `user@host`, then paste the repository’s absolute path or choose **Browse Remote Folders**. With a blank path, the navigator opens in the SSH account’s home directory. **Test Connection & Driver** checks non-interactive sign-in, the known host key, the repository, and the local virtual filesystem driver (FUSE on Linux, FUSE-T on macOS, WinFsp on Windows).
 - **Non-Git folders.** Sessions in a folder without Git use **Shared Working Directory** mode and run turns in sequence. When Git is installed, choose **Initialize Git** from the sidebar or welcome screen to enable worktree isolation.
 - **Quick Sessions.** Select **Quick Sessions** in the project switcher for scratch work. Each chat gets its own folder under `~/.meta-harness/workspaces/<session_id>`. Meta-Harness initializes a repository there when Git is installed. Set `MH_WORKSPACE_DIR` to choose another location.
 
@@ -23,7 +23,7 @@ Managed Git worktrees require Git's `files` reference storage. If your repositor
 
 To start from a Git URL instead, choose **Clone repository** in the project folder picker (or alongside the native folder picker in the desktop project switcher). Enter the repository URL and choose a new or empty destination, or select **Use current folder** to clone directly into the directory you are viewing. Meta-Harness opens the checkout as a project when cloning finishes.
 
-For an open local Git project, use the **Pull from upstream** icon beside **Open** in the project sidebar. The current branch needs an upstream and a clean checkout. Meta-Harness fetches that upstream and fast-forwards the project checkout when possible. Existing session worktrees keep their branches and baselines.
+For an open local Git project, use **Pull from upstream** in the sidebar's project actions. The current branch needs an upstream and a clean checkout. Meta-Harness fetches that upstream and fast-forwards the project checkout when possible. Existing session worktrees keep their branches and baselines.
 
 When opening a Git project, select the repository root or the root of a linked worktree. If you choose a subfolder, the app shows the repository root to open. Git sessions include the full repository. If creating an isolated worktree fails, the first send reports the error. Check that Git can create a checkout under `.meta-harness/worktrees`, then retry.
 
@@ -71,11 +71,13 @@ Storage totals include those recovered Quick Session files. Moving a repository 
 - For **Codex** and supported **Claude Code** adapters, archiving, restoring, and deleting also synchronize linked conversations in the harness's native storage.
 - **Antigravity CLI** keeps the native conversation available across archive and restore. Deleting the chat asks `agy conversations clean` to remove its linked conversation IDs in the profile that created them. Antigravity applies its own rules for subagent conversations and skips active trees. If another app still has a conversation open, Meta-Harness reports the incomplete cleanup. [Antigravity conversation management](https://antigravity.google/docs/cli/conversations/)
 
-Use **Pin** in the same menu to keep a chat above unpinned chats in the project, **Export** to download the transcript, trajectories, and images as JSON, or **Copy Session ID** to paste a linked reference in another chat. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees, chat history, and native agent conversations. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. For other participants, including Antigravity CLI versions without ACP fork support, the fork names the affected agents in chat. They start fresh native conversations using the copied transcript on their next turn.
+Use **Pin** in the same menu to keep a chat above unpinned chats. Choose **Export Markdown** for a readable transcript or **Export JSON** for recorded chat data and trajectories. **Copy Session ID** lets you paste a linked reference in another chat. **Fork chat** copies an idle Git-backed project chat into a new chat with separate worktrees and chat history. Commit worktree edits and finish any merge first. Select the original profile for each harness with saved context. Harnesses that advertise native ACP forking copy their conversations. The fork identifies agents that will start a fresh conversation with the copied transcript.
 
 Use **Fork from here** below an agent reply in a Git-backed project chat to copy the conversation through that reply. The new chat uses the current committed worktrees and starts fresh harness conversations with the copied history.
 
 Chat tabs share the workspace header with the chat controls. Use the close button or middle-click a tab to close it. Select a chat in the sidebar to reopen it. External web links in chat open in your browser.
+
+Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F` or `Cmd+F` to find text in the current chat. Use the command palette (`Ctrl+K` or `Cmd+K`) to search messages across chats and jump to a result.
 
 **New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs during the current app session. The chat appears in the sidebar after the first message is sent.
 
@@ -83,7 +85,7 @@ Chat tabs share the workspace header with the chat controls. Use the close butto
 
 ## 2. Multi-Agent Group Chat & Routing
 
-Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. The **Side chats** button in the parent group chat lets you open or delete its side chats. The agent uses the parent’s integration folder and can read the parent’s current chat and turn Steps through MCP. Its conversation is saved separately and uses the same composer, model and effort controls, and expandable turn Steps as the group chat. Use **Split** on a wide screen or **Chat** to return to the parent.
+Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. Use **Side chats** in the parent chat to open or delete its side chats. The agent can inspect the parent’s integration folder, current chat, and turn steps. The side chat keeps its own transcript. Open its **Model and reasoning effort** menu to switch agents or adjust the model. Use **Split beside chat** on a wide screen or **Return to chat** to go back to the parent.
 
 ### Addressing Harnesses
 
@@ -99,6 +101,8 @@ In **Settings → Session**, set **Direct guidance** to **Queue after the curren
 
 When an unmentioned prompt reaches the **Orchestrator**, Meta-Harness supplies current subscription quota headroom, discovered model/effort catalogs, and top matches from **Project Memory** so the orchestrator can pick suitable harnesses, models, and reasoning efforts.
 
+Turn on **Settings → Session → Confirm agent dispatch** to review the orchestrator's proposed assignments first. Choose **Confirm & Run** on the dispatch card to start them, or **Cancel** to decline. In an isolated Git session, parallel assignments can edit separate worktrees and contribute their changes to the same integration checkout.
+
 In **Settings → Session**, use **This session** to choose **Use project check**, **Run a custom check**, or **Disable checks for this session**. The inherited option shows the current project command. A check such as `npm test` runs in the integration worktree after a successful integration. A failed check offers **Fix** in chat for that commit. Use **Save session settings** to apply edits or **Discard changes** to return to the saved settings.
 
 Use **Project defaults** to set the default check and workspace backend for project sessions. Native Git uses a standard checkout. Virtual worktrees load files on demand and require FUSE on Linux, WinFsp on Windows, or FUSE-T on macOS. The backend selection applies the next time Meta-Harness prepares the worktree. Commit pending edits before changing it. A session that uses the project backend shows the inherited choice.
@@ -113,7 +117,7 @@ Writable agents in container-hosted local Git worktrees commit into a private Gi
 
 Set **Read-only**, **Writable paths**, and **Read-only paths** in the global persona editor or a session member’s **Edit workspace access** panel. Enter one workspace-relative glob per line, such as `web/**`. Read-only paths override writable paths. A read-only persona works in the session’s integration checkout without creating an executor checkout.
 
-Harnesses start from their assigned worktree or the shared workspace. Commit project instruction files so they are present in new worktrees. Codex and Antigravity CLI discover `AGENTS.md` in their workspace. Claude Code uses `CLAUDE.md`, which can import a shared file with `@AGENTS.md`. The Gemini CLI fallback uses `GEMINI.md` by default. Personal instructions and installed tools follow the selected harness profile.
+Harnesses start from their assigned worktree or the shared workspace. Commit project instruction files so they are present in new worktrees. Codex and Antigravity CLI discover `AGENTS.md` in their workspace. Claude Code uses `CLAUDE.md`, which can import a shared file with `@AGENTS.md`. Personal instructions and installed tools follow the selected harness profile.
 
 ### Inter-Harness Collaboration & Activity Timelines
 
@@ -124,7 +128,8 @@ While working concurrently, harnesses collaborate through Meta-Harness's built-i
 - **Questions for you:** Agents can pause their turn to request a task decision. Answer the card in chat, decline it, or cancel it. Stop closes open questions for the session. Once resolved, the card closes and the outcome appears under **Question for you** in the turn's steps.
 - **Trajectory inspection.** When an active harness reads a peer's recorded turn activity, the call appears in the reader's turn Steps.
 - **Chronological replies:** An agent can post a progress update, another agent can reply, and the first agent can post its final result below that reply. Each part links to the same expandable turn steps. Tool calls, shell output, Codex image inspections, Sketchboard edits, and skills are shown in those steps. Completed agent replies also offer **Copy** (as Markdown), **Reply** (prefilling `@handle` in the composer), and **Fork from here** on Git-backed project chats.
-- **Long turns.** A collapsed turn shows a short live summary. Expand it to load recent steps. Use **Load earlier steps** to go back and **Latest steps** to return to current activity. The session JSON export includes the complete recorded history, including detail shortened in the interactive view.
+- **Turn steps.** A collapsed active turn shows a short live summary. Expand the activity row to inspect recent steps. After a turn with recorded activity finishes, the row shows **Worked** and, when available, the elapsed time. Use **Load earlier steps** and **Latest steps** to move through the timeline. The session JSON export includes the complete recorded events.
+- **Stop work.** Use **Stop** in the composer to cancel the active turns in the chat. To cancel one agent's turn, choose **Stop** beside that agent's live activity.
 
 ### Composer Controls & Slash Commands
 
@@ -135,7 +140,7 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
   - **Action pills** *(execute workspace actions immediately)*: `/compact` *(condense older chat context into working summary)*, `/diff`, `/shell`, `/sketchboard` *(or `/whiteboard`)*, `/btw` *(or `/side`)*, `/memory`, `/new`, `/archive`
   - **Skill pills** *(preload `SKILL.md` for that turn)*: Any enabled skill such as `/meta-harness-docs` appears in the `/` menu in a distinct skill color; harnesses can also discover and read enabled skills automatically during a turn.
 - **Model & Reasoning Effort Selector:** Click the model chip at the bottom-left of the composer to override the model or reasoning effort for the active route—when addressing multiple agents (e.g., `@codex @claude`), each recipient gets its own tab. Explicit choices are remembered per chat and member in the current browser. Select the default options to follow the configured defaults again.
-- **Image inputs:** Paste an image into the composer or use **Attach images**. A message can contain up to four PNG, JPEG, GIF, or WebP images, each up to 5 MiB. Image-only messages work too when the addressed harness supports image inputs.
+- **Attachments.** Paste an image or use **Attach images or files**. A message can contain up to four PNG, JPEG, GIF, or WebP images and four other files, each up to 5 MiB. Other files have a combined limit of 15 MiB. You can send attachments on their own. Image input depends on the addressed harness.
 - Start a message with `/compact` to summarize the conversation. Follow it with a task or an image to start the next turn from that summary. You can discuss or quote `/compact` elsewhere in a message.
 - **Approval Modes:**
   - **Require approval** allows workspace edits and asks before operations that require review.
@@ -143,7 +148,7 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
   - **Full access** lets the harness edit files and use the network without routine prompts, subject to any provider or administrator restrictions.
   - The mode applies to each persona's next turn. Built-in Meta-Harness collaboration tools are approved automatically in every mode, subject to role and dispatch checks.
   - Use `Alt+A` to allow once or `Alt+R` to deny. The card disappears after the decision.
-- **Live Quota & Context Rings:** Bottom-right rings display current subscription utilization and per-member context composition (including Meta-Harness prompt overhead and any unattributed provider context reported by the harness). Optional explanations across settings, the folder picker, and context usage are tucked into `?` help bubbles.
+- **Subscription and context.** The subscription ring shows the lowest reported remaining percentage across the addressed agents' quota windows. Open it for the individual windows. The context ring shows how much of the model window is in use, with Meta-Harness prompt overhead and unattributed provider context shown where available.
 
 ---
 
@@ -151,11 +156,11 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
 
 ### Review & Promote Changes
 
-Once an executor turn modifies files on the integration branch, the top header shows the net diff stat (e.g., `+99 -5 Review & Promote`).
+When the session integration branch has changes, the header shows the net diff and **Review & Promote**. On narrow screens, look under **Workspace actions**.
 
 ![Diff Review and Promote](media/diff-review.png)
 
-- Inspect file-by-file unified diffs inside the modal. If the preview reaches its size limit, the dialog identifies it as partial. Review the full changes in the integration worktree before promoting.
+- Inspect individual files in the **Review & Promote** tab. Switch between unified and side-by-side views, mark files as viewed, or choose **Open in File Tab** to inspect the result. If the diff reaches its preview limit, review the full changes in the integration worktree before promoting.
 - Check out the session’s original base branch in the project and commit or stash local changes before promoting. **Fast-Forward / Merge** preserves the session commits, **Squash Merge** combines the changes in a single commit, and **Apply Uncommitted Patch** leaves the changes unstaged for you to review and commit.
 - Standalone Quick Sessions track their own integration history (`Review Diff`) without promoting to an external checkout.
 
@@ -171,11 +176,17 @@ Keep the Meta-Harness session open while the other agent works. **Review Changes
 
 Click a workspace file link in a harness message to open it in a preview tab.
 
-![In-App HTML File Preview](media/file-preview.png)
+![The dashboard preview shows HTTP 503 after simulating a cache outage](media/file-preview.png)
 
 - **HTML & Static Web Apps:** Served through short-lived scoped preview grants in a sandboxed iframe so relative CSS, JS, and assets load accurately.
 - **Running demos in Docker.** When `MH_PORT_PREVIEW_PORTS` is enabled, localhost links in chat open as authenticated, sandboxed workspace tabs. If a demo is unavailable, restart its server on the indicated port and retry the preview. A page missing from a running demo still uses the demo's own error response. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
-- **Source Code, Images, & PDFs:** Rendered inside the workspace using a read-only syntax-highlighted code viewer, image viewer, or PDF viewer.
+- **Source code, images, and PDFs.** Source opens in a syntax-highlighted viewer. Images and PDFs open in their own viewers.
+
+### Browse and edit files
+
+Open **Files** in the sidebar to browse the selected workspace. Press `Ctrl+P` or `Cmd+P` for **Quick Open** when you know part of the name. With an active chat, these controls show that session's files. With a local project selected and no active chat, they show the project checkout in read-only mode. Start a chat to browse an SSH project's files.
+
+Open a text or HTML file from an active workspace and choose **Edit file** where workspace editing is available. Choose **Save** to apply it or **Discard** to leave the last saved contents in place. Saving a tracked file in an isolated Git session creates an integration checkpoint. If the file changed on disk while you edited it, choose **Reload file** or review your draft before choosing **Overwrite**. Auto-save is opt-in under **Settings → Appearance → Code Editor**.
 
 ---
 
@@ -183,7 +194,7 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 Open a **Shell** tab from the chat header or enter `/shell` in the composer. Press `Ctrl` + backtick (`Cmd` + backtick on macOS) to switch between the shell and its chat. On wide screens, use **Split** to keep Web Shell docked beside the conversation.
 
-![Interactive Multi-Tab Terminal](media/terminal.png)
+![Web Shell showing the session integration branch](media/terminal.png)
 
 - **Interactive shell.** Native Windows shells prefer PowerShell and fall back to Command Prompt. On macOS and Linux, the app uses `$SHELL` when it resolves to an executable and `/bin/sh` otherwise. SSH workspaces open the shell on the SSH host. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
 - **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live session for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
@@ -199,7 +210,7 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 
 Open **Memory** in the top header (or type `/memory`) to view and curate project-wide knowledge stored locally for the project:
 
-![Project Memory Modal](media/memory.png)
+![Project Memory with a completed job and a pinned architecture fact](media/memory.png)
 
 - **Recent Jobs ("Who Did What"):** Automatically summarizes completed turns across sessions, including the responsible harness, model, touched modules, and outcome. Pin important entries to keep them prioritized.
 - **Pinned Architecture & Rules:** Record durable team conventions, ownership notes, or API contracts. Use **Edit fact** to update a note in place or delete it when it no longer applies. Agents can revise their own and other agent-authored facts using the current revision. Search covers both current facts and historical jobs.
@@ -207,6 +218,8 @@ Open **Memory** in the top header (or type `/memory`) to view and curate project
 ### Sketchboard
 
 Open **Sketchboard** in the top header or type `/sketchboard`. Project chats share their project's boards, and Quick Sessions have their own boards.
+
+![Sketchboard with notes for the normal and outage responses connected to a completed rollout checklist](media/sketchboard.png)
 
 - **Workspace view:** Sketchboard opens in a full tab. On wide screens, use **Split** to keep it beside the chat. **Return to chat** takes you back to the conversation.
 - **Rich visual cards & connections:** Pan and zoom across an infinite canvas with Markdown notes, interactive task checklists (with `@member` assignees), clickable file/line code references, Mermaid diagrams, group frames, and labeled connectors. Click a code reference card to jump straight to that file preview.
@@ -220,7 +233,7 @@ Open **Sketchboard** in the top header or type `/sketchboard`. Project chats sha
 
 Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** menu also displays subscription usage previews and **Log out** in remote deployments.
 
-![Settings: Harnesses, Models, & Quotas](media/settings-harnesses.png)
+Settings groups controls under **Workspace**, **Integrations**, and **Application**.
 
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**
@@ -239,13 +252,13 @@ Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** me
   - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
 - **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
-- **Appearance:** Switch between **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, and **Paper Daylight**.
+- **Appearance.** Choose **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, or **Paper Daylight**. **Follow System** uses Paper Daylight in light mode and lets you choose the dark theme. Under **Code Editor**, adjust the font size used by the workspace editor and diff viewer, or enable **Auto-save edited files**.
 - **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
 - **Storage & Data:**
   - View itemized disk usage across the session database (including upgrade backups), active project worktrees, Quick Sessions, archived sessions, blob cache, and orphan caches.
   - Review or discard **Private session recovery bundles**, and run **Clear Caches & Orphans** or **Delete Archived Sessions**.
   - **Settings backup:** Export/import versioned JSON containing your theme, harness model defaults, quota preferences, global personas, and active-profile harness configuration files edited in Meta-Harness *(store backups privately, as edited harness configs may contain credentials)*.
-- **About:** Displays app version, 6-character build commit, and repository link. Check for updates (macOS), run **Export diagnostics**, or open third-party license notices in the read-only viewer.
+- **About.** Find the app version, short build revision, repository link, diagnostics export, and licenses. The macOS app also offers an update check. Choose **View shortcuts** or press `?` outside an input to see keyboard shortcuts. The command palette also has a **Keyboard shortcuts** action.
 
 ### Session settings
 
@@ -320,16 +333,11 @@ For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures outbo
 
 For the standalone server, pass `--config path/to/harnesses.toml` to select a file. Otherwise the server checks `configs/harnesses.local.toml` in its working directory, then `harnesses.toml` in the app config directory. Restart the server or desktop app after editing the file.
 
-You can override one built-in setting or add a CLI that speaks ACP over stdio. Set `command` to the executable and put each argument in its own `args` entry. Replace the custom executable below with your installed driver.
+Override the settings you need for a built-in harness. This example gives Codex a separate profile directory.
 
 ```toml
 [adapters.codex]
 profile_dir = "profiles/codex"
-
-[adapters.reviewer]
-display_name = "Local reviewer"
-command = "my-acp-driver"
-args = ["--stdio"]
 ```
 
 Relative profile directories are resolved under the app data directory. Open **Settings → Harnesses & Models** to check discovery. To create a specialist that uses an existing harness and shares its quota, use **Settings → Global Personas**. [Full configuration example](../configs/harnesses.example.toml)
@@ -338,7 +346,7 @@ Under `[git]`, `isolation_mode = "shared_cwd"` selects shared-folder editing for
 
 ### Shell and file actions on phones
 
-The composer keeps the model, attachments and Send on its main row. Open **Composer options** for approval mode, subscription and context. Enter inserts a newline on a touch keyboard. In an installed iOS web app, **Export** and **Download** prepare a file inside the workspace. Tap **Share file** and choose **Save to Files**. Closing either sheet returns to the same chat.
+Open **Workspace actions** in the header for controls such as diff review, Shell, and Sketchboard. The composer keeps the model, attachments, and Send on its main row. Open **Composer options** for approval mode, subscription, and context. Enter inserts a newline on a touch keyboard. In an installed iOS web app, export and download actions prepare a file in the workspace. Tap **Share file** and choose **Save to Files**.
 
 In Docker web shells, the Bash prompt shows `Integration`, `@member` or `Workspace` followed by the current subdirectory. `pwd` and shell-tab directory reporting retain the full path. At the container’s Bash prompt, ordinary typing appears immediately while the server echoes it. Completion, history, password entry and full-screen programs use the regular terminal input path.
 

@@ -5359,6 +5359,8 @@ pub(crate) fn guess_mime(path: &str) -> &'static str {
         "image/x-icon"
     } else if lower.ends_with(".woff2") {
         "font/woff2"
+    } else if lower.ends_with(".ttf") {
+        "font/ttf"
     } else if lower.ends_with(".json") {
         "application/json"
     } else if lower.ends_with(".wasm") {

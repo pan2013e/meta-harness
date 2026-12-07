@@ -2,7 +2,7 @@ import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useChatStore } from "../../store/chatStore";
 import { useMemo } from "react";
-import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Square, Terminal } from "lucide-react";
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { TrajectoryRow } from "../drawer/TrajectoryRow";
 import { cleanWorktreePath, groupTrajectoryEvents, switchToolLabel } from "../drawer/trajectory";
@@ -109,49 +109,53 @@ export function TurnActivityTimeline({
     return <WaitingForTurn waitingForApproval={waitingForApproval} />;
   }
 
+  const StepChevron = expanded ? ChevronDown : ChevronRight;
+
   return (
     <div className={`my-1 rounded-xl border border-line bg-elevated/45 overflow-hidden text-xs ${compact && !expanded ? "w-fit" : ""}`}>
-      <button
-        type="button"
-        onClick={() => {
-          setTurnStepsExpanded(expansionKey, !expanded);
-        }}
-        aria-expanded={expanded}
-        className="w-full px-3 py-1.5 max-sm:min-h-8 max-sm:text-[13px] flex items-center justify-between gap-2 text-left text-ink-muted hover:text-ink hover:bg-hover/60 transition-colors"
-      >
-        <span className="flex items-center gap-2 min-w-0">
-          {waitingForApproval && streaming ? (
-            <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" />
-          ) : streaming ? (
-            <Loader2 aria-hidden="true" className="w-3.5 h-3.5 animate-spin text-brand-ink shrink-0 motion-reduce:animate-none" />
-          ) : expanded ? (
-            <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-          ) : (
-            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span className="truncate font-medium">{summaryLabel}</span>
-        </span>
-        {(editsCount > 0 || (!streaming && (counters?.tool_calls ?? 0) > 0 && editsCount === 0)) && (
-          <span className="flex items-center gap-2 text-[10.5px] font-mono shrink-0">
-            {editsCount > 0 && (
-              <span className="inline-flex items-center gap-1 text-pos">
-                <FileDiff className="w-3 h-3" />
-                {editsCount}
-              </span>
+      <div className="flex items-stretch">
+        <button
+          type="button"
+          onClick={() => setTurnStepsExpanded(expansionKey, !expanded)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-1.5 text-left text-ink-muted transition-colors hover:bg-hover/60 hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink max-sm:min-h-8 max-sm:text-[13px]"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {waitingForApproval && streaming ? (
+              <ShieldAlert aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-warn" />
+            ) : streaming ? (
+              <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />
+            ) : (
+              <StepChevron aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             )}
-            {!streaming && (counters?.tool_calls ?? 0) > 0 && editsCount === 0 && (
-              <span className="inline-flex items-center gap-1">
-                <Terminal className="w-3 h-3" />
-                {counters?.tool_calls}
-              </span>
-            )}
+            <span className="truncate font-medium">{summaryLabel}</span>
+            {streaming && <StepChevron aria-hidden="true" className="h-3 w-3 shrink-0" />}
           </span>
+          {editsCount > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] text-pos">
+              <FileDiff aria-hidden="true" className="h-3 w-3" />
+              {editsCount}
+            </span>
+          ) : !streaming && (counters?.tool_calls ?? 0) > 0 && (
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px]">
+              <Terminal aria-hidden="true" className="h-3 w-3" />
+              {counters?.tool_calls}
+            </span>
+          )}
+        </button>
+        {streaming && activeHandle && (
+          <button
+            type="button"
+            aria-label={`Stop @${activeHandle}`}
+            title={`Stop @${activeHandle}`}
+            className="m-0.5 mr-1 inline-flex min-h-6 shrink-0 items-center gap-1.5 rounded-md px-2 font-medium text-ink-soft transition-colors hover:bg-neg-soft hover:text-neg focus-visible:outline-2 focus-visible:outline-brand-ink max-sm:min-h-8"
+            onClick={() => void api.cancelSession(sessionId, activeHandle).catch(reportInAppError)}
+          >
+            <Square aria-hidden="true" className="h-2.5 w-2.5 fill-current" />
+            Stop
+          </button>
         )}
-      </button>
-      {streaming && activeHandle && <div className="flex justify-end px-2 pb-1">
-        <button type="button" className="rounded px-2 py-1 text-xs text-ink-muted hover:bg-hover hover:text-neg"
-          onClick={() => void api.cancelSession(sessionId, activeHandle).catch(reportInAppError)}>Stop @{activeHandle}</button>
-      </div>}
+      </div>
 
       {preview && (
         <div className="flex items-start gap-2 border-t border-line bg-app/35 px-3 py-2 text-xs text-ink-soft">

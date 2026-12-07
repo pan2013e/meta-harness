@@ -1,10 +1,10 @@
 # Meta-Harness
 
-Work with Codex, Claude Code, Antigravity, Gemini CLI, or a custom ACP agent in one local group chat. Ask one agent to investigate a file, or let an orchestrator divide a task among several agents. In a Git project, agents can edit in parallel in separate worktrees. Review their combined changes before bringing them into your checkout.
+Work with Codex, Claude Code, and Antigravity in one local group chat. Ask one agent to investigate a file, or let an orchestrator divide a task among several agents. In a Git project, agents can edit in parallel in separate worktrees. Review their combined changes before bringing them into your checkout.
 
-![A group chat about a health endpoint, a peer consult, the resulting Git diff, and the running HTML preview](docs/media/demo.gif)
+![The user approves an orchestrator dispatch to Codex and Claude, reviews their combined changes, tests the outage preview, and completes the Sketchboard checklist](docs/media/demo.gif)
 
-In the `pulse-api` demo, Codex asks Claude which HTTP status to return when a dependency fails. Follow their decision into the Git diff and the service dashboard. [Open the full-size animation](docs/media/demo.gif)
+In the `pulse-api` demo, the orchestrator assigns the dashboard to Codex and the HTTP contract to Claude. Confirm the dispatch, review their combined changes, then simulate an outage and check it off on the shared Sketchboard. [Open the full-size animation](docs/media/demo.gif)
 
 ## Install and launch
 
@@ -16,7 +16,7 @@ In the `pulse-api` demo, Codex asks Claude which HTTP status to return when a de
 
 Launch Meta-Harness from a standard user account. [GitHub Releases](https://github.com/pan2013e/meta-harness/releases)
 
-Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code configurations use npm ACP adapters, so have Node.js and `npx` available when using those launchers. Antigravity runs `agy acp` with `gemini --acp` as its fallback. [Example adapter configuration](configs/harnesses.example.toml)
+Install Git for worktree isolation and sign in to at least one harness on the machine running Meta-Harness. The default Codex and Claude Code launchers need Node.js and `npx`. For Antigravity, install the Antigravity CLI (`agy`). [Example harness configuration](configs/harnesses.example.toml)
 
 Native Git worktrees are the default. **Virtual worktrees (Beta)** fetch file contents on demand. **SSH workspaces (Beta)** keep harnesses and sign-in on the Meta-Harness backend while Git and workspace commands run on the SSH host. Both options need a filesystem driver on the backend machine (WinFsp, FUSE-T, or Linux FUSE). See [workspace setup](docs/USAGE.md#1-workspaces-projects-vs-quick-sessions).
 
@@ -42,20 +42,19 @@ These steps approve only this app. See [Apple's guide to opening downloaded apps
 >
 > Prefer [Tailnet-only access](docs/REMOTE.md#tailnet-only-access) or an authenticating reverse proxy. If you publish the app over HTTPS, keep pairing URLs private, avoid mounting sensitive host folders into `/workspace`, use **Require approval** for untrusted repositories, and update the image regularly. Review the [web security audit](docs/SECURITY-AUDIT.md) for deployment limits and third-party dependencies.
 
-Pull the versioned multi-architecture image from GHCR. The image includes the Compose files, update helper, and deployment guide. It runs as an ordinary Linux user and publishes HTTPS on host loopback port 4411 for your reverse proxy. The Docker host or VM needs Landlock signal scoping (ABI 6, introduced in Linux 6.12). Pair once with the printed pairing token, then add a passkey or manage signed-in devices in **Settings → Authentication** (**Log out** is available there and in the bottom-left **Workspace** menu). The image includes Codex, Claude Code, Antigravity, their ACP launchers, Bubblewrap, Git, a C/C++ toolchain, Python, uv, Node.js and npm. [Mac mini over Tailscale with Linux Caddy, folder sharing and custom tools](docs/REMOTE.md)
-
-Set `MH_MAX_BACKEND_MEMORY_MIB` before launch or pass `--max-backend-memory-mib` to the standalone CLI to configure the optional backend RAM guard. The CLI flag takes precedence. [Docker configuration and memory scope](docs/REMOTE.md#backend-ram-guard)
+Use a versioned Linux image from GHCR on a host or VM with Landlock ABI 6 (introduced in Linux 6.12). The image includes Codex, Claude Code, Antigravity, and their ACP launchers. Pair in your browser, then manage passkeys and devices in **Settings → Authentication**. [Docker setup, updates, and deployment options](docs/REMOTE.md)
 
 ## Your first chat
 
 1. On the welcome screen, use **First-Run Doctor** to check Git and harness availability. Open **Harnesses & Models** to configure a profile, then choose **Re-check**. You can return to the same settings through **Workspace → Settings**.
 2. Select **Open** in the sidebar to choose a project, or choose **Quick Sessions** for a scratch workspace. A folder without Git can use a shared working directory, where agents take turns editing the same files.
 3. Send a message such as `@codex explain how this project starts`. A leading list such as `@codex @claude` addresses both agents. Leave off the handles to let the session orchestrator answer or delegate. **New** starts a draft and the chat appears in the sidebar after your first send.
-4. Open a reply’s turn steps to inspect tool calls, follow a file link to preview the result, or use **Shell** to try it. When a Git project session has changes, open the diff in the header. If someone else has committed to the base branch, the review shows its current commit alongside your session’s starting commit. Promote by merge or squash, or apply an unstaged patch to the checked-out base branch. [Working alongside another agent](docs/USAGE.md#when-another-agent-works-directly-on-the-base-branch)
+4. Expand **Worked** when it appears under an agent reply to inspect its steps. Open **Files** in the sidebar or follow a file link in chat to preview the result.
+5. When a Git project session has changes, open **Review & Promote** in the header. Inspect individual files, then merge, squash, or apply an unstaged patch to your project checkout. [Review and promotion workflow](docs/USAGE.md#review--promote-changes)
 
-![Example group chat with an orchestrator dispatch and a conversation between agents](docs/media/workspace-chat.png)
+![The orchestrator proposes two parallel tasks for Codex and Claude and waits for confirmation](docs/media/workspace-chat.png)
 
-Use the tabs in the header to switch between a chat, its previews, its Sketchboard, side chats, and its shell.
+Use the tabs in the header to return to chat or revisit an open file, diff, Sketchboard, side chat, or shell. On narrow screens, open **Workspace actions** for secondary controls.
 
 ### Connect GitHub
 
@@ -63,7 +62,7 @@ Open **Settings → GitHub** to sign in with [GitHub CLI](https://cli.github.com
 
 Container agents have a separate access switch that defaults to off. Review the [GitHub account and permission details](docs/USAGE.md#connect-github) before enabling it. An SSH workspace uses the SSH host's own Git credentials.
 
-The [usage guide](docs/USAGE.md) covers approvals, side chats, follow-up questions, Sketchboards, skills, memory, quotas, session recovery, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
+Read the [usage guide](docs/USAGE.md) for file editing, side chats, approvals, Sketchboards, and shortcuts. For storage locations, updates, and removal, see [installation maintenance](docs/USAGE.md#updates-and-removal).
 
 ### Upgrades and support
 
@@ -73,41 +72,10 @@ To report a problem, reproduce it and choose **Settings → About → Export dia
 
 ## Build from source
 
-You can develop Meta-Harness inside its own Docker workspace. The image includes GitHub CLI, Node.js, npm, a C/C++ compiler, and stable Rust with Cargo, rustfmt, and Clippy. [Develop inside the container](docs/REMOTE.md#develop-meta-harness-in-its-own-workspace)
-
-Use Node.js 24, npm, Git, stable Rust, and a native C/C++ toolchain. Windows supports Visual Studio C++ Build Tools or WinLibs MinGW-w64. On macOS use Xcode Command Line Tools. On Linux install your distribution’s build tools. [Toolchain setup](AGENTS.md#3-environment--toolchain-bootstrap-notes-windows-macos--linux)
-
-```sh
-git clone https://github.com/pan2013e/meta-harness.git
-cd meta-harness
-node scripts/build.mjs --cli-only
-```
-
-The standalone binary is in `dist/cli`. To build the Electron app as well, run `node scripts/build.mjs` and look in `dist/desktop`. [Packaging, signing, and publishing](docs/SPECIFICATION.md#74-build-and-versioning)
+Use Node.js 24, npm, Git, stable Rust, and a native C/C++ toolchain. From the repository root, run `node scripts/build.mjs --cli-only` for the standalone server or `node scripts/build.mjs` to build Electron too. [Toolchain and packaging instructions](docs/DEVELOPMENT.md)
 
 ### Local development
 
-From the repository root, install the web dependencies, build the assets, and start the Rust server.
-
-```sh
-npm --prefix web ci
-npm --prefix web run build
-cargo run --locked --bin meta-harness -- --no-open --no-tray
-```
-
-Open `http://127.0.0.1:4410` to use the built frontend. For hot reload, leave the backend running and run `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite (normally `http://localhost:5173`).
-
-After building the web assets, run the browser suite from the repository root.
-
-```sh
-cargo build --locked --bin mh-test-fixture
-npm --prefix web exec -- playwright install chromium firefox webkit
-npm --prefix web run test:e2e
-```
-
-On Linux, add `--with-deps` to the browser installation command to install the required system libraries. CI runs the suite on Ubuntu, macOS, and Windows. The projects cover desktop Chromium, Firefox, and WebKit, plus Chromium with an Android profile and WebKit with an iPhone profile. Each test starts an isolated local Meta-Harness fixture with a mock agent. The suite exercises chat, sandboxed file previews, Project Memory, side chats, worktree settings, and Sketchboard navigation. All profiles check accessible controls. Chromium and WebKit also run axe in the settings dialog. The mobile profiles simulate the viewport and touch input. Physical-device checks remain part of manual release testing.
-
-- [Technical specification and API reference](docs/SPECIFICATION.md) *(developers)*
-- [Engineering contract and verification gates](AGENTS.md) *(contributors and coding agents)*
-- [Manual release checklist](docs/RELEASE-CHECKLIST.md)
-- [Changelog](CHANGELOG.md)
+- Contributors can find setup, hot reload, test commands, and UI captures in the [developer guide](docs/DEVELOPMENT.md#local-development). For architecture, see the [technical specification](docs/SPECIFICATION.md).
+- Coding agents working on this repository start with [AGENTS.md](AGENTS.md). Agents working inside the app can load the bundled [Meta-Harness Docs skill](skills/meta-harness-docs/SKILL.md).
+- See the [changelog](CHANGELOG.md) and [manual release checklist](docs/RELEASE-CHECKLIST.md) for release history and verification.

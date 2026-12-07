@@ -2,7 +2,7 @@
 
 This document defines the mandatory architecture invariants, engineering standards, platform constraints, and verification gates for **any coding agent or developer** implementing **Meta-Harness**.
 
-Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocol and storage references, and UI behavior. See [the README](README.md) for local development and release commands and [the changelog](CHANGELOG.md) for milestone history.
+Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocols, storage, and UI contracts. Use [the developer guide](docs/DEVELOPMENT.md) for local setup, verification, and packaging commands. For user workflows, see [the usage guide](docs/USAGE.md).
 
 ---
 

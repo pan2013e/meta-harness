@@ -14,6 +14,8 @@ Meta-Harness 1.4.0 adds project file browsing without an active chat, refines th
 
 ### Changes
 
+- Refresh the README walkthrough and update the user, contributor, and bundled agent guides for the current workbench.
+- Load the Monaco diff marker font and keep each agent's Stop action on the same row as its live activity.
 - Unify workbench form controls (`Select`, `Switch`, `Checkbox`, `SearchInput`, `Disclosure`), group Settings navigation, slim down file and side-chat headers, show full code block language labels, add desktop tab-bar separation, fold mobile header controls into a menu, optically center the mobile Send button, and streamline browser project actions.
 - Keep `Files` browsing and `Ctrl+P` Quick Open accessible in read-only mode when a local project has no active chats (`/api/projects/{id}/tree`, `/files-index`, `/files/{*path}`).
 - Add Monaco editor font-size configuration, opt-in auto-save for edited workspace files, selectable dark themes for **Follow System** appearance, remaining-quota subscription rings, a Keyboard Shortcuts cheatsheet modal, and an automated Playwright UI screenshot review script (`scripts/capture-ui-screenshots.mjs`).

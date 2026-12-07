@@ -156,6 +156,13 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
   const oldMode = hasTouch ? "Side by side" : "Unified";
   const nextMode = hasTouch ? "Unified" : "Side by side";
   await page.getByRole("button", { name: oldMode, exact: true }).click();
+  const marker = page.getByRole("region", { name: "File changes" }).locator(".insert-sign.codicon").first();
+  await expect(marker).toBeVisible();
+  expect(await marker.evaluate(async (element) => {
+    const style = getComputedStyle(element, "::before");
+    const fonts = await document.fonts.load("16px codicon");
+    return style.fontFamily.includes("codicon") && fonts.some((font) => font.status === "loaded");
+  })).toBe(true);
   await page.getByRole("checkbox", { name: "Ignore whitespace" }).check();
   const tabs = page.getByRole("navigation", { name: "Open tabs" });
   await page.getByRole("button", { name: "Open in File Tab" }).click();

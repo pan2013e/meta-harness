@@ -1,0 +1,61 @@
+# Develop Meta-Harness
+
+Use this guide to build, test, and package the app. Read [the engineering contract](../AGENTS.md) before changing code. For system behavior and API contracts, see [the technical specification](SPECIFICATION.md).
+
+## Toolchain
+
+Install Node.js 24 with npm, Git, stable Rust with rustfmt and Clippy, and a C/C++ toolchain. Windows supports Visual Studio C++ Build Tools or a matching WinLibs MinGW-w64 toolchain. macOS needs Xcode Command Line Tools. Linux needs its distribution's build tools. The Docker image includes these tools and GitHub CLI. [Platform setup](../AGENTS.md#3-environment--toolchain-bootstrap-notes-windows-macos--linux) · [Develop inside Meta-Harness](REMOTE.md#develop-meta-harness-in-its-own-workspace)
+
+## Local development
+
+From the repository root, install the web dependencies, build the assets embedded by the Rust server, and start the backend as a standard user.
+
+```sh
+npm --prefix web ci
+npm --prefix web run build
+cargo run --locked --bin meta-harness -- --no-open --no-tray
+```
+
+Open `http://127.0.0.1:4410` for the embedded UI. For hot reload, leave the backend running and start `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite, usually `http://localhost:5173`.
+
+To keep a development instance separate from an existing app, set `MH_DATA_DIR`, `MH_CONFIG_DIR`, and `MH_WORKSPACE_DIR` to temporary directories and choose another loopback port with `--bind`. When using Vite with that instance, point the proxy targets in [the Vite configuration](../web/vite.config.ts) at the same test port.
+
+## Verification
+
+Run the checks from the repository root in this order. The web build must finish before Cargo embeds its assets.
+
+```sh
+node scripts/version.mjs --check
+npm --prefix web run typecheck
+npm --prefix web run test
+npm --prefix web run build
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+Build the browser fixture after the web build, then run Playwright.
+
+```sh
+cargo build --locked --bin mh-test-fixture
+npm --prefix web exec -- playwright install chromium firefox webkit
+npm --prefix web run test:e2e
+```
+
+On Linux, add `--with-deps` to the browser installation command to install system libraries. CI runs desktop Chromium, Firefox, and WebKit, plus Chromium with an Android profile and WebKit with an iPhone profile, on Ubuntu, macOS, and Windows. The browser fixture uses temporary data and offline agents. Physical-device checks belong in the [manual release checklist](RELEASE-CHECKLIST.md).
+
+## Documentation media
+
+With the web app, browser fixture, and Playwright browser installed, capture screenshots from the current workbench.
+
+```sh
+npm --prefix web run screenshots -- --out ui-review --browser chromium
+```
+
+The gallery includes desktop captures at 1440 × 900 CSS pixels with 2× device scale and a separate mobile set. Use a fresh output directory for each run. Capture the README GIF from the same UI with offline demo data and representative model names. Keep the cursor visible as it moves between controls, mark clicks, and hold each result long enough to read at the width of the README.
+
+## Build and release
+
+Run `node scripts/build.mjs --cli-only` for a standalone binary in `dist/cli`. Run `node scripts/build.mjs` to also build the Electron app in `dist/desktop`. Use `--unpacked` for an Electron packaging smoke test.
+
+Follow the repository's versioning rules for release changes and record noteworthy changes under **Unreleased**. For macOS and Windows packaging, signing, and publication, see the [build and release reference](SPECIFICATION.md#74-build-and-versioning) and the [manual release checklist](RELEASE-CHECKLIST.md).

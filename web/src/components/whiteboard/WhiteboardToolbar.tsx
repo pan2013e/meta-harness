@@ -15,12 +15,12 @@ import {
   Pin,
   Plus,
   Redo2,
-  Search,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
 import type { WhiteboardDetail, WhiteboardRevisionEntry, WhiteboardSummary } from "../../types/api";
+import { Checkbox, SearchInput } from "../common/FormControls";
 import { HistoryPopover } from "./HistoryPopover";
 import { sketchboardTitle } from "../../sketchboardLinks";
 
@@ -140,7 +140,7 @@ export function WhiteboardToolbar({
               setHistoryOpen(false);
               setExportOpen(false);
             }}
-            className="inline-flex max-w-52 items-center gap-1.5 rounded-lg border border-line bg-elevated px-2.5 py-1 text-xs font-medium text-ink hover:bg-hover"
+            className="inline-flex h-7 max-w-52 items-center gap-1.5 rounded-md border border-line bg-elevated px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-strong hover:bg-hover"
           >
             <span className="truncate">{activeBoard ? sketchboardTitle(activeBoard.title) : "Select Sketchboard"}</span>
             {activeBoard && (
@@ -152,7 +152,7 @@ export function WhiteboardToolbar({
           </button>
 
           {boardMenuOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-line bg-panel p-1.5 shadow-xl">
+            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-[10px] border border-line-strong bg-panel p-1.5 shadow-xl">
               <div className="max-h-64 space-y-0.5 overflow-y-auto">
                 {boards.map((b) => {
                   const current = activeBoard?.id === b.id;
@@ -161,7 +161,7 @@ export function WhiteboardToolbar({
                   return (
                     <div
                       key={b.id}
-                      className={`group flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs ${
+                      className={`group flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs ${
                         current ? "bg-brand-soft text-ink" : "text-ink-soft hover:bg-hover"
                       }`}
                     >
@@ -282,22 +282,20 @@ export function WhiteboardToolbar({
                   placeholder="New board name…"
                   value={creatingTitle}
                   onChange={(e) => setCreatingTitle(e.target.value)}
-                  className="min-w-0 flex-1 rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                  className="mh-input h-7 min-w-0 flex-1"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1 rounded-md bg-brand px-2 py-1 text-xs font-medium text-white hover:bg-brand-hover"
+                  className="mh-btn-primary h-7 px-2"
                 >
                   <Plus className="h-3 w-3" /> Create
                 </button>
               </form>
 
               <label className="mt-1.5 flex cursor-pointer items-center gap-2 border-t border-line px-2 pt-1.5 text-[11px] text-ink-muted">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={includeArchived}
-                  onChange={(e) => onToggleIncludeArchived(e.target.checked)}
-                  className="rounded accent-brand"
+                  onChange={onToggleIncludeArchived}
                 />
                 Show archived boards
               </label>
@@ -315,7 +313,7 @@ export function WhiteboardToolbar({
                 ? "Focused as this session's active board for agents (click to clear)"
                 : "Set as this session's active board for agents"
             }
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
               isSessionFocused
                 ? "border-brand/40 bg-brand-soft text-brand-ink"
                 : "border-line bg-elevated text-ink-muted hover:bg-hover hover:text-ink"
@@ -327,15 +325,14 @@ export function WhiteboardToolbar({
         )}
 
         {/* Quick Search */}
-        <div className="relative sketchboard-label">
-          <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-ink-muted" />
-          <input
-            type="search"
-            aria-label="Filter cards"
+        <div className="sketchboard-label">
+          <SearchInput
+            size="sm"
+            ariaLabel="Filter cards"
             placeholder="Filter cards…"
             value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            className="w-32 rounded-md border border-line bg-inset py-1 pl-6 pr-2 text-xs text-ink placeholder:text-ink-muted focus:w-44 focus:outline-none focus:ring-1 focus:ring-brand transition-all"
+            onChange={onSearchChange}
+            className="w-36 focus-within:w-44 transition-all"
           />
         </div>
       </div>
@@ -423,13 +420,13 @@ export function WhiteboardToolbar({
             <span className="sketchboard-label">Export</span>
           </button>
           {exportOpen && activeBoard && (
-            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-line bg-panel p-1 shadow-xl">
+            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
               <button type="button" onClick={() => { setExportOpen(false); onCopyLink(); }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
                 <Link2 className="h-3.5 w-3.5" /> Copy board link
               </button>
               <button type="button" onClick={() => { setExportOpen(false); onQuote(); }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
                 <MessageSquareQuote className="h-3.5 w-3.5" /> Quote board in chat
               </button>
               <button
@@ -438,7 +435,7 @@ export function WhiteboardToolbar({
                   setExportOpen(false);
                   onCopyMarkdown();
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Copy className="h-3.5 w-3.5" /> Copy Markdown
               </button>
@@ -448,7 +445,7 @@ export function WhiteboardToolbar({
                   setExportOpen(false);
                   onExportDownload("markdown");
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Download className="h-3.5 w-3.5" /> Download .md
               </button>
@@ -458,7 +455,7 @@ export function WhiteboardToolbar({
                   setExportOpen(false);
                   onExportDownload("json");
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Download className="h-3.5 w-3.5" /> Download .json
               </button>

@@ -12,7 +12,11 @@
     <script>
       try {
         var t = localStorage.getItem("mh_theme") || "obsidian";
-        if (t === "system") t = matchMedia("(prefers-color-scheme: dark)").matches ? "obsidian" : "daylight";
+        if (t === "system") {
+          var d = localStorage.getItem("mh_system_dark_theme");
+          var dark = d === "tokyo-night" || d === "catppuccin" ? d : "obsidian";
+          t = matchMedia("(prefers-color-scheme: dark)").matches ? dark : "daylight";
+        }
         document.documentElement.setAttribute("data-theme", t);
         document.documentElement.className = t === "daylight" ? "light" : "dark";
       } catch (e) {}

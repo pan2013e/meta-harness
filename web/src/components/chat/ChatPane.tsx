@@ -55,14 +55,14 @@ function SessionLoadingSkeleton() {
         <div className="h-3 w-[48%] rounded-full bg-line" />
       </div>
       <div aria-hidden="true" className="px-4 pb-4 pt-2 sm:px-6">
-        <div className="mx-auto max-w-[52rem] rounded-2xl border border-line bg-panel p-3">
+        <div className="mx-auto max-w-[52rem] rounded-[10px] border border-line bg-panel p-3">
           <div className="h-12 px-1 pt-1">
             <div className="h-2.5 w-2/5 max-w-44 rounded-full bg-line" />
           </div>
           <div className="flex items-center gap-2 border-t border-line pt-2">
-            <div className="h-6 w-24 rounded-lg bg-elevated" />
-            <div className="h-6 w-16 rounded-lg bg-elevated" />
-            <div className="ml-auto h-6 w-14 rounded-lg bg-brand-soft" />
+            <div className="h-6 w-24 rounded-md bg-elevated" />
+            <div className="h-6 w-16 rounded-md bg-elevated" />
+            <div className="ml-auto h-6 w-14 rounded-md bg-brand-soft" />
           </div>
         </div>
       </div>
@@ -73,7 +73,7 @@ function SessionLoadingSkeleton() {
 function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pending"]> }) {
   return (
     <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col items-end gap-1 px-4 py-2 sm:px-6">
-      <div className="max-h-36 max-w-[90%] overflow-auto rounded-2xl border border-line bg-elevated px-4 py-2 text-sm text-ink">
+      <div className="max-h-36 max-w-[90%] overflow-auto rounded-xl border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
         {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
         {message.imageCount > 0 && (
           <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "image" : "images"}</p>

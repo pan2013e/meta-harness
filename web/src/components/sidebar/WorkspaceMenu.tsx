@@ -33,7 +33,7 @@ export function WorkspaceMenu() {
       e.preventDefault(); e.stopPropagation(); setOpen(false); trigger.current?.focus();
     }
   }} onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-    {open && <div role="dialog" aria-label="Workspace menu" className="workspace-menu absolute inset-x-2 bottom-full z-40 mb-1 flex flex-col overflow-hidden rounded-xl border border-line-strong bg-panel p-1.5 shadow-xl">
+    {open && <div role="dialog" aria-label="Workspace menu" className="workspace-menu absolute inset-x-2 bottom-full z-40 mb-1 flex flex-col overflow-hidden rounded-[10px] border border-line-strong bg-panel p-1.5 shadow-xl">
       <div className="min-h-0 space-y-3 overflow-auto overscroll-contain border-b border-line px-2.5 py-2.5">
         <h2 className="text-xs font-semibold text-ink-soft">Subscription usage</h2>
         {rows.length ? rows.map(q => <div key={q.adapter_id}>
@@ -50,7 +50,7 @@ export function WorkspaceMenu() {
       }}><LogOut size={16} />Log out</button>}
     </div>}
     <button ref={trigger} aria-label="Usage and settings" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}
-      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-hover aria-expanded:bg-hover">
+      className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover aria-expanded:bg-hover">
       <CircleUserRound size={24} className="shrink-0 text-brand-ink" />
       <span className="flex-1 text-sm font-medium">Workspace<span className="block text-xs font-normal text-ink-muted">Usage &amp; settings</span></span>
       <ChevronsUpDown size={14} className="text-ink-muted" />

@@ -1,4 +1,6 @@
+import { useId, useMemo } from "react";
 import type { AdapterModelCatalog } from "../../types/api";
+import { Select } from "../common/FormControls";
 
 export interface PersonaModel {
   active_model: string | null;
@@ -13,39 +15,71 @@ export function PersonaModelFields({ label, catalog, model, effort, disabled, on
   disabled: boolean;
   onChange: (value: Partial<PersonaModel>) => void;
 }) {
-  const selectClass = "mt-1 w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink disabled:opacity-50";
+  const modelId = useId();
+  const effortId = useId();
   const effortsFor = (value: string | null) =>
     catalog?.model_details?.find((choice) => choice.value === value)?.supported_efforts ?? catalog?.efforts ?? [];
-  const models = catalog?.models ?? [];
-  const efforts = effortsFor(model);
+  const models = useMemo(() => catalog?.models ?? [], [catalog?.models]);
+  const efforts = useMemo(() => effortsFor(model), [catalog, model]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const modelOptions = useMemo(() => {
+    const items = [{ value: "", label: "Inherit harness default" }];
+    if (model && !models.some((choice) => choice.value === model)) {
+      items.push({ value: model, label: model });
+    }
+    for (const choice of models) {
+      items.push({ value: choice.value, label: choice.label });
+    }
+    return items;
+  }, [model, models]);
+
+  const effortOptions = useMemo(() => {
+    const items = [{ value: "", label: "Inherit harness default" }];
+    if (effort && !efforts.some((choice) => choice.value === effort)) {
+      items.push({ value: effort, label: effort });
+    }
+    for (const choice of efforts) {
+      items.push({ value: choice.value, label: choice.label });
+    }
+    return items;
+  }, [effort, efforts]);
+
   return (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-      <label className="text-xs text-ink-muted">
-        Model
-        <select aria-label={label + " model"} value={model ?? ""} disabled={disabled} className={selectClass}
-          onChange={(event) => {
-            const active_model = event.target.value || null;
+    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      <div className="space-y-1">
+        <label htmlFor={modelId} className="block text-[11px] font-medium text-ink-soft">
+          Model
+        </label>
+        <Select
+          id={modelId}
+          ariaLabel={`${label} model`}
+          value={model ?? ""}
+          options={modelOptions}
+          disabled={disabled}
+          onChange={(next) => {
+            const active_model = next || null;
             onChange({
               active_model,
               ...(effort && !effortsFor(active_model).some((choice) => choice.value === effort)
                 ? { active_effort: null }
                 : {}),
             });
-          }}>
-          <option value="">Inherit harness default</option>
-          {model && !models.some((choice) => choice.value === model) && <option value={model}>{model}</option>}
-          {models.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-        </select>
-      </label>
-      <label className="text-xs text-ink-muted">
-        Reasoning effort
-        <select aria-label={label + " effort"} value={effort ?? ""} disabled={disabled} className={selectClass}
-          onChange={(event) => onChange({ active_effort: event.target.value || null })}>
-          <option value="">Inherit harness default</option>
-          {effort && !efforts.some((choice) => choice.value === effort) && <option value={effort}>{effort}</option>}
-          {efforts.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-        </select>
-      </label>
+          }}
+        />
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={effortId} className="block text-[11px] font-medium text-ink-soft">
+          Reasoning effort
+        </label>
+        <Select
+          id={effortId}
+          ariaLabel={`${label} effort`}
+          value={effort ?? ""}
+          options={effortOptions}
+          disabled={disabled}
+          onChange={(next) => onChange({ active_effort: next || null })}
+        />
+      </div>
     </div>
   );
 }

@@ -131,21 +131,22 @@ export function TurnActivityTimeline({
           )}
           <span className="truncate font-medium">{summaryLabel}</span>
         </span>
-        <span className="flex items-center gap-2 text-[10.5px] font-mono shrink-0">
-          {editsCount > 0 && (
-            <span className="inline-flex items-center gap-1 text-pos">
-              <FileDiff className="w-3 h-3" />
-              {editsCount}
-            </span>
-          )}
-          {!streaming && (counters?.tool_calls ?? 0) > 0 && editsCount === 0 && (
-            <span className="inline-flex items-center gap-1">
-              <Terminal className="w-3 h-3" />
-              {counters?.tool_calls}
-            </span>
-          )}
-          {(!compact || expanded) && <span>{expanded ? "Hide" : "Steps"}</span>}
-        </span>
+        {(editsCount > 0 || (!streaming && (counters?.tool_calls ?? 0) > 0 && editsCount === 0)) && (
+          <span className="flex items-center gap-2 text-[10.5px] font-mono shrink-0">
+            {editsCount > 0 && (
+              <span className="inline-flex items-center gap-1 text-pos">
+                <FileDiff className="w-3 h-3" />
+                {editsCount}
+              </span>
+            )}
+            {!streaming && (counters?.tool_calls ?? 0) > 0 && editsCount === 0 && (
+              <span className="inline-flex items-center gap-1">
+                <Terminal className="w-3 h-3" />
+                {counters?.tool_calls}
+              </span>
+            )}
+          </span>
+        )}
       </button>
       {streaming && activeHandle && <div className="flex justify-end px-2 pb-1">
         <button type="button" className="rounded px-2 py-1 text-xs text-ink-muted hover:bg-hover hover:text-neg"

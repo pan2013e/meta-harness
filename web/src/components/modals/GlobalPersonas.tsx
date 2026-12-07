@@ -7,9 +7,9 @@ import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import type { GlobalPersona } from "../../types/api";
 import { PersonaModelFields } from "./PersonaModelFields";
 import { AccessScopeBadges, AccessScopeFields, normalizeAccessScope } from "../common/AccessScopeFields";
+import { Select } from "../common/FormControls";
 import { HelpBubble } from "../common/HelpBubble";
 
-const fieldClass = "w-full min-w-0 rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink";
 const actionClass = "settings-button";
 
 export function GlobalPersonas() {
@@ -31,6 +31,7 @@ export function GlobalPersonas() {
   const [editor, setEditor] = useState<{ persona: GlobalPersona; creating: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const headingId = useId();
+  const harnessId = useId();
   const adapterIds = Object.keys(adapters);
 
   const run = async (action: () => Promise<void>) => {
@@ -103,26 +104,31 @@ export function GlobalPersonas() {
       {editor && (
         <form className="settings-card space-y-3"
           onSubmit={(event) => { event.preventDefault(); void save(); }}>
-          <div className="grid gap-2 sm:grid-cols-3">
-            <label className="space-y-1">
-              <span>Handle</span>
-              <input className={fieldClass} placeholder="@reviewer" required maxLength={49}
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            <label className="block space-y-1">
+              <span className="block text-[11px] font-medium text-ink-soft">Handle</span>
+              <input className="mh-input font-mono" placeholder="@reviewer" required maxLength={49}
                 value={editor.persona.handle} disabled={!editor.creating || saving}
                 onChange={(event) => updateEditor({ handle: event.target.value })} />
             </label>
-            <label className="space-y-1">
-              <span>Harness</span>
-              <select className={fieldClass} value={editor.persona.adapter_id} disabled={saving}
-                onChange={(event) => updateEditor({
-                  adapter_id: event.target.value, active_model: null, active_effort: null,
-                })}>
-                {!adapters[editor.persona.adapter_id] && <option value={editor.persona.adapter_id}>{editor.persona.adapter_id}</option>}
-                {adapterIds.map((id) => <option key={id} value={id}>{adapters[id].display_name}</option>)}
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span>Display name</span>
-              <input className={fieldClass} value={editor.persona.display_name} maxLength={128}
+            <div className="space-y-1">
+              <label htmlFor={harnessId} className="block text-[11px] font-medium text-ink-soft">Harness</label>
+              <Select
+                id={harnessId}
+                value={editor.persona.adapter_id}
+                disabled={saving}
+                options={[
+                  ...(!adapters[editor.persona.adapter_id] ? [{ value: editor.persona.adapter_id, label: editor.persona.adapter_id }] : []),
+                  ...adapterIds.map((id) => ({ value: id, label: adapters[id].display_name })),
+                ]}
+                onChange={(next) => updateEditor({
+                  adapter_id: next, active_model: null, active_effort: null,
+                })}
+              />
+            </div>
+            <label className="block space-y-1">
+              <span className="block text-[11px] font-medium text-ink-soft">Display name</span>
+              <input className="mh-input" value={editor.persona.display_name} maxLength={128}
                 disabled={saving} onChange={(event) => updateEditor({ display_name: event.target.value })} />
             </label>
           </div>
@@ -130,14 +136,14 @@ export function GlobalPersonas() {
             model={editor.persona.active_model} effort={editor.persona.active_effort}
             onChange={updateEditor} disabled={saving} />
           <label className="block space-y-1">
-            <span>Instructions</span>
-            <textarea className={fieldClass} rows={3} value={editor.persona.persona_prompt} maxLength={16000}
+            <span className="block text-[11px] font-medium text-ink-soft">Instructions</span>
+            <textarea className="mh-textarea" rows={3} value={editor.persona.persona_prompt} maxLength={16000}
               disabled={saving} onChange={(event) => updateEditor({ persona_prompt: event.target.value })} />
           </label>
           <AccessScopeFields value={editor.persona} onChange={updateEditor} disabled={saving} />
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-1">
             <button type="button" className={actionClass} onClick={() => setEditor(null)} disabled={saving}>Cancel</button>
-            <button type="submit" className="rounded-lg bg-brand px-3 py-1.5 font-medium text-white disabled:opacity-50"
+            <button type="submit" className="mh-btn-primary"
               disabled={saving || !editor.persona.handle.trim()}>Save persona</button>
           </div>
         </form>
@@ -160,12 +166,12 @@ export function GlobalPersonas() {
                   </button>
                 )}
                 <button type="button" aria-label={"Edit global persona @" + persona.handle} disabled={saving}
-                  className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-ink"
                   onClick={() => setEditor({ persona, creating: false })}>
                   <Pencil className="h-3.5 w-3.5" />
                 </button>
                 <button type="button" aria-label={"Delete global persona @" + persona.handle} disabled={saving}
-                  className="rounded-lg p-1.5 text-ink-muted hover:bg-neg-soft hover:text-neg"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg"
                   onClick={() => void run(async () => {
                     if (!window.confirm(`Delete global persona @${persona.handle}?`)) return;
                     await deleteGlobalPersona(persona.handle);
@@ -183,7 +189,7 @@ export function GlobalPersonas() {
           </article>
         );
       })}
-      {!globalPersonas.length && !editor && <p className="rounded-xl border border-line p-3 text-ink-muted">No global personas yet.</p>}
+      {!globalPersonas.length && !editor && <p className="rounded-[10px] border border-line bg-inset/40 p-4 text-center text-ink-muted">No global personas yet.</p>}
     </section>
   );
 }

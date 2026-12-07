@@ -118,12 +118,147 @@ export function MarkdownBlock({
   );
 }
 
+const CODE_LANGUAGE_NAMES: Readonly<Record<string, string>> = {
+  asm: "Assembly",
+  assembly: "Assembly",
+  astro: "Astro",
+  bash: "Bash",
+  bat: "Batch",
+  c: "C",
+  "c++": "C++",
+  "c#": "C#",
+  cc: "C++",
+  cfg: "INI",
+  cjs: "JavaScript",
+  clj: "Clojure",
+  clojure: "Clojure",
+  cmake: "CMake",
+  cmd: "Batch",
+  conf: "INI",
+  cpp: "C++",
+  cs: "C#",
+  csharp: "C#",
+  css: "CSS",
+  csv: "CSV",
+  cxx: "C++",
+  dart: "Dart",
+  diff: "Diff",
+  docker: "Dockerfile",
+  dockerfile: "Dockerfile",
+  dos: "Batch",
+  dotenv: "Env",
+  elixir: "Elixir",
+  env: "Env",
+  erl: "Erlang",
+  erlang: "Erlang",
+  ex: "Elixir",
+  go: "Go",
+  golang: "Go",
+  gql: "GraphQL",
+  graphql: "GraphQL",
+  groovy: "Groovy",
+  h: "C/C++ Header",
+  haskell: "Haskell",
+  hcl: "Terraform",
+  hpp: "C++",
+  hs: "Haskell",
+  htm: "HTML",
+  html: "HTML",
+  http: "HTTP",
+  ini: "INI",
+  java: "Java",
+  javascript: "JavaScript",
+  jl: "Julia",
+  js: "JavaScript",
+  json: "JSON",
+  json5: "JSON5",
+  jsonc: "JSONC",
+  jsx: "JavaScript JSX",
+  julia: "Julia",
+  kotlin: "Kotlin",
+  kt: "Kotlin",
+  latex: "LaTeX",
+  less: "Less",
+  lua: "Lua",
+  make: "Makefile",
+  makefile: "Makefile",
+  markdown: "Markdown",
+  md: "Markdown",
+  mermaid: "Mermaid",
+  mjs: "JavaScript",
+  mk: "Makefile",
+  ml: "OCaml",
+  mysql: "SQL",
+  nim: "Nim",
+  nix: "Nix",
+  objc: "Objective-C",
+  objectivec: "Objective-C",
+  ocaml: "OCaml",
+  patch: "Diff",
+  perl: "Perl",
+  php: "PHP",
+  pl: "Perl",
+  postgres: "SQL",
+  postgresql: "SQL",
+  powershell: "PowerShell",
+  prisma: "Prisma",
+  proto: "Protocol Buffers",
+  protobuf: "Protocol Buffers",
+  ps1: "PowerShell",
+  pwsh: "PowerShell",
+  py: "Python",
+  python: "Python",
+  r: "R",
+  rb: "Ruby",
+  regex: "RegExp",
+  regexp: "RegExp",
+  rs: "Rust",
+  ruby: "Ruby",
+  rust: "Rust",
+  sass: "Sass",
+  scala: "Scala",
+  scss: "SCSS",
+  sh: "Shell",
+  shell: "Shell",
+  sql: "SQL",
+  sqlite: "SQL",
+  svelte: "Svelte",
+  svg: "SVG",
+  swift: "Swift",
+  terraform: "Terraform",
+  tex: "LaTeX",
+  tf: "Terraform",
+  toml: "TOML",
+  ts: "TypeScript",
+  tsx: "TypeScript JSX",
+  typescript: "TypeScript",
+  v: "V",
+  vue: "Vue",
+  wasm: "WebAssembly",
+  wat: "WebAssembly",
+  xml: "XML",
+  yaml: "YAML",
+  yml: "YAML",
+  zig: "Zig",
+  zsh: "Zsh",
+};
+
+export function formatCodeLanguage(raw: string): string | null {
+  const key = raw.trim().toLowerCase();
+  if (!key || key === "text" || key === "plaintext" || key === "plain" || key === "txt" || key === "none" || key === "nohighlight" || key === "raw") {
+    return null;
+  }
+  return CODE_LANGUAGE_NAMES[key] ?? null;
+}
+
 function CodeFence({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const isMermaid = lang.toLowerCase() === "mermaid";
   const isDiff = lang.toLowerCase() === "diff" || lang.toLowerCase() === "patch";
+  const languageLabel = formatCodeLanguage(lang);
   const lines = code.split("\n");
+  const lineCount = `${lines.length} ${lines.length === 1 ? "line" : "lines"}`;
 
   const handleCopy = async () => {
     try {
@@ -138,9 +273,9 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
   return (
     <div className="rounded-xl border border-line bg-inset overflow-hidden my-1.5 shadow-sm">
       <div className="flex select-none items-center justify-between px-3 py-1.5 bg-elevated border-b border-line text-[11px] text-ink-muted">
-        <div className="flex items-center gap-2 font-mono">
-          <span className="text-ink-soft font-medium">{lang || "code"}</span>
-          <span>· {lines.length} lines</span>
+        <div className="flex items-center gap-2">
+          {languageLabel && <span className="font-medium text-ink-soft">{languageLabel}</span>}
+          <span className="font-mono">{languageLabel ? `· ${lineCount}` : lineCount}</span>
         </div>
         {isMermaid && <button type="button" className="ml-auto mr-3 hover:text-ink"
           onClick={() => setShowSource((showing) => !showing)}>{showSource ? "Diagram" : "Source"}</button>}

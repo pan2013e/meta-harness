@@ -48,6 +48,7 @@ export default defineConfig({
         manualChunks(id) {
           if (id.endsWith("/src/api/client.ts")) return "workspace-api";
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+          if (/\/node_modules\/lucide-react\//.test(id)) return "icons";
           // Keep the deferred editor bundles aligned with Monaco's module layers.
           const monacoPath = id.split("/node_modules/monaco-editor/esm/vs/")[1];
           if (!monacoPath || monacoPath.includes("?")) return;

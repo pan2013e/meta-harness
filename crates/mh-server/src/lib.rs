@@ -307,6 +307,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/projects/{id}/sessions",
             get(routes::list_sessions).post(routes::create_session),
         )
+        .route(
+            "/api/projects/{id}/tree",
+            get(routes::list_project_directory),
+        )
+        .route(
+            "/api/projects/{id}/files-index",
+            get(routes::project_files_index),
+        )
+        .route(
+            "/api/projects/{id}/files/{*path}",
+            get(routes::serve_project_file),
+        )
         .route("/api/projects/{id}/memory", get(routes::get_project_memory))
         .route(
             "/api/projects/{id}/memory/facts",

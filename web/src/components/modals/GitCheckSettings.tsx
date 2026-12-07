@@ -1,13 +1,14 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { Project, Session, WorkspaceBackend } from "../../types/api";
+import { Select } from "../common/FormControls";
+import { HelpBubble } from "../common/HelpBubble";
 import { WorkspaceBackendPicker } from "./WorkspaceBackendPicker";
 
-const input = "block min-h-10 w-full min-w-0 rounded-lg border border-line bg-elevated px-3 py-2 text-base text-ink sm:text-sm";
-const label = "block space-y-1 text-xs font-medium text-ink-soft";
-const help = "text-xs leading-relaxed text-ink-soft [overflow-wrap:anywhere]";
-const fields = "min-w-0 space-y-4 rounded-xl border border-line bg-panel p-3 sm:p-4";
+const labelClass = "block space-y-1 text-xs font-medium text-ink-soft";
+const helpClass = "text-[11px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]";
+const fieldsClass = "min-w-0 space-y-3 rounded-[10px] border border-line bg-panel p-3.5";
 type Feedback = { text: string; failed?: boolean };
 
 function SaveSettings({ scope, saving, changed, invalid, feedback, onDiscard }: {
@@ -18,17 +19,23 @@ function SaveSettings({ scope, saving, changed, invalid, feedback, onDiscard }: 
   feedback: Feedback | null;
   onDiscard: () => void;
 }) {
-  return <div className="space-y-2 border-t border-line pt-3">
-    <div className="flex flex-wrap gap-2">
-      <button type="submit" className="settings-button min-h-10" disabled={!changed || invalid}>
-        {saving ? "Saving…" : `Save ${scope}`}
-      </button>
-      <button type="button" className="settings-button min-h-10" disabled={!changed} onClick={onDiscard}>
-        Discard changes
-      </button>
+  return (
+    <div className="space-y-2 border-t border-line pt-3">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button type="button" className="settings-button" disabled={!changed} onClick={onDiscard}>
+          Discard changes
+        </button>
+        <button type="submit" className={changed && !invalid ? "mh-btn-primary" : "settings-button"} disabled={!changed || invalid}>
+          {saving ? "Saving…" : `Save ${scope}`}
+        </button>
+      </div>
+      {feedback && (
+        <p role={feedback.failed ? "alert" : "status"} className={`${helpClass} ${feedback.failed ? "text-neg" : "text-pos"}`}>
+          {feedback.text}
+        </p>
+      )}
     </div>
-    {feedback && <p role={feedback.failed ? "alert" : "status"} className={`${help} ${feedback.failed ? "text-neg" : ""}`}>{feedback.text}</p>}
-  </div>;
+  );
 }
 
 type CheckMode = "project" | "custom" | "disabled";
@@ -41,6 +48,7 @@ function sessionDraft(check: string | null, backend: WorkspaceBackend | null, ha
 
 export function SessionGitSettings({ session, project }: { session: Session; project?: Project }) {
   const heading = useId();
+  const checkId = useId();
   const checkHelp = useId();
   const ssh = project?.kind === "ssh";
   const hasProject = session.project_id !== null;
@@ -63,6 +71,12 @@ export function SessionGitSettings({ session, project }: { session: Session; pro
     setFeedback(null);
   };
 
+  const checkOptions = useMemo(() => [
+    ...(hasProject ? [{ value: "project", label: "Use project check" }] : []),
+    { value: "custom", label: "Run a custom check" },
+    { value: "disabled", label: "Disable checks for this session" },
+  ], [hasProject]);
+
   const save = async () => {
     if (!changed || invalid || saving) return;
     setSaving(true);
@@ -83,39 +97,72 @@ export function SessionGitSettings({ session, project }: { session: Session; pro
     }
   };
 
-  return <section aria-labelledby={heading} className="min-w-0 space-y-2">
-    <h3 id={heading} className="settings-heading">This session</h3>
-    <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <fieldset className={fields} disabled={saving}>
-        <label className={label}>
-          Post-merge check
-          <select className={input} value={draft.mode} aria-describedby={checkHelp}
-            onChange={(event) => edit({ mode: event.currentTarget.value as CheckMode })}>
-            {hasProject && <option value="project">Use project check</option>}
-            <option value="custom">Run a custom check</option>
-            <option value="disabled">Disable checks for this session</option>
-          </select>
-        </label>
-        {draft.mode === "project" && <p className={help}>
-          {project?.check_command ? <>Inherited command <code className="text-ink">{project.check_command}</code></> : "The project has no check command."}
-        </p>}
-        {draft.mode === "custom" && <label className={label}>
-          Session check command
-          <input className={input} required placeholder="npm test" aria-describedby={checkHelp}
-            value={draft.command} onChange={(event) => edit({ command: event.currentTarget.value })} />
-        </label>}
-        <p id={checkHelp} className={help}>
-          After a successful integration, run a command such as <code>npm test</code> in this session’s integration worktree{ssh && " on the SSH host"}.
-        </p>
-        {session.last_check_status && <p className={help}>Latest check result. {session.last_check_status.summary}</p>}
-        {ssh ? <p className={help}>SSH projects use virtual worktrees. The integration checkout lives on the SSH host.</p>
-          : <WorkspaceBackendPicker label="Session workspace backend" value={draft.backend}
-              onChange={(backend) => edit({ backend })} projectDefault={hasProject ? project?.workspace_backend ?? "native" : undefined} />}
-        <SaveSettings scope="session settings" saving={saving} changed={changed} invalid={invalid} feedback={feedback}
-          onDiscard={() => { setEdits({}); setFeedback(null); }} />
-      </fieldset>
-    </form>
-  </section>;
+  return (
+    <section aria-labelledby={heading} className="min-w-0 space-y-2">
+      <h3 id={heading} className="settings-heading">This session</h3>
+      <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <fieldset className={fieldsClass} disabled={saving}>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1">
+              <label htmlFor={checkId} className="text-xs font-medium text-ink-soft">Post-merge check</label>
+              <HelpBubble topic="Post-merge check">
+                Runs in this session’s integration worktree{ssh && " on the SSH host"} after a successful integration (for example, <code>npm test</code>).
+              </HelpBubble>
+            </div>
+            <Select
+              id={checkId}
+              value={draft.mode}
+              ariaDescribedBy={checkHelp}
+              options={checkOptions}
+              onChange={(next) => edit({ mode: next as CheckMode })}
+            />
+          </div>
+          {draft.mode === "project" && (
+            <p className={helpClass}>
+              {project?.check_command
+                ? <>Inherited command <code className="text-ink">{project.check_command}</code></>
+                : "The project has no check command."}
+            </p>
+          )}
+          {draft.mode === "custom" && (
+            <label className={labelClass}>
+              <span>Session check command</span>
+              <input
+                className="mh-input font-mono"
+                required
+                placeholder="npm test"
+                aria-describedby={checkHelp}
+                value={draft.command}
+                onChange={(event) => edit({ command: event.currentTarget.value })}
+              />
+            </label>
+          )}
+          <p id={checkHelp} className={helpClass}>
+            Runs in the integration worktree{ssh && " on the SSH host"} after integration.
+          </p>
+          {session.last_check_status && <p className={helpClass}>Latest check result: {session.last_check_status.summary}</p>}
+          {ssh ? (
+            <p className={helpClass}>SSH projects use virtual worktrees. The integration checkout lives on the SSH host.</p>
+          ) : (
+            <WorkspaceBackendPicker
+              label="Session workspace backend"
+              value={draft.backend}
+              onChange={(backend) => edit({ backend })}
+              projectDefault={hasProject ? project?.workspace_backend ?? "native" : undefined}
+            />
+          )}
+          <SaveSettings
+            scope="session settings"
+            saving={saving}
+            changed={changed}
+            invalid={invalid}
+            feedback={feedback}
+            onDiscard={() => { setEdits({}); setFeedback(null); }}
+          />
+        </fieldset>
+      </form>
+    </section>
+  );
 }
 
 type ProjectDraft = { command: string; directories: string; backend: WorkspaceBackend };
@@ -170,33 +217,68 @@ export function ProjectGitSettings({ project }: { project: Project }) {
     }
   };
 
-  return <section aria-labelledby={heading} className="min-w-0 space-y-2">
-    <h3 id={heading} className="settings-heading">Project defaults</h3>
-    <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <fieldset className={fields} disabled={saving}>
-        <label className={label}>
-          Project check command
-          <input className={input} value={draft.command} placeholder="npm test"
-            onChange={(event) => edit({ command: event.currentTarget.value })} />
-        </label>
-        <p className={help}>Sessions that inherit this command run it in their integration worktree after a successful integration. Clear it to remove the project default.</p>
-        {ssh ? <p className={help}>Seed directories are unavailable for SSH projects, which use virtual worktrees.</p>
-          : <>
-            <WorkspaceBackendPicker label="Project workspace backend" value={draft.backend}
-              onChange={(backend) => edit({ backend: backend ?? "native" })} />
-            <label className={label}>
-              Copy-on-write seed directories
-              <textarea className={input} rows={3} value={draft.directories} placeholder="web/node_modules" aria-describedby={seedHelp}
-                onChange={(event) => edit({ directories: event.currentTarget.value })} />
-            </label>
-            <div id={seedHelp} className={help}>
-              <p>Reuse local dependencies or build caches when creating a native worktree. Enter one project-relative path per line, such as <code>web/node_modules</code>.</p>
-              <p className="mt-1">Seeding requires copy-on-write cloning support on the project filesystem. Virtual worktrees skip it{draft.backend === "vfs" && ", including sessions that inherit this project’s backend"}.</p>
+  return (
+    <section aria-labelledby={heading} className="min-w-0 space-y-2">
+      <h3 id={heading} className="settings-heading">Project defaults</h3>
+      <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <fieldset className={fieldsClass} disabled={saving}>
+          <div className="space-y-1">
+            <div className="flex items-center gap-1">
+              <label htmlFor={`${heading}-cmd`} className="text-xs font-medium text-ink-soft">Project check command</label>
+              <HelpBubble topic="Project check command">
+                Sessions that inherit this command run it in their integration worktree after a successful integration. Clear it to remove the project default.
+              </HelpBubble>
             </div>
-          </>}
-        <SaveSettings scope="project defaults" saving={saving} changed={changed} feedback={feedback}
-          onDiscard={() => { setEdits({}); setFeedback(null); }} />
-      </fieldset>
-    </form>
-  </section>;
+            <input
+              id={`${heading}-cmd`}
+              className="mh-input font-mono"
+              value={draft.command}
+              placeholder="npm test"
+              onChange={(event) => edit({ command: event.currentTarget.value })}
+            />
+          </div>
+          {ssh ? (
+            <p className={helpClass}>Seed directories are unavailable for SSH projects, which use virtual worktrees.</p>
+          ) : (
+            <>
+              <WorkspaceBackendPicker
+                label="Project workspace backend"
+                value={draft.backend}
+                onChange={(backend) => edit({ backend: backend ?? "native" })}
+              />
+              <div className="space-y-1">
+                <div className="flex items-center gap-1">
+                  <label htmlFor={`${heading}-seed`} className="text-xs font-medium text-ink-soft">Copy-on-write seed directories</label>
+                  <HelpBubble topic="Copy-on-write seed directories">
+                    <p>Reuse local dependencies or build caches when creating a native worktree. Enter one project-relative path per line, such as <code>web/node_modules</code>.</p>
+                    <p>Seeding requires copy-on-write cloning support on the project filesystem. Virtual worktrees skip it.</p>
+                  </HelpBubble>
+                </div>
+                <textarea
+                  id={`${heading}-seed`}
+                  className="mh-textarea font-mono"
+                  rows={2}
+                  value={draft.directories}
+                  placeholder="web/node_modules"
+                  aria-describedby={seedHelp}
+                  onChange={(event) => edit({ directories: event.currentTarget.value })}
+                />
+                <p id={seedHelp} className={helpClass}>
+                  One project-relative path per line (e.g. <code>web/node_modules</code>)
+                  {draft.backend === "vfs" && " — skipped for virtual worktrees, including sessions that inherit this backend"}.
+                </p>
+              </div>
+            </>
+          )}
+          <SaveSettings
+            scope="project defaults"
+            saving={saving}
+            changed={changed}
+            feedback={feedback}
+            onDiscard={() => { setEdits({}); setFeedback(null); }}
+          />
+        </fieldset>
+      </form>
+    </section>
+  );
 }

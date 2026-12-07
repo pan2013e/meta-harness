@@ -12,11 +12,11 @@ import { Sidebar } from "./components/sidebar/Sidebar";
 import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
 import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
-import { ModalDialog } from "./components/modals/ModalDialog";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const QuickOpen = lazy(() => import("./components/modals/QuickOpen").then(({ QuickOpen }) => ({ default: QuickOpen })));
 const CommandPalette = lazy(() => import("./components/modals/CommandPalette").then(({ CommandPalette }) => ({ default: CommandPalette })));
+const KeyboardShortcutsModal = lazy(() => import("./components/modals/KeyboardShortcutsModal").then(({ KeyboardShortcutsModal }) => ({ default: KeyboardShortcutsModal })));
 const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
 const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
 const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
@@ -80,7 +80,8 @@ function AppContent() {
   useEffect(() => {
     const media = window.matchMedia?.("(prefers-color-scheme: dark)");
     const update = () => {
-      if (useAppStore.getState().theme === "system") applyThemeToDom("system");
+      const { theme, systemDarkTheme } = useAppStore.getState();
+      if (theme === "system") applyThemeToDom("system", systemDarkTheme);
     };
     media?.addEventListener("change", update);
     return () => media?.removeEventListener("change", update);
@@ -134,7 +135,7 @@ function AppContent() {
   const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [quickOpenSession, setQuickOpenSession] = useState<string | null>(null);
+  const [quickOpenTarget, setQuickOpenTarget] = useState<{ kind: "session" | "project"; id: string } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const closeDrawer = useCallback(() => {
@@ -187,9 +188,17 @@ function AppContent() {
       } else if (modifier && key === "k") {
         e.preventDefault();
         setPaletteOpen(true);
-      } else if (modifier && key === "p" && state.activeSession && state.activeSession.archived_at == null) {
-        e.preventDefault();
-        setQuickOpenSession(state.activeSession.id);
+      } else if (modifier && key === "p") {
+        if (state.activeSession && state.activeSession.archived_at == null) {
+          e.preventDefault();
+          setQuickOpenTarget({ kind: "session", id: state.activeSession.id });
+        } else {
+          const project = state.projects.find((item) => item.id === state.activeProjectId);
+          if (project && project.kind !== "ssh") {
+            e.preventDefault();
+            setQuickOpenTarget({ kind: "project", id: project.id });
+          }
+        }
       } else if (modifier && key === ",") {
         e.preventDefault();
         state.setSettingsOpen(true);
@@ -280,21 +289,20 @@ function AppContent() {
       </div>
 
       <Suspense fallback={null}>
-        {quickOpenSession && <QuickOpen sessionId={quickOpenSession} onClose={() => setQuickOpenSession(null)} />}
-        {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
+        {quickOpenTarget && <QuickOpen target={quickOpenTarget} onClose={() => setQuickOpenTarget(null)} />}
+        {paletteOpen && (
+          <CommandPalette
+            onClose={() => setPaletteOpen(false)}
+            onOpenShortcuts={() => {
+              setPaletteOpen(false);
+              setShortcutsOpen(true);
+            }}
+          />
+        )}
+        {shortcutsOpen && <KeyboardShortcutsModal onClose={() => setShortcutsOpen(false)} />}
       </Suspense>
-      {shortcutsOpen && <ModalDialog label="Keyboard shortcuts" onClose={() => setShortcutsOpen(false)}
-        className="max-w-sm rounded-xl border border-line bg-panel px-4 py-3 shadow-xl">
-        <h2 className="mb-2 font-medium">Keyboard shortcuts</h2>
-        <dl className="grid grid-cols-[1fr_auto] gap-2 text-xs">
-          {[
-            ["Command palette", "Ctrl/⌘ K"], ["Find in chat", "Ctrl/⌘ F"], ["Quick Open", "Ctrl/⌘ P"], ["Settings", "Ctrl/⌘ ,"],
-            ["New chat", "Ctrl/⌘ Shift N"], ["Toggle sidebar", "Ctrl/⌘ B"], ["Switch tabs", "Alt 1–9"],
-          ].map(([label, keys]) => <div key={label} className="contents"><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>)}
-        </dl>
-      </ModalDialog>}
       <FileDownloadDialog />
-      <Suspense fallback={<div role="status" className="absolute right-4 top-14 z-50 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-ink-muted shadow-lg">Opening panel…</div>}>
+      <Suspense fallback={<div role="status" className="absolute right-4 top-14 z-50 rounded-md border border-line bg-panel px-3 py-2 text-sm text-ink-muted shadow-lg">Opening panel…</div>}>
         {folderModalOpen && (
           <FolderPickerModal
             key={projectPickerMode}
@@ -305,7 +313,15 @@ function AppContent() {
             onOpenSsh={openSshProject}
           />
         )}
-        {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
+        {settingsOpen && (
+          <SettingsDialog
+            onClose={() => setSettingsOpen(false)}
+            onOpenShortcuts={() => {
+              setSettingsOpen(false);
+              setShortcutsOpen(true);
+            }}
+          />
+        )}
         {memoryModalOpen && <MemoryModal onClose={() => setMemoryModalOpen(false)} />}
         {diffModalOpen && <DiffReviewModal onClose={() => setDiffModalOpen(false)} />}
       </Suspense>

@@ -1,0 +1,976 @@
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const ALL_THEMES = ["obsidian", "tokyo-night", "catppuccin", "daylight"];
+
+function usage() {
+  console.log(`Usage: node scripts/capture-ui-screenshots.mjs [options]
+
+Capture deterministic screenshots of the Meta-Harness UI across core workflows
+and save them with a browsable gallery (index.html) and manifest.json.
+
+Options:
+  --out <dir>       Output directory relative to repo root (default: ui-review)
+  --theme <name>    obsidian | tokyo-night | catppuccin | daylight | all (default: obsidian)
+  --browser <name>  auto | chromium | firefox | webkit (default: auto)
+  --build           Run web build and build mh-test-fixture before capturing
+  --no-mobile       Skip mobile (390x844) captures
+  --help            Show this help message`);
+}
+
+function parseArgs(argv) {
+  const args = {
+    out: "ui-review",
+    theme: "obsidian",
+    browser: "auto",
+    build: false,
+    mobile: true,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    if (flag === "--help" || flag === "-h") {
+      usage();
+      process.exit(0);
+    } else if (flag === "--build") {
+      args.build = true;
+    } else if (flag === "--no-mobile") {
+      args.mobile = false;
+    } else if (flag === "--out" && argv[i + 1]) {
+      args.out = argv[++i];
+    } else if (flag === "--theme" && argv[i + 1]) {
+      args.theme = argv[++i];
+    } else if (flag === "--browser" && argv[i + 1]) {
+      args.browser = argv[++i];
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${flag}`);
+    }
+  }
+  if (args.theme !== "all" && !ALL_THEMES.includes(args.theme)) {
+    throw new Error(`Invalid --theme "${args.theme}". Expected one of: ${ALL_THEMES.join(", ")}, all`);
+  }
+  if (!["auto", "chromium", "firefox", "webkit"].includes(args.browser)) {
+    throw new Error(`Invalid --browser "${args.browser}". Expected auto, chromium, firefox, or webkit`);
+  }
+  return args;
+}
+
+function runCommand(program, args, cwd = root) {
+  const isWin = process.platform === "win32";
+  const result = isWin && program === "npm"
+    ? spawnSync("cmd.exe", ["/d", "/c", "npm", ...args], { cwd, stdio: "inherit", windowsHide: true })
+    : spawnSync(program, args, { cwd, stdio: "inherit", windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`${program} ${args.join(" ")} exited with code ${result.status ?? result.signal}`);
+  }
+}
+
+function fixtureExecutablePath() {
+  const name = process.platform === "win32" ? "mh-test-fixture.exe" : "mh-test-fixture";
+  return resolve(root, process.env.CARGO_TARGET_DIR ?? "target", "debug", name);
+}
+
+async function startFixtureServer(executable) {
+  const child = spawn(executable, ["browser-server"], {
+    cwd: root,
+    windowsHide: true,
+    detached: process.platform !== "win32",
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    stderr = (stderr + chunk).slice(-8000);
+  });
+  child.stdin.on("error", () => {});
+  const closed = new Promise((resolveClose) => child.once("close", () => resolveClose()));
+  const failure = new Promise((_, reject) => child.once("error", reject));
+  const stdout = createInterface({ input: child.stdout, crlfDelay: Infinity });
+
+  const stop = async () => {
+    stdout.close();
+    child.stdin.end();
+    const force = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch {}
+    }, 2500);
+    await closed;
+    clearTimeout(force);
+  };
+
+  try {
+    const [line] = await Promise.race([
+      once(stdout, "line", { signal: AbortSignal.timeout(15_000) }),
+      closed.then(() => { throw new Error("mh-test-fixture exited before reporting its URL"); }),
+      failure,
+    ]);
+    const parsed = JSON.parse(line);
+    return { ...parsed, stop };
+  } catch (error) {
+    await stop().catch(() => {});
+    throw new Error(`Failed to start mh-test-fixture (${executable})${stderr ? `\n${stderr}` : ""}`, { cause: error });
+  }
+}
+
+async function launchBrowser(playwright, preference) {
+  const order = preference === "auto" ? ["chromium", "webkit", "firefox"] : [preference];
+  const errors = [];
+  for (const name of order) {
+    const type = playwright[name];
+    try {
+      if (name === "chromium") {
+        const execPath = type.executablePath();
+        try {
+          const browser = await type.launch({ headless: true });
+          return { name, browser };
+        } catch (firstErr) {
+          if (execPath && existsSync(execPath)) {
+            const browser = await type.launch({ executablePath: execPath, headless: true });
+            return { name, browser };
+          }
+          throw firstErr;
+        }
+      }
+      const browser = await type.launch({ headless: true });
+      return { name, browser };
+    } catch (error) {
+      errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new Error(`Could not launch any Playwright browser.\n${errors.join("\n")}`);
+}
+
+async function apiJson(baseUrl, path, init = {}) {
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers: { "content-type": "application/json", ...(init.headers ?? {}) },
+  });
+  if (!response.ok) {
+    throw new Error(`${init.method ?? "GET"} ${path} failed (${response.status}): ${await response.text()}`);
+  }
+  return response.json();
+}
+
+async function seedWorkspace(baseUrl, projectPath) {
+  const starterDir = join(dirname(projectPath), "starter-app");
+  mkdirSync(join(starterDir, "src"), { recursive: true });
+  writeFileSync(join(starterDir, "README.md"), "# Starter App\n\nNew workspace opened before starting any chats.\n", "utf8");
+  writeFileSync(join(starterDir, "src", "index.ts"), "export const ready = true;\n", "utf8");
+
+  const { project: starter } = await apiJson(baseUrl, "/api/projects", {
+    method: "POST",
+    body: JSON.stringify({ root_path: starterDir, name: "starter-app" }),
+  });
+
+  const { project } = await apiJson(baseUrl, "/api/projects", {
+    method: "POST",
+    body: JSON.stringify({ root_path: projectPath, name: "meta-harness-demo" }),
+  });
+
+  const { session: secondary } = await apiJson(baseUrl, `/api/projects/${project.id}/sessions`, {
+    method: "POST",
+    body: JSON.stringify({ title: "Investigate merge broker", orchestrator_member: "codex" }),
+  });
+  const { session: primary } = await apiJson(baseUrl, `/api/projects/${project.id}/sessions`, {
+    method: "POST",
+    body: JSON.stringify({ title: "Refine v1.3 UI polish", orchestrator_member: "codex" }),
+  });
+
+  // Create a clean multi-line edit diff on preview.html before setting a check command so the demo chat stays clean
+  const { etag, content } = await apiJson(baseUrl, `/api/sessions/${primary.id}/files/preview.html?edit=true`);
+  const updatedHtml = [
+    "<!doctype html>",
+    '<html lang="en">',
+    "<head>",
+    '  <meta charset="utf-8" />',
+    "  <title>Meta-Harness UI Preview</title>",
+    "  <style>",
+    "    body { font-family: system-ui, sans-serif; margin: 2rem; background: #0e1219; color: #f1f5f9; }",
+    "    .badge { display: inline-block; padding: 0.25rem 0.6rem; border-radius: 999px; background: #1e293b; }",
+    "  </style>",
+    "</head>",
+    "<body>",
+    `  <!-- Previous: ${content.includes("<h1>Browser test preview</h1>") ? "Browser test preview" : "Preview"} -->`,
+    "  <h1>Meta-Harness UI Preview</h1>",
+    '  <p class="badge">Verified clean workbench diff</p>',
+    "  <p>Workspace changes are isolated on the session integration branch prior to promotion.</p>",
+    "</body>",
+    "</html>",
+    "",
+  ].join("\n");
+  await apiJson(baseUrl, `/api/sessions/${primary.id}/files/preview.html`, {
+    method: "PUT",
+    body: JSON.stringify({ content: updatedHtml, expected_etag: etag }),
+  });
+
+  // Populate project defaults after creating the seeded edit diff so Settings displays realistic values
+  await apiJson(baseUrl, `/api/projects/${project.id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ check_command: "npm test", cow_seed_dirs: ["web/node_modules"] }),
+  });
+
+  // Seed a pinned Project Fact so Memory modal has rich realistic data
+  await apiJson(baseUrl, `/api/projects/${project.id}/memory/facts`, {
+    method: "POST",
+    body: JSON.stringify({
+      category: "architecture",
+      summary: "Keep workbench controls on 6px radius and overlay cards on 10px radius.",
+    }),
+  });
+
+  // Create cards on the project Sketchboard so the split whiteboard preview shows rich content
+  const { whiteboards } = await apiJson(baseUrl, `/api/projects/${project.id}/whiteboards`);
+  const board = whiteboards.length > 0
+    ? whiteboards[0]
+    : (await apiJson(baseUrl, `/api/projects/${project.id}/whiteboards`, {
+        method: "POST",
+        body: JSON.stringify({ title: "Architecture & UI Notes" }),
+      })).whiteboard;
+  if (board) {
+    await apiJson(baseUrl, `/api/whiteboards/${board.id}/mutate`, {
+      method: "POST",
+      body: JSON.stringify({
+        expected_revision: board.revision,
+        ops: [
+          {
+            op: "add_node",
+            id: "node_tokens",
+            kind: "note",
+            title: "Workbench Geometry",
+            body: "- Controls: `6px` radius\n- Cards & Popovers: `10px` radius\n- Accessible custom `Select`, `Switch`, `Checkbox`",
+            x: 40,
+            y: 40,
+            w: 280,
+            h: 170,
+            color: "indigo",
+          },
+          {
+            op: "add_node",
+            id: "node_checks",
+            kind: "checklist",
+            title: "Polish Checklist",
+            body: "",
+            x: 350,
+            y: 40,
+            w: 260,
+            h: 170,
+            color: "emerald",
+            checklist: [
+              { text: "Unify form controls", done: true },
+              { text: "Single slim file bar", done: true },
+              { text: "Group Settings nav", done: true },
+            ],
+          },
+        ],
+      }),
+    });
+  }
+
+  return { starter, project, primary, secondary };
+}
+
+async function sendPrompt(page, text) {
+  const composer = page.getByRole("textbox", { name: "Message group chat" });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  await composer.fill(text);
+  await send.click();
+  await composer.waitFor({ state: "visible" });
+}
+
+async function selectSidebarProject(sidebar, projectName) {
+  const switcher = sidebar.locator("button").filter({ hasText: /meta-harness-demo|starter-app|Quick Sessions/ }).first();
+  const currentText = (await switcher.textContent()) ?? "";
+  if (currentText.includes(projectName)) return;
+  await switcher.click();
+  await sidebar.getByRole("button", { name: projectName, exact: false }).first().click();
+}
+
+async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile) {
+  const prefix = multiTheme ? `${theme}/` : "";
+  const themeDir = multiTheme ? join(outDir, theme) : outDir;
+  mkdirSync(themeDir, { recursive: true });
+  if (multiTheme) {
+    for (const file of readdirSync(themeDir)) {
+      if (file.endsWith(".png")) rmSync(join(themeDir, file), { force: true });
+    }
+  }
+
+  const shots = [];
+  const take = async (page, filename, title, category, viewport, description) => {
+    const target = join(themeDir, filename);
+    await page.screenshot({ path: target });
+    shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
+  };
+
+  // --- Desktop Captures (1440x900 @2x) ---
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 2,
+    locale: "en-US",
+  });
+  await desktopContext.addInitScript((selectedTheme) => {
+    window.localStorage.setItem("mh_theme", selectedTheme);
+  }, theme);
+
+  const page = await desktopContext.newPage();
+  try {
+    await page.goto(baseUrl, { waitUntil: "networkidle" });
+    const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+
+    // 01. Project with zero active chats — Files tab accessible read-only
+    const openTabsNav = page.getByRole("navigation", { name: "Open tabs" });
+    while ((await openTabsNav.getByRole("button", { name: /^Close /i }).count()) > 0) {
+      await openTabsNav.getByRole("button", { name: /^Close /i }).first().click();
+    }
+    await selectSidebarProject(sidebar, workspace.starter.name);
+    await sidebar.getByRole("button", { name: /^files$/i }).click();
+    await sidebar.getByRole("button", { name: /^README\.md/ }).waitFor({ state: "visible" });
+    await sidebar.getByRole("button", { name: /^README\.md/ }).click();
+    await page.getByRole("button", { name: "Copy contents" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(250);
+    await take(
+      page,
+      "01-empty-project-files.png",
+      "Empty Project — Read-Only Files",
+      "Chat & Files",
+      "1440×900",
+      "Opening a project with zero chats keeps the underline Files tab available and previews project files read-only.",
+    );
+    await openTabsNav.getByRole("button", { name: /Close README\.md tab/i }).click();
+    await sidebar.getByRole("button", { name: /^chats$/i }).click();
+
+    // Switch back to main demo project
+    await selectSidebarProject(sidebar, workspace.project.name);
+    await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).waitFor({ state: "visible" });
+    await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+    await openTabsNav.getByRole("button", { name: workspace.primary.title, exact: true }).waitFor({ state: "visible" });
+
+    // Seed one user message + rich agent reply with TypeScript and untagged plain-text blocks
+    const replyText = "Refined the Meta-Harness workbench controls and file header.";
+    if ((await page.getByText(replyText, { exact: false }).count()) === 0) {
+      const markdownReply = [
+        replyText,
+        "",
+        "- Replaced native `<select>` elements with top-layer custom dropdowns",
+        "- Unified Settings groups, help bubbles, and pill toggles",
+        "",
+        "```ts",
+        "export const radius = '6px';",
+        "```",
+        "",
+        "```",
+        "raw build output without language label",
+        "```",
+      ].join("\n");
+      await sendPrompt(page, `[MOCK:REPLY text="${markdownReply}"]`);
+      await page.getByText(replyText, { exact: false }).waitFor({ state: "visible", timeout: 15_000 });
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden", timeout: 15_000 });
+      await page.getByText(/^Worked /).waitFor({ state: "visible", timeout: 15_000 });
+    }
+    await page.waitForTimeout(250);
+
+    // 02. Chat Workspace & Sidebar
+    await take(
+      page,
+      "02-chat-workspace.png",
+      "Chat Workspace & Sidebar",
+      "Chat & Files",
+      "1440×900",
+      "Underline Chats/Files tabs, compact Filter + New row, full TypeScript label, omitted label on raw block, and clean Worked toggle.",
+    );
+
+    // 03. Expanded Turn Steps
+    const workedToggle = page.getByRole("button", { name: /^Worked / }).first();
+    await workedToggle.click();
+    await page.getByText(/Mock planning/i).first().waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "03-chat-steps-expanded.png",
+      "Expanded Turn Steps",
+      "Chat & Files",
+      "1440×900",
+      "Turn activity timeline expanded to show thinking / tool trajectory steps cleanly without redundant 'Steps' button chrome.",
+    );
+    await workedToggle.click();
+
+    // 04. Sidebar Files tab + File Editor mode
+    await sidebar.getByRole("button", { name: /^files$/i }).click();
+    await sidebar.getByRole("button", { name: /^README\.md/ }).waitFor({ state: "visible" });
+    await sidebar.getByRole("button", { name: /^README\.md/ }).click();
+    await page.getByRole("button", { name: "Edit file" }).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Edit file" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).waitFor({ state: "visible" });
+    await page.waitForTimeout(350);
+    await take(
+      page,
+      "04-sidebar-files-and-edit.png",
+      "Files Explorer & Inline Editor",
+      "Chat & Files",
+      "1440×900",
+      "Sidebar Files tree alongside the single slim file breadcrumb toolbar in Monaco Edit mode (Save / Discard).",
+    );
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+
+    // Return to Chats tab & main chat tab
+    await sidebar.getByRole("button", { name: /^chats$/i }).click();
+    await page.getByRole("navigation", { name: "Open tabs" })
+      .getByRole("button", { name: workspace.primary.title, exact: true })
+      .click();
+
+    // 05. Side chats popover with custom Select open
+    await page.getByRole("button", { name: "Side chats", exact: true }).click();
+    const sideMenu = page.getByRole("region", { name: "Side chats", exact: true });
+    await sideMenu.getByRole("combobox", { name: "New side chat agent" }).click();
+    await page.waitForTimeout(150);
+    await take(
+      page,
+      "05-side-chats-menu.png",
+      "Side Chats Menu & Custom Select",
+      "Overlays",
+      "1440×900",
+      "Side chats popover with themed custom Select listbox and full-width New side chat action.",
+    );
+
+    // 06. Side chat pane with no second top bar & merged Agent + Model menu
+    await page.getByRole("option", { name: "@codex", exact: true }).click();
+    await sideMenu.getByRole("button", { name: "New side chat" }).click();
+    const sideRegion = page.getByRole("region", { name: "Side chat", exact: true });
+    await sideRegion.getByText("Read-only", { exact: true }).waitFor({ state: "visible" });
+    await sideRegion.getByRole("button", { name: "Model and reasoning effort" }).click();
+    await sideRegion.getByRole("group", { name: "Side chat agent" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "06-side-chat-merged-menu.png",
+      "Side Chat — Merged Agent & Model Menu",
+      "Chat & Files",
+      "1440×900",
+      "Eliminated the redundant side-chat sub-header; switched agents directly inside the Composer Agent/Model popover with compact Read-only badge.",
+    );
+    await page.keyboard.press("Escape");
+
+    // 07. Docked Diff Review
+    await page.getByRole("button", { name: "Return to chat" }).click();
+    await page.getByRole("button", { name: "Review & Promote" }).click();
+    const changesRegion = page.getByRole("region", { name: "File changes" });
+    await changesRegion.waitFor({ state: "visible" });
+    await changesRegion.getByText(/Loading changes|Loading editor/i).waitFor({ state: "hidden", timeout: 15_000 }).catch(() => {});
+    await changesRegion.locator(".monaco-diff-editor .view-lines").first().waitFor({ state: "visible", timeout: 15_000 });
+    await page.waitForTimeout(350);
+    await take(
+      page,
+      "07-diff-review.png",
+      "Diff Review & Promote",
+      "Workspace",
+      "1440×900",
+      "Docked diff review with custom Changed file Select, Checkbox controls, SearchInput filter, and Monaco diff editor.",
+    );
+
+    // 08. Desktop Top Bar Tab/Control Separation
+    await page.getByRole("navigation", { name: "Open tabs" })
+      .getByRole("button", { name: workspace.primary.title, exact: true })
+      .click();
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "08-multi-tab-header.png",
+      "Desktop Top Bar Separation",
+      "Workspace",
+      "1440×900",
+      "Multi-tab desktop top bar showing clear border, gradient fade, and shadow separation between Open tabs and right controls.",
+    );
+
+    // 09. Web Shell tab
+    await page.getByRole("button", { name: "Open shell" }).click();
+    await page.locator(".xterm").first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(350);
+    await take(
+      page,
+      "09-web-shell.png",
+      "Integrated Web Shell",
+      "Workspace",
+      "1440×900",
+      "Interactive PTY shell workspace tab with target selector and command controls.",
+    );
+    await page.getByRole("navigation", { name: "Open tabs" })
+      .getByRole("button", { name: workspace.primary.title, exact: true })
+      .click();
+
+    // 10. Project Memory Modal
+    await page.getByRole("button", { name: "Memory", exact: true }).click();
+    await page.getByRole("dialog", { name: "Project Memory", exact: true }).waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "10-project-memory.png",
+      "Project Memory Modal",
+      "Overlays",
+      "1440×900",
+      "Searchable project facts and curated episodic memory viewer.",
+    );
+    await page.getByRole("button", { name: "Close memory" }).click();
+
+    // 11. Sketchboard split view
+    await page.getByRole("button", { name: "Sketchboard", exact: true }).click();
+    await page.getByRole("region", { name: /Sketchboard canvas/i }).waitFor({ state: "visible" });
+    const dockSplitBtn = page.getByTitle("Dock Sketchboard beside chat");
+    if (await dockSplitBtn.isVisible()) {
+      await dockSplitBtn.click();
+      await page.getByRole("button", { name: "Close Sketchboard split" }).waitFor({ state: "visible" });
+    }
+    await page.waitForTimeout(300);
+    await take(
+      page,
+      "11-sketchboard-split.png",
+      "Sketchboard Split View",
+      "Workspace",
+      "1440×900",
+      "Sketchboard docked beside chat with refined toolbar, search bar, cards, and custom checklist checkboxes.",
+    );
+    const closeSplit = page.getByRole("button", { name: "Close Sketchboard split" });
+    if (await closeSplit.isVisible()) await closeSplit.click();
+
+    // 12. Quick Open (Ctrl+P)
+    await page.keyboard.press("Control+p");
+    await page.getByRole("dialog", { name: "Quick Open" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "12-quick-open.png",
+      "Quick Open File Modal",
+      "Overlays",
+      "1440×900",
+      "Fuzzy workspace file opener (Ctrl+P).",
+    );
+    await page.keyboard.press("Escape");
+
+    // 13. Command Palette (Ctrl+K)
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog", { name: "Command palette" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(150);
+    await take(
+      page,
+      "13-command-palette.png",
+      "Command Palette",
+      "Overlays",
+      "1440×900",
+      "Command Palette with leading Search icon, action list, and Keyboard shortcuts entry.",
+    );
+    await page.keyboard.press("Escape");
+
+    // 14. Workspace Usage & Settings Popover Menu
+    await page.getByRole("button", { name: "Usage and settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).waitFor({ state: "visible" });
+    await page.waitForTimeout(150);
+    await take(
+      page,
+      "14-workspace-menu.png",
+      "Workspace Usage & Settings Menu",
+      "Overlays",
+      "1440×900",
+      "Sidebar footer menu summarizing subscription quotas and workspace utilities.",
+    );
+
+    // 15. Settings -> Session (top)
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settingsDialog.getByRole("button", { name: "Session", exact: true }).click();
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "15-settings-session.png",
+      "Settings — Session (Top)",
+      "Settings",
+      "1440×900",
+      "Grouped Settings navigation, Turn behavior card with custom Select & Switch, and compact Approval mode list.",
+    );
+
+    // 16. Settings -> Session -> Add Custom Persona & portaled Select
+    await settingsDialog.locator(".overflow-y-auto").last().evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const personaAdapter = settingsDialog.getByRole("combobox", { name: "Persona adapter" });
+    await personaAdapter.scrollIntoViewIfNeeded();
+    await personaAdapter.click();
+    await page.waitForTimeout(150);
+    await take(
+      page,
+      "16-settings-session-persona.png",
+      "Settings — Add Custom Persona & Portaled Select",
+      "Settings",
+      "1440×900",
+      "Add Custom Persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.",
+    );
+    await page.keyboard.press("Escape");
+
+    // 17. Settings -> Harnesses & Models
+    await settingsDialog.getByRole("button", { name: "Harnesses & Models", exact: true }).click();
+    await settingsDialog.getByRole("heading", { name: "Installed harnesses" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "17-settings-harnesses.png",
+      "Settings — Harnesses & Models",
+      "Settings",
+      "1440×900",
+      "Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default Model / Effort dropdowns.",
+    );
+
+    // 18. Settings -> Global Personas
+    await settingsDialog.getByRole("button", { name: "Global Personas", exact: true }).click();
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "18-settings-personas.png",
+      "Settings — Global Personas",
+      "Settings",
+      "1440×900",
+      "Reusable persona templates across sessions and projects.",
+    );
+
+    // 19. Settings -> Skills
+    await settingsDialog.getByRole("button", { name: "Skills", exact: true }).click();
+    await page.waitForTimeout(200);
+    await take(
+      page,
+      "19-settings-skills.png",
+      "Settings — Skills",
+      "Settings",
+      "1440×900",
+      "Workspace skill discovery, toggle switches, and installation.",
+    );
+
+    // 20. Settings -> Appearance (Themes + Monaco Editor Font Size)
+    await settingsDialog.getByRole("button", { name: "Appearance", exact: true }).click();
+    await settingsDialog.getByRole("heading", { name: "Code Editor" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(150);
+    await take(
+      page,
+      "20-settings-appearance.png",
+      "Settings — Appearance & Editor Font Size",
+      "Settings",
+      "1440×900",
+      "Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.",
+    );
+
+    // 21. Settings -> Storage & Data
+    await settingsDialog.getByRole("button", { name: "Storage & Data", exact: true }).click();
+    await page.waitForTimeout(350);
+    await take(
+      page,
+      "21-settings-storage.png",
+      "Settings — Storage & Data",
+      "Settings",
+      "1440×900",
+      "Workspace footprint metrics and cache/archive cleanup actions.",
+    );
+
+    // 22. Keyboard Shortcuts Cheatsheet
+    await settingsDialog.getByRole("button", { name: "About", exact: true }).click();
+    await settingsDialog.getByRole("button", { name: "View shortcuts" }).click();
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor({ state: "visible" });
+    await page.waitForTimeout(150);
+    await take(
+      page,
+      "22-keyboard-shortcuts.png",
+      "Keyboard Shortcuts Cheatsheet",
+      "Overlays",
+      "1440×900",
+      "Grouped OS-aware keyboard shortcuts modal accessible from Settings -> About, Command Palette, or '?'.",
+    );
+    await page.getByRole("button", { name: "Close keyboard shortcuts" }).click();
+  } finally {
+    await desktopContext.close();
+  }
+
+  // --- Mobile Captures (390x844 @2x, touch) ---
+  if (includeMobile) {
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 2,
+      hasTouch: true,
+      isMobile: true,
+      locale: "en-US",
+    });
+    await mobileContext.addInitScript((selectedTheme) => {
+      window.localStorage.setItem("mh_theme", selectedTheme);
+    }, theme);
+
+    const mobilePage = await mobileContext.newPage();
+    try {
+      await mobilePage.goto(baseUrl, { waitUntil: "networkidle" });
+      await mobilePage.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const drawer = mobilePage.getByRole("complementary", { name: "Workspace navigation" });
+      await drawer.waitFor({ state: "visible" });
+
+      // Ensure main demo project is selected
+      await selectSidebarProject(drawer, workspace.project.name);
+      await drawer.getByRole("button", { name: workspace.primary.title, exact: true }).waitFor({ state: "visible" });
+      await drawer.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      await mobilePage.getByRole("textbox", { name: "Message group chat" }).waitFor({ state: "visible" });
+      await mobilePage.waitForTimeout(250);
+
+      // 23. Mobile Chat with roomy folded top bar
+      await take(
+        mobilePage,
+        "23-mobile-chat.png",
+        "Mobile Chat & Folded Top Bar",
+        "Mobile",
+        "390×844",
+        "Spacious mobile tab strip with secondary actions folded into the top-right overflow trigger.",
+      );
+
+      // 24. Mobile Workspace Actions Menu Open
+      await mobilePage.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      await mobilePage.getByRole("region", { name: "Workspace actions menu" }).waitFor({ state: "visible" });
+      await mobilePage.waitForTimeout(150);
+      await take(
+        mobilePage,
+        "24-mobile-actions-menu.png",
+        "Mobile Workspace Actions Menu",
+        "Mobile",
+        "390×844",
+        "Folded mobile header overflow menu exposing Review & Promote, Shell, Memory, Sketchboard, Side chats, and Settings.",
+      );
+      await mobilePage.keyboard.press("Escape");
+
+      // 25. Mobile Sidebar Drawer
+      await mobilePage.getByRole("button", { name: "Toggle sidebar" }).tap();
+      await drawer.waitFor({ state: "visible" });
+      await mobilePage.waitForTimeout(200);
+      await take(
+        mobilePage,
+        "25-mobile-sidebar.png",
+        "Mobile Sidebar Drawer",
+        "Mobile",
+        "390×844",
+        "Slide-over sidebar drawer with underline Chats/Files tabs and compact search + New toolbar.",
+      );
+
+      // 26. Mobile Settings
+      await mobilePage.getByRole("button", { name: "Usage and settings" }).click();
+      await mobilePage.getByRole("button", { name: "Settings", exact: true }).click();
+      await mobilePage.getByRole("dialog", { name: "Settings", exact: true })
+        .getByRole("button", { name: "Session", exact: true })
+        .click();
+      await mobilePage.waitForTimeout(200);
+      await take(
+        mobilePage,
+        "26-mobile-settings.png",
+        "Mobile Settings — Session",
+        "Mobile",
+        "390×844",
+        "Settings modal at mobile width with horizontal section strip and full-width controls.",
+      );
+    } finally {
+      await mobileContext.close();
+    }
+  }
+
+  return shots;
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildGalleryHtml(manifest) {
+  const categories = ["All", ...new Set(manifest.screenshots.map((s) => s.category || "Workspace"))];
+  const filters = categories.map((cat, index) => `
+    <button type="button" class="filter-pill ${index === 0 ? "active" : ""}" data-cat="${escapeHtml(cat)}" onclick="setCategory(this)">${escapeHtml(cat)}</button>`).join("");
+  const cards = manifest.screenshots.map((shot, idx) => `
+    <article class="card" data-category="${escapeHtml(shot.category || "Workspace")}">
+      <button type="button" class="thumb-btn" onclick="openLightbox(${idx})">
+        <img src="${escapeHtml(shot.file)}" alt="${escapeHtml(shot.title)}" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>${escapeHtml(shot.title)}</h2>
+          <div class="badges">
+            <span class="badge">${escapeHtml(shot.category || "Workspace")}</span>
+            <span class="badge">${escapeHtml(shot.theme)}</span>
+            <span class="badge mono">${escapeHtml(shot.viewport)}</span>
+          </div>
+        </div>
+        <p>${escapeHtml(shot.description)}</p>
+        <div class="path mono">${escapeHtml(shot.file)}</div>
+      </div>
+    </article>`).join("\n");
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta-Harness UI Review Gallery</title>
+  <style>
+    :root { color-scheme: dark; --bg: #090b10; --panel: #0e1219; --elev: #151b26; --line: rgba(148,163,184,0.18); --ink: #f1f5f9; --muted: #94a3b8; --brand: #6366f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); padding: 24px; }
+    header { max-width: 1440px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .filter-pill { border: 1px solid var(--line); background: var(--elev); color: var(--muted); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    .filter-pill.active { border-color: var(--brand); color: var(--ink); background: rgba(99,102,241,0.18); font-weight: 600; }
+    .grid { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 18px; }
+    .card[hidden] { display: none; }
+    .card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
+    .thumb-btn { border: 0; padding: 0; background: #05070b; cursor: zoom-in; display: block; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; }
+    .thumb-btn img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .meta { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .meta-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .meta h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .meta p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+    .badge { border: 1px solid var(--line); background: var(--elev); padding: 2px 6px; border-radius: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .path { font-size: 11px; color: #a5b4fc; margin-top: auto; }
+    dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); max-width: 95vw; max-height: 94vh; padding: 12px; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.82); }
+    .lb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .lb-actions { display: flex; gap: 8px; }
+    .lb-actions button { border: 1px solid var(--line); background: var(--elev); color: var(--ink); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    #lb-img { max-width: 100%; max-height: 82vh; display: block; margin: 0 auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Meta-Harness UI Review Gallery</h1>
+      <div class="sub">Generated ${escapeHtml(manifest.generatedAt)} · Browser: ${escapeHtml(manifest.browser)} · ${manifest.screenshots.length} screenshots</div>
+    </div>
+    <div class="filters" aria-label="Filter by category">${filters}</div>
+  </header>
+  <main class="grid">${cards}</main>
+  <dialog id="lightbox">
+    <div class="lb-head">
+      <strong id="lb-title"></strong>
+      <div class="lb-actions">
+        <button type="button" onclick="step(-1)">← Prev</button>
+        <button type="button" onclick="step(1)">Next →</button>
+        <button type="button" onclick="document.getElementById('lightbox').close()">Close</button>
+      </div>
+    </div>
+    <img id="lb-img" alt="" />
+  </dialog>
+  <script>
+    const items = ${JSON.stringify(manifest.screenshots.map((s) => ({ file: s.file, title: `${s.title} (${s.theme} · ${s.viewport})`, category: s.category || "Workspace" })))};
+    let current = 0;
+    let activeCategory = "All";
+    function setCategory(button) {
+      activeCategory = button.dataset.cat;
+      document.querySelectorAll(".filter-pill").forEach((pill) => pill.classList.toggle("active", pill === button));
+      document.querySelectorAll(".card").forEach((card) => {
+        card.hidden = activeCategory !== "All" && card.dataset.category !== activeCategory;
+      });
+    }
+    function render() {
+      const item = items[current];
+      document.getElementById("lb-title").textContent = item.title;
+      const img = document.getElementById("lb-img");
+      img.src = item.file;
+      img.alt = item.title;
+    }
+    function openLightbox(idx) {
+      current = idx;
+      render();
+      document.getElementById("lightbox").showModal();
+    }
+    function step(delta) {
+      const visibleIndices = items.map((item, idx) => (activeCategory === "All" || item.category === activeCategory ? idx : -1)).filter((idx) => idx >= 0);
+      if (!visibleIndices.length) return;
+      const pos = visibleIndices.indexOf(current);
+      current = pos < 0 ? visibleIndices[0] : visibleIndices[(pos + delta + visibleIndices.length) % visibleIndices.length];
+      render();
+    }
+    document.addEventListener("keydown", (e) => {
+      const lb = document.getElementById("lightbox");
+      if (!lb.open) return;
+      if (e.key === "ArrowLeft") step(-1);
+      if (e.key === "ArrowRight") step(1);
+    });
+  </script>
+</body>
+</html>`;
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.build) {
+    console.log("Building web assets and mh-test-fixture...");
+    runCommand("npm", ["--prefix", "web", "run", "build"]);
+    runCommand("cargo", ["build", "--bin", "mh-test-fixture"]);
+  }
+
+  const executable = fixtureExecutablePath();
+  if (!existsSync(executable)) {
+    throw new Error(
+      `Missing ${executable}. Build it first with:\n  npm --prefix web run build\n  cargo build --bin mh-test-fixture\nor pass --build.`,
+    );
+  }
+
+  const require = createRequire(join(root, "web", "package.json"));
+  const playwright = require("playwright");
+
+  const outDir = resolve(root, args.out);
+  mkdirSync(outDir, { recursive: true });
+
+  const themes = args.theme === "all" ? ALL_THEMES : [args.theme];
+  const multiTheme = themes.length > 1;
+  if (!multiTheme) {
+    for (const file of readdirSync(outDir)) {
+      if (file.endsWith(".png")) rmSync(join(outDir, file), { force: true });
+    }
+  }
+
+  const server = await startFixtureServer(executable);
+  let browser;
+  const onSignal = () => {
+    void Promise.resolve(browser?.close()).finally(() => server.stop()).finally(() => process.exit(1));
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  try {
+    const launched = await launchBrowser(playwright, args.browser);
+    browser = launched.browser;
+    console.log(`Capturing screenshots using ${launched.name} against ${server.url}...`);
+
+    const workspace = await seedWorkspace(server.url, server.projectPath);
+    const screenshots = [];
+    for (const theme of themes) {
+      console.log(`  Theme: ${theme}`);
+      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile);
+      screenshots.push(...captured);
+    }
+
+    const manifest = {
+      generatedAt: new Date().toISOString(),
+      browser: launched.name,
+      themes,
+      screenshots,
+    };
+    writeFileSync(join(outDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n", "utf8");
+    writeFileSync(join(outDir, "index.html"), buildGalleryHtml(manifest), "utf8");
+    console.log(`Saved ${screenshots.length} screenshots, manifest.json, and index.html to ${outDir}`);
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    await browser?.close().catch(() => {});
+    await server.stop().catch(() => {});
+  }
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.stack ?? error.message : String(error));
+  process.exit(1);
+});

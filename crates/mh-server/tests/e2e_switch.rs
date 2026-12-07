@@ -10422,3 +10422,104 @@ async fn whiteboard_rest_crud_conflict_restore_export_and_promote_fact() {
 
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn project_files_browse_read_and_enforce_containment_without_sessions() {
+    let (base, switch, server, temp, _) = start_test_server_with_paths().await;
+    let outside = temp.path().join("secret.txt");
+    std::fs::write(&outside, "top secret").unwrap();
+    let proj_dir = temp.path().join("browse-proj");
+    std::fs::create_dir_all(proj_dir.join("src")).unwrap();
+    std::fs::write(proj_dir.join("README.md"), "# Bare Project\n").unwrap();
+    std::fs::write(proj_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let http = reqwest::Client::new();
+    let created: Value = http
+        .post(format!("{base}/api/projects"))
+        .json(&json!({ "root_path": proj_dir.to_string_lossy(), "name": "Bare" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let project_id = created["project"]["id"].as_str().unwrap();
+
+    let root_tree: Value = http
+        .get(format!("{base}/api/projects/{project_id}/tree?path="))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let names: Vec<_> = root_tree["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["src", "README.md"]);
+
+    let index: Value = http
+        .get(format!(
+            "{base}/api/projects/{project_id}/files-index?q=main"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(index["paths"], json!(["src/main.rs"]));
+
+    let readme = http
+        .get(format!(
+            "{base}/api/projects/{project_id}/files/README.md?preview=true"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(readme.status(), reqwest::StatusCode::OK);
+    assert_eq!(readme.text().await.unwrap(), "# Bare Project\n");
+
+    let traversal = http
+        .get(format!(
+            "{base}/api/projects/{project_id}/files/%2e%2e%2Fsecret.txt?preview=true"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(traversal.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let bad_dir = http
+        .get(format!("{base}/api/projects/{project_id}/tree?path=.."))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_dir.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let ssh_proj = switch
+        .store
+        .upsert_ssh_project(
+            "Remote",
+            &temp.path().join("remote-vfs").to_string_lossy(),
+            "user@example.test",
+            "/repo",
+        )
+        .unwrap();
+    let ssh_resp = http
+        .get(format!("{base}/api/projects/{}/tree?path=", ssh_proj.id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ssh_resp.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    server.abort();
+}

@@ -1,8 +1,7 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { reportInAppError } from "../../inAppNotifications";
 import type { AccessScope } from "../../types/api";
-
-const pathsClass = "w-full rounded-lg border border-line bg-inset px-2 py-1.5 font-mono text-ink";
+import { Disclosure, Switch } from "./FormControls";
 
 export function normalizeAccessScope(scope: AccessScope): AccessScope {
   const paths = (value: string[] = []) => value.map((path) => path.trim()).filter(Boolean);
@@ -18,28 +17,44 @@ export function AccessScopeFields({ value, onChange, disabled }: {
   onChange: (value: AccessScope) => void;
   disabled?: boolean;
 }) {
-  return <fieldset className="space-y-2 text-xs text-ink-soft" disabled={disabled}>
-    <legend className="pb-1 font-medium text-ink">Workspace access</legend>
-    <label className="flex items-center gap-2">
-      <input type="checkbox" checked={value.read_only ?? false}
-        onChange={(event) => onChange({ ...value, read_only: event.currentTarget.checked })} /> Read-only
-    </label>
-    <div className="grid gap-2 sm:grid-cols-2">
-      <label className="space-y-1">
-        <span>Writable paths</span>
-        <textarea className={pathsClass} rows={2} placeholder="web/**"
-          value={(value.writable_paths ?? []).join("\n")}
-          onChange={(event) => onChange({ ...value, writable_paths: event.currentTarget.value.split("\n") })} />
-      </label>
-      <label className="space-y-1">
-        <span>Read-only paths</span>
-        <textarea className={pathsClass} rows={2} placeholder="web/generated/**"
-          value={(value.read_only_paths ?? []).join("\n")}
-          onChange={(event) => onChange({ ...value, read_only_paths: event.currentTarget.value.split("\n") })} />
-      </label>
-    </div>
-    <p className="text-ink-muted">Enter one workspace-relative glob per line. Read-only paths take precedence.</p>
-  </fieldset>;
+  const readOnlyId = useId();
+  return (
+    <fieldset className="space-y-2.5 text-xs text-ink-soft" disabled={disabled}>
+      <legend className="pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Workspace access</legend>
+      <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-inset/60 px-2.5 py-2">
+        <label htmlFor={readOnlyId} className="cursor-pointer font-medium text-ink">Read-only</label>
+        <Switch
+          id={readOnlyId}
+          checked={value.read_only ?? false}
+          disabled={disabled}
+          onChange={(checked) => onChange({ ...value, read_only: checked })}
+        />
+      </div>
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium text-ink-soft">Writable paths</span>
+          <textarea
+            className="mh-textarea font-mono"
+            rows={2}
+            placeholder="web/**"
+            value={(value.writable_paths ?? []).join("\n")}
+            onChange={(event) => onChange({ ...value, writable_paths: event.currentTarget.value.split("\n") })}
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium text-ink-soft">Read-only paths</span>
+          <textarea
+            className="mh-textarea font-mono"
+            rows={2}
+            placeholder="web/generated/**"
+            value={(value.read_only_paths ?? []).join("\n")}
+            onChange={(event) => onChange({ ...value, read_only_paths: event.currentTarget.value.split("\n") })}
+          />
+        </label>
+      </div>
+      <p className="text-[11px] text-ink-muted">One workspace-relative glob per line. Read-only paths take precedence.</p>
+    </fieldset>
+  );
 }
 
 export function MemberAccessEditor({ access, onSave, disabled }: {
@@ -61,16 +76,14 @@ export function MemberAccessEditor({ access, onSave, disabled }: {
       setSaving(false);
     }
   };
-  return <details className="border-t border-line pt-2">
-    <summary className="cursor-pointer text-xs text-ink-soft">Edit workspace access</summary>
-    <div className="space-y-2 pt-2">
+  return (
+    <Disclosure label="Edit workspace access" className="border-t border-line pt-2" contentClassName="mt-2 space-y-2.5">
       <AccessScopeFields value={draft ?? access} onChange={setDraft} disabled={disabled || saving} />
-      <button type="button" className="settings-button" disabled={disabled || saving || !draft}
-        onClick={() => void save()}>
+      <button type="button" className="settings-button" disabled={disabled || saving || !draft} onClick={() => void save()}>
         Save workspace access
       </button>
-    </div>
-  </details>;
+    </Disclosure>
+  );
 }
 
 export function AccessScopeBadges({ value }: { value: AccessScope }) {
@@ -80,7 +93,13 @@ export function AccessScopeBadges({ value }: { value: AccessScope }) {
     value.read_only_paths?.length ? `Protected: ${value.read_only_paths.join(", ")}` : null,
   ].filter((label): label is string => label !== null);
   if (labels.length === 0) return null;
-  return <div className="flex flex-wrap gap-1">
-    {labels.map((label) => <span key={label} className="rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-ink-soft">{label}</span>)}
-  </div>;
+  return (
+    <div className="flex flex-wrap gap-1">
+      {labels.map((label) => (
+        <span key={label} className="rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-ink-soft">
+          {label}
+        </span>
+      ))}
+    </div>
+  );
 }

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { api } from "../../../api/client";
+import { api, ApiError } from "../../../api/client";
 import { FilePreview } from "../FilePreviewModal";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../../../store/useAppStore";
@@ -53,7 +53,9 @@ vi.mock("monaco-editor/editor/editor.worker.js?worker", () => ({ default: class 
 
 afterEach(() => {
   cleanup();
-  useAppStore.setState({ theme: "obsidian", activeSession: null });
+  window.localStorage.removeItem("mh_editor_auto_save");
+  useAppStore.setState({ theme: "obsidian", activeSession: null, editorAutoSave: false });
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -123,4 +125,60 @@ it("keeps Monaco and newer typing intact when a save resolves", async () => {
   expect(model.getValue()).toBe("newer draft");
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(save).toHaveBeenLastCalledWith(sessionId, "notes.txt", "newer draft", "v2");
+});
+
+it("auto-saves edited files after a pause when enabled and pauses on ETag conflicts", async () => {
+  const sessionId = "editor-autosave";
+  useAppStore.setState({
+    editorAutoSave: true,
+    activeSession: {
+      id: sessionId, title: "Auto Editor", project_id: null, isolation_mode: "shared_cwd",
+      base_branch: null, base_commit_sha: null, integration_branch: null, integration_wt_path: null,
+      orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6,
+      permission_policy: "require_approval", working_summary: "", created_at: 0, updated_at: 0,
+    },
+  });
+  const preview = new Response("original", { headers: { "Content-Type": "text/plain" } });
+  const blob = Object.assign(new Blob(["original"]), {
+    arrayBuffer: async () => new TextEncoder().encode("original").buffer,
+  });
+  vi.spyOn(preview, "blob").mockResolvedValue(blob);
+  vi.stubGlobal("fetch", vi.fn(async () => preview));
+  vi.spyOn(api, "editableFile").mockResolvedValue({ content: "original", etag: "v1", writable: true });
+  const save = vi.spyOn(api, "saveWorkspaceFile")
+    .mockResolvedValueOnce({ etag: "v2" })
+    .mockRejectedValueOnce(new ApiError("File changed on disk", 409, 0, "v-disk"));
+
+  render(<FilePreview sessionId={sessionId} path="notes.txt" />);
+  const edit = await screen.findByRole("button", { name: "Edit file" });
+  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(1));
+  fireEvent.click(edit);
+  await screen.findByRole("button", { name: "Save" });
+  await waitFor(() => expect(monaco.createModel.mock.results).toHaveLength(2));
+
+  vi.useFakeTimers();
+  const model = monaco.createModel.mock.results[1].value;
+  act(() => model.edit("auto-saved draft"));
+  expect(save).not.toHaveBeenCalled();
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1200);
+  });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenLastCalledWith(sessionId, "notes.txt", "auto-saved draft", "v1");
+  expect(screen.getByText("Auto-saved")).toBeTruthy();
+
+  act(() => model.edit("conflicting edit"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1200);
+  });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "Overwrite" })).toBeTruthy();
+
+  // Subsequent edits pause auto-save until the conflict is explicitly resolved
+  act(() => model.edit("further edit"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1500);
+  });
+  expect(save).toHaveBeenCalledTimes(2);
 });

@@ -7,6 +7,7 @@
 /web/dist/
 /web/test-results/
 /web/playwright-report/
+/ui-review/
 /web/*.tsbuildinfo
 /web/public/third-party-licenses.txt
 /desktop/node_modules/

@@ -1,8 +1,8 @@
 import { DownloadLink } from "../common/FileDownload";
 import { ModalDialog } from "./ModalDialog";
-import { Suspense, lazy, useEffect, useState } from "react";
-import { Download, X } from "lucide-react";
-import { api, ApiError, sessionFileUrl, sessionPreviewUrl } from "../../api/client";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import { Check, Copy, Download, Pencil, RefreshCw, X } from "lucide-react";
+import { api, ApiError, projectFileUrl, sessionFileUrl, sessionPreviewUrl } from "../../api/client";
 import { useAppStore, type FileLocation } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
@@ -12,7 +12,7 @@ const PdfPreview = lazy(() => import("./preview/PdfPreview"));
 
 export const CODE_LANGUAGES: Readonly<Record<string, string>> = {
   bat: "bat", c: "cpp", cc: "cpp", cpp: "cpp", cs: "csharp", css: "css",
-  go: "go", h: "cpp", hpp: "cpp", ini: "ini",
+  go: "go", h: "cpp", hpp: "cpp", htm: "html", html: "html", ini: "ini",
   java: "java", js: "javascript", json: "json", jsx: "javascript",
   kt: "kotlin", md: "markdown", mjs: "javascript", php: "php", ps1: "powershell",
   py: "python", rb: "ruby", rs: "rust", sh: "shell", sql: "sql", swift: "swift",
@@ -28,8 +28,9 @@ type Preview =
   | { type: "code"; value: string; language: string }
   | { type: "unavailable" };
 
-export function FilePreview({ sessionId, path, location, onClose }: {
-  sessionId: string;
+export function FilePreview({ sessionId, projectId, path, location, onClose }: {
+  sessionId?: string | null;
+  projectId?: string | null;
   path: string;
   location?: FileLocation;
   onClose?: () => void;
@@ -39,17 +40,21 @@ export function FilePreview({ sessionId, path, location, onClose }: {
   const [editing, setEditing] = useState<{ initialContent: string; savedContent: string; etag: string; documentVersion: number } | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  const [autoSaved, setAutoSaved] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [conflictingEtag, setConflictingEtag] = useState<string>();
-  const session = useAppStore((state) => state.activeSession?.id === sessionId ? state.activeSession : null);
-  const canEdit = !onClose && session !== null && session.archived_at == null && !session.side_chat_parent_id;
+  const [copied, setCopied] = useState(false);
+  const editorAutoSave = useAppStore((state) => state.editorAutoSave);
+  const session = useAppStore((state) => sessionId && state.activeSession?.id === sessionId ? state.activeSession : null);
+  const canEdit = Boolean(sessionId) && !onClose && session !== null && session.archived_at == null && !session.side_chat_parent_id;
   const dirty = editing !== null && draft !== editing.savedContent;
 
   useEffect(() => {
-    useAppStore.getState().setFileDirty(sessionId, path, dirty);
+    if (sessionId) useAppStore.getState().setFileDirty(sessionId, path, dirty);
   }, [dirty, path, sessionId]);
 
   const loadEditor = async () => {
+    if (!sessionId) return;
     setSaving(true);
     if (!conflictingEtag) setSaveError("");
     try {
@@ -62,14 +67,15 @@ export function FilePreview({ sessionId, path, location, onClose }: {
         documentVersion: (current?.documentVersion ?? 0) + 1,
       }));
       setDraft(file.content);
+      setAutoSaved(false);
       setConflictingEtag(undefined);
       setSaveError("");
     } catch (error) { reportInAppError(error); }
     finally { setSaving(false); }
   };
 
-  const saveEditor = async (overwrite?: string) => {
-    if (!canEdit || !editing || !dirty || saving) return;
+  const saveEditor = async (overwrite?: string, silent = false) => {
+    if (!sessionId || !canEdit || !editing || !dirty || saving) return;
     const savedText = draft;
     setSaving(true);
     setSaveError("");
@@ -77,25 +83,48 @@ export function FilePreview({ sessionId, path, location, onClose }: {
       const result = await api.saveWorkspaceFile(sessionId, path, savedText, overwrite ?? editing.etag);
       setEditing((current) => current && { ...current, savedContent: savedText, etag: result.etag });
       setConflictingEtag(undefined);
-      notifyInApp(result.commit ? "Saved and committed to the integration branch." : "File saved.", "success");
+      setAutoSaved(silent);
+      if (!silent) {
+        notifyInApp(result.commit ? "Saved and committed to the integration branch." : "File saved.", "success");
+      }
     } catch (error) {
+      setAutoSaved(false);
       setSaveError(error instanceof ApiError ? error.message : "Could not save the file.");
       if (error instanceof ApiError && error.currentEtag) setConflictingEtag(error.currentEtag);
     } finally {
       setSaving(false);
     }
   };
+  const saveEditorRef = useRef(saveEditor);
+  saveEditorRef.current = saveEditor;
+
+  useEffect(() => {
+    if (!editorAutoSave || !canEdit || !editing || !dirty || saving || conflictingEtag || saveError) return;
+    const timer = window.setTimeout(() => {
+      void saveEditorRef.current(undefined, true);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [canEdit, conflictingEtag, dirty, draft, editing, editorAutoSave, path, saveError, saving, sessionId]);
+
+  const handleDraftChange = useCallback((nextDraft: string) => {
+    setDraft(nextDraft);
+    setAutoSaved(false);
+    setSaveError((current) => (current && !conflictingEtag ? "" : current));
+  }, [conflictingEtag]);
 
   const refreshPreview = () => {
     if (dirty && !window.confirm("Discard unsaved file changes?")) return;
     setEditing(null);
+    setAutoSaved(false);
     setConflictingEtag(undefined);
     setSaveError("");
     setPreview({ type: "loading" });
     setRefresh((value) => value + 1);
   };
-  const url = sessionFileUrl(sessionId, path);
-  const filename = path.split(/[\\/]/).pop() || path;
+  const url = sessionId ? sessionFileUrl(sessionId, path) : projectFileUrl(projectId ?? "", path);
+  const segments = path.split(/[\\/]/).filter(Boolean);
+  const filename = segments.at(-1) || path;
+  const parentPath = segments.length > 1 ? segments.slice(0, -1).join("/") : "";
 
 
   useEffect(() => {
@@ -104,7 +133,7 @@ export function FilePreview({ sessionId, path, location, onClose }: {
     const load = async () => {
       try {
         const previewUrl = url + "?preview=true";
-        const htmlFile = /\.html?$/i.test(filename);
+        const htmlFile = Boolean(sessionId) && /\.html?$/i.test(filename);
         const response = await fetch(previewUrl, {
           method: htmlFile ? "HEAD" : "GET",
           signal: abort.signal, credentials: "same-origin",
@@ -115,7 +144,7 @@ export function FilePreview({ sessionId, path, location, onClose }: {
         }
         if (abort.signal.aborted) return;
         const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
-        if (mime === "text/html") {
+        if (mime === "text/html" && sessionId) {
           void response.body?.cancel().catch(() => undefined);
           const grant = response.headers.get("x-meta-harness-preview");
           if (!grant) throw new Error("The server could not start the webpage preview.");
@@ -158,7 +187,7 @@ export function FilePreview({ sessionId, path, location, onClose }: {
       abort.abort();
       if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
-  }, [filename, path, refresh, sessionId, url]);
+  }, [filename, path, projectId, refresh, sessionId, url]);
 
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
   const content = (
@@ -169,17 +198,51 @@ export function FilePreview({ sessionId, path, location, onClose }: {
           void saveEditor();
         }
       }}>
-        {!onClose && <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs">
-          <span title={path} className="min-w-0 flex-1 truncate font-mono text-ink-soft">{path}</span>
-          <button type="button" className="settings-button" onClick={refreshPreview} disabled={saving}>Refresh</button>
-          {preview.type === "code" && <button type="button" className="settings-button" onClick={() =>
-            void copyPlainText(editing ? draft : preview.value).catch(reportInAppError)}>Copy contents</button>}
-          {canEdit && !editing && (preview.type === "code" || preview.type === "html") &&
-            <button type="button" className="settings-button" disabled={saving} onClick={() => void loadEditor()}>Edit file</button>}
-          {editing && <>
-            <button type="button" className="settings-button" disabled={saving || !dirty || !canEdit} onClick={() => void saveEditor()}>Save</button>
-            <button type="button" className="settings-button" disabled={saving} onClick={refreshPreview}>Discard</button>
-          </>}
+        {!onClose && <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-panel/80 px-3 py-1 text-xs">
+          <div title={path} className="flex min-w-0 flex-1 items-center truncate font-mono text-[11.5px]">
+            {parentPath && <span className="truncate text-ink-muted">{parentPath}/</span>}
+            <span className="shrink-0 font-medium text-ink">{filename}</span>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1">
+            {canEdit && !editing && (preview.type === "code" || preview.type === "html") && (
+              <button type="button" className="settings-button h-7 px-2" disabled={saving} onClick={() => void loadEditor()}>
+                <Pencil className="h-3 w-3" />
+                <span>Edit file</span>
+              </button>
+            )}
+            {editing && <>
+              {editorAutoSave && (saving || dirty || (autoSaved && !saveError)) && (
+                <span role="status" className="px-1.5 text-[11px] text-ink-muted">
+                  {saving ? "Saving…" : dirty ? "Unsaved" : "Auto-saved"}
+                </span>
+              )}
+              <button type="button" className="mh-btn-primary h-7 px-2.5" disabled={saving || !dirty || !canEdit} onClick={() => void saveEditor()}>
+                <Check className="h-3 w-3" />
+                <span>Save</span>
+              </button>
+              <button type="button" className="settings-button h-7 px-2" disabled={saving} onClick={refreshPreview}>
+                Discard
+              </button>
+            </>}
+            {preview.type === "code" && (
+              <button type="button" className="settings-button h-7 px-2" onClick={() =>
+                void copyPlainText(editing ? draft : preview.value).then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1500);
+                }).catch(reportInAppError)}>
+                {copied ? <Check className="h-3 w-3 text-pos" /> : <Copy className="h-3 w-3" />}
+                <span>Copy contents</span>
+              </button>
+            )}
+            <DownloadLink href={url} download={filename} aria-label="Download file" className="settings-button h-7 px-2">
+              <Download className="h-3 w-3" />
+              <span className="hidden sm:inline">Download</span>
+            </DownloadLink>
+            <button type="button" aria-label="Refresh" title="Refresh" className="settings-button h-7 px-2" onClick={refreshPreview} disabled={saving}>
+              <RefreshCw className="h-3 w-3" />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
+          </div>
         </div>}
         {saveError && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-neg">
           <span>{saveError}</span>
@@ -206,7 +269,7 @@ export function FilePreview({ sessionId, path, location, onClose }: {
           <Suspense fallback={loading}>
             {editing ? <CodePreview key={editing.documentVersion} value={editing.initialContent}
               language={CODE_LANGUAGES[filename.split(".").at(-1)?.toLowerCase() ?? ""] ?? "plaintext"}
-              filename={filename} location={location} onChange={setDraft} readOnly={!canEdit} /> : <>
+              filename={filename} location={location} onChange={handleDraftChange} readOnly={!canEdit} /> : <>
             {preview.type === "loading" && loading}
             {preview.type === "unavailable" && <p className="p-5 text-sm text-ink-muted">Preview unavailable. You can still download the file.</p>}
             {preview.type === "html" && (
@@ -231,7 +294,7 @@ export function FilePreview({ sessionId, path, location, onClose }: {
       </div>
   );
   return onClose ? (
-    <ModalDialog label="File Preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden rounded-xl border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
+    <ModalDialog label="File Preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden rounded-[10px] border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
       {content}
     </ModalDialog>
   ) : content;

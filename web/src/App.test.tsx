@@ -19,6 +19,7 @@ import { DiffReviewModal } from "./components/modals/DiffReviewModal";
 import { FilePreviewModal } from "./components/modals/FilePreviewModal";
 import { FolderPickerModal } from "./components/modals/FolderPickerModal";
 import { MemoryModal } from "./components/modals/MemoryModal";
+import { CommandPalette } from "./components/modals/CommandPalette";
 import { SettingsDialog } from "./components/modals/SettingsDialog";
 import { SharedAntigravityUsage } from "./components/modals/SharedAntigravityUsage";
 import { HarnessMaintenance } from "./components/modals/HarnessMaintenance";
@@ -333,10 +334,12 @@ it.each(["direct", "codex"])("restores an unsent answer and keeps a %s question 
   }
   const { rerender } = render(<QuestionFixture />);
   expect(screen.getByText("@codex asks")).toBeTruthy();
-  fireEvent.change(screen.getByRole("combobox", { name: "Confirm migration" }), { target: { value: "true" } });
+  const combobox = screen.getByRole("combobox", { name: "Confirm migration" });
+  fireEvent.click(combobox);
+  fireEvent.click(screen.getByRole("option", { name: "Yes" }));
   rerender(<></>);
   rerender(<QuestionFixture />);
-  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Confirm migration" }).value).toBe("true");
+  expect(screen.getByRole("combobox", { name: "Confirm migration" }).getAttribute("data-value")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Send answer" }));
   await waitFor(() => expect(answer).toHaveBeenCalledWith("session", "question", { action: "accept", content: { confirm: true } }));
   await waitFor(() => expect(screen.queryByText("@codex asks")).toBeNull());
@@ -849,16 +852,22 @@ describe("Opening project folders", () => {
     expect(screen.getByRole("tabpanel", { name: "Local Folder" }).id).toBe(local.getAttribute("aria-controls"));
   });
 
-  it("shows SSH badges and the remote repository address in the sidebar", () => {
+  it("shows SSH badges and the remote repository address in the sidebar, and exposes standalone SSH/Clone shortcuts only in desktop mode", () => {
     const project = { id: "ssh-project", kind: "ssh" as const, name: "Remote work", root_path: "/local/mount", ssh_target: "dev@host", ssh_remote_path: "/repo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
-    render(<Sidebar />);
-    expect(screen.getByRole("button", { name: "Open SSH repository (Beta)" }).title).toBe("Open SSH repository (Beta)");
+    const { rerender } = render(<Sidebar />);
+    expect(screen.queryByRole("button", { name: "Open SSH repository (Beta)" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clone repository" })).toBeNull();
     const active = screen.getByRole("button", { name: /Remote work SSH/ });
     expect(within(active).getByText("SSH")).toBeTruthy();
     fireEvent.click(active);
     expect(screen.getByText("dev@host:/repo")).toBeTruthy();
     expect(screen.getAllByText("SSH")).toHaveLength(2);
+
+    vi.stubGlobal("metaHarnessDesktop", { selectProjectFolder: async () => null });
+    rerender(<Sidebar />);
+    expect(screen.getByRole("button", { name: "Clone repository" }).title).toBe("Clone repository");
+    expect(screen.getByRole("button", { name: "Open SSH repository (Beta)" }).title).toBe("Open SSH repository (Beta)");
   });
 
   it("selects the opened project without reloading the project list", async () => {
@@ -2181,7 +2190,8 @@ describe("UI primitives", () => {
           { value: "second", label: "Second", description: "", is_default: false, default_effort: null, supported_efforts: [low] },
         ],
       }} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "@reviewer model" }), { target: { value: "second" } });
+    fireEvent.click(screen.getByRole("combobox", { name: "@reviewer model" }));
+    fireEvent.click(screen.getByRole("option", { name: "Second" }));
     expect(save).toHaveBeenCalledWith({ active_model: "second", active_effort: null });
   });
   it("renders Markdown in trajectory narrative blocks", () => {
@@ -2535,7 +2545,7 @@ describe("UI primitives", () => {
     );
     expect(screen.getByRole("status").textContent?.trim()).toBe("Working…");
     expect(screen.queryByText(/Thinking/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Steps/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Working/ })).toBeNull();
     rerender(<MessageRow consultReplies={[]} message={complete} />);
     expect(screen.getByText("Final polished answer")).toBeTruthy();
     expect(screen.getByText(/Worked · 1 step/)).toBeTruthy();
@@ -2589,8 +2599,8 @@ describe("UI primitives", () => {
     const cancel = vi.spyOn(api, "cancelSession").mockResolvedValue({ cancelled: true });
     fireEvent.click(activity.getByRole("button", { name: "Stop @codex" }));
     expect(cancel).toHaveBeenCalledExactlyOnceWith("session", "codex");
-    const agy = activity.getByRole("button", { name: /Working @antigravity.*Steps/ });
-    const codex = activity.getByRole("button", { name: /Working @codex.*Steps/ });
+    const agy = activity.getByRole("button", { name: /Working @antigravity/ });
+    const codex = activity.getByRole("button", { name: /Working @codex/ });
     fireEvent.click(agy);
     expect(agy.getAttribute("aria-expanded")).toBe("true");
     expect(codex.getAttribute("aria-expanded")).toBe("false");
@@ -2623,10 +2633,10 @@ describe("UI primitives", () => {
 
     act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: reply }));
     expect(activity.queryByRole("button", { name: /@antigravity/ })).toBeNull();
-    expect(activity.getByRole("button", { name: /Working @codex.*Steps/ })).toBeTruthy();
+    expect(activity.getByRole("button", { name: /Working @codex/ })).toBeTruthy();
 
     rerender(<MessageRow message={reply} consultReplies={[]} />);
-    const replyTimeline = screen.getByRole("button", { name: /^Working.*Hide/ });
+    const replyTimeline = screen.getByRole("button", { name: /^Working/ });
     expect(replyTimeline.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTitle("Read workspace files")).toBeTruthy();
     fireEvent.click(replyTimeline);
@@ -3370,9 +3380,11 @@ describe("UI primitives", () => {
     expect(radio.checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: "Approve for me" }));
     await waitFor(() => expect(radio.checked).toBe(false));
-    const guidance = screen.getByRole<HTMLSelectElement>("combobox", { name: "Direct guidance" });
-    fireEvent.change(guidance, { target: { value: "interrupt" } });
-    await waitFor(() => expect(guidance.value).toBe("interrupt"));
+    const guidance = screen.getByRole("combobox", { name: "Direct guidance" });
+    fireEvent.click(guidance);
+    fireEvent.click(screen.getByRole("option", { name: "Interrupt the addressed agent" }));
+    await waitFor(() => expect(guidance.getAttribute("data-value")).toBe("interrupt"));
+    expect(patch).toHaveBeenCalledWith(testSession.id, { guidance_mode: "interrupt" });
     const slider = screen.getByRole("slider", { name: "Agent hop limit" });
     fireEvent.change(slider, { target: { value: "9" } });
     expect(slider.getAttribute("aria-valuetext")).toBe("9 hops");
@@ -3704,4 +3716,230 @@ it("verifies an older browser login before enrolling another passkey", async () 
   await waitFor(() => expect(verify).toHaveBeenCalledWith("fixture-proof"));
   fireEvent.click(await screen.findByRole("button", { name: "Add passkey" }));
   await waitFor(() => expect(register).toHaveBeenCalledTimes(2));
+});
+
+it("exposes keyboard shortcuts from CommandPalette and Settings About, and tucks manual quota when live quota is active", async () => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+  }
+  const openShortcuts = vi.fn();
+  useAppStore.setState({
+    settingsSection: "about",
+    probes: [{
+      adapter_id: "codex",
+      display_name: "Codex",
+      accent_color: "#10a37f",
+      installed: true,
+      resolved_command: "/usr/bin/codex",
+      auth_detected: true,
+      auth_hint: "Ready",
+      strengths: [],
+    }],
+    quotas: {
+      codex: {
+        adapter_id: "codex",
+        plan_label: "Pro",
+        window_5h_remaining_pct: 80,
+        window_5h_resets_at: null,
+        weekly_remaining_pct: 92,
+        weekly_resets_at: null,
+        local_5h_tokens_est: 0,
+        rate_limited_until: null,
+        exact_probe_opt_in: true,
+        source: "live_probe",
+        credits_label: null,
+        updated_at: 1,
+      },
+    },
+  });
+
+  const { unmount } = render(<SettingsDialog onClose={() => {}} onOpenShortcuts={openShortcuts} />);
+  fireEvent.click(screen.getByRole("button", { name: "View shortcuts" }));
+  expect(openShortcuts).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "Harnesses & Models" }));
+  expect(screen.queryByRole("button", { name: "Save calibration" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Manual calibration" }));
+  expect(screen.getByRole("button", { name: "Save calibration" })).toBeTruthy();
+  unmount();
+
+  vi.spyOn(api, "listStandaloneSessions").mockResolvedValue({ sessions: [] });
+  render(<CommandPalette onClose={() => {}} onOpenShortcuts={openShortcuts} />);
+  fireEvent.click(screen.getByRole("button", { name: /Keyboard shortcuts/i }));
+  await waitFor(() => expect(openShortcuts).toHaveBeenCalledTimes(2));
+});
+
+it("formats full code block language labels and omits unknown or plain-text labels", () => {
+  const content = [
+    "```ts",
+    "const x = 1;",
+    "```",
+    "",
+    "```plaintext",
+    "plain output",
+    "```",
+    "",
+    "```mysterylang",
+    "raw block",
+    "```",
+  ].join("\n");
+  render(<MarkdownBlock content={content} sessionId={null} />);
+  expect(screen.getByText("TypeScript")).toBeTruthy();
+  expect(screen.queryByText(/^ts$/i)).toBeNull();
+  expect(screen.queryByText(/plaintext/i)).toBeNull();
+  expect(screen.queryByText(/mysterylang/i)).toBeNull();
+  expect(screen.queryByText(/^code$/i)).toBeNull();
+});
+
+it("persists Monaco editor font size and auto-save in Appearance settings", () => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+  }
+  useAppStore.setState({ settingsSection: "appearance", editorAutoSave: false });
+  render(<SettingsDialog onClose={() => {}} />);
+  expect(screen.getByText("13px")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Increase editor font size" }));
+  expect(useAppStore.getState().editorFontSize).toBe(14);
+  expect(window.localStorage.getItem("mh_editor_font_size")).toBe("14");
+  expect(screen.getByText("14px")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Reset to 13px" }));
+  expect(useAppStore.getState().editorFontSize).toBe(13);
+
+  const autoSave = screen.getByRole("switch", { name: "Auto-save edited files" });
+  expect((autoSave as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(autoSave);
+  expect(useAppStore.getState().editorAutoSave).toBe(true);
+  expect(window.localStorage.getItem("mh_editor_auto_save")).toBe("true");
+  fireEvent.click(autoSave);
+  expect(useAppStore.getState().editorAutoSave).toBe(false);
+  expect(window.localStorage.getItem("mh_editor_auto_save")).toBe("false");
+});
+
+it("keeps project Files accessible when a local project has no active chats", async () => {
+  const listDir = vi.spyOn(api, "projectDirectory").mockResolvedValue({
+    entries: [{ name: "README.md", path: "README.md", kind: "file", size: 24, modified_ms: null }],
+  });
+  useAppStore.setState({
+    activeProjectId: "proj-empty",
+    activeSession: null,
+    sessions: [],
+    projects: [{
+      id: "proj-empty",
+      name: "Starter App",
+      kind: "local",
+      root_path: "/tmp/starter-app",
+      ssh_target: null,
+      ssh_remote_path: null,
+      is_git_repo: true,
+      check_command: null,
+      workspace_backend: "native",
+      cow_seed_dirs: [],
+      in_recents: true,
+      created_at: 0,
+      last_opened_at: 0,
+    }],
+    workspaceTabs: [],
+    activeTabId: null,
+  });
+
+  render(<Sidebar />);
+  fireEvent.click(screen.getByRole("button", { name: "Files" }));
+  await waitFor(() => expect(listDir).toHaveBeenCalledWith("proj-empty", "", expect.any(AbortSignal)));
+  fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
+  expect(useAppStore.getState().workspaceTabs).toContainEqual(
+    expect.objectContaining({ kind: "file", projectId: "proj-empty", sessionId: null, path: "README.md" })
+  );
+});
+
+it("displays remaining subscription quota in the composer ring and drops to 0% on 429 cooldown", () => {
+  const codex = {
+    adapter_id: "codex",
+    display_name: "Codex",
+    accent_color: "#10a37f",
+    installed: true,
+    resolved_command: "codex-acp",
+    auth_detected: true,
+    auth_hint: "Signed in",
+    strengths: [],
+  };
+  useAppStore.setState({
+    probes: [codex],
+    quotas: {
+      codex: {
+        adapter_id: "codex",
+        plan_label: "Pro",
+        window_5h_remaining_pct: 78,
+        window_5h_resets_at: null,
+        weekly_remaining_pct: 91,
+        weekly_resets_at: null,
+        local_5h_tokens_est: 0,
+        rate_limited_until: null,
+        exact_probe_opt_in: true,
+        source: "live_probe",
+        updated_at: 1,
+      },
+    },
+  });
+  const { rerender } = render(<Composer />);
+  const quotaButton = screen.getByRole("button", { name: /Subscription usage: 78% remaining/i });
+  expect(quotaButton.title).toBe("78% of subscription remaining");
+  expect(within(quotaButton).getByText("78%")).toBeTruthy();
+
+  useAppStore.setState({
+    quotas: {
+      codex: {
+        adapter_id: "codex",
+        plan_label: "Pro",
+        window_5h_remaining_pct: 78,
+        window_5h_resets_at: null,
+        weekly_remaining_pct: 91,
+        weekly_resets_at: null,
+        local_5h_tokens_est: 0,
+        rate_limited_until: Date.now() + 60_000,
+        exact_probe_opt_in: true,
+        source: "cooldown429",
+        updated_at: 2,
+      },
+    },
+  });
+  rerender(<Composer />);
+  const cooldownButton = screen.getByRole("button", { name: /Subscription usage: 0% remaining/i });
+  expect(cooldownButton.title).toBe("0% of subscription remaining");
+  expect(within(cooldownButton).getByText("0%")).toBeTruthy();
+});
+
+it("lets users choose which dark theme Follow System resolves to", () => {
+  if (!HTMLDialogElement.prototype.showModal) {
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+  }
+  const preference = Object.assign(new EventTarget(), { matches: true });
+  vi.stubGlobal("matchMedia", () => preference);
+  useAppStore.setState({ settingsSection: "appearance", theme: "obsidian", systemDarkTheme: "obsidian" });
+
+  render(<SettingsDialog onClose={() => {}} />);
+  expect(screen.queryByRole("group", { name: "Follow System dark theme" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /Follow System/ }));
+  const darkPicker = screen.getByRole("group", { name: "Follow System dark theme" });
+  expect(document.documentElement.dataset.theme).toBe("obsidian");
+
+  fireEvent.click(within(darkPicker).getByRole("button", { name: "Tokyo Night" }));
+  expect(useAppStore.getState().systemDarkTheme).toBe("tokyo-night");
+  expect(window.localStorage.getItem("mh_system_dark_theme")).toBe("tokyo-night");
+  expect(document.documentElement.dataset.theme).toBe("tokyo-night");
+
+  preference.matches = false;
+  useAppStore.getState().setTheme("system");
+  expect(document.documentElement.dataset.theme).toBe("daylight");
+
+  window.localStorage.removeItem("mh_theme");
+  window.localStorage.removeItem("mh_system_dark_theme");
+  useAppStore.setState({ theme: "obsidian", systemDarkTheme: "obsidian" });
+  document.documentElement.setAttribute("data-theme", "obsidian");
 });

@@ -10,6 +10,7 @@ import type {
   AdapterModelPref,
   AdapterProbeStatus,
   ChatMessage,
+  DarkThemeId,
   DiscoveredConfigOption,
   EpisodicJob,
   GitStatus,
@@ -135,7 +136,34 @@ export function chatAdapterAvailable(probe: AdapterProbeStatus, remote: boolean)
   return probe.installed && (!remote || probe.auth_detected);
 }
 
+const VALID_DARK_THEMES: DarkThemeId[] = ["obsidian", "tokyo-night", "catppuccin"];
 const VALID_THEMES: ThemeId[] = ["system", "obsidian", "tokyo-night", "catppuccin", "daylight"];
+export const DEFAULT_EDITOR_FONT_SIZE = 13;
+const MIN_EDITOR_FONT_SIZE = 10;
+const MAX_EDITOR_FONT_SIZE = 24;
+
+function clampEditorFontSize(size: number): number {
+  if (!Number.isFinite(size)) return DEFAULT_EDITOR_FONT_SIZE;
+  return Math.min(MAX_EDITOR_FONT_SIZE, Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)));
+}
+
+function getInitialEditorFontSize(): number {
+  try {
+    const raw = window.localStorage.getItem("mh_editor_font_size");
+    if (raw !== null) return clampEditorFontSize(Number(raw));
+  } catch {
+    // ignore storage access issues
+  }
+  return DEFAULT_EDITOR_FONT_SIZE;
+}
+
+function getInitialEditorAutoSave(): boolean {
+  try {
+    return window.localStorage.getItem("mh_editor_auto_save") === "true";
+  } catch {
+    return false;
+  }
+}
 
 function getInitialTheme(): ThemeId {
   try {
@@ -147,13 +175,23 @@ function getInitialTheme(): ThemeId {
   return "obsidian";
 }
 
-export function effectiveTheme(theme: ThemeId): Exclude<ThemeId, "system"> {
-  return theme === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "obsidian" : "daylight") : theme;
+function getInitialSystemDarkTheme(): DarkThemeId {
+  try {
+    const saved = window.localStorage.getItem("mh_system_dark_theme") as DarkThemeId | null;
+    if (saved && VALID_DARK_THEMES.includes(saved)) return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  return "obsidian";
 }
 
-export function applyThemeToDom(theme: ThemeId) {
+export function effectiveTheme(theme: ThemeId, darkTheme: DarkThemeId = "obsidian"): Exclude<ThemeId, "system"> {
+  return theme === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? darkTheme : "daylight") : theme;
+}
+
+export function applyThemeToDom(theme: ThemeId, darkTheme: DarkThemeId = "obsidian") {
   if (typeof document === "undefined") return;
-  const resolved = effectiveTheme(theme);
+  const resolved = effectiveTheme(theme, darkTheme);
   document.documentElement.setAttribute("data-theme", resolved);
   document.documentElement.className = resolved === "daylight" ? "light" : "dark";
   const panel = getComputedStyle(document.documentElement).getPropertyValue("--mh-panel").trim();
@@ -196,6 +234,9 @@ interface AppState {
   gitStatus: GitStatus | null;
 
   theme: ThemeId;
+  systemDarkTheme: DarkThemeId;
+  editorFontSize: number;
+  editorAutoSave: boolean;
   sidebarCollapsed: boolean;
   folderModalOpen: boolean;
   projectPickerMode: "open" | "clone" | "ssh";
@@ -283,6 +324,9 @@ interface AppState {
   availableUpdate: string | null;
 
   setTheme: (theme: ThemeId) => void;
+  setSystemDarkTheme: (darkTheme: DarkThemeId) => void;
+  setEditorFontSize: (size: number) => void;
+  setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
   setFolderModalOpen: (open: boolean, mode?: "open" | "clone" | "ssh") => void;
   setSettingsOpen: (open: boolean) => void;
@@ -290,6 +334,7 @@ interface AppState {
   setMemoryModalOpen: (open: boolean) => void;
   setDiffModalOpen: (open: boolean) => void;
   openFileTab: (sessionId: string, path: string, location?: FileLocation) => void;
+  openProjectFileTab: (projectId: string, path: string, location?: FileLocation) => void;
   setFileDirty: (sessionId: string, path: string, dirty: boolean) => void;
   openPortPreviewTab: (sessionId: string, port: number, path: string) => void;
   openShellTab: () => void;
@@ -432,7 +477,7 @@ export interface FileLocation { startLine: number; endLine?: number; column?: nu
 export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
   | { kind: "diff"; id: string; sessionId: string; projectId: string | null; title: string }
-  | { kind: "file"; id: string; sessionId: string; projectId: string | null; path: string; title: string; location?: FileLocation; dirty?: boolean }
+  | { kind: "file"; id: string; sessionId: string | null; projectId: string | null; path: string; title: string; location?: FileLocation; dirty?: boolean }
   | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
   | { kind: "whiteboard"; id: string; boardId: string; projectId: string | null; sessionId: string | null; title: string }
   | { kind: "side"; id: string; sessionId: string; sideId: string; projectId: string | null; title: string }
@@ -801,6 +846,9 @@ export const createAppStore = () => create<AppState>((set, get) => {
     gitStatus: null,
 
     theme: getInitialTheme(),
+    systemDarkTheme: getInitialSystemDarkTheme(),
+    editorFontSize: getInitialEditorFontSize(),
+    editorAutoSave: getInitialEditorAutoSave(),
     sidebarCollapsed: false,
     folderModalOpen: false,
     projectPickerMode: "open",
@@ -895,8 +943,35 @@ export const createAppStore = () => create<AppState>((set, get) => {
     availableUpdate: null,
 
     setTheme: (theme) => {
-      applyThemeToDom(theme);
+      applyThemeToDom(theme, get().systemDarkTheme);
       set({ theme });
+    },
+    setSystemDarkTheme: (darkTheme) => {
+      if (!VALID_DARK_THEMES.includes(darkTheme)) return;
+      try {
+        window.localStorage.setItem("mh_system_dark_theme", darkTheme);
+      } catch {
+        // ignore storage access issues
+      }
+      set({ systemDarkTheme: darkTheme });
+      if (get().theme === "system") applyThemeToDom("system", darkTheme);
+    },
+    setEditorFontSize: (size) => {
+      const clamped = clampEditorFontSize(size);
+      try {
+        window.localStorage.setItem("mh_editor_font_size", String(clamped));
+      } catch {
+        // ignore storage access issues
+      }
+      set({ editorFontSize: clamped });
+    },
+    setEditorAutoSave: (enabled) => {
+      try {
+        window.localStorage.setItem("mh_editor_auto_save", enabled ? "true" : "false");
+      } catch {
+        // ignore storage access issues
+      }
+      set({ editorAutoSave: enabled });
     },
     toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
     setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
@@ -922,6 +997,12 @@ export const createAppStore = () => create<AppState>((set, get) => {
       const existing = get().workspaceTabs.find((tab) => tab.kind === "file" && tab.id === id);
       const dirty = existing?.kind === "file" && existing.dirty;
       showTab({ id, kind: "file", sessionId, projectId, path, location, dirty,
+        title: path.split(/[\\/]/).pop() || path });
+    },
+    openProjectFileTab: (projectId, path, location) => {
+      set({ diffModalOpen: false });
+      const id = `file:project:${projectId}:${path}`;
+      showTab({ id, kind: "file", sessionId: null, projectId, path, location,
         title: path.split(/[\\/]/).pop() || path });
     },
     setFileDirty: (sessionId, path, dirty) => {
@@ -1312,7 +1393,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
           set((state) => ({ startupTasks: state.startupTasks.filter((pending) => pending !== task) }));
         }
       };
-      applyThemeToDom(get().theme);
+      applyThemeToDom(get().theme, get().systemDarkTheme);
       try {
         const urlParams = new URLSearchParams(window.location.search);
         const fragment = new URLSearchParams(window.location.hash.slice(1));

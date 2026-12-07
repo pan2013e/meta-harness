@@ -1,5 +1,6 @@
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
 import { saveGeneratedFile } from "../common/FileDownload";
+import { SearchInput } from "../common/FormControls";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -161,6 +162,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 
   const recentProjects = projects.filter(p => p.in_recents !== false);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+  const fileTarget = fileSession && fileSession.archived_at == null
+    ? { kind: "session" as const, id: fileSession.id }
+    : activeProject && activeProject.kind !== "ssh"
+      ? { kind: "project" as const, id: activeProject.id }
+      : null;
   const visibleSessions = sessions.filter((s) => !deletingSessionIds.includes(s.id) &&
     s.title.toLowerCase().includes(sessionFilter.trim().toLowerCase()));
   const activeSessions = visibleSessions.filter((s) => s.archived_at == null);
@@ -211,7 +217,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           setEditingSessionId(null);
         }
       }}
-      className="w-full rounded bg-inset border border-brand px-1.5 py-0.5 text-xs text-ink focus:outline-none"
+      className="h-6 w-full rounded border border-brand bg-inset px-1.5 text-xs text-ink focus:outline-none"
     />
   ) : <>
     <span className="truncate">{session.title}</span>
@@ -234,14 +240,14 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           title={drawer ? "Close sidebar" : "Collapse sidebar (Ctrl+B)"}
           aria-label={drawer ? "Close sidebar" : "Collapse sidebar"}
           onClick={onClose ?? toggleSidebar}
-          className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors"
+          className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-hover hover:text-ink"
         >
           <PanelLeftClose className="w-3.5 h-3.5" />
         </button>
       </div>
 
       {/* Project Switcher */}
-      <div className="p-3 border-b border-line space-y-2 shrink-0">
+      <div className="shrink-0 space-y-2 border-b border-line p-3">
         <div className="flex items-center justify-between">
           <span className="text-[10.5px] uppercase tracking-wider font-semibold text-ink-muted">
             Project
@@ -255,7 +261,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 disabled={pullingProject}
                 aria-busy={pullingProject || undefined}
                 onClick={() => void pullProject(activeProject.id)}
-                className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
               >
                 {pullingProject
                   ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
@@ -263,25 +269,27 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               </button>
             )}
             {window.metaHarnessDesktop?.selectProjectFolder && (
-              <button type="button" aria-label="Clone repository" title="Clone repository" disabled={pickingFolder}
-                onClick={() => setFolderModalOpen(true, "clone")}
-                className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40">
-                <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
+              <>
+                <button type="button" aria-label="Clone repository" title="Clone repository" disabled={pickingFolder}
+                  onClick={() => setFolderModalOpen(true, "clone")}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40">
+                  <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+                <button type="button" aria-label="Open SSH repository (Beta)" title="Open SSH repository (Beta)" disabled={pickingFolder}
+                  onClick={() => setFolderModalOpen(true, "ssh")}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40">
+                  <TerminalSquare aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </>
             )}
-            <button type="button" aria-label="Open SSH repository (Beta)" title="Open SSH repository (Beta)" disabled={pickingFolder}
-              onClick={() => setFolderModalOpen(true, "ssh")}
-              className="rounded-lg p-1.5 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40">
-              <TerminalSquare aria-hidden="true" className="h-3.5 w-3.5" />
-            </button>
             <button
               type="button"
               disabled={pickingFolder}
               aria-busy={pickingFolder || undefined}
               onClick={() => void openProjectWithNativeOrModal()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
+              className="settings-button h-7 shrink-0 gap-1 px-2 text-xs"
             >
-              {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />}
+              {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />}
               <span>Open</span>
             </button>
           </div>
@@ -292,7 +300,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             type="button"
             aria-label={activeProject?.kind === "ssh" ? `${activeProject.name} SSH` : undefined}
             onClick={() => setProjDropdownOpen((o) => !o)}
-            className="w-full flex items-center justify-between gap-2 rounded-xl bg-inset hover:bg-elevated border border-line px-3 py-2 text-xs text-ink transition-colors"
+            className="flex h-8 w-full items-center justify-between gap-2 rounded-md border border-line bg-inset px-2.5 text-xs text-ink transition-colors hover:border-line-strong hover:bg-elevated"
           >
             <span className="flex items-center gap-2 min-w-0">
               {activeProject ? (
@@ -314,7 +322,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 className="fixed inset-0 z-30"
                 onClick={() => setProjDropdownOpen(false)}
               />
-              <div className="absolute left-0 right-0 mt-1.5 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 z-40 max-h-60 overflow-y-auto space-y-0.5">
+              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -322,7 +330,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     void selectProject(null);
                     onNavigate?.();
                   }}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
                     activeProjectId === null
                       ? "bg-brand-soft text-ink"
                       : "hover:bg-hover text-ink-soft"
@@ -341,7 +349,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 {recentProjects.map((p) => {
                   const selected = p.id === activeProjectId;
                   return (
-                    <div key={p.id} className="flex items-center rounded-lg hover:bg-hover">
+                    <div key={p.id} className="flex items-center rounded-md hover:bg-hover">
                     <button
                       type="button"
                       onClick={() => {
@@ -349,7 +357,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                         void selectProject(p.id);
                         onNavigate?.();
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs transition-colors ${
+                      className={`flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors ${
                         selected ? "bg-brand-soft text-ink" : "hover:bg-hover text-ink-soft"
                       }`}
                     >
@@ -365,7 +373,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                       {selected && <Check className="w-3.5 h-3.5 text-brand-ink shrink-0" />}
                     </button>
                     <button type="button" aria-label={`Remove ${p.name} from recent projects`} title="Remove from recent projects"
-                      className="shrink-0 rounded-md p-2 text-ink-muted hover:bg-elevated hover:text-ink"
+                      className="shrink-0 rounded-md p-1.5 text-ink-muted hover:bg-elevated hover:text-ink"
                       onClick={() => runSessionAction(forgetRecentProject(p.id))}><X size={14} /></button>
                     </div>
                   );
@@ -376,12 +384,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         </div>
 
         {activeProject && !activeProject.is_git_repo && (
-          <div className="rounded-xl bg-warn-soft border border-warn/30 p-2.5 text-[11px] text-warn space-y-1.5">
+          <div className="space-y-1.5 rounded-[10px] border border-warn/30 bg-warn-soft p-2.5 text-[11px] text-warn">
             <p>Not a Git repo — using shared-folder mode.</p>
             <button
               type="button"
               onClick={() => runSessionAction(gitInitActiveProject())}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500 text-zinc-950 font-semibold hover:bg-amber-400 transition-colors"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-500 px-2.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
             >
               <GitBranch className="w-3 h-3" />
               <span>Initialize Git</span>
@@ -390,35 +398,55 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         )}
       </div>
 
-      {fileSession && fileSession.archived_at == null && <div className="mx-3 flex gap-1 rounded border border-line bg-elevated p-0.5">
-        {(["chats", "files"] as const).map((tab) => <button type="button" key={tab} aria-pressed={sidebarTab === tab}
-          className={`flex-1 rounded px-2 py-1 text-xs capitalize ${sidebarTab === tab ? "bg-panel font-medium" : "text-ink-muted"}`}
-          onClick={() => setSidebarTab(tab)}>{tab}</button>)}
-      </div>}
-      {sidebarTab === "files" && fileSession && fileSession.archived_at == null
+      {fileTarget && (
+        <div className="flex shrink-0 border-b border-line px-3">
+          {([
+            { id: "chats", label: "Chats" },
+            { id: "files", label: "Files" },
+          ] as const).map(({ id, label }) => (
+            <button
+              type="button"
+              key={id}
+              aria-pressed={sidebarTab === id}
+              className={`-mb-px flex-1 border-b-2 px-2 py-2 text-xs font-medium transition-colors ${
+                sidebarTab === id
+                  ? "border-brand text-ink"
+                  : "border-transparent text-ink-muted hover:text-ink-soft"
+              }`}
+              onClick={() => setSidebarTab(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {sidebarTab === "files" && fileTarget
         ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading files…</p>}>
-          <FileTreePane key={fileSession.id} sessionId={fileSession.id} onNavigate={onNavigate} />
+          <FileTreePane key={`${fileTarget.kind}:${fileTarget.id}`} target={fileTarget} onNavigate={onNavigate} />
         </Suspense>
         : <div className="contents">
       {/* Sessions List */}
       <div className="p-3 flex-1 overflow-y-auto space-y-2">
-        <div className="flex items-center justify-between">
-          <span className="text-[10.5px] uppercase tracking-wider font-semibold text-ink-muted">
-            Sessions
-          </span>
+        <div className="flex items-center gap-1.5">
+          <SearchInput
+            size="sm"
+            ariaLabel="Filter sessions"
+            placeholder="Filter sessions"
+            value={sessionFilter}
+            onChange={setSessionFilter}
+            className="min-w-0 flex-1"
+          />
           <button
             type="button"
+            title="New session"
             onClick={() => { startSessionDraft(); onNavigate?.(); }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-brand-soft hover:bg-brand/25 border border-brand/25 text-[11px] font-medium text-brand-ink transition-colors"
+            className="settings-button h-7 shrink-0 gap-1 px-2 text-xs"
           >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
+            <MessageSquarePlus className="h-3.5 w-3.5 text-brand-ink" />
             <span>New</span>
           </button>
         </div>
-
-        <input type="search" aria-label="Filter sessions" placeholder="Filter sessions" value={sessionFilter}
-          onChange={(event) => setSessionFilter(event.currentTarget.value)} className="settings-input w-full" />
-        <div className="space-y-1">
+        <div className="space-y-0.5">
           {activeSessions.map((s) => {
             const active = s.id === selectedSessionId;
             const isEditing = editingSessionId === s.id;
@@ -439,10 +467,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                   e.preventDefault();
                   setContextMenu({ sessionId: s.id, location: contextMenuLocation(e, e.currentTarget) });
                 }}
-                className={`group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-2 text-xs cursor-pointer transition-colors ${
+                className={`group relative flex cursor-pointer items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
                   active
-                    ? "bg-brand-soft text-ink border border-brand/30 font-medium"
-                    : "text-ink-soft hover:bg-hover hover:text-ink border border-transparent"
+                    ? "bg-brand-soft/80 font-medium text-ink before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-[2px] before:rounded-full before:bg-brand"
+                    : "text-ink-soft hover:bg-hover hover:text-ink"
                 }`}
               >
                 {isEditing ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
@@ -513,7 +541,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                       e.preventDefault();
                       setContextMenu({ sessionId: s.id, location: contextMenuLocation(e, e.currentTarget) });
                     }}
-                    className="group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-ink-muted hover:bg-hover hover:text-ink transition-colors"
+                    className="group flex items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-ink-muted transition-colors hover:bg-hover hover:text-ink"
                   >
                     {editingSessionId === s.id ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
                     <button type="button" aria-current={s.id === selectedSessionId ? "page" : undefined}
@@ -593,7 +621,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           aria-labelledby="delete-session-title"
           aria-describedby="delete-session-description"
           onClose={() => setDeleteTarget(null)}
-          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-line-strong bg-panel p-5 text-ink shadow-2xl"
+          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-[10px] border border-line-strong bg-panel p-5 text-ink shadow-2xl"
         >
           <h2 id="delete-session-title" className="font-semibold">Delete session?</h2>
           <p id="delete-session-description" className="mt-2 break-words text-sm text-ink-soft">
@@ -601,11 +629,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           </p>
           <div className="mt-5 flex justify-end gap-2 text-sm">
             <button type="button" autoFocus onClick={() => deleteDialog.current?.close()}
-              className="rounded-lg border border-line bg-elevated px-3 py-1.5 hover:bg-hover">
+              className="settings-button">
               Cancel
             </button>
             <button type="button" onClick={confirmDelete}
-              className="rounded-lg bg-neg-soft px-3 py-1.5 font-medium text-neg hover:bg-neg/20">
+              className="inline-flex h-8 items-center rounded-md bg-neg-soft px-3 text-xs font-medium text-neg hover:bg-neg/20">
               Delete session
             </button>
           </div>

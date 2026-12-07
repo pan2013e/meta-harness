@@ -90,3 +90,20 @@ export async function sendChatMessage(chat: Page | Locator, text: string, touch:
   }
   await expect(composer).toHaveText("");
 }
+
+export async function clickWorkspaceAction(page: Page, name: string, touch: boolean | undefined) {
+  const isCompact = (page.viewportSize()?.width ?? 1280) < 640;
+  if (!isCompact) {
+    const inline = page.getByRole("button", { name, exact: true });
+    if (touch) await inline.tap();
+    else await inline.click();
+    return;
+  }
+  const trigger = page.getByRole("button", { name: "Workspace actions", exact: true });
+  if (touch) await trigger.tap();
+  else await trigger.click();
+  const menu = page.getByRole("region", { name: "Workspace actions menu" });
+  const item = menu.getByRole("button", { name, exact: true });
+  if (touch) await item.tap();
+  else await item.click();
+}

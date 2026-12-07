@@ -9,6 +9,7 @@ function subscribe(listener: () => void) {
 
 export function useEffectiveTheme() {
   const theme = useAppStore((state) => state.theme);
-  return useSyncExternalStore(subscribe, () => effectiveTheme(theme),
-    () => theme === "system" ? "obsidian" : theme);
+  const systemDarkTheme = useAppStore((state) => state.systemDarkTheme);
+  return useSyncExternalStore(subscribe, () => effectiveTheme(theme, systemDarkTheme),
+    () => theme === "system" ? systemDarkTheme : theme);
 }

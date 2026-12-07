@@ -1,4 +1,5 @@
-export type ThemeId = "system" | "obsidian" | "tokyo-night" | "catppuccin" | "daylight";
+export type DarkThemeId = "obsidian" | "tokyo-night" | "catppuccin";
+export type ThemeId = "system" | DarkThemeId | "daylight";
 
 export type SkillSource = "builtin" | "local" | "git" | "custom" | "project";
 

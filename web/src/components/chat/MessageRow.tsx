@@ -65,7 +65,7 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
     );
   }
   return (
-    <div className="turn-outcome rounded-xl border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
+    <div className="turn-outcome rounded-[10px] border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
       <div className="flex items-start gap-2">
         <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
         <div className="min-w-0 flex-1 space-y-1">
@@ -242,7 +242,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
 
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] space-y-2 rounded-xl border border-line bg-elevated/60 p-3.5 text-xs">
+        <div className="mx-auto max-w-[50rem] space-y-2 rounded-[10px] border border-line bg-elevated/60 p-3.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-warn">
               <Crown className="w-3.5 h-3.5" />
@@ -268,14 +268,14 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               <button
                 type="button"
                 onClick={() => void api.confirmDispatch(message.session_id, dispatchId).catch(reportInAppError)}
-                className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold transition-colors"
+                className="inline-flex h-7 items-center rounded-md bg-amber-500 px-3 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
               >
                 Confirm & Run
               </button>
               <button
                 type="button"
                 onClick={() => void api.cancelDispatch(message.session_id, dispatchId).catch(reportInAppError)}
-                className="px-3 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft transition-colors"
+                className="settings-button h-7"
               >
                 Cancel
               </button>
@@ -303,7 +303,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const target = String(message.metadata.target ?? "peer");
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] rounded-xl border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
+        <div className="mx-auto max-w-[50rem] rounded-[10px] border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
           <button
             type="button"
             onClick={() => setExpanded(consultKey, !consultExpanded)}
@@ -365,38 +365,37 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     return (
       <article
         aria-label="Your message"
-        className="group mx-auto flex max-w-[50rem] justify-end px-4 py-3 sm:px-6"
+        className="group mx-auto flex max-w-[50rem] justify-end px-4 py-2.5 sm:px-6"
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
-          <div className="mb-1.5 flex items-center justify-end gap-2 px-1 text-xs">
-            {message.content.trim() && <div className="flex items-center gap-1 text-ink-muted md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-              <button type="button" className="rounded p-1 hover:bg-hover" onClick={copyMessage}
-                aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-              </button>
-              {onReply && <button type="button" className="rounded p-1 hover:bg-hover" aria-label="Re-run message"
-                title="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content)}>
-                <RotateCcw size={14} />
-              </button>}
-            </div>}
-            <span className="text-ink-muted">{time}</span>
-            <span className="font-medium text-ink-soft">You</span>
-          </div>
-          <div onContextMenu={handleTextMenu} className="rounded-2xl rounded-tr-md border border-brand/25 bg-brand-soft px-4 py-2.5">
+          <div onContextMenu={handleTextMenu} className="rounded-xl border border-brand/25 bg-brand-soft/85 px-3.5 py-2">
             {message.content.trim() && <MarkdownBlock content={message.content} sessionId={message.session_id} />}
             {attachments.length > 0 && <div className="flex flex-wrap gap-1 py-1">
               {attachments.map(({ id, filename }) => <DownloadLink key={id} download={filename}
                 href={messageAttachmentUrl(message.session_id, message.id, id)}
-                className="max-w-full truncate rounded border border-brand/25 bg-panel px-2 py-1 text-xs text-brand-ink hover:underline">{filename}</DownloadLink>)}
+                className="max-w-full truncate rounded-md border border-brand/25 bg-panel px-2 py-1 text-xs text-brand-ink hover:underline">{filename}</DownloadLink>)}
             </div>}
             {images.length > 0 && (
               <div className="flex flex-wrap gap-2 py-1">
                 {images.map((_, index) => (
                   <img key={index} loading="lazy" src={messageImageUrl(message.session_id, message.id, index)}
-                    alt={`Attached image ${index + 1}`} className="max-h-72 max-w-full rounded-lg border border-brand/20 object-contain" />
+                    alt={`Attached image ${index + 1}`} className="max-h-72 max-w-full rounded-md border border-brand/20 object-contain" />
                 ))}
               </div>
             )}
+          </div>
+          <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-[11px] text-ink-muted">
+            {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+              <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
+                aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
+                {copied ? <Check size={13} className="text-pos" /> : <Copy size={13} />}
+              </button>
+              {onReply && <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" aria-label="Re-run message"
+                title="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content)}>
+                <RotateCcw size={13} />
+              </button>}
+            </div>}
+            <span>{time}</span>
           </div>
         </div>
         {contextMenu}
@@ -532,7 +531,7 @@ function PermissionInlineCard({
 
   return (
     <div className="px-5 py-1.5">
-      <div className="mx-auto max-w-[50rem] rounded-xl border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
+      <div className="mx-auto max-w-[50rem] rounded-[10px] border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />
@@ -544,7 +543,7 @@ function PermissionInlineCard({
         </div>
         <div className="text-ink font-medium">{prompt.title}</div>
         {prompt.detail && (
-          <pre className="p-2.5 rounded-lg bg-inset border border-line font-mono text-[11px] text-ink-soft overflow-x-auto max-h-28">
+          <pre className="p-2.5 rounded-md bg-inset border border-line font-mono text-[11px] text-ink-soft overflow-x-auto max-h-28">
             {prompt.detail}
           </pre>
         )}
@@ -553,7 +552,7 @@ function PermissionInlineCard({
               <button
                 type="button"
                 onClick={() => resolve(allow.option_id)}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium"
+                className="inline-flex h-8 items-center rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-500"
               >
                 Allow Once (Alt+A)
               </button>
@@ -564,7 +563,7 @@ function PermissionInlineCard({
                 onClick={() =>
                   resolve(patternOption.option_id, prompt.suggested_pattern ?? undefined)
                 }
-                className="px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover text-white font-medium"
+                className="mh-btn-primary"
               >
                 Allow &ldquo;{prompt.suggested_pattern}&rdquo; for Session
               </button>
@@ -573,7 +572,7 @@ function PermissionInlineCard({
               <button
                 type="button"
                 onClick={() => resolve(deny.option_id)}
-                className="px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line text-ink-soft"
+                className="settings-button"
               >
                 Deny (Alt+R)
               </button>

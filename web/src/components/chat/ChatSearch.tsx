@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { api, type MessageSearchResult } from "../../api/client";
+import { SearchInput } from "../common/FormControls";
 
 export function useMessageSearch(query: string, sessionId?: string) {
   const [results, setResults] = useState<MessageSearchResult[]>([]);
@@ -39,19 +40,37 @@ export function ChatSearch({ sessionId, onClose, onSelect }: {
     onSelect(results[next]);
   };
   return (
-    <div role="search" aria-label="Find in chat" className="flex shrink-0 items-center justify-end gap-1 border-b border-line px-3 py-2"
+    <div
+      role="search"
+      aria-label="Find in chat"
+      className="flex shrink-0 items-center justify-end gap-1.5 border-b border-line bg-panel/80 px-3 py-1.5"
       onKeyDown={(event) => {
         if (event.key === "Escape") { event.stopPropagation(); onClose(); }
         else if (event.key === "Enter") { event.preventDefault(); move(event.shiftKey ? -1 : 1); }
-      }}>
-      <input ref={input} aria-label="Find in chat" type="search" placeholder="Find in chat" value={query}
-        className="settings-input min-w-0" maxLength={128}
-        onChange={(event) => { setIndex(-1); setQuery(event.currentTarget.value); }} />
-      <output className="shrink-0 px-1 text-xs text-ink-muted" aria-live="polite">{failed ? "Search failed" :
-        index >= 0 ? `${index + 1} of ${results.length}` : `${results.length} matches`}</output>
-      <button type="button" className="settings-button" disabled={!results.length} aria-label="Previous match" onClick={() => move(-1)}><ChevronUp size={15} /></button>
-      <button type="button" className="settings-button" disabled={!results.length} aria-label="Next match" onClick={() => move(1)}><ChevronDown size={15} /></button>
-      <button type="button" className="settings-button" aria-label="Close search" onClick={onClose}><X size={15} /></button>
+      }}
+    >
+      <SearchInput
+        inputRef={input}
+        size="sm"
+        ariaLabel="Find in chat"
+        placeholder="Find in chat…"
+        value={query}
+        maxLength={128}
+        className="w-56 max-w-full"
+        onChange={(value) => { setIndex(-1); setQuery(value); }}
+      />
+      <output className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink-muted" aria-live="polite">
+        {failed ? "Search failed" : index >= 0 ? `${index + 1} of ${results.length}` : `${results.length} matches`}
+      </output>
+      <button type="button" className="settings-button h-7 w-7 px-0" disabled={!results.length} aria-label="Previous match" onClick={() => move(-1)}>
+        <ChevronUp size={14} />
+      </button>
+      <button type="button" className="settings-button h-7 w-7 px-0" disabled={!results.length} aria-label="Next match" onClick={() => move(1)}>
+        <ChevronDown size={14} />
+      </button>
+      <button type="button" className="mh-btn-ghost h-7 w-7 px-0" aria-label="Close search" onClick={onClose}>
+        <X size={14} />
+      </button>
     </div>
   );
 }

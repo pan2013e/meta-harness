@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { openWorkspace, sendChatMessage, test } from "./fixtures";
+import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
 
 test("opens a workspace file from chat in a sandboxed preview tab", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -20,8 +20,7 @@ test("opens a workspace file from chat in a sandboxed preview tab", async ({ pag
 
 test("pins a Project Memory fact and finds it after reopening", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
-  const memoryButton = page.getByRole("button", { name: "Memory", exact: true });
-  await memoryButton.click();
+  await clickWorkspaceAction(page, "Memory", hasTouch);
   const memory = page.getByRole("dialog", { name: "Project Memory", exact: true });
   const summary = "Keep the bibliography manifest under docs/references.json.";
   await memory.getByRole("textbox", { name: "New project fact" }).fill(summary);
@@ -29,7 +28,7 @@ test("pins a Project Memory fact and finds it after reopening", async ({ page, w
   await expect(memory.getByText(summary, { exact: true })).toBeVisible();
   await memory.getByRole("button", { name: "Close memory" }).click();
   await page.reload();
-  await memoryButton.click();
+  await clickWorkspaceAction(page, "Memory", hasTouch);
   const search = memory.getByPlaceholder("Search jobs and project facts");
   await search.fill("zznomatchingtermzz");
   await expect(memory.getByText(summary, { exact: true })).toHaveCount(0);
@@ -39,32 +38,33 @@ test("pins a Project Memory fact and finds it after reopening", async ({ page, w
 
 test("keeps side chat replies separate and reopens the read-only chat", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
-  const sideChats = page.getByRole("button", { name: "Side chats", exact: true });
-  await sideChats.click();
+  await clickWorkspaceAction(page, "Side chats", hasTouch);
   const menu = page.getByRole("region", { name: "Side chats", exact: true });
   await menu.getByRole("button", { name: "New side chat" }).click();
   const side = page.getByRole("region", { name: "Side chat", exact: true });
-  await expect(side.getByText("Read-only workspace", { exact: true })).toBeVisible();
+  await expect(side.getByText("Read-only", { exact: true })).toBeVisible();
   await sendChatMessage(side, '[MOCK:REPLY text="The reply belongs to this side chat"]', hasTouch);
   const reply = page.getByText("The reply belongs to this side chat", { exact: true });
   await expect(reply).toBeVisible();
-  const agent = side.getByRole("combobox", { name: "Side chat agent" });
-  await expect(agent).toHaveValue("codex");
+  const modelButton = side.getByRole("button", { name: "Model and reasoning effort" });
+  await expect(modelButton).toHaveAttribute("data-agent", "codex");
   // The server can briefly reject a switch while the completed reply's turn
   // releases its session reservation.
   await expect(async () => {
-    await expect(agent).toBeEnabled();
+    await expect(modelButton).toBeEnabled();
+    if ((await modelButton.getAttribute("aria-expanded")) !== "true") await modelButton.click();
     const [response] = await Promise.all([
       page.waitForResponse(
         (response) => response.request().method() === "PATCH" && response.url().endsWith("/member"),
         { timeout: 3_000 },
       ),
-      agent.selectOption("claude"),
+      side.getByRole("group", { name: "Side chat agent" }).getByRole("button", { name: "@claude", exact: true }).click(),
     ]);
     expect(response.status(), await response.text()).toBe(200);
   }).toPass({ timeout: 10_000 });
-  await expect(agent).toHaveValue("claude");
-  await expect(agent).toBeEnabled();
+  await expect(modelButton).toHaveAttribute("data-agent", "claude");
+  await expect(modelButton).toBeEnabled();
+  await page.keyboard.press("Escape");
   await expect(reply).toBeVisible();
   await sendChatMessage(side, '[MOCK:REPLY text="A second agent joined the side chat"]', hasTouch);
   await expect(side.getByText("A second agent joined the side chat", { exact: true })).toBeVisible();
@@ -74,10 +74,10 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await expect(response).toBeOK();
   const { sessions }: { sessions: { title: string }[] } = await response.json();
   expect(sessions).toHaveLength(1);
-  await sideChats.click();
+  await clickWorkspaceAction(page, "Side chats", hasTouch);
   await menu.getByRole("button", { name: sessions[0].title, exact: true }).click();
   await expect(side.getByText("The reply belongs to this side chat", { exact: true })).toBeVisible();
-  await expect(agent).toHaveValue("claude");
+  await expect(modelButton).toHaveAttribute("data-agent", "claude");
 });
 
 test("searches the transcript and downloads a file attachment from its chat", async ({ page, request, workspace, hasTouch }) => {
@@ -149,10 +149,10 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
   await expect(file).toBeOK();
   expect((await file.json()).diff.modified_content).toContain("Browser edit checkpoint");
   await openWorkspace(page, workspace, hasTouch);
-  await page.getByRole("button", { name: "Review & Promote" }).click();
+  await clickWorkspaceAction(page, "Review & Promote", hasTouch);
   await expect(page.getByRole("region", { name: "File changes" })).toBeVisible();
   const changedFile = page.getByRole("combobox", { name: "Changed file" });
-  await expect(changedFile).toHaveValue("preview.html");
+  await expect(changedFile).toHaveAttribute("data-value", "preview.html");
   const oldMode = hasTouch ? "Side by side" : "Unified";
   const nextMode = hasTouch ? "Unified" : "Side by side";
   await page.getByRole("button", { name: oldMode, exact: true }).click();
@@ -167,7 +167,7 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
   if (!hasTouch) {
     await page.getByRole("button", { name: "Split beside chat" }).click();
     await expect(page.getByRole("textbox", { name: "Message group chat" })).toBeVisible();
-    await expect(changedFile).toHaveValue("preview.html");
+    await expect(changedFile).toHaveAttribute("data-value", "preview.html");
   }
 });
 

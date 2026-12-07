@@ -3421,6 +3421,85 @@ async fn browser_workspace(
     Ok((session, workspace))
 }
 
+async fn resolve_local_project_root(
+    state: &AppState,
+    project_id: &str,
+) -> Result<(mh_core::Project, PathBuf), (StatusCode, Json<Value>)> {
+    let project = state
+        .switch
+        .store
+        .get_project(project_id)
+        .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
+    if project.kind == mh_core::ProjectKind::Ssh {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Start a chat to browse files in an SSH project.",
+        ));
+    }
+    let root = state
+        .switch
+        .project_directory(&project.root_path)
+        .map_err(map_switch_err)?;
+    Ok((project, root))
+}
+
+pub async fn list_project_directory(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<WorkspaceDirectoryQuery>,
+) -> ApiResult<Value> {
+    let (_, root) = resolve_local_project_root(&state, &id).await?;
+    let relative = query.path.unwrap_or_default();
+    let entries = tokio::task::spawn_blocking(move || {
+        mh_acp::worktree::workspace_directory(&root, &relative)
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(json!({ "entries": entries })))
+}
+
+pub async fn project_files_index(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<WorkspaceIndexQuery>,
+) -> ApiResult<Value> {
+    let (_, root) = resolve_local_project_root(&state, &id).await?;
+    let paths = mh_acp::worktree::workspace_file_index(
+        &root,
+        &root,
+        query.q.as_deref().unwrap_or_default(),
+        query.limit.unwrap_or(50),
+    )
+    .await
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(json!({ "paths": paths })))
+}
+
+pub(crate) async fn serve_project_file(
+    State(state): State<AppState>,
+    AxumPath((project_id, rel_path)): AxumPath<(String, String)>,
+    Query(query): Query<SessionFileQuery>,
+    method: Method,
+) -> Response {
+    let (_, root) = match resolve_local_project_root(&state, &project_id).await {
+        Ok(found) => found,
+        Err((status, Json(err))) => {
+            let msg = err["error"]
+                .as_str()
+                .unwrap_or("project not found")
+                .to_owned();
+            return (status, msg).into_response();
+        }
+    };
+    let access = if query.preview {
+        FileAccess::Preview
+    } else {
+        FileAccess::Download
+    };
+    read_directory_file(root, false, &rel_path, access, method).await
+}
+
 pub async fn list_workspace_directory(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
@@ -3527,9 +3606,6 @@ pub(crate) async fn read_session_worktree_file(
     access: FileAccess<'_>,
     method: Method,
 ) -> Response {
-    use tokio::io::AsyncReadExt;
-    use tokio_util::io::ReaderStream;
-
     let Ok(sess) = state.switch.store.get_session(session_id) else {
         return (StatusCode::NOT_FOUND, "session not found").into_response();
     };
@@ -3541,6 +3617,19 @@ pub(crate) async fn read_session_worktree_file(
         Err(error) => return error.into_response(),
     };
     let uses_direct_vfs = cfg!(windows) && mh_acp::virtual_worktrees::workspace(&root).is_some();
+    read_directory_file(root, uses_direct_vfs, rel_path, access, method).await
+}
+
+async fn read_directory_file(
+    root: PathBuf,
+    uses_direct_vfs: bool,
+    rel_path: &str,
+    access: FileAccess<'_>,
+    method: Method,
+) -> Response {
+    use tokio::io::AsyncReadExt;
+    use tokio_util::io::ReaderStream;
+
     let canonical_root = if uses_direct_vfs {
         root.clone()
     } else {

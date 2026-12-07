@@ -3,6 +3,7 @@ import { editor, Range } from "monaco-editor/editor/editor.api.js";
 import "monaco-editor/basic-languages/monaco.contribution.js";
 import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
 import type { FileLocation } from "../../../store/useAppStore";
+import { useAppStore } from "../../../store/useAppStore";
 import { useEffectiveTheme } from "../../common/useEffectiveTheme";
 
 globalThis.MonacoEnvironment ??= { getWorker: () => new EditorWorker() };
@@ -21,6 +22,9 @@ export default function CodePreview({ value, language, filename, location, onCha
   const locked = readOnly ?? onChange === undefined;
   const code = useRef<editor.IStandaloneCodeEditor | null>(null);
   const theme = useEffectiveTheme();
+  const editorFontSize = useAppStore((s) => s.editorFontSize);
+  const fontSizeRef = useRef(editorFontSize);
+  fontSizeRef.current = editorFontSize;
   useEffect(() => {
     if (!host.current) return;
     const model = editor.createModel(value, language);
@@ -33,7 +37,7 @@ export default function CodePreview({ value, language, filename, location, onCha
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
       wordWrap: "on",
-      fontSize: 12,
+      fontSize: fontSizeRef.current,
     });
     const subscription = model.onDidChangeContent(() => change.current?.(model.getValue()));
     code.current = instance;
@@ -58,6 +62,9 @@ export default function CodePreview({ value, language, filename, location, onCha
     instance.setSelection(selection);
     instance.revealRangeInCenter(selection);
   }, [filename, language, location, value]);
+  useEffect(() => {
+    code.current?.updateOptions({ fontSize: editorFontSize });
+  }, [editorFontSize]);
   useEffect(() => {
     editor.setTheme(theme === "daylight" ? "vs" : "vs-dark");
   }, [theme]);

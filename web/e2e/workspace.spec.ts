@@ -1,6 +1,11 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Locator } from "@playwright/test";
-import { openWorkspace, sendChatMessage, test } from "./fixtures";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
+
+async function chooseOption(page: Page, combobox: Locator, optionName: string) {
+  if ((await combobox.getAttribute("aria-expanded")) !== "true") await combobox.click();
+  await page.getByRole("option", { name: optionName, exact: true }).click();
+}
 
 async function expectNoHorizontalOverflow(region: Locator) {
   await expect.poll(() => region.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
@@ -45,12 +50,12 @@ test("saves and restores workspace settings with readable, labeled controls", as
       id, targets: nodes.map(({ target }) => target),
     }))).toEqual([]);
   }
-  await mode.selectOption("custom");
+  await chooseOption(page, mode, "Run a custom check");
   await expect(save).toBeDisabled();
   await session.getByRole("textbox", { name: "Session check command" }).fill("echo draft");
   await session.getByRole("button", { name: "Discard changes" }).click();
-  await expect(mode).toHaveValue("project");
-  await mode.selectOption("disabled");
+  await expect(mode).toHaveAttribute("data-value", "project");
+  await chooseOption(page, mode, "Disable checks for this session");
   await save.click();
   await expect(session.getByRole("status")).toHaveText("Session worktree settings saved.");
   const detail = async () => {
@@ -59,7 +64,7 @@ test("saves and restores workspace settings with readable, labeled controls", as
     return response.json() as Promise<{ session: { check_command_override?: string | null } }>;
   };
   expect((await detail()).session.check_command_override).toBe("");
-  await mode.selectOption("project");
+  await chooseOption(page, mode, "Use project check");
   await save.click();
   await expect(session.getByRole("status")).toHaveText("Session worktree settings saved.");
   expect((await detail()).session.check_command_override ?? null).toBeNull();
@@ -87,8 +92,7 @@ test("sends chat from the keyboard or touch and renders a reply from the mock ag
 
 test("keeps Sketchboard navigation usable in desktop tabs and after mobile rotation", async ({ page, workspace, hasTouch, viewport }) => {
   await openWorkspace(page, workspace, hasTouch);
-  const board = page.getByRole("button", { name: "Sketchboard", exact: true });
-  await board.click();
+  await clickWorkspaceAction(page, "Sketchboard", hasTouch);
   const canvas = page.getByRole("region", { name: /Sketchboard canvas/i });
   await expect(canvas).toBeVisible();
   const addNote = page.getByTitle("Add Markdown Note");
@@ -100,12 +104,14 @@ test("keeps Sketchboard navigation usable in desktop tabs and after mobile rotat
     await page.setViewportSize({ width: viewport.height, height: viewport.width });
     await page.evaluate(() => window.dispatchEvent(new Event("orientationchange")));
     await back.tap();
+    const board = page.getByRole("button", { name: "Sketchboard", exact: true });
     await expect(board).toBeVisible();
     await page.setViewportSize(viewport);
     await page.evaluate(() => window.dispatchEvent(new Event("orientationchange")));
-    await board.tap();
+    await clickWorkspaceAction(page, "Sketchboard", hasTouch);
     await expect(page.getByRole("separator", { name: "Resize split pane" })).toHaveCount(0);
   } else {
+    const board = page.getByRole("button", { name: "Sketchboard", exact: true });
     await back.focus();
     await page.keyboard.press("Enter");
     await board.focus();

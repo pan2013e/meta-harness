@@ -34,6 +34,7 @@ import { MarkdownBlock } from "../common/MarkdownBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { MermaidEditor } from "./MermaidEditor";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { Checkbox, Select } from "../common/FormControls";
 
 export type PortSide = "top" | "right" | "bottom" | "left";
 
@@ -247,7 +248,7 @@ export function WhiteboardCard({
         height: node.h,
         zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
       }}
-      className={`group/card absolute flex flex-col rounded-xl border transition-[box-shadow,opacity] ${colorMeta.border} ${
+      className={`group/card absolute flex flex-col rounded-[10px] border transition-[box-shadow,opacity] ${colorMeta.border} ${
         isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
       } ${selected ? "ring-2 ring-brand/70 shadow-lg" : ""} ${
         highlighted ? "ring-2 ring-brand shadow-[0_0_24px_rgba(99,102,241,0.35)] motion-safe:animate-pulse" : ""
@@ -282,7 +283,7 @@ export function WhiteboardCard({
           e.stopPropagation();
           beginEdit();
         }}
-        className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-[11px] border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
+        className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-[9px] border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
       >
         <Icon className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
         {editing && node.kind !== "mermaid" ? (
@@ -553,11 +554,11 @@ export function WhiteboardCard({
             <ul className="space-y-1">
               {checklist.map((item) => (
                 <li key={item.id} className="group/item flex items-start gap-1.5 rounded px-1 py-0.5 hover:bg-hover/40">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={item.done}
+                    ariaLabel={`Toggle ${item.text}`}
                     onChange={() => toggleChecklistItem(item.id)}
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded accent-brand"
+                    className="mt-0.5"
                   />
                   <span className={`min-w-0 flex-1 break-words text-xs ${item.done ? "text-ink-muted line-through" : "text-ink"}`}>
                     {item.text}
@@ -593,17 +594,18 @@ export function WhiteboardCard({
                 className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1 text-[11px] text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
               />
               {members.length > 0 && (
-                <select
-                  aria-label="Task assignee"
-                  value={newTaskAssignee}
-                  onChange={(e) => setNewTaskAssignee(e.target.value)}
-                  className="max-w-20 rounded border border-line bg-inset px-1 py-1 text-[10px] text-ink-soft"
-                >
-                  <option value="">@</option>
-                  {members.map((m) => (
-                    <option key={m.handle} value={m.handle}>@{m.handle}</option>
-                  ))}
-                </select>
+                <div className="w-24 shrink-0">
+                  <Select
+                    size="sm"
+                    ariaLabel="Task assignee"
+                    value={newTaskAssignee}
+                    options={[
+                      { value: "", label: "@" },
+                      ...members.map((m) => ({ value: m.handle, label: `@${m.handle}` })),
+                    ]}
+                    onChange={setNewTaskAssignee}
+                  />
+                </div>
               )}
               <button
                 type="submit"

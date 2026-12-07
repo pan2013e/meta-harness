@@ -193,7 +193,7 @@ samp,
 
 @layer components {
   .workspace-header {
-    @apply flex h-12 shrink-0 items-center border-b border-line bg-panel;
+    @apply flex h-11 shrink-0 items-center border-b border-line bg-panel;
   }
 
   .session-hop-range {
@@ -245,16 +245,54 @@ samp,
     .session-hop-range::-webkit-slider-thumb { appearance: auto; }
   }
 
+  .mh-input,
+  .settings-input {
+    @apply h-8 w-full min-w-0 rounded-md border border-line bg-inset px-2.5 text-xs text-ink placeholder:text-ink-muted transition-colors hover:border-line-strong focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand/40 disabled:opacity-50;
+  }
+
+  .mh-textarea {
+    @apply w-full min-w-0 rounded-md border border-line bg-inset px-2.5 py-1.5 text-xs leading-relaxed text-ink placeholder:text-ink-muted transition-colors hover:border-line-strong focus:border-brand focus:outline-none focus:ring-1 focus:ring-brand/40 disabled:opacity-50;
+  }
+
   .settings-card {
-    @apply rounded-xl border border-line bg-elevated/55 p-4;
+    @apply rounded-[10px] border border-line bg-elevated/50 p-3.5;
   }
 
   .settings-heading {
-    @apply text-sm font-semibold text-ink;
+    @apply text-[13px] font-semibold tracking-tight text-ink;
+  }
+
+  .settings-group-label {
+    @apply px-2.5 pt-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted;
   }
 
   .settings-button {
-    @apply inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50;
+    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-line bg-elevated px-2.5 text-xs font-medium text-ink-soft transition-colors hover:border-line-strong hover:bg-hover hover:text-ink disabled:opacity-45;
+  }
+
+  .mh-btn-primary {
+    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-brand px-3 text-xs font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-45;
+  }
+
+  .mh-btn-ghost {
+    @apply inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-xs font-medium text-ink-soft transition-colors hover:bg-hover hover:text-ink disabled:opacity-45;
+  }
+
+  .mh-kbd {
+    @apply inline-flex items-center rounded border border-line-strong bg-elevated px-1.5 py-0.5 font-mono text-[11px] leading-none text-ink-soft shadow-[0_1px_0_var(--mh-line-strong)];
+  }
+
+  .mh-select-popover {
+    --select-inset-top: env(safe-area-inset-top, 0px);
+    --select-inset-right: env(safe-area-inset-right, 0px);
+    --select-inset-bottom: env(safe-area-inset-bottom, 0px);
+    --select-inset-left: env(safe-area-inset-left, 0px);
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl outline-none;
+    overscroll-behavior: contain;
+  }
+
+  .mh-select-popover::backdrop {
+    pointer-events: none;
   }
 
   .terminal-toolbar-button {
@@ -303,7 +341,7 @@ samp,
     --help-inset-right: env(safe-area-inset-right, 0px);
     --help-inset-bottom: env(safe-area-inset-bottom, 0px);
     --help-inset-left: env(safe-area-inset-left, 0px);
-    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-xl border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-[13px] leading-relaxed text-ink-soft shadow-xl outline-none;
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-[10px] border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-[13px] leading-relaxed text-ink-soft shadow-xl outline-none;
     overscroll-behavior: contain;
   }
 
@@ -341,6 +379,11 @@ samp,
   dialog::backdrop {
     background: rgb(3 6 14 / 68%);
   }
+
+  input[type="search"]::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
 }
 
 ::-webkit-scrollbar {
@@ -371,7 +414,7 @@ details[open] > summary .details-chevron {
   }
   :where(button, select, summary, [role="button"]) { touch-action: manipulation; }
   .workspace-header { position: relative; z-index: 10; }
-  .workspace-header button, .workspace-header a { min-height: 36px; }
+  .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 36px; }
   .workspace-header > div > button, .workspace-header > div > div > button { min-width: 36px; justify-content: center; }
   .workspace-header nav { touch-action: pan-x; }
   .sketchboard-toolbar button, .sketchboard-dock button { min-height: 36px; min-width: 36px; flex-shrink: 0; }
@@ -380,12 +423,16 @@ details[open] > summary .details-chevron {
   :where(input:not([type="range"], [type="checkbox"], [type="radio"]), textarea, select, [contenteditable="true"]) {
     font-size: 16px;
   }
+  .mh-input, .settings-input, .mh-select-trigger {
+    min-height: 36px;
+  }
 }
 
 @media (max-width: 639px) {
   .workspace-header { height: 46px; }
-  .workspace-header button, .workspace-header a { min-height: 32px; justify-content: center; }
+  .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 32px; justify-content: center; }
   .workspace-header > button, .workspace-header > div > button { min-width: 34px; }
+  .workspace-header [data-header-menu] button { min-height: 36px; justify-content: space-between; }
   .workspace-header nav button { font-size: 13px; }
   .workspace-sidebar { width: min(82vw, 310px); }
   .workspace-sidebar h1 { font-size: 15px; }
@@ -423,8 +470,9 @@ details[open] > summary .details-chevron {
     display: inline-flex; align-items: center; justify-content: center; border-radius: 10px;
   }
   .composer-options { color: var(--mh-ink-soft); }
-  .composer-actions > button:last-child { margin-left: 3px; border-radius: 50%; }
+  .composer-actions > button:last-child { margin-left: 3px; border-radius: 50%; gap: 0; padding: 0; line-height: 0; }
   .composer-actions > button > svg { width: 17px; height: 17px; }
+  .composer-actions > button.composer-send-btn:not([aria-busy="true"]) > svg { transform: translate(-1px, 0.5px); }
   .composer-toolbar [class*="bottom-full"] {
     max-height: min(calc(var(--workspace-height, 100dvh) * .48), 360px); overflow-y: auto; overscroll-behavior: contain; font-size: 13px;
   }

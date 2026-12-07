@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
+import { Select } from "../common/FormControls";
 import { ModalDialog } from "../modals/ModalDialog";
 import { MermaidDiagram } from "./MermaidDiagram";
 
@@ -18,6 +19,9 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [saving, setSaving] = useState(false);
+  const dirId = useId();
+  const fromId = useId();
+  const toId = useId();
   const direction = source.match(flowchart)?.[2];
   const ids = direction ? [...new Set(
     source.split("\n").filter((line) => !/^\s*(?:%%|flowchart\b|graph\b|classDef\b|style\b)/.test(line))
@@ -46,57 +50,85 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
     setSaving(true);
     try { await onSave(); } finally { setSaving(false); }
   };
-  const field = "rounded-md border border-line bg-inset px-2 py-1.5 text-sm";
+
+  const directionOptions = useMemo(
+    () => Object.entries(directions).map(([code, text]) => ({ value: code, label: text })),
+    [],
+  );
+  const nodeOptions = useMemo(
+    () => [{ value: "", label: "Choose node" }, ...ids.map((id) => ({ value: id, label: id }))],
+    [ids],
+  );
+
   return (
-    <ModalDialog label="Edit Mermaid diagram" onClose={onClose}
-      className="max-h-[88dvh] max-w-4xl overflow-y-auto rounded-2xl border border-line bg-panel shadow-2xl">
+    <ModalDialog
+      label="Edit Mermaid diagram"
+      onClose={onClose}
+      className="max-h-[88dvh] max-w-4xl overflow-y-auto rounded-[10px] border border-line-strong bg-panel shadow-2xl"
+    >
       <div className="grid gap-4 p-4">
-        <h2 className="font-semibold">Edit diagram</h2>
-        <label className="grid gap-1 text-xs">Diagram title
-          <input className={field} value={title} onChange={(event) => onTitle(event.target.value)} />
+        <h2 className="text-sm font-semibold tracking-tight text-ink">Edit diagram</h2>
+        <label className="grid gap-1 text-xs font-medium text-ink-soft">
+          <span>Diagram title</span>
+          <input className="mh-input" value={title} onChange={(event) => onTitle(event.target.value)} />
         </label>
         {direction && (
-          <div className="flex flex-wrap items-end gap-2 rounded-xl border border-line p-2">
-            <label className="grid gap-1 text-xs">Direction
-              <select className={field} value={direction === "TD" ? "TB" : direction}
-                onChange={(event) => onSource(source.replace(flowchart, (_, prefix: string) => prefix + event.target.value))}>
-                {Object.entries(directions).map(([code, text]) => <option key={code} value={code}>{text}</option>)}
-              </select>
+          <div className="flex flex-wrap items-end gap-2 rounded-[10px] border border-line bg-elevated/40 p-2.5">
+            <div className="grid min-w-36 gap-1 text-xs">
+              <label htmlFor={dirId} className="text-[11px] font-medium text-ink-soft">Direction</label>
+              <Select
+                id={dirId}
+                size="sm"
+                value={direction === "TD" ? "TB" : direction}
+                options={directionOptions}
+                onChange={(next) => onSource(source.replace(flowchart, (_, prefix: string) => prefix + next))}
+              />
+            </div>
+            <label className="grid gap-1 text-xs">
+              <span className="text-[11px] font-medium text-ink-soft">New node label</span>
+              <input
+                className="mh-input h-7 text-xs"
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") add(); }}
+              />
             </label>
-            <label className="grid gap-1 text-xs">New node label
-              <input className={field} value={label} onChange={(event) => setLabel(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") add(); }} />
-            </label>
-            <button type="button" className="settings-button" disabled={!label.trim()} onClick={add}>Add node</button>
-            <label className="grid gap-1 text-xs">From
-              <select className={field} value={from} onChange={(event) => setFrom(event.target.value)}>
-                <option value="">Choose node</option>
-                {ids.map((id) => <option key={id}>{id}</option>)}
-              </select>
-            </label>
-            <label className="grid gap-1 text-xs">To
-              <select className={field} value={to} onChange={(event) => setTo(event.target.value)}>
-                <option value="">Choose node</option>
-                {ids.map((id) => <option key={id}>{id}</option>)}
-              </select>
-            </label>
-            <button type="button" className="settings-button" disabled={!ids.includes(from) || !ids.includes(to)}
-              onClick={() => append(`${from} --> ${to}`)}>Connect</button>
+            <button type="button" className="settings-button h-7" disabled={!label.trim()} onClick={add}>Add node</button>
+            <div className="grid min-w-32 gap-1 text-xs">
+              <label htmlFor={fromId} className="text-[11px] font-medium text-ink-soft">From</label>
+              <Select id={fromId} size="sm" value={from} options={nodeOptions} onChange={setFrom} />
+            </div>
+            <div className="grid min-w-32 gap-1 text-xs">
+              <label htmlFor={toId} className="text-[11px] font-medium text-ink-soft">To</label>
+              <Select id={toId} size="sm" value={to} options={nodeOptions} onChange={setTo} />
+            </div>
+            <button
+              type="button"
+              className="settings-button h-7"
+              disabled={!ids.includes(from) || !ids.includes(to)}
+              onClick={() => append(`${from} --> ${to}`)}
+            >
+              Connect
+            </button>
           </div>
         )}
         <div className="grid min-h-52 gap-3 md:grid-cols-2">
-          <label className="flex min-w-0 flex-col gap-1 text-xs">Mermaid source
-            <textarea value={source} onChange={(event) => onSource(event.target.value)}
-              className="min-h-40 flex-1 resize-y rounded-lg border border-line bg-inset p-2 font-mono text-xs" />
+          <label className="flex min-w-0 flex-col gap-1 text-xs">
+            <span className="text-[11px] font-medium text-ink-soft">Mermaid source</span>
+            <textarea
+              value={source}
+              onChange={(event) => onSource(event.target.value)}
+              className="mh-textarea min-h-40 flex-1 resize-y p-2 font-mono text-xs"
+            />
           </label>
-          <div className="min-w-0 space-y-1 text-xs">Preview
+          <div className="min-w-0 space-y-1 text-xs">
+            <span className="block text-[11px] font-medium text-ink-soft">Preview</span>
             <MermaidDiagram code={preview} className="min-h-40" />
           </div>
         </div>
         <div className="flex justify-end gap-2">
           <button type="button" className="settings-button" onClick={onClose}>Cancel</button>
-          <button type="button" className="rounded-md bg-brand px-3 py-1.5 text-sm text-white"
-            disabled={saving} onClick={() => void save()}>Save diagram</button>
+          <button type="button" className="mh-btn-primary" disabled={saving} onClick={() => void save()}>Save diagram</button>
         </div>
       </div>
     </ModalDialog>

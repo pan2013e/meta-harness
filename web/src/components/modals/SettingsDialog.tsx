@@ -1,7 +1,7 @@
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Bell,
@@ -11,9 +11,10 @@ import {
   Github,
   Globe,
   HardDrive,
-  KeyRound,
-  Package,
   Info,
+  KeyRound,
+  Keyboard,
+  Package,
   Palette,
   Plus,
   RefreshCw,
@@ -25,10 +26,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import type { SessionMember } from "../../types/api";
-import { chatAdapterAvailable, useAppStore, type SettingsSection } from "../../store/useAppStore";
+import type { DarkThemeId, SessionMember } from "../../types/api";
+import { chatAdapterAvailable, DEFAULT_EDITOR_FONT_SIZE, useAppStore, type SettingsSection } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
+import { Disclosure, Select, Switch } from "../common/FormControls";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
@@ -47,20 +49,39 @@ import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { version } from "../../../package.json";
 
-const allSections = [
-  ["session", "Session", Sliders],
-  ["harnesses", "Harnesses & Models", Terminal],
-  ["personas", "Global Personas", UserPlus],
-  ["skills", "Skills", Sparkles],
-  ["github", "GitHub", Github],
-  ["network", "Network", Globe],
-  ["authentication", "Authentication", KeyRound],
-  ["packages", "Packages", Package],
-  ["appearance", "Appearance", Palette],
-  ["notifications", "Notifications", Bell],
-  ["storage", "Storage & Data", HardDrive],
-  ["about", "About", Info],
-] as const satisfies ReadonlyArray<[SettingsSection, string, typeof X]>;
+type SectionItem = readonly [SettingsSection, string, typeof X];
+
+const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[] }> = [
+  {
+    label: "Workspace",
+    items: [
+      ["session", "Session", Sliders],
+      ["harnesses", "Harnesses & Models", Terminal],
+      ["personas", "Global Personas", UserPlus],
+      ["skills", "Skills", Sparkles],
+    ],
+  },
+  {
+    label: "Integrations",
+    items: [
+      ["github", "GitHub", Github],
+      ["network", "Network", Globe],
+      ["authentication", "Authentication", KeyRound],
+      ["packages", "Packages", Package],
+    ],
+  },
+  {
+    label: "Application",
+    items: [
+      ["appearance", "Appearance", Palette],
+      ["notifications", "Notifications", Bell],
+      ["storage", "Storage & Data", HardDrive],
+      ["about", "About", Info],
+    ],
+  },
+];
+
+const allSections: readonly SectionItem[] = sectionGroups.flatMap((group) => group.items);
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -74,9 +95,12 @@ function formatBytes(bytes: number): string {
   return `${idx === 0 ? val.toFixed(0) : val.toFixed(val >= 10 ? 1 : 2)} ${units[idx]}`;
 }
 
-export function SettingsDialog({ onClose }: { onClose: () => void }) {
+export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
   const remote = useAppStore((state) => state.remoteAccess);
-  const sections = allSections.filter(([id]) => remote || (id !== "authentication" && id !== "packages"));
+  const visibleGroups = sectionGroups.map((group) => ({
+    ...group,
+    items: group.items.filter(([id]) => remote || (id !== "authentication" && id !== "packages")),
+  }));
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
@@ -114,6 +138,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const {
     theme,
     setTheme,
+    systemDarkTheme,
+    setSystemDarkTheme,
+    editorFontSize,
+    setEditorFontSize,
+    editorAutoSave,
+    setEditorAutoSave,
     probes,
     adapters,
     quotas,
@@ -136,6 +166,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   } = useAppStore(useShallow((state) => ({
     theme: state.theme,
     setTheme: state.setTheme,
+    systemDarkTheme: state.systemDarkTheme,
+    setSystemDarkTheme: state.setSystemDarkTheme,
+    editorFontSize: state.editorFontSize,
+    setEditorFontSize: state.setEditorFontSize,
+    editorAutoSave: state.editorAutoSave,
+    setEditorAutoSave: state.setEditorAutoSave,
     probes: state.probes,
     adapters: state.adapters,
     quotas: state.quotas,
@@ -343,12 +379,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.82),680px)] max-w-4xl rounded-2xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-[10px] border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
-        <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3.5 sm:px-6 shrink-0 bg-elevated/40">
+        <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
           <div>
-            <h1 id="settings-title" className="text-base font-semibold tracking-tight">
+            <h1 id="settings-title" className="text-sm font-semibold tracking-tight text-ink">
               Settings
             </h1>
           </div>
@@ -356,9 +392,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             type="button"
             aria-label="Close settings"
             onClick={closeSettings}
-            className="rounded-lg p-2 text-ink-muted hover:bg-hover hover:text-ink"
+            className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
           >
-            <X size={17} />
+            <X size={16} />
           </button>
         </header>
 
@@ -367,35 +403,45 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           <nav
             ref={sectionNav}
             aria-label="Settings sections"
-            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-3 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
+            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-2.5 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
           >
-            {sections.map(([id, label, Icon]) => (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={section === id}
-                onClick={() => { setShowLicenses(false); setSection(id); }}
-                className={`inline-flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium shrink-0 text-left transition-colors ${
-                  section === id
-                    ? "bg-brand-soft text-brand-ink border border-brand/30"
-                    : "text-ink-soft hover:bg-hover hover:text-ink border border-transparent"
-                }`}
-              >
-                <Icon size={14} className="shrink-0" />
-                <span>{label}</span>
-              </button>
+            {visibleGroups.map((group, groupIndex) => (
+              <div key={group.label} className={groupIndex > 0 ? "flex gap-1 sm:block sm:mt-2" : "flex gap-1 sm:block"}>
+                <div className="hidden sm:block settings-group-label">{group.label}</div>
+                <div className="flex sm:flex-col gap-0.5">
+                  {group.items.map(([id, label, Icon]) => {
+                    const active = section === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => { setShowLicenses(false); setSection(id); }}
+                        className={`relative inline-flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium shrink-0 text-left transition-colors ${
+                          active
+                            ? "bg-brand-soft/80 text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-full sm:before:bg-brand"
+                            : "text-ink-soft hover:bg-hover hover:text-ink"
+                        }`}
+                      >
+                        <Icon size={14} className="shrink-0" />
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             ))}
           </nav>
 
-          <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-5 sm:px-7 sm:py-6">
+          <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-4 sm:px-6 sm:py-5">
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
-              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-5 border-b border-line pb-4">
+              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-4 border-b border-line pb-3">
               <div className="flex items-center gap-1">
-                <h2 className="text-lg font-semibold tracking-tight text-ink">
-                  {sections.find(([id]) => id === section)?.[1]}
+                <h2 className="text-base font-semibold tracking-tight text-ink">
+                  {allSections.find(([id]) => id === section)?.[1]}
                 </h2>
               </div>
-              {section === "session" && activeSession && <p className="mt-1 truncate text-xs text-ink-soft">{activeSession.title}</p>}
+              {section === "session" && activeSession && <p className="mt-0.5 truncate text-xs text-ink-muted">{activeSession.title}</p>}
             </header>}
             {section === "notifications" && <NotificationSettings />}
             {remote && section === "authentication" && <AuthenticationSettings />}
@@ -426,6 +472,18 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </div>
                 {remote ? <AboutUpdates container /> : (window.metaHarnessDesktop?.windowsStore ||
                   (buildInfo?.release_build && (buildInfo.deployment !== "desktop" || window.metaHarnessDesktop))) && <AboutUpdates />}
+                {onOpenShortcuts && (
+                  <div className="space-y-2 border-t border-line pt-4">
+                    <h3 className="font-medium">Keyboard shortcuts</h3>
+                    <div className="flex items-center gap-2.5">
+                      <button type="button" className="settings-button" onClick={onOpenShortcuts}>
+                        <Keyboard className="h-3.5 w-3.5" />
+                        <span>View shortcuts</span>
+                      </button>
+                      <kbd className="mh-kbd">?</kbd>
+                    </div>
+                  </div>
+                )}
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Diagnostics</h3>
                   <p className="text-xs text-ink-muted">Download system and app status to include in a support report.</p>
@@ -464,7 +522,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
                 {storageSummary ? (
                   <>
-                    <div className="rounded-xl border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
+                    <div className="rounded-[10px] border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
                       <div>
                         <div className="text-[11px] text-ink-muted">
                           Total Meta-Harness Storage
@@ -487,13 +545,13 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="rounded-xl border border-line bg-inset p-3">
+                      <div className="rounded-[10px] border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">SQLite Database &amp; WAL</div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.database_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-line bg-inset p-3">
+                      <div className="rounded-[10px] border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">
                           Active project sessions ({storageSummary.active_worktrees_count})
                         </div>
@@ -501,7 +559,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           {formatBytes(storageSummary.active_worktrees_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-line bg-inset p-3">
+                      <div className="rounded-[10px] border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">
                           Standalone Sessions ({storageSummary.standalone_count})
                         </div>
@@ -509,7 +567,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           {formatBytes(storageSummary.standalone_workspaces_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-xl border border-line bg-inset p-3">
+                      <div className="rounded-[10px] border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">
                           Archived Sessions ({storageSummary.archived_sessions_count})
                         </div>
@@ -518,7 +576,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         </div>
                       </div>
                       {(storageSummary.recovered_workspace_bytes ?? 0) > 0 && (
-                        <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2">
+                        <div className="rounded-[10px] border border-line bg-inset p-3 sm:col-span-2">
                           <div className="text-ink-muted text-[11px]">Recovered workspaces</div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                             {formatBytes(storageSummary.recovered_workspace_bytes ?? 0)}
@@ -527,7 +585,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         </div>
                       )}
                       {!!storageSummary.workspace_recovery_bundles?.length && (
-                        <div className="space-y-2 rounded-xl border border-line bg-inset p-3 sm:col-span-2">
+                        <div className="space-y-2 rounded-[10px] border border-line bg-inset p-3 sm:col-span-2">
                           <div>
                             <div className="text-ink-muted text-[11px]">Private session recovery bundles</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
@@ -546,7 +604,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                                 </div>
                                 {confirmRecovery !== bundle.id && (
                                   <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
-                                    className="rounded-lg border border-line px-2 py-1 text-xs text-neg hover:bg-hover">
+                                    className="settings-button h-7 text-neg">
                                     Discard
                                   </button>
                                 )}
@@ -555,16 +613,16 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                                 <div className="flex flex-wrap items-center gap-2 text-xs">
                                   <span>Permanently discard this recovery bundle?</span>
                                   <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(null)}
-                                    className="rounded-lg px-2 py-1 hover:bg-hover">Cancel</button>
+                                    className="settings-button h-7">Cancel</button>
                                   <button type="button" disabled={discardingRecovery} onClick={() => void discardRecovery(bundle.id)}
-                                    className="rounded-lg bg-neg-soft px-2 py-1 text-neg">Discard bundle</button>
+                                    className="inline-flex h-7 items-center rounded-md bg-neg-soft px-2.5 text-xs font-medium text-neg hover:bg-neg/20">Discard bundle</button>
                                 </div>
                               )}
                             </div>
                           ))}
                         </div>
                       )}
-                      <div className="rounded-xl border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
+                      <div className="rounded-[10px] border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
                         <div>
                           <div className="text-ink-muted text-[11px]">
                             Caches &amp; Orphan Directories ({storageSummary.orphan_dirs_count})
@@ -587,12 +645,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-line">
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
                       <button
                         type="button"
                         disabled={storageLoading}
                         onClick={() => void handleCleanup("clear_caches")}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-elevated hover:bg-hover px-3.5 py-2 text-xs font-medium text-ink disabled:opacity-50 transition-colors"
+                        className="settings-button"
                       >
                         <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
                         <span>Clear Caches &amp; Orphans</span>
@@ -604,7 +662,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                           storageLoading || storageSummary.archived_sessions_count === 0
                         }
                         onClick={() => setConfirmArchivedDelete(true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-neg-soft hover:bg-neg/20 border border-neg/30 px-3.5 py-2 text-xs font-medium text-neg disabled:opacity-40 transition-colors"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-md bg-neg-soft hover:bg-neg/20 border border-neg/30 px-2.5 text-xs font-medium text-neg disabled:opacity-40 transition-colors"
                       >
                         <Archive className="w-3.5 h-3.5" />
                         <span>
@@ -613,10 +671,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                       </button>
                     </div>
                     {confirmArchivedDelete && (
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-neg/30 bg-neg-soft p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-neg/30 bg-neg-soft p-3">
                         <p>Permanently delete the archived sessions and their linked conversations in supported harnesses?</p>
                         <div className="flex gap-2">
-                          <button type="button" onClick={() => setConfirmArchivedDelete(false)} className="rounded-lg px-3 py-1.5 hover:bg-hover">Cancel</button>
+                          <button type="button" onClick={() => setConfirmArchivedDelete(false)} className="settings-button">Cancel</button>
                           <button
                             type="button"
                             disabled={storageLoading || storageSummary.archived_sessions_count === 0}
@@ -624,7 +682,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               setConfirmArchivedDelete(false);
                               void handleCleanup("delete_archived");
                             }}
-                            className="rounded-lg bg-neg px-3 py-1.5 font-medium text-white disabled:opacity-40"
+                            className="inline-flex h-8 items-center rounded-md bg-neg px-3 text-xs font-medium text-white disabled:opacity-40"
                           >
                             Delete sessions
                           </button>
@@ -633,55 +691,199 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     )}
                   </>
                 ) : (
-                  <div className="rounded-xl border border-line bg-inset p-6 text-center text-ink-muted">
+                  <div className="rounded-[10px] border border-line bg-inset p-6 text-center text-ink-muted">
                     {storageLoading ? "Calculating storage usage…" : "No storage summary available."}
                   </div>
                 )}
               </div>
             )}
 
-            {section === "appearance" && (
-              <div className="settings-card space-y-3">
-                <h2 className="settings-heading">
-                  Workspace Theme
-                </h2>
-                <div className="grid gap-3 sm:grid-cols-2" aria-label="Color theme">
-                  {THEMES.map((choice) => (
-                    <button
-                      key={choice.id}
-                      type="button"
-                      aria-pressed={theme === choice.id}
-                      onClick={() => setTheme(choice.id)}
-                      className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors ${
-                        theme === choice.id
-                          ? "border-brand/55 bg-brand-soft"
-                          : "border-line bg-elevated hover:bg-hover"
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="flex h-9 w-12 shrink-0 overflow-hidden rounded-md border border-line"
+            {section === "appearance" && (() => {
+              const darkThemeOptions = THEMES.filter(
+                (choice): choice is (typeof THEMES)[number] & { id: DarkThemeId } =>
+                  choice.id === "obsidian" || choice.id === "tokyo-night" || choice.id === "catppuccin",
+              );
+              const selectedDarkTheme =
+                darkThemeOptions.find((choice) => choice.id === systemDarkTheme) ?? darkThemeOptions[0];
+              return (
+              <div className="space-y-4">
+                <div className="settings-card space-y-3">
+                  <h2 className="settings-heading">
+                    Workspace Theme
+                  </h2>
+                  <div className="grid gap-2.5 sm:grid-cols-2" aria-label="Color theme">
+                    {THEMES.map((choice) => {
+                      const swatch = choice.id === "system"
+                        ? [selectedDarkTheme.swatch[0], "#ffffff", selectedDarkTheme.swatch[2]]
+                        : choice.swatch;
+                      const desc = choice.id === "system"
+                        ? `Light: Paper Daylight · Dark: ${selectedDarkTheme.label}`
+                        : choice.desc;
+                      return (
+                      <button
+                        key={choice.id}
+                        type="button"
+                        aria-pressed={theme === choice.id}
+                        onClick={() => setTheme(choice.id)}
+                        className={`flex items-center gap-3 rounded-[10px] border p-3 text-left transition-colors ${
+                          theme === choice.id
+                            ? "border-brand/55 bg-brand-soft"
+                            : "border-line bg-elevated hover:bg-hover"
+                        }`}
                       >
-                        {choice.swatch.map((color) => (
-                          <span
-                            key={color}
-                            className="flex-1"
-                            style={{ background: color }}
-                          />
-                        ))}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="text-sm font-medium">{choice.label}</div>
-                        <div className="text-[11px] text-ink-muted">{choice.desc}</div>
+                        <span
+                          aria-hidden="true"
+                          className="flex h-9 w-12 shrink-0 overflow-hidden rounded-md border border-line"
+                        >
+                          {swatch.map((color, idx) => (
+                            <span
+                              key={`${color}-${idx}`}
+                              className="flex-1"
+                              style={{ background: color }}
+                            />
+                          ))}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium">{choice.label}</div>
+                          <div className="text-[11px] text-ink-muted">{desc}</div>
+                        </div>
+                        {theme === choice.id && (
+                          <Check size={15} className="text-brand-ink shrink-0" />
+                        )}
+                      </button>
+                      );
+                    })}
+                  </div>
+                  {theme === "system" && (
+                    <div className="space-y-2 border-t border-line/70 pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-ink">
+                          Dark theme for Follow System
+                        </span>
+                        <span className="text-[11px] text-ink-muted">
+                          Light mode uses Paper Daylight
+                        </span>
                       </div>
-                      {theme === choice.id && (
-                        <Check size={15} className="text-brand-ink shrink-0" />
-                      )}
-                    </button>
-                  ))}
+                      <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Follow System dark theme">
+                        {darkThemeOptions.map((option) => (
+                          <button
+                            key={option.id}
+                            type="button"
+                            aria-pressed={systemDarkTheme === option.id}
+                            onClick={() => setSystemDarkTheme(option.id)}
+                            className={`flex items-center gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors ${
+                              systemDarkTheme === option.id
+                                ? "border-brand/55 bg-brand-soft"
+                                : "border-line bg-elevated hover:bg-hover"
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="flex h-6 w-8 shrink-0 overflow-hidden rounded border border-line"
+                            >
+                              {option.swatch.map((color, idx) => (
+                                <span
+                                  key={`${color}-${idx}`}
+                                  className="flex-1"
+                                  style={{ background: color }}
+                                />
+                              ))}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-xs font-medium">{option.label}</span>
+                            {systemDarkTheme === option.id && (
+                              <Check size={13} className="text-brand-ink shrink-0" />
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="settings-card space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="settings-heading">Code Editor</h2>
+                    {editorFontSize !== DEFAULT_EDITOR_FONT_SIZE && (
+                      <button
+                        type="button"
+                        onClick={() => setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE)}
+                        className="text-xs font-medium text-brand-ink hover:underline"
+                      >
+                        Reset to {DEFAULT_EDITOR_FONT_SIZE}px
+                      </button>
+                    )}
+                  </div>
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <label htmlFor="editor-font-size" className="text-xs font-medium text-ink">
+                        Editor font size
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label="Decrease editor font size"
+                          disabled={editorFontSize <= 10}
+                          onClick={() => setEditorFontSize(editorFontSize - 1)}
+                          className="settings-button h-7 w-7 justify-center px-0 font-mono"
+                        >
+                          −
+                        </button>
+                        <input
+                          id="editor-font-size"
+                          type="range"
+                          aria-label="Editor font size"
+                          aria-valuetext={`${editorFontSize}px`}
+                          min={10}
+                          max={24}
+                          step={1}
+                          value={editorFontSize}
+                          onChange={(event) => setEditorFontSize(event.currentTarget.valueAsNumber)}
+                          className="w-32 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink sm:w-40"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Increase editor font size"
+                          disabled={editorFontSize >= 24}
+                          onClick={() => setEditorFontSize(editorFontSize + 1)}
+                          className="settings-button h-7 w-7 justify-center px-0 font-mono"
+                        >
+                          +
+                        </button>
+                        <span className="w-11 text-right font-mono text-xs text-ink-soft">
+                          {editorFontSize}px
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-ink-muted">
+                      Applies immediately to the Monaco file editor and diff viewer.
+                    </p>
+                    <pre
+                      aria-label="Editor font size preview"
+                      className="overflow-x-auto rounded-md border border-line bg-inset px-3 py-2 font-mono leading-relaxed text-ink-soft"
+                      style={{ fontSize: `${editorFontSize}px` }}
+                    >
+                      <code>{`const workbench = { radius: "6px", fontSize: ${editorFontSize} };\nreturn workbench;`}</code>
+                    </pre>
+                    <div className="flex items-center justify-between gap-4 border-t border-line/70 pt-3">
+                      <div className="space-y-0.5">
+                        <label htmlFor="editor-auto-save" className="text-xs font-medium text-ink">
+                          Auto-save edited files
+                        </label>
+                        <p className="text-[11px] text-ink-muted">
+                          Automatically save changes after a short pause while editing files.
+                        </p>
+                      </div>
+                      <Switch
+                        id="editor-auto-save"
+                        checked={editorAutoSave}
+                        onChange={setEditorAutoSave}
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {section === "harnesses" && (
               <div className="space-y-4">
@@ -705,7 +907,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                 </div>
 
                 {installedProbes.length === 0 ? (
-                  <div className="rounded-xl border border-line bg-inset p-4 text-xs text-ink-muted">
+                  <div className="rounded-[10px] border border-line bg-inset p-4 text-xs text-ink-muted">
                     No installed CLI harnesses were detected on PATH. Expand &ldquo;Not installed&rdquo; below to see setup instructions.
                   </div>
                 ) : (
@@ -797,20 +999,26 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         )}
                         {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-line pt-3 text-xs">
-                          <label className="space-y-1">
+                        <div className="grid grid-cols-1 gap-3 border-t border-line pt-3 text-xs sm:grid-cols-2">
+                          <div className="space-y-1">
                             <span className="block text-[11px] font-medium text-ink-soft">
                               Default Model
                             </span>
-                            <select
-                              aria-label={`${probe.display_name} default model`}
+                            <Select
+                              ariaLabel={`${probe.display_name} default model`}
                               value={pref?.default_model ?? ""}
                               disabled={saving !== null}
-                              onChange={(e) => {
-                                const nextModel = e.target.value || null;
-                                const nextDetail = modelDetails.find(
-                                  (m) => m.value === nextModel
-                                );
+                              className="font-mono"
+                              options={[
+                                { value: "", label: "Harness Default" },
+                                ...(pref?.default_model && !modelDetails.some((m) => m.value === pref.default_model)
+                                  ? [{ value: pref.default_model, label: pref.default_model }]
+                                  : []),
+                                ...modelDetails.map((m) => ({ value: m.value, label: m.label })),
+                              ]}
+                              onChange={(next) => {
+                                const nextModel = next || null;
+                                const nextDetail = modelDetails.find((m) => m.value === nextModel);
                                 const allowed =
                                   nextDetail && nextDetail.supported_efforts.length > 0
                                     ? nextDetail.supported_efforts
@@ -823,46 +1031,28 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                                   ...(validEff ? {} : { default_effort: null }),
                                 });
                               }}
-                              className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 font-mono text-xs text-ink"
-                            >
-                              <option value="">Harness Default</option>
-                              {pref?.default_model &&
-                                !modelDetails.some((m) => m.value === pref.default_model) && (
-                                  <option value={pref.default_model}>
-                                    {pref.default_model}
-                                  </option>
-                                )}
-                              {modelDetails.map((m) => (
-                                <option key={m.value} value={m.value}>
-                                  {m.label}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                            />
+                          </div>
 
-                          <label className="space-y-1">
+                          <div className="space-y-1">
                             <span className="block text-[11px] font-medium text-ink-soft">
                               Default Reasoning Effort
                             </span>
-                            <select
-                              aria-label={`${probe.display_name} default effort`}
+                            <Select
+                              ariaLabel={`${probe.display_name} default effort`}
                               value={pref?.default_effort ?? ""}
                               disabled={saving !== null}
-                              onChange={(e) =>
+                              options={[
+                                { value: "", label: "Harness Default" },
+                                ...efforts.map((eff) => ({ value: eff.value, label: eff.label })),
+                              ]}
+                              onChange={(next) =>
                                 void handleDefaultChange(probe.adapter_id, {
-                                  default_effort: e.target.value || null,
+                                  default_effort: next || null,
                                 })
                               }
-                              className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 text-xs text-ink"
-                            >
-                              <option value="">Harness Default</option>
-                              {efforts.map((eff) => (
-                                <option key={eff.value} value={eff.value}>
-                                  {eff.label}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                            />
+                          </div>
                         </div>
                       </section>
                     );
@@ -888,7 +1078,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         {uninstalledProbes.map((probe) => (
                           <div
                             key={probe.adapter_id}
-                            className="space-y-2 rounded-xl border border-line bg-inset/60 p-3 text-xs"
+                            className="space-y-2 rounded-[10px] border border-line bg-inset/60 p-3 text-xs"
                           >
                             <div className="flex items-start justify-between gap-3">
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -924,7 +1114,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
             {section === "session" && (
               <div className="space-y-5 text-xs">
                 {!activeSession ? (
-                  <div className="rounded-xl border border-line bg-inset/60 p-6 text-center text-ink-muted">
+                  <div className="rounded-[10px] border border-line bg-inset/60 p-6 text-center text-ink-muted">
                     Start or select a session to configure its Orchestrator, custom personas, and permission rules.
                   </div>
                 ) : (
@@ -969,7 +1159,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                                 onClick={() => void updateSession((id) => api.patchSession(id, {
                                   orchestrator_member: isOrch ? null : m.handle,
                                 }))}
-                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] shrink-0 transition-colors ${
+                                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] shrink-0 transition-colors ${
                                   isOrch
                                     ? "bg-warn-soft border-warn/40 text-warn font-medium"
                                     : "bg-elevated border-line text-ink-soft hover:text-ink"
@@ -983,7 +1173,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                                   disabled={saving !== null} onClick={() => {
                                     if (window.confirm(`Remove @${m.handle} from this session?`)) void removePersona(m.handle);
                                   }}
-                                  className="shrink-0 rounded-lg p-1.5 text-ink-muted hover:bg-neg-soft hover:text-neg">
+                                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg">
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
                               )}
@@ -1001,63 +1191,69 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 
                       {/* Add Persona */}
                       {readyAdapters.length > 0 && (
-                        <div className="settings-card space-y-2.5">
+                        <div className="settings-card space-y-3">
                           <div className="flex items-center gap-1.5 font-medium text-ink">
                             <UserPlus className="w-3.5 h-3.5 text-brand-ink" />
                             <span>Add Custom Persona</span>
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                            <input
-                              type="text"
-                              value={personaHandle}
-                              onChange={(e) => setPersonaHandle(e.target.value)}
-                              placeholder="@handle"
-                              className="rounded-lg bg-inset border border-line px-2.5 py-1.5 font-mono text-ink"
-                            />
-                            <select
-                              aria-label="Persona adapter"
-                              value={personaAdapter}
-                              onChange={(e) => {
-                                setPersonaAdapter(e.target.value);
-                                setPersonaOptions({ active_model: null, active_effort: null });
-                              }}
-                              className="rounded-lg bg-inset border border-line px-2.5 py-1.5 text-ink"
-                            >
-                              {readyAdapters.map((a) => (
-                                <option key={a} value={a}>
-                                  {a}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="text"
-                              value={personaName}
-                              onChange={(e) => setPersonaName(e.target.value)}
-                              placeholder="Display name"
-                              className="rounded-lg bg-inset border border-line px-2.5 py-1.5 text-ink"
-                            />
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                            <label className="block space-y-1">
+                              <span className="block text-[11px] font-medium text-ink-soft">Handle</span>
+                              <input
+                                type="text"
+                                value={personaHandle}
+                                onChange={(e) => setPersonaHandle(e.target.value)}
+                                placeholder="@handle"
+                                className="mh-input font-mono"
+                              />
+                            </label>
+                            <div className="space-y-1">
+                              <span className="block text-[11px] font-medium text-ink-soft">Harness</span>
+                              <Select
+                                ariaLabel="Persona adapter"
+                                value={personaAdapter}
+                                options={readyAdapters.map((a) => ({ value: a, label: adapters[a]?.display_name ?? a }))}
+                                onChange={(next) => {
+                                  setPersonaAdapter(next);
+                                  setPersonaOptions({ active_model: null, active_effort: null });
+                                }}
+                              />
+                            </div>
+                            <label className="block space-y-1">
+                              <span className="block text-[11px] font-medium text-ink-soft">Display name</span>
+                              <input
+                                type="text"
+                                value={personaName}
+                                onChange={(e) => setPersonaName(e.target.value)}
+                                placeholder="Display name"
+                                className="mh-input"
+                              />
+                            </label>
                           </div>
                           <PersonaModelFields label="New persona" catalog={adapterCatalogs[personaAdapter]}
                             model={personaOptions.active_model} effort={personaOptions.active_effort}
                             disabled={saving !== null}
                             onChange={(values) => setPersonaOptions((previous) => ({ ...previous, ...values }))} />
-                          <div className="flex gap-2">
+                          <label className="block space-y-1">
+                            <span className="block text-[11px] font-medium text-ink-soft">System guidance</span>
                             <textarea
                               rows={3}
                               aria-label="Persona guidance"
                               value={personaPrompt}
                               onChange={(e) => setPersonaPrompt(e.target.value)}
                               placeholder="Persona system guidance..."
-                              className="flex-1 rounded-lg bg-inset border border-line px-2.5 py-1.5 text-ink"
+                              className="mh-textarea"
                             />
+                          </label>
+                          <div className="flex justify-end pt-0.5">
                             <button
                               type="button"
                               disabled={saving !== null || !personaHandle.trim()}
                               onClick={() => void addPersona()}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-white font-medium"
+                              className="mh-btn-primary"
                             >
-                              <Plus className="w-3.5 h-3.5" />
-                              <span>Add</span>
+                              <Plus className="h-3.5 w-3.5" />
+                              <span>Add persona</span>
                             </button>
                           </div>
                         </div>
@@ -1065,12 +1261,12 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                     </section>}
 
                       {permissionRules.length > 0 && (
-                        <section className="space-y-2.5">
+                        <section className="space-y-2">
                           <h3 className="settings-heading">Approved commands</h3>
                           {permissionRules.map((r) => (
                             <div
                               key={r.id}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-inset border border-line font-mono text-[11px] text-ink-soft"
+                              className="flex items-center justify-between px-3 py-1.5 rounded-md bg-inset border border-line font-mono text-[11px] text-ink-soft"
                             >
                               <span className="min-w-0 break-all">
                                 {r.tool_kind}: {r.pattern}
@@ -1102,6 +1298,7 @@ function QuotaControls({ quota }: { quota: import("../../types/api").QuotaSnapsh
   const [saving, setSaving] = useState(false);
   const [shortWindow, setShortWindow] = useState(quota.source === "user_calibrated" ? String(quota.window_5h_remaining_pct ?? "") : "");
   const [week, setWeek] = useState(quota.source === "user_calibrated" ? String(quota.weekly_remaining_pct ?? "") : "");
+  const liveId = useId();
   const save = async (patch: Parameters<typeof api.updateQuota>[1]) => {
     if (saving) return;
     setSaving(true);
@@ -1112,61 +1309,106 @@ function QuotaControls({ quota }: { quota: import("../../types/api").QuotaSnapsh
       reportInAppError(error);
     } finally { setSaving(false); }
   };
-  return <div className="mt-2 space-y-2 border-t border-line pt-2 text-xs">
-    <label className="flex items-center gap-2">
-      <input type="checkbox" checked={quota.exact_probe_opt_in} disabled={saving}
-        onChange={(event) => void save({ exact_probe_opt_in: event.currentTarget.checked })} />
-      Use live provider quota
-    </label>
-    <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+
+  const liveActive = quota.exact_probe_opt_in
+    && quota.source !== "unavailable"
+    && quota.source !== "user_calibrated"
+    && (quota.window_5h_remaining_pct != null || quota.weekly_remaining_pct != null);
+
+  const calibrationForm = (
+    <form className="flex flex-wrap items-end gap-2.5" onSubmit={(event) => {
       event.preventDefault();
       void save({ manual_5h_pct: shortWindow ? Number(shortWindow) : null, manual_weekly_pct: week ? Number(week) : null });
     }}>
-      <label className="space-y-1"><span className="block text-ink-muted">5-hour remaining %</span>
-        <input type="number" min="0" max="100" step="any" value={shortWindow} className="settings-input w-20"
-          onChange={(event) => setShortWindow(event.currentTarget.value)} /></label>
-      <label className="space-y-1"><span className="block text-ink-muted">Weekly remaining %</span>
-        <input type="number" min="0" max="100" step="any" value={week} className="settings-input w-20"
-          onChange={(event) => setWeek(event.currentTarget.value)} /></label>
+      <label className="space-y-1">
+        <span className="block text-[11px] text-ink-muted">5-hour remaining</span>
+        <div className="relative flex items-center">
+          <input type="number" min="0" max="100" step="any" value={shortWindow} className="mh-input w-24 pr-6 font-mono"
+            onChange={(event) => setShortWindow(event.currentTarget.value)} />
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-[11px] text-ink-muted">%</span>
+        </div>
+      </label>
+      <label className="space-y-1">
+        <span className="block text-[11px] text-ink-muted">Weekly remaining</span>
+        <div className="relative flex items-center">
+          <input type="number" min="0" max="100" step="any" value={week} className="mh-input w-24 pr-6 font-mono"
+            onChange={(event) => setWeek(event.currentTarget.value)} />
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-[11px] text-ink-muted">%</span>
+        </div>
+      </label>
       <button type="submit" className="settings-button" disabled={saving}>Save calibration</button>
     </form>
-  </div>;
+  );
+
+  return (
+    <div className="mt-2.5 space-y-2.5 border-t border-line pt-2.5 text-xs">
+      <div className="flex items-center justify-between gap-3">
+        <label htmlFor={liveId} className="cursor-pointer font-medium text-ink-soft">
+          Use live provider quota
+        </label>
+        <Switch
+          id={liveId}
+          checked={quota.exact_probe_opt_in}
+          disabled={saving}
+          onChange={(checked) => void save({ exact_probe_opt_in: checked })}
+        />
+      </div>
+      {liveActive ? (
+        <Disclosure label="Manual calibration" buttonClassName="text-ink-muted hover:text-ink" contentClassName="mt-2">
+          {calibrationForm}
+        </Disclosure>
+      ) : (
+        calibrationForm
+      )}
+    </div>
+  );
 }
 
 function MemberIdentityEditor({ sessionId, member }: { sessionId: string; member: SessionMember }) {
+  const [open, setOpen] = useState(false);
   const [name, setName] = useState(member.display_name);
   const [guidance, setGuidance] = useState(member.persona_prompt);
   const [saving, setSaving] = useState(false);
-  const details = useRef<HTMLDetailsElement>(null);
   const save = async () => {
     setSaving(true);
     try {
       await api.patchMemberConfig(sessionId, member.handle, { display_name: name, persona_prompt: guidance });
       const state = useAppStore.getState();
       if (state.activeSession?.id === sessionId) await state.selectSession(sessionId);
-      if (details.current) details.current.open = false;
+      setOpen(false);
     } catch (error) {
       reportInAppError(error);
     } finally {
       setSaving(false);
     }
   };
-  return <details ref={details} className="text-xs" onToggle={(event) => {
-    if (event.currentTarget.open) { setName(member.display_name); setGuidance(member.persona_prompt); }
-  }}>
-    <summary className="cursor-pointer text-ink-soft">Edit display name and guidance</summary>
-    <form className="mt-2 space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <label className="block space-y-1">
-        <span>Display name for @{member.handle}</span>
-        <input required maxLength={128} className="settings-input block w-full" value={name}
-          onChange={(event) => setName(event.currentTarget.value)} disabled={saving} />
-      </label>
-      <label className="block space-y-1">
-        <span>Guidance for @{member.handle}</span>
-        <textarea rows={3} maxLength={16000} className="settings-input block w-full" value={guidance}
-          onChange={(event) => setGuidance(event.currentTarget.value)} disabled={saving} />
-      </label>
-      <button type="submit" className="settings-button" disabled={saving || !name.trim()}>Save member details</button>
-    </form>
-  </details>;
+  return (
+    <Disclosure
+      label="Edit display name and guidance"
+      open={open}
+      onOpenChange={(next) => {
+        if (next) {
+          setName(member.display_name);
+          setGuidance(member.persona_prompt);
+        }
+        setOpen(next);
+      }}
+      className="text-xs"
+      contentClassName="mt-2"
+    >
+      <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium text-ink-soft">Display name for @{member.handle}</span>
+          <input required maxLength={128} className="mh-input" value={name}
+            onChange={(event) => setName(event.currentTarget.value)} disabled={saving} />
+        </label>
+        <label className="block space-y-1">
+          <span className="block text-[11px] font-medium text-ink-soft">Guidance for @{member.handle}</span>
+          <textarea rows={3} maxLength={16000} className="mh-textarea" value={guidance}
+            onChange={(event) => setGuidance(event.currentTarget.value)} disabled={saving} />
+        </label>
+        <button type="submit" className="settings-button" disabled={saving || !name.trim()}>Save member details</button>
+      </form>
+    </Disclosure>
+  );
 }

@@ -5,6 +5,11 @@ import type { ChatMessage, Project, Session } from "../../types/api";
 import { PostMergeCheckCard } from "../chat/PostMergeCheckCard";
 import { ProjectGitSettings, SessionGitSettings } from "./GitCheckSettings";
 
+function selectComboboxOption(combobox: HTMLElement, optionLabel: string) {
+  if (combobox.getAttribute("aria-expanded") !== "true") fireEvent.click(combobox);
+  fireEvent.click(screen.getByRole("option", { name: optionLabel }));
+}
+
 const project: Project = {
   id: "p", name: "Project", root_path: "/workspace/project", is_git_repo: true,
   created_at: 1, last_opened_at: 1,
@@ -37,21 +42,21 @@ describe("worktree settings", () => {
       session: { ...session, check_command_override: payload.check_command_override },
     }));
     render(<SessionGitSettings session={session} project={{ ...project, check_command: "npm test", workspace_backend: "vfs" }} />);
-    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Post-merge check" });
+    const picker = screen.getByRole("combobox", { name: "Post-merge check" });
     const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save session settings" });
-    expect(picker.value).toBe("project");
+    expect(picker.getAttribute("data-value")).toBe("project");
     expect(screen.getByText("Inherited command", { exact: false }).textContent).toContain("npm test");
     expect(screen.getByText("Project default is", { exact: false }).textContent).toContain("Virtual");
-    fireEvent.change(picker, { target: { value: "custom" } });
+    selectComboboxOption(picker, "Run a custom check");
     expect(save.disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Session check command"), { target: { value: " cargo test " } });
     await act(async () => { fireEvent.click(save); });
     expect(patch).toHaveBeenNthCalledWith(1, "s", { check_command_override: "cargo test" });
-    fireEvent.change(picker, { target: { value: "disabled" } });
+    selectComboboxOption(picker, "Disable checks for this session");
     expect(screen.queryByLabelText("Session check command")).toBeNull();
     await act(async () => { fireEvent.click(save); });
     expect(patch).toHaveBeenNthCalledWith(2, "s", { check_command_override: "" });
-    fireEvent.change(picker, { target: { value: "project" } });
+    selectComboboxOption(picker, "Use project check");
     await act(async () => { fireEvent.click(save); });
     expect(patch).toHaveBeenNthCalledWith(3, "s", { check_command_override: null });
     expect(screen.getByRole("status").textContent).toBe("Session worktree settings saved.");
@@ -60,25 +65,26 @@ describe("worktree settings", () => {
   it("stages backend changes until save and discards local changes without a request", async () => {
     const patch = vi.spyOn(api, "patchSession").mockResolvedValue({ session: { ...session, workspace_backend_override: "native" } });
     render(<SessionGitSettings session={session} project={project} />);
-    const backend = screen.getByRole<HTMLSelectElement>("combobox", { name: "Session workspace backend" });
+    const backend = screen.getByRole("combobox", { name: "Session workspace backend" });
     const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save session settings" });
-    expect(backend.value).toBe("inherit");
-    fireEvent.change(backend, { target: { value: "native" } });
+    expect(backend.getAttribute("data-value")).toBe("inherit");
+    selectComboboxOption(backend, "Native Git worktree");
     expect(patch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
-    expect(backend.value).toBe("inherit");
+    expect(backend.getAttribute("data-value")).toBe("inherit");
     expect(save.disabled).toBe(true);
-    fireEvent.change(backend, { target: { value: "native" } });
+    selectComboboxOption(backend, "Native Git worktree");
     await act(async () => { fireEvent.click(save); });
     expect(patch).toHaveBeenCalledExactlyOnceWith("s", { workspace_backend_override: "native" });
   });
 
   it("offers an explicit native backend in standalone sessions without a project default", () => {
     render(<SessionGitSettings session={{ ...session, project_id: null }} />);
-    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Session workspace backend" });
+    const picker = screen.getByRole("combobox", { name: "Session workspace backend" });
+    fireEvent.click(picker);
     expect(screen.queryByRole("option", { name: "Use project backend" })).toBeNull();
     expect(screen.queryByRole("option", { name: "Use project check" })).toBeNull();
-    expect(picker.value).toBe("native");
+    expect(picker.getAttribute("data-value")).toBe("native");
   });
 
   it("updates the backend when receiving refreshed settings for the same project", async () => {
@@ -90,10 +96,11 @@ describe("worktree settings", () => {
     });
     vi.spyOn(api, "listProjects").mockResolvedValue({ projects: [] });
     const view = render(<ProjectGitSettings project={{ ...project, workspace_backend: "native" }} />);
-    const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Project workspace backend" });
-    expect(picker.value).toBe("native");
+    const picker = screen.getByRole("combobox", { name: "Project workspace backend" });
+    expect(picker.getAttribute("data-value")).toBe("native");
     view.rerender(<ProjectGitSettings project={{ ...project, workspace_backend: "vfs" }} />);
-    await waitFor(() => expect(picker.value).toBe("vfs"));
+    await waitFor(() => expect(picker.getAttribute("data-value")).toBe("vfs"));
+    fireEvent.click(picker);
     expect(screen.getByRole("option", { name: "Virtual copy-on-write worktree (Beta)" })).toBeTruthy();
     expect(screen.getByText(/including sessions that inherit/)).toBeTruthy();
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save project defaults" })); });

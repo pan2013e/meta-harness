@@ -179,6 +179,10 @@ export function sessionFileUrl(sessionId: string, relPath: string): string {
   return `/api/sessions/${encodeURIComponent(sessionId)}/files/${encodeFilePath(relPath)}`;
 }
 
+export function projectFileUrl(projectId: string, relPath: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/files/${encodeFilePath(relPath)}`;
+}
+
 export function messageAttachmentUrl(sessionId: string, messageId: string, attachmentId: string) {
   return `/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
 }
@@ -317,6 +321,12 @@ export const api = {
   workspaceFileIndex: (sessionId: string, q: string, signal?: AbortSignal) =>
     apiFetch<{ paths: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/files-index?${new URLSearchParams({ q })}`, { signal }),
+  projectDirectory: (projectId: string, path: string, signal?: AbortSignal) =>
+    apiFetch<{ entries: WorkspaceFileEntry[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tree?${new URLSearchParams({ path })}`, { signal }),
+  projectFileIndex: (projectId: string, q: string, signal?: AbortSignal) =>
+    apiFetch<{ paths: string[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/files-index?${new URLSearchParams({ q })}`, { signal }),
   searchMessages: (query: string, options: { sessionId?: string; limit?: number; offset?: number; signal?: AbortSignal } = {}) => {
     const params = new URLSearchParams({ q: query });
     if (options.sessionId) params.set("session_id", options.sessionId);

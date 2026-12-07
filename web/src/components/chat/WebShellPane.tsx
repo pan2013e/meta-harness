@@ -11,6 +11,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { useEffectiveTheme } from "../common/useEffectiveTheme";
 import type { SessionMember, ThemeId } from "../../types/api";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { SearchInput } from "../common/FormControls";
 import { ModalDialog } from "../modals/ModalDialog";
 import { terminalDirectory, workspacePathLabel } from "./terminalPaths";
 import { TerminalKeyboard } from "./TerminalKeyboard";
@@ -409,21 +410,28 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           <Clipboard aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
     </>, toolbar)}
-    {searchOpen && <form className="flex items-center gap-2 border-b border-line p-2" onSubmit={(event) => {
+    {searchOpen && <form className="flex items-center gap-1.5 border-b border-line bg-panel/80 px-2.5 py-1.5" onSubmit={(event) => {
       event.preventDefault(); if (searchText) searchRef.current?.findNext(searchText);
     }}>
-      <input ref={searchInput} type="search" value={searchText} className="settings-input w-40"
-        aria-label="Search terminal buffer" onChange={(event) => {
-          const query = event.currentTarget.value;
+      <SearchInput
+        inputRef={searchInput}
+        size="sm"
+        value={searchText}
+        placeholder="Search terminal…"
+        ariaLabel="Search terminal buffer"
+        className="w-44"
+        onChange={(query) => {
           setSearchText(query);
           if (query) searchRef.current?.findNext(query, { incremental: true });
           else termRef.current?.clearSelection();
-        }} onKeyDown={(event) => {
+        }}
+        onKeyDown={(event) => {
           if (event.key === "Escape") { setSearchOpen(false); termRef.current?.focus(); }
           if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); searchRef.current?.findPrevious(searchText); }
-        }} />
-      <button type="submit" className="terminal-toolbar-button">Next</button>
-      <button type="button" className="terminal-toolbar-button" onClick={() => setSearchOpen(false)}>Close search</button>
+        }}
+      />
+      <button type="submit" className="terminal-toolbar-button h-7">Next</button>
+      <button type="button" className="terminal-toolbar-button h-7" onClick={() => setSearchOpen(false)}>Close search</button>
     </form>}
     {failure && <p role="alert" className="p-3 text-sm text-ink-muted">{failure}</p>}
     <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="relative min-h-0 w-full flex-1 px-2 py-1.5"
@@ -442,14 +450,14 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
     {(!rendered || tab.status === "connecting") && tab.status !== "closed" && !failure && <div className="pointer-events-none absolute inset-x-3 top-10 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
     {active && contextMenu}
     {active && clipboard && <ModalDialog label={clipboard.kind === "copy" ? "Copy terminal text" : "Paste terminal text"}
-      className="max-w-md rounded-xl border border-line-strong bg-panel" onClose={() => setClipboard(null)}>
+      className="max-w-md overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
       <form className="space-y-3 p-4" method="dialog" onSubmit={() => {
         if (clipboard.kind === "paste") paste(clipboard.text, clipboard.socket);
         setClipboard(null);
       }}>
-        <label className="block space-y-2 text-sm">
+        <label className="block space-y-1.5 text-xs font-medium text-ink-soft">
           <span>{clipboard.kind === "copy" ? "Copy the selected text" : "Paste text here"}</span>
-          <textarea autoFocus rows={4} className="w-full rounded-md border border-line-strong bg-inset p-2 text-base"
+          <textarea autoFocus rows={4} className="mh-textarea font-mono text-base sm:text-xs"
             value={clipboard.text} readOnly={clipboard.kind === "copy"}
             onFocus={event => { if (clipboard.kind === "copy") event.currentTarget.select(); }}
             onChange={event => setClipboard({ ...clipboard, text: event.target.value })} />
@@ -536,18 +544,21 @@ export const WebShellPane = memo(function WebShellPane({
       className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
       {rename && <ModalDialog label="Rename terminal tab" onClose={() => setRename(null)}
-        className="max-w-sm rounded-xl border border-line bg-panel shadow-xl">
+        className="max-w-sm overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl">
         <form className="space-y-3 p-4" onSubmit={(event) => {
           event.preventDefault();
           const label = rename.label.trim();
           if (label) setTabs((previous) => previous.map((tab) => tab.id === rename.id ? { ...tab, label } : tab));
           setRename(null);
         }}>
-          <label className="block text-xs">Terminal tab name
-            <input autoFocus maxLength={60} className="settings-input mt-1 w-full" value={rename.label}
+          <label className="block space-y-1 text-xs font-medium text-ink-soft">
+            <span>Terminal tab name</span>
+            <input autoFocus maxLength={60} className="mh-input" value={rename.label}
               onChange={(event) => setRename({ ...rename, label: event.currentTarget.value })} />
           </label>
-          <button type="submit" className="settings-button" disabled={!rename.label.trim()}>Save name</button>
+          <div className="flex justify-end">
+            <button type="submit" className="mh-btn-primary" disabled={!rename.label.trim()}>Save name</button>
+          </div>
         </form>
       </ModalDialog>}
       <header className="relative flex shrink-0 items-center gap-1 border-b border-line bg-elevated/70 px-1.5 sm:gap-2 sm:px-3">
@@ -564,7 +575,7 @@ export const WebShellPane = memo(function WebShellPane({
                     event.preventDefault();
                     closeTab(tab.id);
                   }}
-                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-1.5 text-[11px] font-mono transition-colors sm:gap-1 sm:px-2 ${
+                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-[11px] font-mono transition-colors sm:gap-1 sm:px-2 ${
                     isActive
                       ? "bg-brand-soft border-brand/35 text-brand-ink font-medium"
                       : "bg-panel border-line text-ink-muted hover:text-ink"
@@ -620,14 +631,14 @@ export const WebShellPane = memo(function WebShellPane({
                   className="fixed inset-0 z-20"
                   onClick={() => setNewMenuOpen(false)}
                 />
-                <div className="absolute left-3 top-full mt-1.5 w-52 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 z-30 space-y-0.5 text-xs">
+                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-[10px] border border-line-strong bg-panel p-1 text-xs shadow-xl">
                   <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
                     Launch terminal in
                   </div>
                   <button
                     type="button"
                     onClick={() => addTab(null, workspaceLabel)}
-                    className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-hover text-ink font-mono text-[11px]"
+                    className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-hover"
                   >
                     {workspaceLabel}
                   </button>
@@ -636,7 +647,7 @@ export const WebShellPane = memo(function WebShellPane({
                       key={m.handle}
                       type="button"
                       onClick={() => addTab(m.handle, `@${m.handle}`)}
-                      className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-hover text-ink-soft font-mono text-[11px]"
+                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink-soft hover:bg-hover"
                     >
                       @{m.handle}
                     </button>

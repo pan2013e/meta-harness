@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { api, type HarnessConfigDocument } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
+import { Disclosure } from "../common/FormControls";
 
 export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
   const [open, setOpen] = useState(false);
@@ -39,17 +40,42 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
     }
   };
 
-  return <details className="border-t border-line pt-3 text-xs" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary className="cursor-pointer font-medium text-ink-soft">Advanced · Harness configuration</summary>
-    {open && <div className="mt-3 space-y-2">
-      <p className="text-warn">Changes affect the active profile. Incorrect settings may prevent the harness from starting or change its permissions, MCP servers, and commands. Keep this file and any settings backup private.</p>
-      {error && <p role="alert" className="text-neg break-words">{error}</p>}
-      {file ? <>
-        <label htmlFor={input} className="block break-all select-text font-mono text-ink-muted">{file.path}</label>
-        <textarea id={input} value={content} onChange={(event) => setContent(event.target.value)}
-          spellCheck={false} rows={9} disabled={busy} className="w-full resize-y rounded-lg border border-line bg-inset px-2.5 py-2 font-mono text-ink" />
-        <button type="button" className="settings-button" disabled={busy || content === file.content} onClick={() => void save()}>{busy ? "Saving…" : "Save configuration"}</button>
-      </> : !error && <p role="status" className="text-ink-muted">Loading configuration…</p>}
-    </div>}
-  </details>;
+  return (
+    <Disclosure
+      label="Advanced · Harness configuration"
+      open={open}
+      onOpenChange={setOpen}
+      className="border-t border-line pt-2.5 text-xs"
+      contentClassName="mt-2.5 space-y-2"
+    >
+      <p className="text-[11px] leading-relaxed text-warn">
+        Changes affect the active profile. Incorrect settings may prevent the harness from starting or change its permissions, MCP servers, and commands.
+      </p>
+      {error && <p role="alert" className="break-words text-neg">{error}</p>}
+      {file ? (
+        <>
+          <label htmlFor={input} className="block select-text break-all font-mono text-[11px] text-ink-muted">{file.path}</label>
+          <textarea
+            id={input}
+            value={content}
+            onChange={(event) => setContent(event.target.value)}
+            spellCheck={false}
+            rows={9}
+            disabled={busy}
+            className="mh-textarea resize-y py-2 font-mono"
+          />
+          <button
+            type="button"
+            className="settings-button"
+            disabled={busy || content === file.content}
+            onClick={() => void save()}
+          >
+            {busy ? "Saving…" : "Save configuration"}
+          </button>
+        </>
+      ) : (
+        !error && <p role="status" className="text-ink-muted">Loading configuration…</p>
+      )}
+    </Disclosure>
+  );
 }

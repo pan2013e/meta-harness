@@ -51,6 +51,8 @@ const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with eac
 pub struct UserMessageContext {
     pub id: Option<uuid::Uuid>,
     pub time_zone: Option<String>,
+    pub check_fix: bool,
+    pub attachments: Vec<(mh_core::ChatAttachment, String)>,
 }
 
 fn client_time_zone(value: &str) -> bool {
@@ -391,6 +393,7 @@ pub struct SessionRuntime {
     pub(crate) last_workspace_use: AtomicI64,
     pub(crate) git_check: Mutex<crate::git_checks::GitCheckController>,
     pub lifecycle_lock: Mutex<()>,
+    pub side_chat_route: Mutex<()>,
     shared_cwd_lock: Mutex<()>,
     read_only_scope: Mutex<std::sync::Weak<ScopedWorkspaceBaseline>>,
     retained_private_baselines: Mutex<HashMap<String, Arc<ScopedWorkspaceBaseline>>>,
@@ -450,6 +453,7 @@ impl Default for SessionRuntime {
             last_workspace_use: AtomicI64::new(0),
             git_check: Mutex::default(),
             lifecycle_lock: Mutex::new(()),
+            side_chat_route: Mutex::new(()),
             shared_cwd_lock: Mutex::new(()),
             read_only_scope: Mutex::default(),
             retained_private_baselines: Mutex::default(),
@@ -476,6 +480,13 @@ impl Default for SessionRuntime {
 }
 
 impl SessionRuntime {
+    /// Keep a user file save separate from turns that use the shared directory.
+    pub fn try_lock_shared_workspace(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, tokio::sync::TryLockError> {
+        self.shared_cwd_lock.try_lock()
+    }
+
     async fn chain_task(&self, chain_id: &str, max_hops: u32) -> Result<ChainTask, SwitchError> {
         let mut chains = self.chains.lock().await;
         let chain = chains
@@ -993,12 +1004,22 @@ impl SwitchEngine {
     }
 
     pub fn member_bridge_token(&self, session_id: &str, member: &str) -> String {
+        self.workspace_capability(b"mcp-bridge\0", session_id, member)
+    }
+
+    pub(crate) fn workspace_capability(
+        &self,
+        domain: &[u8],
+        session_id: &str,
+        subject: &str,
+    ) -> String {
         use ring::hmac;
         let key = hmac::Key::new(hmac::HMAC_SHA256, self.bridge_token.as_bytes());
         let mut signature = hmac::Context::with_key(&key);
+        signature.update(domain);
         signature.update(&(session_id.len() as u64).to_be_bytes());
         signature.update(session_id.as_bytes());
-        signature.update(member.as_bytes());
+        signature.update(subject.as_bytes());
         hex::encode(signature.sign().as_ref())
     }
 
@@ -1162,6 +1183,56 @@ impl SwitchEngine {
                 || self.has_open_workspace_shell(id)
         });
         before - runtimes.len()
+    }
+
+    pub async fn session_activity(
+        &self,
+        session: &Session,
+    ) -> Result<mh_core::SessionActivity, SwitchError> {
+        let store = self.store.clone();
+        let id = session.id.clone();
+        let latest = tokio::task::spawn_blocking(move || store.latest_message_seq(&id))
+            .await
+            .map_err(std::io::Error::other)??;
+        let mut activity = mh_core::SessionActivity {
+            session_id: session.id.clone(),
+            project_id: session.project_id.clone(),
+            active_turn_count: 0,
+            pending_permission_count: 0,
+            pending_question_count: 0,
+            hop_paused: false,
+            latest_msg_seq: latest,
+        };
+        if let Some(runtime) = self.get_runtime(&session.id).await {
+            activity.active_turn_count = runtime
+                .member_statuses
+                .read()
+                .await
+                .values()
+                .filter(|(status, _)| {
+                    !matches!(
+                        status,
+                        MemberStatus::Idle | MemberStatus::Hibernated | MemberStatus::Error
+                    )
+                })
+                .count();
+            activity.pending_permission_count = runtime.pending_permissions.lock().await.len();
+            activity.pending_question_count = runtime.user_questions.lock().await.pending_count();
+            activity.hop_paused = runtime.chains.lock().await.values().any(ChainState::paused);
+        }
+        Ok(activity)
+    }
+
+    pub async fn publish_session_activity(&self, session_id: &str) {
+        let store = self.store.clone();
+        let id = session_id.to_owned();
+        if let Ok(Ok(session)) = tokio::task::spawn_blocking(move || store.get_session(&id)).await
+            && let Ok(activity) = self.session_activity(&session).await
+        {
+            let _ = self
+                .events_tx
+                .send(WsEvent::SessionActivityUpdated { activity });
+        }
     }
 
     pub async fn get_member_statuses(
@@ -1338,13 +1409,23 @@ impl SwitchEngine {
         images: Vec<ChatImage>,
         client_context: UserMessageContext,
     ) -> Result<ChatMessage, SwitchError> {
-        if content.trim().is_empty() && images.is_empty() {
+        if content.trim().is_empty() && images.is_empty() && client_context.attachments.is_empty() {
             return Err(SwitchError::Validation(
                 "Send a message or attach an image.".into(),
             ));
         }
         let session = self.store.get_session(session_id)?;
         let rt = self.runtime(session_id).await?;
+        let _side_chat_route = if session.side_chat_parent_id.is_some() {
+            Some(rt.side_chat_route.lock().await)
+        } else {
+            None
+        };
+        let session = if _side_chat_route.is_some() {
+            self.store.get_session(session_id)?
+        } else {
+            session
+        };
         let _client_message_guard = if let Some(id) = client_context.id {
             let lock = {
                 let mut locks = rt.client_message_locks.lock().await;
@@ -1370,7 +1451,7 @@ impl SwitchEngine {
             ));
         }
         let (compact_first, content) = match compact_command_body(&content) {
-            Some("") if images.is_empty() => {
+            Some("") if images.is_empty() && client_context.attachments.is_empty() => {
                 return self
                     .compact_session_with_id(session_id, client_context.id)
                     .await;
@@ -1378,7 +1459,12 @@ impl SwitchEngine {
             Some(body) => (true, body.to_owned()),
             None => (false, content),
         };
-        let members = self.store.list_members(session_id)?;
+        let mut members = self.store.list_members(session_id)?;
+        if session.side_chat_parent_id.is_some()
+            && let Some(selected) = &session.orchestrator_member
+        {
+            members.retain(|member| member.handle == *selected);
+        }
         if members.is_empty() {
             return Err(SwitchError::Validation(
                 "session has no active members".into(),
@@ -1471,14 +1557,45 @@ impl SwitchEngine {
             self.compact_session(session_id).await?;
         }
         let directive_prefix = build_slash_directive_prefix(&parse_slash_tokens(&content));
-        let dispatch_content = if content.trim().is_empty() {
-            "The user attached an image.".to_string()
+        let mut dispatch_content = if content.trim().is_empty() {
+            "The user attached files.".to_string()
         } else if directive_prefix.is_empty() {
             content.clone()
         } else {
             format!("{directive_prefix}\n{content}")
         };
 
+        if !client_context.attachments.is_empty() {
+            let mut remaining = 16 * 1024;
+            dispatch_content.push_str("\n\n<attached_files>\n");
+            for (file, _) in &client_context.attachments {
+                let name = json!(file.filename);
+                dispatch_content.push_str(&format!(
+                    "- {name} ({} bytes, {}, attachment_read id {})\n",
+                    file.bytes.len(),
+                    file.mime_type,
+                    file.id
+                ));
+                if let Some(excerpt) = &file.text_excerpt {
+                    let end = excerpt.floor_char_boundary(excerpt.len().min(remaining));
+                    remaining -= end;
+                    if end > 0 {
+                        let text = &excerpt[..end];
+                        let fence = "`".repeat(
+                            3.max(
+                                text.split(|character| character != '`')
+                                    .map(str::len)
+                                    .max()
+                                    .unwrap_or(0)
+                                    + 1,
+                            ),
+                        );
+                        dispatch_content.push_str(&format!("{fence}\n{text}\n{fence}\n"));
+                    }
+                }
+            }
+            dispatch_content.push_str("</attached_files>");
+        }
         let (user_msg, should_auto_title) = {
             let _lifecycle = rt.lifecycle_lock.lock().await;
             let current = self.store.get_session(session_id)?;
@@ -1489,7 +1606,7 @@ impl SwitchEngine {
             }
             let should_auto_title = current.title == "New session"
                 && !self.store.has_newer_user_message(session_id, 0)?;
-            let message = self.store.append_message_with_images(
+            let message = self.store.append_message_with_attachments(
                 NewMessageParams {
                     id: None,
                     session_id: session_id.to_string(),
@@ -1502,11 +1619,13 @@ impl SwitchEngine {
                     content: content.clone(),
                     turn_id: None,
                     metadata: json!({
+                        "check_fix": client_context.check_fix,
                         "client_message_id": client_context.id,
                         "client_time_zone": client_context.time_zone.as_deref().filter(|value| client_time_zone(value)),
                     }),
                 },
                 &images,
+                &client_context.attachments,
             )?;
             (message, should_auto_title)
         };
@@ -1553,7 +1672,11 @@ impl SwitchEngine {
                             task_brief: brief,
                             mode: "parallel".into(),
                         },
-                        TurnPurpose::OrchestratorTriage,
+                        if session.side_chat_parent_id.is_some() {
+                            TurnPurpose::Normal
+                        } else {
+                            TurnPurpose::OrchestratorTriage
+                        },
                     )]
                 } else {
                     vec![(
@@ -1683,6 +1806,17 @@ impl SwitchEngine {
                 "Turn not found in this session.".into(),
             ));
         }
+        let side_chat = session.side_chat_parent_id.is_some();
+        if side_chat
+            && session
+                .orchestrator_member
+                .as_deref()
+                .is_some_and(|selected| selected != turn.member_handle)
+        {
+            return Err(SwitchError::Validation(
+                "Select this turn’s agent before resuming.".into(),
+            ));
+        }
         let is_terminal_notice =
             source.metadata["cancelled"] == true || source.metadata["error"] == true;
         let legacy_model_error = turn.adapter_id == "antigravity"
@@ -1718,9 +1852,10 @@ impl SwitchEngine {
             return Ok(existing);
         }
         let member = self.store.get_member(session_id, &turn.member_handle)?;
-        let is_orchestrator = source.sender_kind == SenderKind::Orchestrator
-            || (source.kind == MessageKind::SystemNotice
-                && session.orchestrator_member.as_deref() == Some(&member.handle));
+        let is_orchestrator = !side_chat
+            && (source.sender_kind == SenderKind::Orchestrator
+                || (source.kind == MessageKind::SystemNotice
+                    && session.orchestrator_member.as_deref() == Some(&member.handle)));
         let private_git = source
             .metadata
             .get("resume_private_git")
@@ -3006,6 +3141,36 @@ impl SwitchEngine {
         }
     }
 
+    pub async fn cancel_member_turn(
+        &self,
+        session_id: &str,
+        member: &str,
+    ) -> Result<bool, SwitchError> {
+        self.store.get_member(session_id, member)?;
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return Ok(false);
+        };
+        let turn_id = {
+            let signals = runtime.active_turn_cancellations.lock().await;
+            let Some(signal) = signals.get(member) else {
+                return Ok(false);
+            };
+            signal.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+            runtime
+                .active_turn_tokens
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(member)
+                .map(|turn| turn.turn_id.clone())
+        };
+        if let Some(turn_id) = turn_id {
+            self.cancel_permissions(session_id, &runtime, Some(&turn_id))
+                .await;
+            self.close_questions(session_id, Some(&turn_id)).await;
+        }
+        Ok(true)
+    }
+
     pub async fn cancel_all_in_session(&self, session_id: &str) {
         let rt = {
             let runtimes = self.runtimes.lock().await;
@@ -3022,7 +3187,7 @@ impl SwitchEngine {
             *epoch += 1;
             rt.cancel_signal.send_replace(*epoch);
             for signal in rt.active_turn_cancellations.lock().await.values() {
-                signal.send_replace(*epoch);
+                signal.send_modify(|generation| *generation = generation.wrapping_add(1));
             }
         }
         rt.git_check.lock().await.cancel();
@@ -3050,6 +3215,7 @@ impl SwitchEngine {
         }
         self.cancel_permissions(session_id, &rt, None).await;
         self.close_questions(session_id, None).await;
+        self.publish_session_activity(session_id).await;
     }
 
     fn cancel_persisted_dispatches(&self, session_id: &str) -> bool {
@@ -3153,12 +3319,13 @@ impl SwitchEngine {
             let is_orchestrator_context = purpose.is_orchestrator_turn();
             let inherited = context.inherited_access();
             let side_chat = self.store.get_session(session_id)?.side_chat_parent_id;
-            let turn_read_only = side_chat.is_some()
-                || task.access.read_only
-                || inherited.iter().any(|scope| scope.read_only);
-            if side_chat.is_some() {
-                task.access.read_only = true;
-            }
+            task.access.read_only |= side_chat.is_some()
+                || matches!(
+                    purpose,
+                    TurnPurpose::PeerConsult { .. } | TurnPurpose::MemoryCuration
+                );
+            let turn_read_only =
+                task.access.read_only || inherited.iter().any(|scope| scope.read_only);
             let member_lock = {
                 let mut map = rt.member_locks.lock().await;
                 Arc::clone(
@@ -6021,14 +6188,14 @@ fn format_group_chat_updates(
         return (String::new(), String::new());
     }
 
-    let latest_handoff = messages.iter().rposition(|message| {
+    let bodies: Vec<_> = messages.iter().map(message_context_text).collect();
+    let latest_handoff = messages.iter().zip(&bodies).rposition(|(message, body)| {
         message.sender_id != handle
             && matches!(message.kind, MessageKind::Text | MessageKind::ConsultThread)
             && message.metadata["cancelled"] != true
             && message.metadata["consult_status"] != "Cancelled"
-            && !message.content.trim().is_empty()
+            && !body.trim().is_empty()
     });
-    let bodies: Vec<_> = messages.iter().map(message_context_text).collect();
     let mut shown = vec![0; messages.len()];
     let mut remaining = GROUP_CHAT_BODY_BUDGET;
     if let Some(index) = latest_handoff {
@@ -6103,6 +6270,21 @@ fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
             _ => {}
         }
     }
+    if let Some(attachments) = message.metadata["attachments"].as_array() {
+        use std::fmt::Write as _;
+        let mut text = message.content.clone();
+        for attachment in attachments {
+            let _ = write!(
+                text,
+                "\nAttachment {} ({} bytes, {}, attachment_read id {})",
+                attachment["filename"],
+                attachment["size_bytes"],
+                attachment["mime_type"],
+                attachment["id"],
+            );
+        }
+        return text.into();
+    }
     message.content.as_str().into()
 }
 
@@ -6146,6 +6328,30 @@ mod reclamation_tests {
             })
             .unwrap();
         (temp, engine, session)
+    }
+
+    #[tokio::test]
+    async fn stop_all_clears_activity_for_a_paused_chain_with_no_active_turn() {
+        let (_temp, engine, session) = fixture();
+        let runtime = engine.runtime(&session.id).await.unwrap();
+        let mut chain = ChainState::new("paused", 1);
+        chain.paused_targets.push(task().into());
+        runtime
+            .chains
+            .lock()
+            .await
+            .insert(chain.chain_id.clone(), chain);
+        assert!(engine.session_activity(&session).await.unwrap().hop_paused);
+
+        let mut events = engine.events_tx.subscribe();
+        engine.cancel_all_in_session(&session.id).await;
+        let event = events.try_recv().unwrap();
+        let WsEvent::SessionActivityUpdated { activity } = event else {
+            panic!("expected updated activity, got {event:?}");
+        };
+        assert_eq!(activity.session_id, session.id);
+        assert_eq!(activity.active_turn_count, 0);
+        assert!(!activity.hop_paused);
     }
 
     fn task() -> DispatchTaskSpec {

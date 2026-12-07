@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { sessionFileUrl } from "../../api/client";
-import { useAppStore } from "../../store/useAppStore";
+import { useAppStore, type FileLocation } from "../../store/useAppStore";
 
-export function SessionFileLink({ sessionId, path, title, className, children }: {
+export function SessionFileLink({ sessionId, path, location, title, className, children }: {
   sessionId: string;
   path: string;
+  location?: FileLocation;
   title?: string;
   className?: string;
   children: ReactNode;
@@ -17,7 +18,7 @@ export function SessionFileLink({ sessionId, path, title, className, children }:
       onClick={(event) => {
         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
         event.preventDefault();
-        useAppStore.getState().openFileTab(sessionId, path);
+        useAppStore.getState().openFileTab(sessionId, path, location);
       }}
     >
       {children}

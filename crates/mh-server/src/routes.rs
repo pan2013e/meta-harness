@@ -679,8 +679,10 @@ pub(crate) async fn workspace_bootstrap(
         state.switch.supervisor.adapter_probe_status(&cfg),
         crate::git_status::status()
     );
+    let activity_summary = session_activity_list(state, &sessions).await;
     Ok(
-        json!({"projects": projects, "project_id": project, "sessions": sessions, "chat": chat, "adapters": adapters, "probes": probes,
+        json!({"projects": projects, "project_id": project, "sessions": sessions, "activity_summary": activity_summary,
+            "chat": chat, "adapters": adapters, "probes": probes,
             "git_available": git.git_available, "git_inconclusive": git.git_inconclusive, "git_version": git.git_version}),
     )
 }
@@ -1140,6 +1142,22 @@ pub struct ListSessionsQuery {
     pub include_archived: bool,
 }
 
+async fn session_activity_list(
+    state: &AppState,
+    sessions: &[Session],
+) -> Vec<mh_core::SessionActivity> {
+    let mut entries = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        match state.switch.session_activity(session).await {
+            Ok(activity) => entries.push(activity),
+            Err(error) => {
+                tracing::warn!(%error, session_id = %session.id, "Could not load session activity")
+            }
+        }
+    }
+    entries
+}
+
 pub async fn list_sessions(
     State(state): State<AppState>,
     AxumPath(project_id): AxumPath<String>,
@@ -1150,7 +1168,10 @@ pub async fn list_sessions(
         .store
         .list_sessions(Some(&project_id), q.include_archived)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "sessions": sessions })))
+    let activity_summary = session_activity_list(&state, &sessions).await;
+    Ok(Json(
+        json!({ "sessions": sessions, "activity_summary": activity_summary }),
+    ))
 }
 
 pub async fn list_standalone_sessions(
@@ -1162,7 +1183,10 @@ pub async fn list_standalone_sessions(
         .store
         .list_sessions(None, q.include_archived)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(Json(json!({ "sessions": sessions })))
+    let activity_summary = session_activity_list(&state, &sessions).await;
+    Ok(Json(
+        json!({ "sessions": sessions, "activity_summary": activity_summary }),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1323,10 +1347,28 @@ async fn create_session_workspace(
         members
     };
 
+    let mut handles = std::collections::HashSet::new();
     for member in &mut member_inputs {
+        validate_member_handle(&member.handle)?;
+        if !handles.insert(member.handle.as_str()) {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Member handles must be unique.",
+            ));
+        }
         member.access = std::mem::take(&mut member.access)
             .validate()
             .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    }
+    if body
+        .orchestrator_member
+        .as_deref()
+        .is_some_and(|handle| !handles.contains(handle))
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Choose an orchestrator from the session members.",
+        ));
     }
     let orch = body.orchestrator_member.or_else(|| {
         member_inputs
@@ -1556,7 +1598,10 @@ pub struct SessionDetailQuery {
     pub view: Option<String>,
 }
 
-fn require_group_chat(state: &AppState, id: &str) -> Result<(), (StatusCode, Json<Value>)> {
+pub(crate) fn require_group_chat(
+    state: &AppState,
+    id: &str,
+) -> Result<(), (StatusCode, Json<Value>)> {
     let session = state
         .switch
         .store
@@ -1566,7 +1611,7 @@ fn require_group_chat(state: &AppState, id: &str) -> Result<(), (StatusCode, Jso
     if session.side_chat_parent_id.is_some() {
         return Err(err_resp(
             StatusCode::CONFLICT,
-            "Side chats use a fixed read-only workspace and agent.",
+            "Side chats use the group chat’s read-only workspace.",
         ));
     }
     Ok(())
@@ -1656,6 +1701,75 @@ pub async fn create_side_chat(
     Ok(Json(json!({"session": session})))
 }
 
+#[derive(Deserialize)]
+pub struct SwitchSideChatMember {
+    handle: String,
+}
+
+pub async fn switch_side_chat_member(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<SwitchSideChatMember>,
+) -> ApiResult<Value> {
+    let engine = &state.switch;
+    let runtime = engine.runtime(&id).await.map_err(map_switch_err)?;
+    let _routing = runtime.side_chat_route.lock().await;
+    let _lifecycle = runtime.lifecycle_lock.lock().await;
+    let side = engine
+        .store
+        .get_session(&id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    let parent = side
+        .side_chat_parent_id
+        .as_deref()
+        .ok_or_else(|| err_resp(StatusCode::CONFLICT, "Select an agent from a side chat."))?;
+    if runtime
+        .chains
+        .lock()
+        .await
+        .values()
+        .any(|chain| chain.has_pending_turns())
+    {
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "Wait for the current side-chat turn to finish.",
+        ));
+    }
+    let member = engine
+        .store
+        .get_member(parent, body.handle.trim_start_matches('@'))
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    let cfg = engine.config.read().await.clone();
+    if !engine
+        .chat_adapter_ids(&cfg)
+        .await
+        .contains(&member.adapter_id)
+    {
+        return Err(unavailable_member_adapter(&member.adapter_id));
+    }
+    let adapter_changed = engine
+        .store
+        .get_member(&id, &member.handle)
+        .is_ok_and(|previous| previous.adapter_id != member.adapter_id);
+    let session = engine
+        .store
+        .switch_side_chat_member(&id, &member)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    if adapter_changed {
+        engine.supervisor.retire_member(&id, &member.handle).await;
+    }
+    let _ = engine.events_tx.send(WsEvent::SessionUpdated {
+        session: session.clone(),
+    });
+    let _ = engine
+        .events_tx
+        .send(WsEvent::SessionRosterChanged { session_id: id });
+    Ok(Json(json!({"session": session})))
+}
+
 pub async fn get_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -1693,6 +1807,13 @@ pub async fn get_session(
     let members: Vec<_> = all_members
         .into_iter()
         .filter(|m| ready.contains(&m.adapter_id))
+        .filter(|m| {
+            sess.side_chat_parent_id.is_none()
+                || sess
+                    .orchestrator_member
+                    .as_deref()
+                    .is_none_or(|handle| handle == m.handle)
+        })
         .collect();
 
     let rules = state
@@ -1876,6 +1997,25 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_handles_accept_only_the_roster_namespace() {
+        assert!(validate_member_handle("review-bot_2").is_ok());
+        for handle in [
+            "",
+            "all",
+            "orchestrator",
+            "ReviewBot",
+            "vfs:_integration",
+            "peer/bot",
+            &"a".repeat(49),
+        ] {
+            assert_eq!(
+                validate_member_handle(handle).unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
 
     #[test]
     fn orphan_fork_ids_are_only_managed_inside_project_worktree_roots() {
@@ -2193,6 +2333,8 @@ async fn sync_harness_conversations(
 
 #[derive(Debug, Deserialize)]
 pub struct PatchMemberConfigRequest {
+    pub display_name: Option<String>,
+    pub persona_prompt: Option<String>,
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
     pub active_model: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_orchestrator_patch")]
@@ -2208,6 +2350,21 @@ pub async fn patch_member_config(
     Json(body): Json<PatchMemberConfigRequest>,
 ) -> ApiResult<Value> {
     let store = &state.switch.store;
+    let display_name = body.display_name.as_deref().map(str::trim);
+    let persona_prompt = body.persona_prompt.as_deref().map(str::trim);
+    let identity_changed = display_name.is_some() || persona_prompt.is_some();
+    if identity_changed {
+        require_group_chat(&state, &session_id)?;
+        if display_name.is_some_and(|name| {
+            name.is_empty() || name.len() > 128 || name.chars().any(char::is_control)
+        }) || persona_prompt.is_some_and(|prompt| prompt.len() > 16_000 || prompt.contains('\0'))
+        {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "Enter a valid display name and guidance.",
+            ));
+        }
+    }
     let settings = if body.read_only.is_some()
         || body.writable_paths.is_some()
         || body.read_only_paths.is_some()
@@ -2234,6 +2391,12 @@ pub async fn patch_member_config(
     } else {
         None
     };
+    if identity_changed {
+        store
+            .update_member_identity(&session_id, &handle, display_name, persona_prompt)
+            .map_err(SwitchError::from)
+            .map_err(map_switch_err)?;
+    }
     if let Some(access) = &settings {
         store
             .update_member_access(&session_id, &handle, access)
@@ -2251,7 +2414,7 @@ pub async fn patch_member_config(
         .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e.to_string()))?;
 
     let statuses = state.switch.get_member_statuses(&session_id).await;
-    if settings.is_some() {
+    if settings.is_some() || identity_changed {
         let _ = state.switch.events_tx.send(WsEvent::SessionRosterChanged {
             session_id: session_id.clone(),
         });
@@ -2560,6 +2723,21 @@ pub(crate) fn unavailable_member_adapter(id: &str) -> (StatusCode, Json<Value>) 
     )
 }
 
+fn validate_member_handle(handle: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    if !(1..=48).contains(&handle.len())
+        || !handle
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+        || matches!(handle, "all" | "orchestrator")
+    {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Use a non-reserved handle of up to 48 lowercase letters, numbers, hyphens, or underscores.",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn upsert_session_member(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
@@ -2567,16 +2745,7 @@ pub async fn upsert_session_member(
 ) -> ApiResult<Value> {
     require_group_chat(&state, &session_id)?;
     let handle = body.handle.trim_start_matches('@').to_string();
-    if handle.is_empty()
-        || !handle
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "handle must contain only alphanumeric, '-', or '_' characters",
-        ));
-    }
+    validate_member_handle(&handle)?;
     let cfg = state.switch.config.read().await.clone();
     if !state
         .switch
@@ -2721,19 +2890,70 @@ pub async fn session_reference(
         .get_session(&session_id)
         .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
     Ok(Json(
-        json!({ "id": session.id, "title": session.title, "project_id": session.project_id }),
+        json!({ "id": session.id, "title": session.title, "project_id": session.project_id,
+            "side_chat_parent_id": session.side_chat_parent_id }),
     ))
+}
+
+#[derive(Deserialize)]
+pub struct SearchMessagesQuery {
+    q: String,
+    project_id: Option<String>,
+    session_id: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+pub async fn search_messages(
+    State(state): State<AppState>,
+    Query(query): Query<SearchMessagesQuery>,
+) -> ApiResult<Value> {
+    if query.q.len() > 512 {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Search is limited to 512 bytes.",
+        ));
+    }
+    let store = state.switch.store.clone();
+    let matches = tokio::task::spawn_blocking(move || {
+        store.search_messages(
+            &query.q,
+            query.project_id.as_deref(),
+            query.session_id.as_deref(),
+            query.limit.unwrap_or(30),
+            query.offset.unwrap_or(0),
+        )
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(json!({"results": matches})))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SessionExportFormat {
+    #[default]
+    Json,
+    Markdown,
+}
+
+#[derive(Deserialize)]
+pub struct SessionExportQuery {
+    #[serde(default)]
+    format: SessionExportFormat,
 }
 
 pub async fn export_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<SessionExportQuery>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let store = state.switch.store.clone();
     let session = store
         .get_session(&session_id)
         .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
-    let export = tokio::task::spawn_blocking(move || -> Result<Value, mh_store::StoreError> {
+    let export = tokio::task::spawn_blocking(move || -> Result<Response, mh_store::StoreError> {
         let members = store.list_members(&session_id)?;
         let rules = store.list_permission_rules(&session_id)?;
         let mut pages = Vec::new();
@@ -2746,6 +2966,22 @@ pub async fn export_session(
             if complete { break; }
         }
         let messages: Vec<_> = pages.into_iter().rev().flatten().collect();
+        if matches!(query.format, SessionExportFormat::Markdown) {
+            use std::fmt::Write;
+            let title = session.title.replace(['\r', '\n'], " ");
+            let mut markdown = format!("# {title}\n");
+            for message in &messages {
+                let author = if message.sender_kind == mh_core::SenderKind::User { "You".into() }
+                    else { format!("@{}", message.sender_id.replace(['\r', '\n'], " ")) };
+                let _ = write!(markdown, "\n## {author}\n\n{}\n", message.content.trim_end());
+            }
+            return Ok(([
+                (header::CONTENT_TYPE, "text/markdown; charset=utf-8"),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"meta-harness-session.md\""),
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ], markdown).into_response());
+        }
         let mut images = Vec::new();
         for message in &messages {
             let count = message.metadata.get("images").and_then(Value::as_array).map_or(0, Vec::len);
@@ -2762,24 +2998,18 @@ pub async fn export_session(
             let events = store.list_trajectory_events(&trajectory.turn_id)?;
             trajectories.push(json!({ "turn": trajectory, "events": events }));
         }
-        Ok(json!({
+        let value = json!({
             "format": "meta-harness.session", "version": 1, "session": session,
             "members": members, "permission_rules": rules, "messages": messages,
             "trajectories": trajectories, "images": images
-        }))
+        });
+        Ok(([
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"meta-harness-session.json\""),
+            (header::CACHE_CONTROL, "no-store"),
+        ], Json(value)).into_response())
     }).await.map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Session export was interrupted."))?
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    Ok((
-        [
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"meta-harness-session.json\"",
-            ),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        Json(export),
-    )
-        .into_response())
+    Ok(export)
 }
 
 pub async fn list_messages(
@@ -2836,6 +3066,8 @@ pub struct PostMessageRequest {
     pub recipient_overrides: HashMap<String, TurnModelSelection>,
     #[serde(default)]
     pub images: Vec<ChatImageInput>,
+    #[serde(default)]
+    pub attachments: Vec<mh_core::ChatAttachmentInput>,
 }
 
 pub async fn post_message(
@@ -2855,6 +3087,30 @@ pub async fn post_message(
         .map(ChatImage::decode)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error))?;
+    if body.attachments.len() > mh_core::MAX_CHAT_ATTACHMENTS {
+        return Err(err_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Attach up to four files.",
+        ));
+    }
+    let mut bytes = 0usize;
+    let attachments = body
+        .attachments
+        .into_iter()
+        .map(|input| {
+            let file = mh_core::ChatAttachment::decode(input)
+                .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error))?;
+            bytes += file.bytes.len();
+            if bytes > mh_core::MAX_TOTAL_ATTACHMENT_BYTES {
+                return Err(err_resp(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Files can total up to 15 MiB.",
+                ));
+            }
+            let sha256 = hex::encode(ring::digest::digest(&ring::digest::SHA256, &file.bytes));
+            Ok((file, sha256))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     // An accepted send must finish routing even if the browser loses its HTTP response.
     let msg = tokio::spawn(async move {
         state
@@ -2871,6 +3127,8 @@ pub async fn post_message(
                 mh_switch::UserMessageContext {
                     id: body.client_message_id,
                     time_zone: body.client_time_zone,
+                    check_fix: false,
+                    attachments,
                 },
             )
             .await
@@ -2899,12 +3157,56 @@ pub async fn get_message_image(
     Ok(([(header::CONTENT_TYPE, image.mime_type)], image.bytes).into_response())
 }
 
+pub async fn download_attachment(
+    State(state): State<AppState>,
+    AxumPath((session, message, attachment)): AxumPath<(String, String, String)>,
+) -> Response {
+    let store = state.switch.store.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        store.download_attachment(&session, &message, &attachment)
+    })
+    .await;
+    match result {
+        Ok(Ok(Some((_filename, bytes)))) => (
+            [
+                (header::CONTENT_TYPE, "application/octet-stream"),
+                (header::CONTENT_DISPOSITION, "attachment"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox; default-src 'none'",
+                ),
+                (header::CACHE_CONTROL, "private, no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct CancelSessionRequest {
+    handle: Option<String>,
+}
+
 pub async fn cancel_session(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
-) -> Json<Value> {
-    state.switch.cancel_all_in_session(&session_id).await;
-    Json(json!({ "cancelled": true }))
+    body: Option<Json<CancelSessionRequest>>,
+) -> ApiResult<Value> {
+    let cancelled = if let Some(handle) = body.and_then(|Json(request)| request.handle) {
+        state
+            .switch
+            .cancel_member_turn(&session_id, &handle)
+            .await
+            .map_err(map_switch_err)?
+    } else {
+        state.switch.cancel_all_in_session(&session_id).await;
+        true
+    };
+    Ok(Json(json!({ "cancelled": cancelled })))
 }
 
 pub async fn resume_turn(
@@ -2982,13 +3284,19 @@ pub async fn resolve_permission(
 
 pub async fn delete_permission_rule(
     State(state): State<AppState>,
-    AxumPath((_session_id, rule_id)): AxumPath<(String, String)>,
+    AxumPath((session_id, rule_id)): AxumPath<(String, String)>,
 ) -> ApiResult<Value> {
-    state
+    let deleted = state
         .switch
         .store
-        .delete_permission_rule(&rule_id)
+        .delete_permission_rule(&session_id, &rule_id)
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if !deleted {
+        return Err(err_resp(
+            StatusCode::NOT_FOUND,
+            "Permission rule not found.",
+        ));
+    }
     Ok(Json(json!({ "deleted": true })))
 }
 
@@ -3052,6 +3360,114 @@ pub async fn get_session_diff_handler(
     Ok(Json(json!({ "diff": report })))
 }
 
+#[derive(Deserialize)]
+pub struct FileDiffQuery {
+    path: String,
+}
+
+pub async fn get_file_diff_handler(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<FileDiffQuery>,
+) -> ApiResult<Value> {
+    let (session, root) = browser_workspace(&state, &id).await?;
+    let repo = state
+        .switch
+        .resolve_session_repo_root(&session)
+        .map_err(map_switch_err)?;
+    let integration = session.integration_branch.as_deref().ok_or_else(|| {
+        err_resp(
+            StatusCode::BAD_REQUEST,
+            "This chat has no integration branch.",
+        )
+    })?;
+    let diff = mh_acp::worktree::get_file_diff(
+        &repo,
+        &root,
+        session.base_branch.as_deref(),
+        session.base_commit_sha.as_deref(),
+        integration,
+        &query.path,
+    )
+    .await
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(json!({"diff": diff})))
+}
+
+#[derive(Deserialize)]
+pub struct WorkspaceDirectoryQuery {
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct WorkspaceIndexQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn browser_workspace(
+    state: &AppState,
+    id: &str,
+) -> Result<(Session, PathBuf), (StatusCode, Json<Value>)> {
+    let session = state
+        .switch
+        .store
+        .get_session(id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    let workspace = active_session_workspace(state, &session)
+        .await
+        .map_err(|(status, error)| err_resp(status, error))?;
+    Ok((session, workspace))
+}
+
+pub async fn list_workspace_directory(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<WorkspaceDirectoryQuery>,
+) -> ApiResult<Value> {
+    let (session, root) = browser_workspace(&state, &id).await?;
+    let relative = query.path.unwrap_or_default();
+    let directory = (root.clone(), relative.clone());
+    let mut entries = tokio::task::spawn_blocking(move || {
+        mh_acp::worktree::workspace_directory(&directory.0, &directory.1)
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    let repo = state
+        .switch
+        .resolve_session_repo_root(&session)
+        .map_err(map_switch_err)?;
+    if let Err(error) =
+        mh_acp::worktree::add_workspace_tree_status(&repo, &root, &relative, &mut entries).await
+    {
+        tracing::debug!(%error, "Could not load Git status for the file tree");
+    }
+    Ok(Json(json!({"entries": entries})))
+}
+
+pub async fn workspace_files_index(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<WorkspaceIndexQuery>,
+) -> ApiResult<Value> {
+    let (session, root) = browser_workspace(&state, &id).await?;
+    let repo = state
+        .switch
+        .resolve_session_repo_root(&session)
+        .map_err(map_switch_err)?;
+    let paths = mh_acp::worktree::workspace_file_index(
+        &repo,
+        &root,
+        query.q.as_deref().unwrap_or_default(),
+        query.limit.unwrap_or(50),
+    )
+    .await
+    .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(json!({"paths": paths})))
+}
+
 pub(crate) async fn serve_session_worktree_file(
     State(state): State<AppState>,
     axum::Extension(login): axum::Extension<crate::auth::SessionAccess>,
@@ -3061,6 +3477,11 @@ pub(crate) async fn serve_session_worktree_file(
     headers: header::HeaderMap,
     method: Method,
 ) -> Response {
+    if query.edit {
+        return editable_workspace_file(&state, &session_id, &rel_path)
+            .await
+            .unwrap_or_else(IntoResponse::into_response);
+    }
     let access = if query.preview {
         FileAccess::Preview
     } else {
@@ -3241,6 +3662,202 @@ pub(crate) async fn read_session_worktree_file(
 pub struct SessionFileQuery {
     #[serde(default)]
     preview: bool,
+    #[serde(default)]
+    edit: bool,
+}
+
+const INLINE_EDIT_LIMIT: usize = 2 * 1024 * 1024;
+
+fn file_etag(bytes: &[u8]) -> String {
+    format!(
+        "\"{}\"",
+        hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes))
+    )
+}
+
+async fn editable_file_text(root: &Path, path: &str) -> Result<String, (StatusCode, Json<Value>)> {
+    use tokio::io::AsyncReadExt;
+
+    let file = mh_acp::worktree::open_workspace_file(root, path)
+        .await
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    let mut buffer = Vec::new();
+    tokio::fs::File::from_std(file)
+        .take((INLINE_EDIT_LIMIT + 1) as u64)
+        .read_to_end(&mut buffer)
+        .await
+        .map_err(|error| err_resp(StatusCode::BAD_REQUEST, error.to_string()))?;
+    if buffer.len() > INLINE_EDIT_LIMIT {
+        return Err(err_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This file exceeds the inline editor limit.",
+        ));
+    }
+    if buffer.contains(&0) {
+        return Err(err_resp(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Open a UTF-8 text file to edit.",
+        ));
+    }
+    String::from_utf8(buffer).map_err(|_| {
+        err_resp(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Open a UTF-8 text file to edit.",
+        )
+    })
+}
+
+async fn editable_workspace_file(
+    state: &AppState,
+    id: &str,
+    path: &str,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let (session, root) = browser_workspace(state, id).await?;
+    let content = editable_file_text(&root, path).await?;
+    let etag = file_etag(content.as_bytes());
+    let writable = session.side_chat_parent_id.is_none();
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/json; charset=utf-8".to_owned(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
+            (header::ETAG, etag.clone()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'".to_owned(),
+            ),
+        ],
+        Json(json!({"content": content, "etag": etag, "writable": writable})),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SaveWorkspaceFileRequest {
+    content: String,
+    expected_etag: Option<String>,
+}
+
+pub async fn save_workspace_file(
+    State(state): State<AppState>,
+    AxumPath((id, path)): AxumPath<(String, String)>,
+    Json(body): Json<SaveWorkspaceFileRequest>,
+) -> ApiResult<Value> {
+    if body.content.len() > INLINE_EDIT_LIMIT {
+        return Err(err_resp(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This file exceeds the inline editor limit.",
+        ));
+    }
+    if body.content.as_bytes().contains(&0) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Save UTF-8 text in the inline editor.",
+        ));
+    }
+    tokio::spawn(async move {
+        let runtime = state.switch.runtime(&id).await.map_err(map_switch_err)?;
+        let _lifecycle = runtime.lifecycle_lock.lock().await;
+        let busy = || err_resp(StatusCode::CONFLICT, "Wait for this workspace’s active turns to finish.");
+        let _shared = runtime.try_lock_shared_workspace().map_err(|_| busy())?;
+        let _checkout = runtime.integration_checkout.try_write().map_err(|_| busy())?;
+        let _git = runtime.git_merge_lock.lock().await;
+        let (session, root) = browser_workspace(&state, &id).await?;
+        if session.side_chat_parent_id.is_some() {
+            return Err(err_resp(
+                StatusCode::FORBIDDEN,
+                "Side chats use a read-only workspace.",
+            ));
+        }
+        let previous = editable_file_text(&root, &path).await?;
+        let current_etag = file_etag(previous.as_bytes());
+        if body
+            .expected_etag
+            .is_some_and(|expected| expected != current_etag)
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error": "This file changed since you opened it.", "current_etag": current_etag
+                })),
+            ));
+        }
+        if previous == body.content {
+            return Ok(Json(json!({"etag": current_etag})));
+        }
+        let repo = state
+            .switch
+            .resolve_session_repo_root(&session)
+            .map_err(map_switch_err)?;
+        let etag = file_etag(body.content.as_bytes());
+        let commit = if mh_acp::ssh_worktrees::is_remote(&repo) {
+            Some(mh_acp::ssh_worktrees::commit_remote_file_edit(&root, &path, previous.as_bytes(), body.content.as_bytes())
+                .await.map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?)
+        } else {
+        let verified = mh_acp::worktree::prepare_file_edit(&repo, &root, &path)
+            .await
+            .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+        let current = editable_file_text(&root, &path).await?;
+        if current != previous {
+            return Err((StatusCode::CONFLICT, Json(json!({
+                "error": "This file changed since you opened it.", "current_etag": file_etag(current.as_bytes())
+            }))));
+        }
+        mh_acp::worktree::replace_workspace_file(&root, &path, body.content.as_bytes().to_vec())
+            .await.map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+        if let Some(verified) = verified {
+            let head = match mh_acp::worktree::commit_file_edit(&verified, &path).await {
+                Ok(head) => head,
+                Err(error) => {
+                    if editable_file_text(&root, &path)
+                        .await
+                        .is_ok_and(|text| text == body.content)
+                    {
+                        mh_acp::worktree::replace_workspace_file(&root, &path, previous.into_bytes())
+                            .await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+                    }
+                    return Err(err_resp(StatusCode::CONFLICT, error.to_string()));
+                }
+            };
+            Some(head)
+        } else { None }
+        };
+        if let (Some(head), Some(branch)) = (commit.as_ref(), session.integration_branch.as_deref()) {
+                if let Ok(report) = mh_acp::get_session_diff_summary(
+                    &repo,
+                    &root,
+                    session.base_branch.as_deref(),
+                    session.base_commit_sha.as_deref(),
+                    branch,
+                )
+                .await
+                {
+                    let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                        session_id: id.clone(),
+                        integration_branch: branch.to_owned(),
+                        ahead_commits: report.ahead_commits,
+                        diff_stat: report.diff_stat,
+                    });
+                }
+                state
+                    .switch
+                    .after_integration_commit(
+                        &session,
+                        "user-edit",
+                        &root,
+                        branch,
+                        head.clone(),
+                        "user",
+                    )
+                    .await;
+            }
+        Ok(Json(json!({"etag": etag, "commit": commit})))
+    })
+    .await
+    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
 }
 
 pub(crate) async fn active_session_workspace(

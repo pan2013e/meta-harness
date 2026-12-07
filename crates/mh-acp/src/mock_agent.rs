@@ -1091,6 +1091,8 @@ fn strip_context_blocks(raw: &str) -> String {
     let mut s = raw.to_string();
     for (open, close) in [
         ("<meta_harness_context>", "</meta_harness_context>"),
+        ("<access_scope>", "</access_scope>"),
+        ("<attached_files>", "</attached_files>"),
         ("<persona_instructions", "</persona_instructions>"),
         (
             "<session_compacted_summary>",

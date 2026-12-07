@@ -1,3 +1,5 @@
+import { api } from "../../api/client";
+import { reportInAppError } from "../../inAppNotifications";
 import { useChatStore } from "../../store/chatStore";
 import { useMemo } from "react";
 import { ChevronDown, ChevronRight, FileDiff, Loader2, ShieldAlert, Sparkles, Terminal } from "lucide-react";
@@ -43,8 +45,13 @@ export function TurnActivityTimeline({
   const events = useChatStore((s) => expanded ? s.turnEvents[turnId] : undefined);
   const questions = useChatStore((s) => expanded ? s.turnQuestions[turnId] : undefined);
   const counters = useChatStore((s) => !compact || expanded ? s.turnCounters[turnId] : undefined);
+  const turn = useChatStore((s) => s.trajectories.find((turn) => turn.turn_id === turnId));
+  const activeHandle = useChatStore((s) => Object.entries(s.memberStatuses).find(([, value]) => value.turnId === turnId)?.[0]);
+  const elapsed = turn?.finished_at ? Math.max(0, Math.round((turn.finished_at - turn.started_at) / 1000)) : null;
   const latestActivity = useChatStore((s) =>
     s.turnCounters[turnId]?.latest_activity ?? s.trajectories.find((turn) => turn.turn_id === turnId)?.latest_activity);
+  const hasQuestion = useChatStore((s) => Boolean(s.turnQuestions[turnId]?.length) ||
+    s.messages.some((message) => message.kind === "user_question" && message.turn_id === turnId));
   const snapshotReady = useChatStore((s) => s.turnEventSnapshots[turnId]);
   const snapshotFailed = useChatStore((s) => s.turnEventErrors[turnId]);
   const loadTurnEvents = useChatStore((s) => s.loadTurnEvents);
@@ -87,13 +94,17 @@ export function TurnActivityTimeline({
   const summaryLabel = compact ? "Turn steps" : streaming
     ? liveLabel ?? (waitingForApproval ? "Waiting for approval" : "Working")
     : [
-        `Worked`,
+        elapsed === null ? "Worked" : `Worked ${elapsed}s`,
         totalSteps > 0 ? `${totalSteps} step${totalSteps === 1 ? "" : "s"}` : null,
         editsCount > 0 ? `${editsCount} file edit${editsCount === 1 ? "" : "s"}` : null,
       ]
         .filter(Boolean)
         .join(" · ");
 
+  if (!compact && !streaming && totalSteps === 0 && editsCount === 0 && !latestActivity &&
+      !legacySkills?.length && !hasQuestion && !snapshotFailed && !loading && !window?.hasOlder) {
+    return null;
+  }
   if (!liveLabel && !compact && streaming && !expanded && !preview && totalSteps === 0 && editsCount === 0 && !legacySkills?.length) {
     return <WaitingForTurn waitingForApproval={waitingForApproval} />;
   }
@@ -136,6 +147,10 @@ export function TurnActivityTimeline({
           {(!compact || expanded) && <span>{expanded ? "Hide" : "Steps"}</span>}
         </span>
       </button>
+      {streaming && activeHandle && <div className="flex justify-end px-2 pb-1">
+        <button type="button" className="rounded px-2 py-1 text-xs text-ink-muted hover:bg-hover hover:text-neg"
+          onClick={() => void api.cancelSession(sessionId, activeHandle).catch(reportInAppError)}>Stop @{activeHandle}</button>
+      </div>}
 
       {preview && (
         <div className="flex items-start gap-2 border-t border-line bg-app/35 px-3 py-2 text-xs text-ink-soft">
@@ -176,9 +191,14 @@ export function TurnActivityTimeline({
             </div>
           ))}
 
-          {entries.map((entry) => (
-            <TrajectoryRow key={entry.key} entry={entry} sessionId={sessionId} actor={actor} />
-          ))}
+          {entries.length > 0 && <ol className="ml-2 space-y-2 border-l border-line-strong pl-3">
+            {entries.map((entry) => (
+              <li key={entry.key} className="relative">
+                <span aria-hidden="true" className="absolute -left-[16px] top-3 h-1.5 w-1.5 rounded-full bg-brand/60" />
+                <TrajectoryRow entry={entry} sessionId={sessionId} actor={actor} />
+              </li>
+            ))}
+          </ol>}
 
           {entries.length === 0 && fallbackNotes.length === 0 && !legacySkills?.length && (
             <div className="py-3 text-center text-[11px] text-ink-muted">

@@ -17,7 +17,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
   const project = useAppStore((state) => state.projects.find((item) => item.id === session.project_id));
   const minHops = Math.min(2, session.max_hops);
   const maxHops = Math.max(16, session.max_hops);
-  const update = async (change: Pick<Session, "guidance_mode"> | Pick<Session, "permission_policy">) => {
+  const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch">>) => {
     setSaving(true);
     try {
       const result = await api.patchSession(session.id, change);
@@ -50,6 +50,15 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
             </select>
             <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
           </div>
+        </div>
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex items-center gap-1">
+            <label htmlFor="session-confirm-dispatch" className="text-[13px] font-medium text-ink">Confirm agent dispatch</label>
+            <HelpBubble topic="Confirm agent dispatch">Ask for approval before the orchestrator sends work to another agent.</HelpBubble>
+          </div>
+          <input id="session-confirm-dispatch" type="checkbox" role="switch" disabled={saving}
+            checked={session.confirm_before_dispatch}
+            onChange={(event) => void update({ confirm_before_dispatch: event.currentTarget.checked })} />
         </div>
         <div className="px-4 py-3.5">
           <div className="flex items-center justify-between gap-3">

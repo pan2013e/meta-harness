@@ -72,11 +72,9 @@ struct TempDirGuard {
 }
 
 impl TempDirGuard {
-    fn create(prefix: &str) -> Result<Self, (StatusCode, Json<Value>)> {
-        Self::create_in(&std::env::temp_dir(), prefix)
-    }
-
     fn create_in(parent: &Path, prefix: &str) -> Result<Self, (StatusCode, Json<Value>)> {
+        let parent = dunce::canonicalize(parent)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
         let dir = parent.join(format!("{prefix}_{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir(&dir)
             .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
@@ -461,8 +459,13 @@ pub async fn install_skill_from_git(
         parse_git_skill_source(&body.url, body.subpath.as_deref())
             .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
-    let (_checkout, scan_root) =
-        checkout_skill_source(&clone_url, branch.as_deref(), url_subpath.as_deref()).await?;
+    let (_checkout, scan_root) = checkout_skill_source(
+        &state,
+        &clone_url,
+        branch.as_deref(),
+        url_subpath.as_deref(),
+    )
+    .await?;
 
     let origin = if let Some(sub) = url_subpath {
         format!("{} ({sub})", body.url.trim())
@@ -479,14 +482,33 @@ pub async fn install_skill_from_git(
 const GIT_SKILL_BASELINE: &str = ".mh-git-upstream";
 
 async fn checkout_skill_source(
+    state: &AppState,
     url: &str,
     branch: Option<&str>,
     subpath: Option<&str>,
-) -> Result<(TempDirGuard, PathBuf), (StatusCode, Json<Value>)> {
-    let checkout = TempDirGuard::create("mh_skill_git")?;
-    clone_git_repo(url, branch, &checkout.path).await?;
-    let root = subpath.map_or_else(|| checkout.path.clone(), |path| checkout.path.join(path));
-    if !root.is_dir() || !is_path_within(&root, &checkout.path) {
+) -> Result<(tempfile::TempDir, PathBuf), (StatusCode, Json<Value>)> {
+    let mut temporary = tempfile::Builder::new();
+    temporary.prefix("mh_skill_git");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temporary.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let checkout = temporary
+        .tempdir()
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    let directory = dunce::canonicalize(checkout.path())
+        .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .join("checkout");
+    clone_git_repo(
+        url,
+        branch,
+        &directory,
+        crate::project_clone::clone_ssh_allowed(state),
+    )
+    .await?;
+    let root = subpath.map_or_else(|| directory.clone(), |path| directory.join(path));
+    if !root.is_dir() || !is_path_within(&root, &directory) {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "The skill subpath was not found inside the cloned repository.",
@@ -555,7 +577,7 @@ async fn git_skill_update(
         });
     let (url, branch, subpath) = parse_git_skill_source(raw, subpath).map_err(bad_request)?;
     let (_checkout, root) =
-        checkout_skill_source(&url, branch.as_deref(), subpath.as_deref()).await?;
+        checkout_skill_source(state, &url, branch.as_deref(), subpath.as_deref()).await?;
     let mut matching = discover_candidate_skill_dirs(&root)
         .into_iter()
         .filter(|dir| {
@@ -1002,7 +1024,7 @@ pub(crate) fn parse_git_skill_source(
     } else if url.starts_with("https://")
         || url.starts_with("http://")
         || url.starts_with("ssh://")
-        || url.starts_with("git@")
+        || (url.starts_with("git@") && crate::project_clone::valid_scp_source(url))
     {
         url.to_string()
     } else {
@@ -1018,6 +1040,7 @@ async fn clone_git_repo(
     clone_url: &str,
     branch: Option<&str>,
     dest: &Path,
+    allow_ssh: bool,
 ) -> Result<(), (StatusCode, Json<Value>)> {
     mh_acp::worktree::clone_repository(
         clone_url,
@@ -1026,6 +1049,7 @@ async fn clone_git_repo(
             branch,
             shallow: true,
             allow_local: false,
+            allow_ssh,
             timeout: Duration::from_secs(60),
             github_cli: None,
         },

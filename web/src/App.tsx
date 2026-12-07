@@ -1,17 +1,22 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { api } from "./api/client";
+import { reportInAppError } from "./inAppNotifications";
+import { ChatPane } from "./components/chat/ChatPane";
 import { SignIn } from "./components/SignIn";
 import { Loader2 } from "lucide-react";
-import { ChatPane } from "./components/chat/ChatPane";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
 import { InputContextMenu } from "./components/common/InputContextMenu";
 import { NotificationViewport } from "./components/common/NotificationViewport";
 import { Sidebar } from "./components/sidebar/Sidebar";
-import { useAppStore, type StartupTask } from "./store/useAppStore";
+import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
 import { FileDownloadDialog } from "./components/common/FileDownload";
 import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
+import { ModalDialog } from "./components/modals/ModalDialog";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
+const QuickOpen = lazy(() => import("./components/modals/QuickOpen").then(({ QuickOpen }) => ({ default: QuickOpen })));
+const CommandPalette = lazy(() => import("./components/modals/CommandPalette").then(({ CommandPalette }) => ({ default: CommandPalette })));
 const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
 const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
 const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
@@ -37,6 +42,49 @@ export function App() {
 
 function AppContent() {
   useEffect(trackWorkspaceViewport, []);
+  useEffect(() => {
+    if (!window.metaHarnessDesktop || window.metaHarnessDesktop.windowsStore) return;
+    let current = true;
+    const check = () => void api.checkForUpdate("desktop").then((result) => {
+      if (current) useAppStore.setState({ availableUpdate: result.status === "available" ? result.latest_version ?? null : null });
+    }).catch(() => undefined);
+    const startup = window.setTimeout(check, 5_000);
+    const daily = window.setInterval(check, 86_400_000);
+    return () => { current = false; window.clearTimeout(startup); window.clearInterval(daily); };
+  }, []);
+  const wsStatus = useAppStore((state) => state.wsStatus);
+  useEffect(() => {
+    const desktop = window.metaHarnessDesktop;
+    if (!desktop) return;
+    const handle = desktop.onWorkspaceAction?.((action) => {
+      const state = useAppStore.getState();
+      if (action.type === "navigate") void state.openNotificationSession(action.sessionId).catch(reportInAppError);
+      else if (action.type === "quick") void state.selectProject(null, null);
+      else {
+        const active = Object.values(state.sessionActivity).filter((item) => item.active_turn_count > 0);
+        void Promise.all(active.map(({ session_id }) => api.cancelSession(session_id))).catch(reportInAppError);
+      }
+    });
+    const sync = (state: ReturnType<typeof useAppStore.getState>, previous?: ReturnType<typeof useAppStore.getState>) => {
+      if (state.sessionActivity === previous?.sessionActivity) return;
+      const items = Object.values(state.sessionActivity);
+      void desktop.setActivity?.(
+        items.reduce((total, entry) => total + entry.active_turn_count, 0),
+        items.reduce((total, entry) => total + entry.pending_permission_count + entry.pending_question_count, 0),
+      ).catch(() => undefined);
+    };
+    sync(useAppStore.getState());
+    const unsubscribe = useAppStore.subscribe(sync);
+    return () => { handle?.(); unsubscribe(); };
+  }, []);
+  useEffect(() => {
+    const media = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const update = () => {
+      if (useAppStore.getState().theme === "system") applyThemeToDom("system");
+    };
+    media?.addEventListener("change", update);
+    return () => media?.removeEventListener("change", update);
+  }, []);
   const {
     authRequired,
     remoteAccess,
@@ -85,6 +133,9 @@ function AppContent() {
 
   const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [quickOpenSession, setQuickOpenSession] = useState<string | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
@@ -120,19 +171,52 @@ function AppContent() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector("dialog[open], [aria-modal=true]") ||
           (e.target instanceof Element && e.target.closest(".xterm"))) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+      if (bootstrapping || startupFailed || (authRequired && !authenticated)) return;
+      const key = e.key.toLowerCase();
+      if (e.isComposing || e.getModifierState("AltGraph")) return;
+      const editable = e.target instanceof Element &&
+        Boolean(e.target.closest("input, textarea, select, [contenteditable], .monaco-editor"));
+      const command = (e.ctrlKey || e.metaKey) && !e.altKey;
+      const modifier = command && !e.shiftKey;
+      const altShortcut = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !editable;
+      const state = useAppStore.getState();
+      const desktop = Boolean(window.metaHarnessDesktop);
+      if (modifier && key === "b") {
         e.preventDefault();
         toggleNavigation();
+      } else if (modifier && key === "k") {
+        e.preventDefault();
+        setPaletteOpen(true);
+      } else if (modifier && key === "p" && state.activeSession && state.activeSession.archived_at == null) {
+        e.preventDefault();
+        setQuickOpenSession(state.activeSession.id);
+      } else if (modifier && key === ",") {
+        e.preventDefault();
+        state.setSettingsOpen(true);
+      } else if ((key === "n" && command && (e.shiftKey || desktop)) || (altShortcut && e.code === "KeyN")) {
+        e.preventDefault();
+        state.startSessionDraft();
+      } else if (key === "w" && modifier && desktop && state.activeTabId) {
+        e.preventDefault();
+        state.closeTab(state.activeTabId);
+      } else if (altShortcut && /^Digit[1-9]$/.test(e.code)) {
+        const tab = state.workspaceTabs[Number(e.code.slice(-1)) - 1];
+        if (!tab) return;
+        e.preventDefault();
+        void state.activateTab(tab.id);
+      } else if (key === "?" && !editable && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShortcutsOpen(true);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleNavigation]);
+  }, [authenticated, authRequired, bootstrapping, startupFailed, toggleNavigation]);
 
   if (bootstrapping) {
     return (
       <main className="grid min-h-0 flex-1 place-items-center bg-app px-4">
-        <div role="status" className="min-w-60 rounded-2xl border border-line bg-panel px-7 py-6 text-center shadow-sm">
+        <div role="status" aria-label="Workspace startup" className="min-w-60 rounded-2xl border border-line bg-panel px-7 py-6 text-center shadow-sm">
           <img src="/meta-harness.svg" alt="" className="mx-auto mb-3 h-11 w-11" />
           <h1 className="font-semibold text-ink">Meta-Harness</h1>
           <p className="mt-2 flex items-center justify-center gap-2 text-xs text-ink-muted">
@@ -160,12 +244,25 @@ function AppContent() {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {startupTasks.length > 0 && (
-        <div role="status" className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
+        <div role="status" aria-label="Workspace startup" className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
           <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />
           <span>{startupTasks.map((task) => STARTUP_LABELS[task]).join(" · ")}</span>
         </div>
       )}
 
+      {(wsStatus === "disconnected" || (wsStatus === "connecting" && !startupTasks.length)) && <div role="status" aria-label="Live connection" className="flex items-center justify-center gap-2 border-b border-line bg-warn-soft px-3 py-1 text-xs text-warn">
+        <span>{wsStatus === "connecting" ? "Connecting to live updates…" : "Live updates disconnected."}</span>
+        {wsStatus === "disconnected" && <button type="button" className="rounded px-2 py-1 underline"
+          onClick={() => useAppStore.getState().wsClient?.reconnectNow()}>Reconnect now</button>}
+      </div>}
+      <a href="#workspace-main" onClick={(event) => {
+        const main = document.getElementById("workspace-main");
+        if (!main || main.inert) return;
+        event.preventDefault();
+        main.focus();
+      }} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-panel focus:px-3 focus:py-2">
+        Skip to main content
+      </a>
       <div className="relative isolate flex min-h-0 flex-1">
         {docked && <Sidebar />}
         {!docked && drawerOpen && (
@@ -175,13 +272,27 @@ function AppContent() {
             <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} />
           </>
         )}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
+        <div id="workspace-main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
           <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }}>
             <ChatPane />
           </WorkspaceTabs>
         </div>
       </div>
 
+      <Suspense fallback={null}>
+        {quickOpenSession && <QuickOpen sessionId={quickOpenSession} onClose={() => setQuickOpenSession(null)} />}
+        {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} />}
+      </Suspense>
+      {shortcutsOpen && <ModalDialog label="Keyboard shortcuts" onClose={() => setShortcutsOpen(false)}
+        className="max-w-sm rounded-xl border border-line bg-panel px-4 py-3 shadow-xl">
+        <h2 className="mb-2 font-medium">Keyboard shortcuts</h2>
+        <dl className="grid grid-cols-[1fr_auto] gap-2 text-xs">
+          {[
+            ["Command palette", "Ctrl/⌘ K"], ["Find in chat", "Ctrl/⌘ F"], ["Quick Open", "Ctrl/⌘ P"], ["Settings", "Ctrl/⌘ ,"],
+            ["New chat", "Ctrl/⌘ Shift N"], ["Toggle sidebar", "Ctrl/⌘ B"], ["Switch tabs", "Alt 1–9"],
+          ].map(([label, keys]) => <div key={label} className="contents"><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>)}
+        </dl>
+      </ModalDialog>}
       <FileDownloadDialog />
       <Suspense fallback={<div role="status" className="absolute right-4 top-14 z-50 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-ink-muted shadow-lg">Opening panel…</div>}>
         {folderModalOpen && (

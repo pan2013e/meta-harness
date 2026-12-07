@@ -279,6 +279,29 @@ pub fn remove_marked_directory(path: &Path, marker: &OsStr) -> io::Result<()> {
     Ok(())
 }
 
+pub fn read_dir_entries(
+    path: &Path,
+    limit: usize,
+) -> io::Result<Vec<(std::ffi::OsString, cap_std::fs::Metadata)>> {
+    let (dir, name) = parent(path, false)?;
+    dir.open_dir_nofollow(name)?
+        .entries()?
+        .take(limit)
+        .filter_map(|entry| {
+            let result = entry.and_then(|entry| Ok((entry.file_name(), entry.metadata()?)));
+            match result {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                result => Some(result),
+            }
+        })
+        .collect()
+}
+
+pub fn symlink_metadata(path: &Path) -> io::Result<cap_std::fs::Metadata> {
+    let (dir, name) = parent(path, false)?;
+    dir.symlink_metadata(name)
+}
+
 pub fn read_dir_names(path: &Path) -> io::Result<Vec<std::ffi::OsString>> {
     let (dir, name) = parent(path, false)?;
     dir.open_dir_nofollow(name)?
@@ -336,8 +359,39 @@ pub fn write(path: &Path, content: &[u8]) -> io::Result<()> {
 }
 
 pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
+    replace_in_parent(path, content, false)
+}
+
+/// Atomically replace an existing regular file and keep its permissions.
+pub fn replace_regular(path: &Path, content: &[u8]) -> io::Result<()> {
+    replace_in_parent(path, content, true)
+}
+
+fn replace_in_parent(path: &Path, content: &[u8], existing_only: bool) -> io::Result<()> {
     use std::io::Write;
-    let (dir, name) = parent(path, true)?;
+    let (dir, name) = parent(path, !existing_only)?;
+    let permissions = if existing_only {
+        let metadata = dir.symlink_metadata(name)?;
+        if !metadata.is_file() {
+            return Err(invalid());
+        }
+        let permissions = metadata.permissions();
+        #[cfg(windows)]
+        if permissions.readonly() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The file is read-only.",
+            ));
+        }
+        #[cfg(unix)]
+        let permissions = {
+            use cap_std::fs::PermissionsExt;
+            cap_std::fs::Permissions::from_mode(permissions.mode() & 0o777)
+        };
+        Some(permissions)
+    } else {
+        None
+    };
     let temp = format!(".mh-config-{}", uuid::Uuid::new_v4().simple());
     let mut options = OpenOptions::new();
     options
@@ -350,7 +404,12 @@ pub fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
         options.mode(0o600);
     }
     let mut file = dir.open_with(&temp, &options)?;
-    let result = file.write_all(content).and_then(|()| file.sync_all());
+    let result = file.write_all(content).and_then(|()| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    });
     drop(file);
     let result = result.and_then(|()| dir.rename(&temp, &dir, name));
     if result.is_err() {

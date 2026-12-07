@@ -185,6 +185,7 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("conflict.txt"), "original").unwrap();
     std::fs::write(root.join("tracked.txt"), "original tracked").unwrap();
+    std::fs::write(root.join("inline.txt"), "initial SSH text").unwrap();
     std::fs::write(root.join("fixture-ssh-resolution"), "executor").unwrap();
     std::fs::write(root.join("shared.bin"), b"before\0after\n").unwrap();
     init_git_repo(&root).await.unwrap();
@@ -298,6 +299,35 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
         .await
         .git
         .sync_idle_worktrees_after_merge = false;
+    let inline_file = format!("{base}/api/sessions/{}/files/inline.txt", session.id);
+    let current = successful_ssh_json(
+        http.get(format!("{inline_file}?edit=true"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let updated = successful_ssh_json(
+        http.put(&inline_file)
+            .json(&json!({"content": "SSH edit", "expected_etag": current["etag"]}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(updated["commit"].as_str().is_some());
+    assert_eq!(
+        tokio::fs::read_to_string(checkout.join("inline.txt"))
+            .await
+            .unwrap(),
+        "SSH edit"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(root.join("inline.txt"))
+            .await
+            .unwrap(),
+        "initial SSH text"
+    );
     engine.config.write().await.memory.curation_mode = "deterministic".into();
     let mut events = engine.events_tx.subscribe();
     let pending = tokio::spawn({
@@ -1925,6 +1955,38 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
             .await
             .unwrap();
     }
+    let file = mh_core::ChatAttachment {
+        id: "att_fixture_fork".into(),
+        filename: "notes.txt".into(),
+        mime_type: "text/plain".into(),
+        bytes: b"reference notes".to_vec(),
+        text_excerpt: Some("reference notes".into()),
+    };
+    let attached = engine
+        .store
+        .append_message_with_attachments(
+            mh_store::NewMessageParams {
+                id: None,
+                session_id: source_id.into(),
+                chain_id: "attachment_fixture".into(),
+                parent_msg_id: None,
+                sender_kind: mh_core::SenderKind::User,
+                sender_id: "user".into(),
+                recipients: vec![],
+                kind: MessageKind::Text,
+                content: String::new(),
+                turn_id: None,
+                metadata: json!({}),
+            },
+            &[],
+            &[(file, "digest".into())],
+        )
+        .unwrap();
+    let (prompt, _) = engine
+        .store
+        .list_prompt_messages(source_id, Some(attached.seq - 1), 10)
+        .unwrap();
+    assert_eq!(prompt[0].id, attached.id);
     http.patch(format!("{base}/api/sessions/{source_id}"))
         .json(&json!({"pinned":true,"guidance_mode":"interrupt"}))
         .send()
@@ -1999,6 +2061,41 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
             );
         }
     }
+    let copy = copied
+        .iter()
+        .find(|row| row.metadata["attachments"].is_array())
+        .unwrap();
+    let copied_attachment = copy.metadata["attachments"][0]["id"].as_str().unwrap();
+    assert_ne!(copied_attachment, "att_fixture_fork");
+    let url = format!(
+        "{base}/api/sessions/{fork_id}/messages/{}/attachments/{copied_attachment}",
+        copy.id
+    );
+    let downloaded = http
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(downloaded.headers()["content-disposition"], "attachment");
+    assert_eq!(downloaded.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(downloaded.text().await.unwrap(), "reference notes");
+    assert!(
+        engine
+            .store
+            .attachment_page(source_id, copied_attachment, 0, 8)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        engine
+            .store
+            .attachment_page(fork_id, copied_attachment, 1, 4)
+            .unwrap()
+            .unwrap()["next_offset_bytes"],
+        5
+    );
     let anchor = &original[0];
     let earlier = successful_ssh_json(
         http.post(format!(
@@ -2092,6 +2189,15 @@ async fn fork_copies_transcript_and_preserves_supported_native_contexts_in_new_w
 
 #[tokio::test]
 async fn interrupt_guidance_cancels_only_the_addressed_agent() {
+    assert_only_addressed_agent_is_cancelled(false).await;
+}
+
+#[tokio::test]
+async fn stop_agent_cancels_only_the_addressed_agent() {
+    assert_only_addressed_agent_is_cancelled(true).await;
+}
+
+async fn assert_only_addressed_agent_is_cancelled(use_stop_endpoint: bool) {
     let (base, engine, server, _tmp, _) = start_test_server_with_paths().await;
     let http = reqwest::Client::new();
     let created: Value = http
@@ -2106,13 +2212,15 @@ async fn interrupt_guidance_cancels_only_the_addressed_agent() {
         .await
         .unwrap();
     let sid = created["session"]["id"].as_str().unwrap();
-    http.patch(format!("{base}/api/sessions/{sid}"))
-        .json(&json!({"guidance_mode":"interrupt"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    if !use_stop_endpoint {
+        http.patch(format!("{base}/api/sessions/{sid}"))
+            .json(&json!({"guidance_mode":"interrupt"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
     let messages = format!("{base}/api/sessions/{sid}/messages");
     http.post(&messages)
         .json(&json!({"content":"@codex [MOCK:ASK_USER]"}))
@@ -2145,6 +2253,28 @@ async fn interrupt_guidance_cancels_only_the_addressed_agent() {
     })
     .await
     .unwrap();
+    if use_stop_endpoint {
+        let result = http
+            .post(format!("{base}/api/sessions/{sid}/cancel"))
+            .json(&json!({"handle":"codex"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        assert_eq!(result.json::<Value>().await.unwrap()["cancelled"], true);
+        for question in &questions {
+            let expected = if question.sender_id == "codex" {
+                "cancel"
+            } else {
+                "pending"
+            };
+            assert_eq!(
+                engine.store.get_message(&question.id).unwrap().metadata["question_state"],
+                expected
+            );
+        }
+    }
     http.post(&messages)
         .json(&json!({"content":"@codex [MOCK:REPLY text=\"New guidance received\"]"}))
         .send()
@@ -2952,6 +3082,27 @@ async fn export_and_cross_session_read_use_explicit_session_references() {
     let exported: Value = exported.json().await.unwrap();
     assert_eq!(exported["format"], "meta-harness.session");
     assert_eq!(exported["messages"][0]["content"], "Earlier review note");
+
+    let markdown = http
+        .get(format!(
+            "{base}/api/sessions/{target}/export?format=markdown"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        markdown.headers()[reqwest::header::CONTENT_TYPE],
+        "text/markdown; charset=utf-8"
+    );
+    assert_eq!(
+        markdown.headers()[reqwest::header::CONTENT_DISPOSITION],
+        "attachment; filename=\"meta-harness-session.md\""
+    );
+    let markdown = markdown.text().await.unwrap();
+    assert!(markdown.starts_with("# Earlier review\n"));
+    assert!(markdown.contains("Earlier review note"));
     switch.supervisor.shutdown_all().await;
     server.abort();
 }
@@ -4235,6 +4386,69 @@ async fn runtime_reaper_waits_for_the_mock_acp_client_to_hibernate() {
     assert!(engine.supervisor.hibernate_member(sid, "codex").await);
     assert_eq!(engine.reap_idle_runtimes().await, 1);
     assert!(engine.get_runtime(sid).await.is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn shared_workspace_file_save_waits_for_a_running_agent() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    engine.config.write().await.memory.curation_mode = "deterministic".into();
+    let root = temp.path().join("shared-edit");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("notes.txt"), "before").unwrap();
+    let project = engine
+        .store
+        .upsert_project("Shared edits", root.to_str().unwrap(), false)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(http.post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"isolation_mode":"shared_cwd","members":[{"handle":"codex","adapter_id":"codex"}]}))
+        .send().await.unwrap()).await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let save = || {
+        http.put(format!("{base}/api/sessions/{sid}/files/notes.txt"))
+            .json(&json!({"content":"after"}))
+            .send()
+    };
+    let runtime = engine.runtime(sid).await.unwrap();
+    let gate = temp.path().join("release-shared-turn");
+    let turn = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let sid = sid.to_owned();
+        let task = task_for(
+            "codex",
+            &format!(r#"[MOCK:SLEEP ms="60000" until="{}"]"#, gate.display()),
+        );
+        async move {
+            engine
+                .execute_member_turn(&sid, "shared-edit", task, TurnPurpose::Normal)
+                .await
+        }
+    });
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while runtime.try_lock_shared_workspace().is_ok() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let busy = save().await.unwrap();
+    assert_eq!(busy.status(), reqwest::StatusCode::CONFLICT);
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "before"
+    );
+    std::fs::write(gate, "").unwrap();
+    tokio::time::timeout(FIXTURE_TIMEOUT, turn)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    successful_ssh_json(save().await.unwrap()).await;
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "after"
+    );
     server.abort();
 }
 
@@ -6256,6 +6470,7 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
     let root = temp.path().join("virtual-project");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("tracked.txt"), "primary").unwrap();
+    std::fs::write(root.join("inline.txt"), "initial virtual text").unwrap();
     init_git_repo(&root).await.unwrap();
     git_config(&root, &["--local", "fsmonitor.allowRemote", "false"]).await;
     let project = engine
@@ -6287,6 +6502,36 @@ async fn virtual_worktree_tracks_git_changes_through_the_loopback_fsmonitor() {
     let checkout =
         std::path::PathBuf::from(created["session"]["integration_wt_path"].as_str().unwrap());
     assert!(mh_acp::virtual_worktrees::workspace(&checkout).is_some());
+    let inline_file = format!("{base}/api/sessions/{sid}/files/inline.txt");
+    let current = successful_ssh_json(
+        http.get(format!("{inline_file}?edit=true"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let updated = successful_ssh_json(
+        http.put(&inline_file)
+            .json(&json!({"content": "virtual edit", "expected_etag": current["etag"]}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(updated["commit"].as_str().is_some());
+    assert_eq!(
+        tokio::fs::read_to_string(checkout.join("inline.txt"))
+            .await
+            .unwrap(),
+        "virtual edit"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(root.join("inline.txt"))
+            .await
+            .unwrap(),
+        "initial virtual text"
+    );
+
     let checkout_config =
         git_config(&checkout, &["--worktree", "--get", "fsmonitor.allowRemote"]).await;
     assert_eq!(
@@ -9824,21 +10069,32 @@ async fn side_chat_uses_parent_checkout_and_reads_live_parent_activity() {
             .any(|session| session["id"] == child_id)
     );
 
+    let attachment = mh_core::ChatAttachment {
+        id: "att_parent_chat".into(),
+        filename: "parent.txt".into(),
+        mime_type: "text/plain".into(),
+        bytes: b"abcde".to_vec(),
+        text_excerpt: Some("abcde".into()),
+    };
     let latest = engine
         .store
-        .append_message(mh_store::NewMessageParams {
-            id: None,
-            session_id: parent_id.into(),
-            chain_id: "side-parent".into(),
-            parent_msg_id: None,
-            sender_kind: mh_core::SenderKind::User,
-            sender_id: "user".into(),
-            recipients: Vec::new(),
-            kind: mh_core::MessageKind::Text,
-            content: "Added after the side chat opened".into(),
-            turn_id: None,
-            metadata: json!({}),
-        })
+        .append_message_with_attachments(
+            mh_store::NewMessageParams {
+                id: None,
+                session_id: parent_id.into(),
+                chain_id: "side-parent".into(),
+                parent_msg_id: None,
+                sender_kind: mh_core::SenderKind::User,
+                sender_id: "user".into(),
+                recipients: Vec::new(),
+                kind: mh_core::MessageKind::Text,
+                content: "Added after the side chat opened".into(),
+                turn_id: None,
+                metadata: json!({}),
+            },
+            &[],
+            &[(attachment, "digest".into())],
+        )
         .unwrap();
     let trajectory = engine
         .store
@@ -9904,6 +10160,14 @@ async fn side_chat_uses_parent_checkout_and_reads_live_parent_activity() {
         .await
         .unwrap();
     assert!(!workspace.join("denied-from-side.txt").exists());
+    let (_, reply) = engine.execute_member_turn(
+        child_id,
+        "side-parent-attachment",
+        task_for("codex", r#"[MOCK:MCP tool="attachment_read" args={"attachment_id":"att_parent_chat","offset_bytes":1,"max_bytes":2}]"#),
+        TurnPurpose::Normal,
+    ).await.unwrap();
+    assert!(reply.starts_with("MCP attachment_read ok: "), "{reply}");
+    assert!(reply.contains("YmM="), "{reply}");
     assert_eq!(
         engine.store.get_trajectory(&turn_id).unwrap().session_id,
         child_id

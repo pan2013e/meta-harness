@@ -116,6 +116,12 @@ impl ProcessTreeGuard {
         }
     }
 
+    /// Disarm after reaping a command whose invocation cannot leave descendants.
+    #[cfg(unix)]
+    pub fn disarm(&mut self) {
+        self.pgid = None;
+    }
+
     pub fn kill_tree(&mut self) {
         self.terminate_tree(false);
     }
@@ -139,9 +145,8 @@ impl ProcessTreeGuard {
         #[cfg(unix)]
         {
             if let Some(pgid) = self.pgid.take() {
-                // SAFETY: `pgid` was created via `process_group(0)` matching the child PID.
-                unsafe {
-                    libc::killpg(pgid, libc::SIGTERM);
+                if !signal_group_for_shutdown(pgid) {
+                    return;
                 }
                 let escalate = move || {
                     std::thread::sleep(std::time::Duration::from_millis(120));
@@ -160,6 +165,13 @@ impl ProcessTreeGuard {
     }
 }
 
+#[cfg(unix)]
+fn signal_group_for_shutdown(pgid: libc::pid_t) -> bool {
+    // SAFETY: The caller supplies a positive PGID that was created via process_group(0).
+    let result = unsafe { libc::killpg(pgid, libc::SIGTERM) };
+    result != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
 impl Drop for ProcessTreeGuard {
     fn drop(&mut self) {
         self.kill_tree();
@@ -174,5 +186,15 @@ impl Drop for ProcessTreeGuard {
                 self.job = std::ptr::null_mut();
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    #[test]
+    fn missing_process_group_skips_escalation() {
+        assert!(!signal_group_for_shutdown(libc::pid_t::MAX));
     }
 }

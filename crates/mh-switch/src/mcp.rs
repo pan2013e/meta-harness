@@ -32,6 +32,7 @@ impl SwitchToolScope {
                 tool,
                 "chat_list_peers"
                     | "chat_read_messages"
+                    | "attachment_read"
                     | "trajectory_list"
                     | "trajectory_read"
                     | "whiteboard_list"
@@ -73,6 +74,7 @@ impl SwitchToolScope {
 const SWITCH_TOOL_NAMES: &[&str] = &[
     "chat_list_peers",
     "chat_read_messages",
+    "attachment_read",
     "chat_send_message",
     "user_ask_question",
     "session_read",
@@ -146,6 +148,19 @@ pub fn list_switch_tools() -> Vec<Value> {
                     "question": { "type": "string" },
                     "options": { "type": "array", "items": { "type": "string" }, "maxItems": 8 }
                 }, "required": ["question"], "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "attachment_read",
+            "description": "Read a bounded page of an attachment shared in this chat as Base64.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "attachment_id": {"type": "string"},
+                    "offset_bytes": {"type": "integer", "minimum": 0},
+                    "max_bytes": {"type": "integer", "minimum": 1, "maximum": 16384}
+                },
+                "required": ["attachment_id"]
             }
         }),
         json!({
@@ -383,6 +398,7 @@ pub async fn execute_mcp_tool(
     let active_turn = if matches!(
         tool_name,
         "chat_send_message"
+            | "attachment_read"
             | "peer_consult"
             | "user_ask_question"
             | "memory_record_fact"
@@ -468,6 +484,33 @@ pub async fn execute_mcp_tool(
             )
             .map_err(SwitchError::Validation)?;
             Ok(json!(engine.ask_user(session_id, caller, question).await?))
+        }
+        "attachment_read" => {
+            let id = args
+                .get("attachment_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| SwitchError::Validation("attachment_id is required.".into()))?;
+            let range = |key: &str, default: u32| -> Result<u32, SwitchError> {
+                args.get(key).map_or(Ok(default), |value| {
+                    value
+                        .as_u64()
+                        .and_then(|value| u32::try_from(value).ok())
+                        .ok_or_else(|| SwitchError::Validation(format!("Invalid {key}.")))
+                })
+            };
+            let offset = range("offset_bytes", 0)?;
+            let limit = range("max_bytes", 16 * 1024)?;
+            for source in std::iter::once(&session).chain(parent.as_ref()) {
+                if let Some(page) = engine
+                    .store
+                    .attachment_page(&source.id, id, offset, limit)?
+                {
+                    return Ok(page);
+                }
+            }
+            Err(SwitchError::NotFound(
+                "Attachment not found in this chat.".into(),
+            ))
         }
         "session_read" => {
             let target = args

@@ -139,7 +139,9 @@ pub async fn open(
     let path = target.split_once('#').map_or(target, |(path, _)| path);
     if !path.starts_with('/')
         || path.starts_with("//")
+        || !rewrite::safe_path(target)
         || target.contains('\\')
+        || target.chars().any(char::is_control)
         || target.len() > 4096
         || path.parse::<axum::http::uri::PathAndQuery>().is_err()
     {
@@ -433,11 +435,14 @@ async fn proxy(
         .get(header::LOCATION)
         .and_then(|value| value.to_str().ok())
     {
+        if !rewrite::safe_path(location) {
+            return unavailable();
+        }
         if let Some(location) = rewrite::resource_url(location, port, &prefix)
             && let Ok(value) = HeaderValue::from_str(&location)
         {
             headers.insert(header::LOCATION, value);
-        } else if reqwest::Url::parse(location).is_ok_and(|url| rewrite::loopback(&url)) {
+        } else if rewrite::absolute_url(location).is_some_and(|url| rewrite::loopback(&url)) {
             return unavailable();
         }
     }

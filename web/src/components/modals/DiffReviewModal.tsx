@@ -1,3 +1,4 @@
+import { FileDiffPanel } from "./FileDiffPanel";
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { useEffect, useMemo, useState } from "react";
@@ -19,7 +20,7 @@ import { useAppStore } from "../../store/useAppStore";
 import type { PromoteMode, SessionDiffReport } from "../../types/api";
 import { DiffViewer, parseUnifiedDiff } from "../common/DiffViewer";
 
-export function DiffReviewModal({ onClose }: { onClose: () => void }) {
+export function DiffReviewModal({ onClose, docked = false, visible = true }: { onClose: () => void; docked?: boolean; visible?: boolean }) {
   const {
     activeSession,
     sessionDiff,
@@ -42,12 +43,13 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
     [sessionDiff?.unified_diff]
   );
   useEffect(() => {
+    if (!visible) return;
     const onFocus = () => {
       if (!promoting && useAppStore.getState().sessionDiffStatus !== "loading") void refreshSessionDiff();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshSessionDiff, promoting]);
+  }, [refreshSessionDiff, promoting, visible]);
 
   if (!activeSession) return null;
 
@@ -86,9 +88,8 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  return (
-    <ModalDialog label={"Review Changes"} className="max-w-5xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
-      <div className="flex h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
+  const panel = (
+      <div className={`flex min-h-0 min-w-0 flex-col overflow-hidden ${docked ? "flex-1" : "h-[calc(var(--workspace-height,100dvh)*0.84)]"}`}>
         {/* Header */}
         <header className="@container relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-elevated/60 px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
@@ -202,13 +203,14 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
           </div>
         )}
         {promotionError && promotionError !== blockedReason && <p role="alert" className="border-b border-neg/30 bg-neg-soft px-5 py-2 text-xs text-neg">{promotionError}</p>}
-        {ready && sessionDiff?.truncated && (
+        {ready && sessionDiff?.truncated && !sessionDiff.files && (
           <p role="status" className="border-b border-warn/30 bg-warn-soft px-5 py-2 text-xs text-warn">
             Only part of the diff fits in this preview. The totals above include all changes.
           </p>
         )}
 
         {/* 2-Column Body: File Sidebar + Diff Pane */}
+        {sessionDiff?.files ? <FileDiffPanel key={activeSession.id} sessionId={activeSession.id} files={sessionDiff.files} /> : (
         <div className="flex-1 flex min-h-0">
           {ready && sections.length > 0 && (
             <nav
@@ -293,8 +295,9 @@ export function DiffReviewModal({ onClose }: { onClose: () => void }) {
               <DiffViewer parsedSections={sections} selectedFile={selectedFile} />
             )}
           </div>
-        </div>
+        </div>)}
       </div>
-    </ModalDialog>
   );
+  return docked ? panel : <ModalDialog label="Review Changes"
+    className="max-w-5xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>{panel}</ModalDialog>;
 }

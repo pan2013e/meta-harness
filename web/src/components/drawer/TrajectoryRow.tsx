@@ -169,6 +169,16 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     return <div className="px-3 py-2 text-ink-soft">Loaded skill {String(payload.skill_name ?? payload.skill_id ?? "")}</div>;
   }
   const plan = event.event_kind === "plan" && Array.isArray(payload.entries) ? payload.entries.map(asRecord) : null;
+  if (event.event_kind === "thought" && typeof payload.text === "string") {
+    const text = payload.text.trim();
+    return <details className="group rounded px-3 py-2 text-xs text-ink-soft">
+      <summary className="cursor-pointer">
+        <span className="font-medium text-ink-muted">{payload.kind === "narration" ? "Progress note" : "Reasoning"}</span>
+        <span className="mt-0.5 line-clamp-2 break-words group-open:hidden">{text}</span>
+      </summary>
+      <div className="mt-1.5"><MarkdownBlock content={text} sessionId={sessionId} /></div>
+    </details>;
+  }
   const label = payload.kind === "network" ? "Connection"
     : payload.kind === "narration" ? "Progress note" : event.event_kind.replaceAll("_", " ");
   return (

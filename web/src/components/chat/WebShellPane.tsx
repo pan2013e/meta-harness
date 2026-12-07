@@ -1,13 +1,14 @@
-import { useShallow } from "zustand/react/shallow";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PromptEcho } from "./promptEcho";
 import { LoadingRows } from "../common/LoadingRows";
 import type { Terminal as XTerm } from "@xterm/xterm";
-import { Clipboard, Copy, Keyboard, Loader2, Plus, RotateCw, X } from "lucide-react";
+import type { SearchAddon as TerminalSearchAddon } from "@xterm/addon-search";
+import { Clipboard, Copy, Search, Keyboard, Loader2, Plus, RotateCw, X } from "lucide-react";
 import { closePty, ptyWsUrl } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
 import { useAppStore } from "../../store/useAppStore";
+import { useEffectiveTheme } from "../common/useEffectiveTheme";
 import type { SessionMember, ThemeId } from "../../types/api";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { ModalDialog } from "../modals/ModalDialog";
@@ -69,6 +70,11 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
+  const searchRef = useRef<TerminalSearchAddon>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  useEffect(() => { if (searchOpen) searchInput.current?.focus(); }, [searchOpen]);
   const resizeRef = useRef<(() => void) | null>(null);
   const retryRef = useRef<(() => void) | null>(null);
   const interactiveSocket = useRef<WebSocket | null>(null);
@@ -244,7 +250,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
       if (disposed) return;
       connect();
       try {
-        const { Terminal, FitAddon } = await preloadTerminal();
+        const { Terminal, FitAddon, SearchAddon, WebLinksAddon } = await preloadTerminal();
         if (disposed) return;
         const terminal = new Terminal({
           cursorBlink: true, disableStdin: interactiveSocket.current === null,
@@ -254,12 +260,28 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           theme: getXtermTheme(latest.current.theme),
         });
         termRef.current = term = terminal;
-        const fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host);
+        const fit = new FitAddon();
+        const search = new SearchAddon();
+        searchRef.current = search;
+        terminal.loadAddon(search);
+        terminal.loadAddon(new WebLinksAddon((_event, target) => {
+          try {
+            const url = new URL(target);
+            if (["http:", "https:"].includes(url.protocol)) window.open(url.href, "_blank", "noopener,noreferrer");
+          } catch { /* Ignore malformed links in terminal output. */ }
+        }));
+        terminal.loadAddon(fit);
+        terminal.open(host);
         if (latest.current.touchKeyboard) terminal.textarea?.setAttribute("inputmode", "none");
         terminal.onSelectionChange(() => setHasSelection(terminal.hasSelection()));
         terminal.attachCustomKeyEventHandler(event => {
           if (event.type !== "keydown" || event.altKey || !(event.ctrlKey || event.metaKey)) return true;
           const key = event.key.toLowerCase();
+          if (key === "f" && event.shiftKey) {
+            event.preventDefault();
+            setSearchOpen(true);
+            return false;
+          }
           if (key === "c" && (event.shiftKey || terminal.hasSelection())) {
             event.preventDefault();
             void copy(terminal.getSelection());
@@ -349,6 +371,20 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           aria-label="Reconnect" title={notice || "Reconnect"} className="terminal-toolbar-button text-brand-ink">
           <RotateCw aria-hidden="true" className="h-3.5 w-3.5" /><span className="hidden lg:inline">Reconnect</span>
         </button>}
+        <button type="button" className="terminal-toolbar-button" aria-label="Search terminal output"
+          title="Search terminal output (Ctrl/⌘ Shift F)" disabled={!rendered} onClick={() => setSearchOpen((open) => !open)}>
+          <Search size={14} />
+        </button>
+        <button type="button" className="terminal-toolbar-button" disabled={!rendered}
+          onClick={() => termRef.current?.clear()}>Clear</button>
+        <button type="button" className="terminal-toolbar-button" disabled={!hasSelection} onClick={() => {
+          const selection = termRef.current?.getSelection().slice(0, 12_000) ?? "";
+          if (!selection) return;
+          const fence = "`".repeat(Math.max(3, ...Array.from(selection.matchAll(/`+/g), ([run]) => run.length + 1)));
+          void useAppStore.getState().openSessionTab(sessionId).then(() => {
+            useAppStore.getState().insertComposerText(`${fence}text\n${selection}\n${fence}`);
+          });
+        }}>Send selection to chat</button>
         {!touchKeyboard && <button type="button" aria-label={terminalKeyLabel(interruptKey)} title={terminalKeyLabel(interruptKey)}
           className="terminal-toolbar-button hidden lg:inline-flex" disabled={!canType} onClick={() => sendKey(interruptKey)}>Ctrl+C</button>}
         <button type="button" aria-label={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"}
@@ -373,6 +409,22 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           <Clipboard aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
     </>, toolbar)}
+    {searchOpen && <form className="flex items-center gap-2 border-b border-line p-2" onSubmit={(event) => {
+      event.preventDefault(); if (searchText) searchRef.current?.findNext(searchText);
+    }}>
+      <input ref={searchInput} type="search" value={searchText} className="settings-input w-40"
+        aria-label="Search terminal buffer" onChange={(event) => {
+          const query = event.currentTarget.value;
+          setSearchText(query);
+          if (query) searchRef.current?.findNext(query, { incremental: true });
+          else termRef.current?.clearSelection();
+        }} onKeyDown={(event) => {
+          if (event.key === "Escape") { setSearchOpen(false); termRef.current?.focus(); }
+          if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); searchRef.current?.findPrevious(searchText); }
+        }} />
+      <button type="submit" className="terminal-toolbar-button">Next</button>
+      <button type="button" className="terminal-toolbar-button" onClick={() => setSearchOpen(false)}>Close search</button>
+    </form>}
     {failure && <p role="alert" className="p-3 text-sm text-ink-muted">{failure}</p>}
     <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="relative min-h-0 w-full flex-1 px-2 py-1.5"
       onPointerDownCapture={event => { if (touchKeyboard && event.pointerType === "touch" && canType) setKeyboardOpen(true); }}
@@ -428,14 +480,13 @@ export const WebShellPane = memo(function WebShellPane({
   members: SessionMember[];
   onEmpty: () => void;
 }) {
-  const { probes, theme } = useAppStore(useShallow((state) => ({
-    probes: state.probes,
-    theme: state.theme,
-  })));
+  const probes = useAppStore((state) => state.probes);
+  const theme = useEffectiveTheme();
   const remote = useAppStore(s => s.remoteAccess);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const seqRef = useRef(1);
   const workspaceLabel = shared ? "Workspace" : "Integration";
+  const [rename, setRename] = useState<{ id: string; label: string } | null>(null);
   const [tabs, setTabs] = useState<TerminalTab[]>([
     { id: "tab_1", label: workspaceLabel, target: null, status: "connecting" },
   ]);
@@ -484,6 +535,21 @@ export const WebShellPane = memo(function WebShellPane({
       hidden={!visible}
       className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
+      {rename && <ModalDialog label="Rename terminal tab" onClose={() => setRename(null)}
+        className="max-w-sm rounded-xl border border-line bg-panel shadow-xl">
+        <form className="space-y-3 p-4" onSubmit={(event) => {
+          event.preventDefault();
+          const label = rename.label.trim();
+          if (label) setTabs((previous) => previous.map((tab) => tab.id === rename.id ? { ...tab, label } : tab));
+          setRename(null);
+        }}>
+          <label className="block text-xs">Terminal tab name
+            <input autoFocus maxLength={60} className="settings-input mt-1 w-full" value={rename.label}
+              onChange={(event) => setRename({ ...rename, label: event.currentTarget.value })} />
+          </label>
+          <button type="submit" className="settings-button" disabled={!rename.label.trim()}>Save name</button>
+        </form>
+      </ModalDialog>}
       <header className="relative flex shrink-0 items-center gap-1 border-b border-line bg-elevated/70 px-1.5 sm:gap-2 sm:px-3">
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
@@ -509,6 +575,7 @@ export const WebShellPane = memo(function WebShellPane({
                     aria-pressed={isActive}
                     onClick={() => setActiveTabId(tab.id)}
                     title={tab.cwd ?? tab.label}
+                    onDoubleClick={() => setRename({ id: tab.id, label: tab.label })}
                     className="inline-flex min-h-7 items-center gap-1 sm:gap-1.5"
                   >
                     <span

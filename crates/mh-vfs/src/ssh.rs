@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use mh_core::process::{ProcessTreeGuard, prepare_isolated_command};
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
     sync::Mutex,
 };
@@ -524,6 +524,22 @@ impl SshRemoteSource {
     }
 
     pub async fn run(&self, script: &str) -> Result<SshOutput, VfsError> {
+        self.run_with_limit(script, usize::MAX).await
+    }
+
+    /// Drain the complete framed response and keep only the requested stdout prefix.
+    pub async fn run_prefix(
+        &self,
+        script: &str,
+        limit: usize,
+    ) -> Result<(SshOutput, bool), VfsError> {
+        let mut output = self.run_with_limit(script, limit.saturating_add(2)).await?;
+        let truncated = output.bytes.len() > limit;
+        output.bytes.truncate(limit);
+        Ok((output, truncated))
+    }
+
+    async fn run_with_limit(&self, script: &str, limit: usize) -> Result<SshOutput, VfsError> {
         let mut slot = self.control.lock().await;
         let mut control = if let Some(mut control) = slot.take()
             && control.child.try_wait()?.is_none()
@@ -535,7 +551,7 @@ impl SshRemoteSource {
         // If the caller is cancelled, drop the framing state and child together.
         let output = tokio::time::timeout(
             Duration::from_secs(45),
-            control.run(script, &self.endpoint.target),
+            control.run(script, &self.endpoint.target, limit),
         )
         .await
         .map_err(|_| {
@@ -647,7 +663,12 @@ impl Control {
         })
     }
 
-    async fn run(&mut self, script: &str, target: &str) -> Result<SshOutput, VfsError> {
+    async fn run(
+        &mut self,
+        script: &str,
+        target: &str,
+        limit: usize,
+    ) -> Result<SshOutput, VfsError> {
         let marker = format!("mh-{}:", uuid::Uuid::new_v4().simple());
         let terminator = format!("\n{marker}\n");
         let request = format!(
@@ -661,7 +682,7 @@ impl Control {
         // diagnostics or the command may fill either pipe before it exits.
         let (sent, output, error) = tokio::join!(
             write,
-            Self::read_output(&mut self.output, marker.as_bytes()),
+            Self::read_output(&mut self.output, marker.as_bytes(), limit),
             Self::read_error(&mut self.error, terminator.as_bytes()),
         );
         let (stderr, complete) = error?;
@@ -683,26 +704,60 @@ impl Control {
     }
 
     async fn read_output(
-        output: &mut BufReader<ChildStdout>,
+        output: &mut (impl AsyncBufRead + Unpin),
         marker: &[u8],
+        limit: usize,
     ) -> Result<Option<(i32, Vec<u8>)>, VfsError> {
         let mut bytes = Vec::new();
-        let mut line = Vec::new();
+        let mut prefix = Vec::new();
+        let mut frame_separator = false;
+        let mut discarded = false;
+        let mut capture = |bytes: &mut Vec<u8>, chunk: &[u8]| {
+            let count = chunk.len().min(limit.saturating_sub(bytes.len()));
+            bytes.extend_from_slice(&chunk[..count]);
+            discarded |= count < chunk.len();
+        };
         loop {
-            if output.read_until(b'\n', &mut line).await? == 0 {
+            prefix.clear();
+            // A PID-independent status marker and its signed integer fit here.
+            let count = (&mut *output)
+                .take((marker.len() + 16) as u64)
+                .read_until(b'\n', &mut prefix)
+                .await?;
+            if count == 0 {
                 return Ok(None);
             }
-            if let Some(code) = line.strip_prefix(marker) {
+            if let Some(code) = prefix.strip_prefix(marker) {
+                if !frame_separator || !code.ends_with(b"\n") {
+                    return Err(VfsError::Ssh("Incomplete SSH frame.".into()));
+                }
                 let code = String::from_utf8_lossy(code)
                     .trim()
                     .parse::<i32>()
                     .map_err(|_| VfsError::Ssh("Invalid SSH command status.".into()))?;
-                if bytes.pop() != Some(b'\n') {
-                    return Err(VfsError::Ssh("Incomplete SSH frame.".into()));
+                if !discarded {
+                    bytes.pop(); // Drop the newline written before the status marker.
                 }
                 return Ok(Some((code, bytes)));
             }
-            bytes.append(&mut line);
+            capture(&mut bytes, &prefix);
+            if !prefix.ends_with(b"\n") {
+                // Git can emit an arbitrarily long line. Drain it without allocating it.
+                loop {
+                    let chunk = output.fill_buf().await?;
+                    if chunk.is_empty() {
+                        return Ok(None);
+                    }
+                    let newline = chunk.iter().position(|byte| *byte == b'\n');
+                    let count = newline.map_or(chunk.len(), |index| index + 1);
+                    capture(&mut bytes, &chunk[..count]);
+                    output.consume(count);
+                    if newline.is_some() {
+                        break;
+                    }
+                }
+            }
+            frame_separator = true;
         }
     }
 
@@ -774,6 +829,7 @@ mod tests {
             .run(
                 "printf 'object\\000name'; printf '%012000d-tail' 0 >&2; exit 9",
                 "offline",
+                usize::MAX,
             )
             .await
             .unwrap();
@@ -782,15 +838,36 @@ mod tests {
         assert_eq!(output.stderr.len(), CONTROL_STDERR_LIMIT);
         assert!(output.stderr.ends_with(b"-tail"));
         assert!(output.checked().unwrap_err().to_string().ends_with("-tail"));
-        let next = control.run("printf 'ready'", "offline").await.unwrap();
+        let next = control
+            .run("printf 'ready'", "offline", usize::MAX)
+            .await
+            .unwrap();
         assert_eq!(next.bytes, b"ready");
         assert!(next.stderr.is_empty());
     }
 
     #[tokio::test]
+    async fn control_drains_large_lines_after_the_prefix_and_keeps_the_exit_status() {
+        let mut control = mock_control("exec sh");
+        let output = control
+            .run("printf 'keep%080000d\\nrest'; exit 12", "offline", 4)
+            .await
+            .unwrap();
+        assert_eq!(output.code, 12);
+        assert_eq!(output.bytes, b"keep");
+        let output = control.run("printf 'next\\n'", "offline", 6).await.unwrap();
+        assert_eq!(output.code, 0);
+        assert_eq!(output.bytes, b"next\n");
+    }
+
+    #[tokio::test]
     async fn control_reports_open_ssh_diagnostics_when_a_channel_cannot_open() {
         let mut control = mock_control("printf 'Host key verification failed.\\n' >&2; exit 255");
-        let error = control.run(":", "test-host").await.unwrap_err().to_string();
+        let error = control
+            .run(":", "test-host", usize::MAX)
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("test-host"), "{error}");
         assert!(error.contains("Host key verification failed"), "{error}");
     }

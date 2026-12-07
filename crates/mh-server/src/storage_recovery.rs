@@ -62,20 +62,20 @@ pub(crate) fn inventory(data: &Path) -> io::Result<RecoveryInventory> {
 
 fn size(path: &Path) -> io::Result<u64> {
     let mut bytes = 0u64;
-    for name in scoped_file::read_dir_names(path)? {
-        let child = path.join(name);
-        let metadata = child.symlink_metadata()?;
-        if storage_link(&metadata) {
-            continue;
+    let mut directories = vec![path.to_owned()];
+    while let Some(directory) = directories.pop() {
+        for name in scoped_file::read_dir_names(&directory)? {
+            let child = directory.join(name);
+            let metadata = child.symlink_metadata()?;
+            if storage_link(&metadata) {
+                continue;
+            }
+            if metadata.is_dir() {
+                directories.push(child);
+            } else if metadata.is_file() {
+                bytes = bytes.saturating_add(metadata.len());
+            }
         }
-        let child_bytes = if metadata.is_dir() {
-            size(&child)?
-        } else if metadata.is_file() {
-            metadata.len()
-        } else {
-            0
-        };
-        bytes = bytes.saturating_add(child_bytes);
     }
     Ok(bytes)
 }

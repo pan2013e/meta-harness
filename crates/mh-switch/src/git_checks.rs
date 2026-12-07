@@ -65,7 +65,7 @@ struct PendingCheck {
 }
 
 impl SwitchEngine {
-    pub(crate) async fn after_integration_commit(
+    pub async fn after_integration_commit(
         self: &Arc<Self>,
         session: &Session,
         chain_id: &str,
@@ -347,19 +347,44 @@ impl SwitchEngine {
         }
         controller.fix_requested = Some(commit_sha.to_owned());
         drop(controller);
-        let excerpt = crate::orchestrator::truncate_str(&check.output_excerpt, 2_000);
+        let excerpt = fenced_check_output(&check.output_excerpt);
         let result = self.handle_user_message_with_overrides(
             session_id,
             format!("@{target} Fix the failed post-merge check for commit {commit_sha}. Review the latest integration changes and address the failure.\n\n{excerpt}"),
             TurnModelSelection::default(),
             Default::default(),
             Vec::new(),
-            UserMessageContext { id: Some(message_id), time_zone: None },
+            UserMessageContext { id: Some(message_id), check_fix: true, ..Default::default() },
         ).await;
         let mut controller = runtime.git_check.lock().await;
         if controller.fix_requested.as_deref() == Some(commit_sha) {
             controller.fix_requested = None;
         }
         result
+    }
+}
+
+fn fenced_check_output(output: &str) -> String {
+    let excerpt = crate::orchestrator::truncate_str(output, 2_000);
+    let longest_run = excerpt
+        .split(|char| char != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(3.max(longest_run + 1));
+    format!("{fence}\n{excerpt}\n{fence}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_output_remains_inside_one_fence() {
+        let excerpt = "report:\n````\n/reports\n```";
+        let fenced = fenced_check_output(excerpt);
+        assert!(fenced.starts_with("`````\n"));
+        assert!(fenced.ends_with("\n`````"));
+        assert!(mh_core::parse_slash_tokens(&fenced).is_empty());
     }
 }

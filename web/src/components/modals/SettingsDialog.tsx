@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
+import type { SessionMember } from "../../types/api";
 import { chatAdapterAvailable, useAppStore, type SettingsSection } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
@@ -791,6 +792,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                         {quota && (
                           <div className="border-t border-line pt-3">
                             <QuotaSnapshotSummary quota={quota} />
+                            <QuotaControls key={probe.adapter_id} quota={quota} />
                           </div>
                         )}
                         {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
@@ -978,7 +980,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               </button>
                               {(m.handle !== m.adapter_id || Boolean(m.persona_prompt)) && (
                                 <button type="button" aria-label={"Remove persona @" + m.handle}
-                                  disabled={saving !== null} onClick={() => void removePersona(m.handle)}
+                                  disabled={saving !== null} onClick={() => {
+                                    if (window.confirm(`Remove @${m.handle} from this session?`)) void removePersona(m.handle);
+                                  }}
                                   className="shrink-0 rounded-lg p-1.5 text-ink-muted hover:bg-neg-soft hover:text-neg">
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -987,6 +991,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                               <PersonaModelFields label={"@" + m.handle} catalog={adapterCatalogs[m.adapter_id]}
                                 model={m.active_model} effort={m.active_effort} disabled={saving !== null}
                                 onChange={(values) => void changePersona(m.handle, values)} />
+                              <MemberIdentityEditor sessionId={activeSession.id} member={m} />
                               <MemberAccessEditor access={m} disabled={saving !== null}
                                 onSave={(access) => updateMemberConfig(m.handle, access)} />
                             </div>
@@ -1037,8 +1042,9 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
                             disabled={saving !== null}
                             onChange={(values) => setPersonaOptions((previous) => ({ ...previous, ...values }))} />
                           <div className="flex gap-2">
-                            <input
-                              type="text"
+                            <textarea
+                              rows={3}
+                              aria-label="Persona guidance"
                               value={personaPrompt}
                               onChange={(e) => setPersonaPrompt(e.target.value)}
                               placeholder="Persona system guidance..."
@@ -1090,4 +1096,77 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       </div>
     </ModalDialog>
   );
+}
+
+function QuotaControls({ quota }: { quota: import("../../types/api").QuotaSnapshot }) {
+  const [saving, setSaving] = useState(false);
+  const [shortWindow, setShortWindow] = useState(quota.source === "user_calibrated" ? String(quota.window_5h_remaining_pct ?? "") : "");
+  const [week, setWeek] = useState(quota.source === "user_calibrated" ? String(quota.weekly_remaining_pct ?? "") : "");
+  const save = async (patch: Parameters<typeof api.updateQuota>[1]) => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const { quota: updated } = await api.updateQuota(quota.adapter_id, patch);
+      useAppStore.getState().handleWsEvent({ type: "quota.updated", snapshot: updated });
+    } catch (error) {
+      reportInAppError(error);
+    } finally { setSaving(false); }
+  };
+  return <div className="mt-2 space-y-2 border-t border-line pt-2 text-xs">
+    <label className="flex items-center gap-2">
+      <input type="checkbox" checked={quota.exact_probe_opt_in} disabled={saving}
+        onChange={(event) => void save({ exact_probe_opt_in: event.currentTarget.checked })} />
+      Use live provider quota
+    </label>
+    <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+      event.preventDefault();
+      void save({ manual_5h_pct: shortWindow ? Number(shortWindow) : null, manual_weekly_pct: week ? Number(week) : null });
+    }}>
+      <label className="space-y-1"><span className="block text-ink-muted">5-hour remaining %</span>
+        <input type="number" min="0" max="100" step="any" value={shortWindow} className="settings-input w-20"
+          onChange={(event) => setShortWindow(event.currentTarget.value)} /></label>
+      <label className="space-y-1"><span className="block text-ink-muted">Weekly remaining %</span>
+        <input type="number" min="0" max="100" step="any" value={week} className="settings-input w-20"
+          onChange={(event) => setWeek(event.currentTarget.value)} /></label>
+      <button type="submit" className="settings-button" disabled={saving}>Save calibration</button>
+    </form>
+  </div>;
+}
+
+function MemberIdentityEditor({ sessionId, member }: { sessionId: string; member: SessionMember }) {
+  const [name, setName] = useState(member.display_name);
+  const [guidance, setGuidance] = useState(member.persona_prompt);
+  const [saving, setSaving] = useState(false);
+  const details = useRef<HTMLDetailsElement>(null);
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.patchMemberConfig(sessionId, member.handle, { display_name: name, persona_prompt: guidance });
+      const state = useAppStore.getState();
+      if (state.activeSession?.id === sessionId) await state.selectSession(sessionId);
+      if (details.current) details.current.open = false;
+    } catch (error) {
+      reportInAppError(error);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return <details ref={details} className="text-xs" onToggle={(event) => {
+    if (event.currentTarget.open) { setName(member.display_name); setGuidance(member.persona_prompt); }
+  }}>
+    <summary className="cursor-pointer text-ink-soft">Edit display name and guidance</summary>
+    <form className="mt-2 space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <label className="block space-y-1">
+        <span>Display name for @{member.handle}</span>
+        <input required maxLength={128} className="settings-input block w-full" value={name}
+          onChange={(event) => setName(event.currentTarget.value)} disabled={saving} />
+      </label>
+      <label className="block space-y-1">
+        <span>Guidance for @{member.handle}</span>
+        <textarea rows={3} maxLength={16000} className="settings-input block w-full" value={guidance}
+          onChange={(event) => setGuidance(event.currentTarget.value)} disabled={saving} />
+      </label>
+      <button type="submit" className="settings-button" disabled={saving || !name.trim()}>Save member details</button>
+    </form>
+  </details>;
 }

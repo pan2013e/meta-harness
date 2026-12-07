@@ -1,5 +1,7 @@
+import { SessionActivityBadge } from "../common/SessionActivityBadge";
+import { saveGeneratedFile } from "../common/FileDownload";
 import { useShallow } from "zustand/react/shallow";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -33,6 +35,8 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import type { Session } from "../../types/api";
 import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
 
+const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
+
 function SshBadge() {
   return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-[10px] text-brand-ink">SSH</span>;
 }
@@ -40,6 +44,9 @@ function SshBadge() {
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
 } = {}) {
+  const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
+  const fileSession = useAppStore((state) => state.activeSession);
+  const [sessionFilter, setSessionFilter] = useState("");
   const {
     projects,
     activeProjectId,
@@ -154,7 +161,8 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 
   const recentProjects = projects.filter(p => p.in_recents !== false);
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
-  const visibleSessions = sessions.filter((s) => !deletingSessionIds.includes(s.id));
+  const visibleSessions = sessions.filter((s) => !deletingSessionIds.includes(s.id) &&
+    s.title.toLowerCase().includes(sessionFilter.trim().toLowerCase()));
   const activeSessions = visibleSessions.filter((s) => s.archived_at == null);
   const archivedSessions = visibleSessions.filter((s) => s.archived_at != null);
   const contextTarget = contextMenu
@@ -382,6 +390,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         )}
       </div>
 
+      {fileSession && fileSession.archived_at == null && <div className="mx-3 flex gap-1 rounded border border-line bg-elevated p-0.5">
+        {(["chats", "files"] as const).map((tab) => <button type="button" key={tab} aria-pressed={sidebarTab === tab}
+          className={`flex-1 rounded px-2 py-1 text-xs capitalize ${sidebarTab === tab ? "bg-panel font-medium" : "text-ink-muted"}`}
+          onClick={() => setSidebarTab(tab)}>{tab}</button>)}
+      </div>}
+      {sidebarTab === "files" && fileSession && fileSession.archived_at == null
+        ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading files…</p>}>
+          <FileTreePane key={fileSession.id} sessionId={fileSession.id} onNavigate={onNavigate} />
+        </Suspense>
+        : <div className="contents">
       {/* Sessions List */}
       <div className="p-3 flex-1 overflow-y-auto space-y-2">
         <div className="flex items-center justify-between">
@@ -398,6 +416,8 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           </button>
         </div>
 
+        <input type="search" aria-label="Filter sessions" placeholder="Filter sessions" value={sessionFilter}
+          onChange={(event) => setSessionFilter(event.currentTarget.value)} className="settings-input w-full" />
         <div className="space-y-1">
           {activeSessions.map((s) => {
             const active = s.id === selectedSessionId;
@@ -435,6 +455,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                   />}
                   {sessionTitle(s)}
                 </button>}
+                <SessionActivityBadge sessionId={s.id} />
 
                 {!isEditing && (
                   <button
@@ -529,15 +550,18 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         )}
       </div>
 
+      </div>}
       <WorkspaceMenu />
-
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}
           label="Session actions"
           onClose={closeContextMenu}
           items={[
-            { label: "Export", icon: Download, href: `/api/sessions/${encodeURIComponent(contextTarget.id)}/export`, download: "meta-harness-session.json" },
+            { label: "Export JSON", icon: Download, action: () => runSessionAction(
+              saveGeneratedFile("meta-harness-session.json", () => api.exportSession(contextTarget.id, "json"))) },
+            { label: "Export Markdown", icon: Download, action: () => runSessionAction(
+              saveGeneratedFile("meta-harness-session.md", () => api.exportSession(contextTarget.id, "markdown"))) },
             {
               label: "Copy Session ID", icon: Copy,
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),

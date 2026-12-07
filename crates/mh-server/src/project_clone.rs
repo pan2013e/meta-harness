@@ -56,6 +56,7 @@ pub async fn clone_project(
         None
     };
     let (source, local) = clone_source(&request.source, state.auth.workspace_root.is_none())?;
+    let allow_ssh = clone_ssh_allowed(&state);
     let destination = clone_path(&state, &request.destination)?;
 
     // Keep a submitted clone consistent if the picker closes or the browser reconnects.
@@ -71,6 +72,7 @@ pub async fn clone_project(
                 branch: None,
                 shallow: false,
                 allow_local: local,
+                allow_ssh,
                 timeout: Duration::from_secs(600),
                 github_cli: github_cli.as_deref(),
             },
@@ -178,20 +180,40 @@ fn clone_source(source: &str, allow_local: bool) -> Result<(String, bool), ApiEr
             return local_source(&path);
         }
     }
-    if let Some((authority, remote_path)) = source.split_once(':') {
-        let (user, host) = authority.split_once('@').unwrap_or(("git", authority));
-        let name = |part: &str| {
-            !part.is_empty()
-                && !part.starts_with('-')
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        };
-        if name(user) && name(host) && !remote_path.is_empty() && !remote_path.starts_with('\\') {
-            return Ok((source.to_owned(), false));
-        }
+    if valid_scp_source(source) {
+        return Ok((source.to_owned(), false));
     }
     Err(invalid())
+}
+
+pub(crate) fn clone_ssh_allowed(state: &AppState) -> bool {
+    ssh_allowed_for_deployment(
+        state.auth.workspace_root.is_some(),
+        std::env::var_os("MH_ALLOW_REMOTE_SSH").as_deref(),
+    )
+}
+
+fn ssh_allowed_for_deployment(remote: bool, opt_in: Option<&std::ffi::OsStr>) -> bool {
+    !remote || opt_in == Some("1".as_ref())
+}
+
+pub(crate) fn valid_scp_source(source: &str) -> bool {
+    let Some((authority, remote_path)) = source.split_once(':') else {
+        return false;
+    };
+    let (user, host) = authority.split_once('@').unwrap_or(("git", authority));
+    let name = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('-')
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    };
+    name(user)
+        && name(host)
+        && !remote_path.is_empty()
+        && !remote_path.starts_with('\\')
+        && !source.chars().any(char::is_control)
 }
 
 fn local_source(path: &Path) -> Result<(String, bool), ApiError> {
@@ -387,6 +409,15 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_clone_requires_exact_ssh_opt_in() {
+        assert!(ssh_allowed_for_deployment(false, None));
+        assert!(ssh_allowed_for_deployment(true, Some("1".as_ref())));
+        for flag in [None, Some("0".as_ref()), Some("true".as_ref())] {
+            assert!(!ssh_allowed_for_deployment(true, flag));
+        }
+    }
 
     #[test]
     fn picker_clone_requires_the_canonical_url_for_the_selected_repository() {

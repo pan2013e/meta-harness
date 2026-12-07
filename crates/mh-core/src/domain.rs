@@ -733,10 +733,26 @@ pub struct PendingPermissionView {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionActivity {
+    pub session_id: String,
+    pub project_id: Option<String>,
+    pub active_turn_count: usize,
+    pub pending_permission_count: usize,
+    pub pending_question_count: usize,
+    pub hop_paused: bool,
+    pub latest_msg_seq: i64,
+}
+
 /// Multiplexed WebSocket event envelope broadcast from `mh-server` to web clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEvent {
+    #[serde(rename = "session.activity_updated")]
+    SessionActivityUpdated {
+        #[serde(flatten)]
+        activity: SessionActivity,
+    },
     #[serde(rename = "git.check_updated")]
     GitCheckUpdated {
         session_id: String,

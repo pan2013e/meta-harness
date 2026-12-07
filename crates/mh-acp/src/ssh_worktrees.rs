@@ -267,6 +267,164 @@ pub(crate) async fn project_checkout(
     })
 }
 
+struct RemoteReview {
+    target: RemotePath,
+    baseline: String,
+    integration: String,
+    snapshot: String,
+    _lock: Option<OwnedMutexGuard<()>>,
+}
+
+impl RemoteReview {
+    async fn open(
+        root: &Path,
+        checkout: &Path,
+        branch: Option<&str>,
+        commit: Option<&str>,
+        integration: &str,
+    ) -> Result<Self, AcpError> {
+        let mut target = registered_repository(root)?;
+        let baseline = match commit {
+            Some(commit) => commit.to_owned(),
+            None => {
+                crate::worktree::git_value(
+                    root,
+                    &["rev-parse", "--verify", branch.unwrap_or("HEAD")],
+                )
+                .await?
+            }
+        };
+        let remote = lookup(checkout);
+        let mut snapshot = String::new();
+        let lock = if let Some(remote) = remote {
+            let lock = remote.lock().await;
+            if remote.has_local_edits() {
+                target = remote.remote.clone();
+                remote.sync_dirty().await?;
+                let index = quote(&format!(
+                    "{}/../.review-{}",
+                    target.path,
+                    uuid::Uuid::new_v4().simple()
+                ));
+                let git = git(&target.path);
+                snapshot = format!(
+                    "set -e\nexport GIT_INDEX_FILE={index}\ntrap 'rm -f \"$GIT_INDEX_FILE\"' EXIT\n{git} read-tree HEAD\n{git} add -A\n"
+                );
+            }
+            Some(lock)
+        } else {
+            None
+        };
+        Ok(Self {
+            target,
+            baseline,
+            integration: integration.into(),
+            snapshot,
+            _lock: lock,
+        })
+    }
+
+    async fn read(&self, script: &str, limit: usize) -> Result<(Vec<u8>, bool), AcpError> {
+        let (result, truncated) = self
+            .target
+            .source
+            .run_prefix(script, limit)
+            .await
+            .map_err(vfs_error)?;
+        Ok((result.checked().map_err(vfs_error)?, truncated))
+    }
+
+    async fn diff(
+        &self,
+        flags: &str,
+        paths: &str,
+        limit: usize,
+    ) -> Result<(Vec<u8>, bool), AcpError> {
+        let git = git(&self.target.path);
+        let base = quote(&self.baseline);
+        let range = if self.snapshot.is_empty() {
+            format!("{base} {}", quote(&self.integration))
+        } else {
+            format!("--cached {base}")
+        };
+        let snapshot = &self.snapshot;
+        self.read(
+            &format!("{snapshot}GIT_LITERAL_PATHSPECS=1 {git} diff --no-ext-diff --no-textconv {flags} {range} -- {paths}"),
+            limit,
+        ).await
+    }
+
+    async fn statistics(&self) -> Result<String, AcpError> {
+        use crate::worktree::review::MAX_MANIFEST_BYTES;
+        let (bytes, truncated) = self.diff("--numstat -z", "", MAX_MANIFEST_BYTES).await?;
+        if truncated {
+            return Err(AcpError::Git(
+                "The changed-file statistics exceed the review limit.".into(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn manifest(
+        &self,
+        nums: &str,
+    ) -> Result<Vec<crate::worktree::review::ChangedFile>, AcpError> {
+        use crate::worktree::review::{MAX_MANIFEST_BYTES, changed_files};
+        let (bytes, truncated) = self
+            .diff("--name-status -z", "", MAX_MANIFEST_BYTES)
+            .await?;
+        if truncated {
+            return Err(AcpError::Git(
+                "The changed-file manifest exceeds the review limit.".into(),
+            ));
+        }
+        Ok(changed_files(&String::from_utf8_lossy(&bytes), nums))
+    }
+
+    async fn patch(&self, paths: &str) -> Result<(String, bool), AcpError> {
+        use crate::worktree::review::MAX_DIFF_BYTES;
+        let (bytes, truncated) = self.diff("--no-color", paths, MAX_DIFF_BYTES).await?;
+        let mut patch = String::from_utf8_lossy(&bytes).into_owned();
+        let truncated = truncated || patch.len() > MAX_DIFF_BYTES;
+        patch.truncate(patch.floor_char_boundary(patch.len().min(MAX_DIFF_BYTES)));
+        Ok((patch, truncated))
+    }
+
+    async fn file(
+        &self,
+        revision: &str,
+        name: &str,
+    ) -> Result<Option<(Option<String>, bool)>, AcpError> {
+        use crate::worktree::review::{MAX_FILE_BYTES, regular_tree_entry, text_content};
+        let git = git(&self.target.path);
+        let (entry, clipped) = self
+            .read(
+                &format!(
+                    "GIT_LITERAL_PATHSPECS=1 {git} ls-tree -z {} -- {}",
+                    quote(revision),
+                    quote(name)
+                ),
+                64 * 1024,
+            )
+            .await?;
+        if clipped {
+            return Err(AcpError::Git(
+                "Unexpectedly large SSH tree response.".into(),
+            ));
+        }
+        if !regular_tree_entry(&String::from_utf8_lossy(&entry)) {
+            return Ok(None);
+        }
+        let (bytes, clipped) = self
+            .read(
+                &format!("{git} show {}", quote(&format!("{revision}:{name}"))),
+                MAX_FILE_BYTES,
+            )
+            .await?;
+        Ok(Some((text_content(bytes, clipped), clipped)))
+    }
+}
+
 pub(crate) async fn review_diff(
     root: &Path,
     checkout: &Path,
@@ -275,81 +433,97 @@ pub(crate) async fn review_diff(
     integration: &str,
     full: bool,
 ) -> Result<crate::SessionDiffReport, AcpError> {
-    let repo = registered_repository(root)?;
-    let reference = branch.unwrap_or("HEAD");
-    let baseline = if let Some(commit) = commit {
-        commit.to_owned()
-    } else {
-        crate::worktree::git_value(root, &["rev-parse", "--verify", reference]).await?
-    };
-    let range = format!("{baseline}..{integration}");
+    let review = RemoteReview::open(root, checkout, branch, commit, integration).await?;
+    let range = format!("{}..{integration}", review.baseline);
     let count = crate::worktree::git_value(root, &["rev-list", "--count", &range])
         .await?
         .parse()
         .map_err(|_| AcpError::Git("Invalid remote Git commit count.".into()))?;
-    let mut target = repo.clone();
-    let remote = lookup(checkout);
-    let mut snapshot = String::new();
-    let mut diff_range = vec![baseline.as_str(), integration];
-    let _worktree = if let Some(remote) = &remote
-        && remote.has_local_edits()
-    {
-        let guard = remote.lock().await;
-        target = remote.remote.clone();
-        remote.sync_dirty().await?;
-        let index = quote(&format!(
-            "{}/../.review-{}",
-            target.path,
-            uuid::Uuid::new_v4().simple()
-        ));
-        let git = git(&target.path);
-        snapshot = format!(
-            "set -e\nexport GIT_INDEX_FILE={index}\ntrap 'rm -f \"$GIT_INDEX_FILE\"' EXIT\n{git} read-tree HEAD\n{git} add -A\n"
-        );
-        diff_range = vec!["--cached", baseline.as_str()];
-        Some(guard)
-    } else {
-        None
-    };
-    let git = git(&target.path);
-    let range = diff_range
-        .iter()
-        .map(|arg| quote(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let nums = target
-        .run(&format!(
-            "{snapshot}{git} diff --no-ext-diff --no-textconv --numstat -z {range} --"
-        ))
-        .await?
-        .checked()
-        .map_err(vfs_error)?;
-    let (diff_stat, _) = crate::worktree::parse_numstat(&String::from_utf8_lossy(&nums));
+    let nums = review.statistics().await?;
+    let (diff_stat, _) = crate::worktree::parse_numstat(&nums);
     let mut unified_diff = String::new();
+    let mut files = Vec::new();
     let mut truncated = false;
     if full {
-        let bytes = target
-            .run(&format!(
-                "{snapshot}{git} diff --no-ext-diff --no-textconv --no-color {range} --"
-            ))
-            .await?
-            .checked()
-            .map_err(vfs_error)?;
-        unified_diff = String::from_utf8_lossy(&bytes).into_owned();
-        const LIMIT: usize = 256 * 1024;
-        truncated = unified_diff.len() > LIMIT;
-        unified_diff.truncate(unified_diff.floor_char_boundary(unified_diff.len().min(LIMIT)));
+        files = review.manifest(&nums).await?;
+        (unified_diff, truncated) = review.patch("").await?;
     }
-    let project_checkout = project_checkout(root, branch, &baseline).await?;
+    let project_checkout = project_checkout(root, branch, &review.baseline).await?;
     Ok(crate::SessionDiffReport {
         integration_branch: integration.into(),
-        base_branch: branch.unwrap_or(&baseline).into(),
-        base_commit_sha: baseline,
+        base_branch: branch.unwrap_or(&review.baseline).into(),
+        base_commit_sha: review.baseline,
         project_checkout,
         ahead_commits: count,
         diff_stat,
         unified_diff,
         truncated,
+        files,
+    })
+}
+
+pub async fn commit_remote_file_edit(
+    checkout: &Path,
+    relative: &str,
+    previous: &[u8],
+    content: &[u8],
+) -> Result<String, AcpError> {
+    if relative.is_empty() || !crate::worktree::files::valid_path(relative) {
+        return Err(AcpError::Git("Choose a regular workspace file.".into()));
+    }
+    let worktree =
+        lookup(checkout).ok_or_else(|| AcpError::Git("The SSH checkout is unavailable.".into()))?;
+    worktree.edit_file(relative, previous, content).await
+}
+
+pub(crate) async fn review_diff_file(
+    root: &Path,
+    checkout: &Path,
+    branch: Option<&str>,
+    commit: Option<&str>,
+    integration: &str,
+    path: &str,
+) -> Result<crate::worktree::FileDiff, AcpError> {
+    let review = RemoteReview::open(root, checkout, branch, commit, integration).await?;
+    let nums = review.statistics().await?;
+    let item = review
+        .manifest(&nums)
+        .await?
+        .into_iter()
+        .find(|entry| entry.path == path)
+        .ok_or_else(|| AcpError::Git("The file is not in the current diff.".into()))?;
+    let old = item.old_path.as_deref().unwrap_or(path);
+    let paths = format!("{} {}", quote(path), quote(old));
+    let (unified_diff, mut truncated) = review.patch(&paths).await?;
+    let mut binary = item.binary;
+    let mut content = [None, None];
+    if !binary {
+        for (index, revision, name) in [(0, review.baseline.as_str(), old), (1, integration, path)]
+        {
+            if (index == 0 && item.status == 'A') || (index == 1 && item.status == 'D') {
+                continue;
+            }
+            let file = if index == 1 && !review.snapshot.is_empty() {
+                crate::worktree::review::workspace_diff_content(checkout, name).await?
+            } else {
+                review.file(revision, name).await?
+            };
+            if let Some((text, clipped)) = file {
+                truncated |= clipped;
+                binary |= text.is_none();
+                content[index] = text;
+            }
+        }
+    }
+    let [original_content, modified_content] = content;
+    Ok(crate::worktree::FileDiff {
+        path: item.path,
+        old_path: item.old_path,
+        binary,
+        truncated,
+        original_content,
+        modified_content,
+        unified_diff,
     })
 }
 
@@ -754,6 +928,130 @@ impl RemoteWorktree {
             )
         })
     }
+    async fn require_no_merge(&self) -> Result<(), AcpError> {
+        let git = git(&self.remote.path);
+        self.remote.run(&format!(
+            r#"admin=$({git} rev-parse --absolute-git-dir) && [ ! -e "$admin/MERGE_HEAD" ] || {{ printf 'Finish the pending SSH merge before editing a file.\n' >&2; exit 125; }}"#
+        )).await?.checked().map_err(vfs_error)?;
+        Ok(())
+    }
+
+    async fn edit_file(
+        &self,
+        relative: &str,
+        previous: &[u8],
+        content: &[u8],
+    ) -> Result<String, AcpError> {
+        let _command = self.try_lock()?;
+        let path = RelPath::try_from(relative.to_owned()).map_err(vfs_error)?;
+        let reference = || async {
+            let result = self.remote.git(&["rev-parse", "HEAD"], false).await?;
+            Ok::<_, AcpError>(
+                String::from_utf8_lossy(&result.checked().map_err(vfs_error)?)
+                    .trim()
+                    .to_owned(),
+            )
+        };
+        self.verify_managed_head().await?;
+        self.require_no_merge().await?;
+        let head = reference().await?;
+        let dirty = self
+            .remote
+            .git(&["status", "--porcelain", "-z"], false)
+            .await?
+            .checked()
+            .map_err(vfs_error)?;
+        if !dirty.is_empty() || self.has_local_edits() || head != self.workspace.revision() {
+            return Err(AcpError::Git(
+                "Finish pending SSH integration changes before editing a file.".into(),
+            ));
+        }
+        self.remote
+            .git(
+                &[
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    relative,
+                ],
+                false,
+            )
+            .await?
+            .checked()
+            .map_err(vfs_error)?;
+        if self
+            .workspace
+            .read(&path, 0, previous.len() + 1)
+            .await
+            .map_err(vfs_error)?
+            != previous
+        {
+            return Err(AcpError::Git(
+                "The SSH workspace file changed before it could be saved.".into(),
+            ));
+        }
+        self.workspace
+            .replace_file(&path, content)
+            .await
+            .map_err(vfs_error)?;
+        let result = async {
+            self.sync_paths(vec![path.clone()]).await?;
+            self.verify_managed_head().await?;
+            self.require_no_merge().await?;
+            let message = format!("chore(user): edit {relative}");
+            self.remote
+                .git(
+                    &[
+                        "--literal-pathspecs",
+                        "commit",
+                        "--quiet",
+                        "--only",
+                        "--no-verify",
+                        "-m",
+                        &message,
+                        "--",
+                        relative,
+                    ],
+                    true,
+                )
+                .await?
+                .checked()
+                .map_err(vfs_error)?;
+            Ok::<_, AcpError>(())
+        }
+        .await;
+        if let Err(error) = result {
+            // A lost connection can obscure a successful remote commit. Check HEAD before rolling back.
+            if reference().await.is_ok_and(|current| current == head)
+                && self
+                    .workspace
+                    .read(&path, 0, content.len() + 1)
+                    .await
+                    .is_ok_and(|current| current == content)
+            {
+                let rollback = async {
+                    self.workspace
+                        .discard_changes(std::slice::from_ref(&path))
+                        .await
+                        .map_err(vfs_error)?;
+                    self.sync_paths(vec![path.clone()]).await?;
+                    Ok::<_, AcpError>(())
+                }
+                .await;
+                if let Err(rollback_error) = rollback {
+                    tracing::warn!(%rollback_error, %relative, "Could not restore the SSH file after an unsuccessful checkpoint");
+                }
+            }
+            return Err(error);
+        }
+        let committed = reference().await?;
+        if let Err(error) = self.workspace.advance(&committed, &[path]).await {
+            tracing::warn!(%error, commit = %committed, "The SSH file checkpoint succeeded but the local overlay still requires a refresh");
+        }
+        Ok(committed)
+    }
+
     pub(crate) fn has_local_edits(&self) -> bool {
         self.workspace.dirty_paths().iter().any(safe_delta)
     }
@@ -861,13 +1159,17 @@ impl RemoteWorktree {
     }
 
     pub(crate) async fn sync_dirty(&self) -> Result<Vec<RelPath>, AcpError> {
-        self.sync_checked(":").await?;
-        let mut paths = self
+        let paths = self
             .workspace
             .dirty_paths()
             .into_iter()
             .filter(safe_delta)
-            .collect::<Vec<_>>();
+            .collect();
+        self.sync_paths(paths).await
+    }
+
+    async fn sync_paths(&self, mut paths: Vec<RelPath>) -> Result<Vec<RelPath>, AcpError> {
+        self.sync_checked(":").await?;
         // Remove children first so renames and directory replacements leave no stale entries.
         paths.sort_by_key(|path| std::cmp::Reverse(path.as_str().matches('/').count()));
         for path in &paths {

@@ -1,7 +1,8 @@
-const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, screen, session, shell } = require("electron");
 const { execFile, spawn } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
+const { readFileSync, writeFileSync } = require("node:fs");
 const { request } = require("node:http");
 const { homedir } = require("node:os");
 const { delimiter, join } = require("node:path");
@@ -10,6 +11,9 @@ const { promisify } = require("node:util");
 
 let window;
 let tray;
+let windowStateTimer;
+let activeTurns = 0;
+let waitingCount = 0;
 let backend;
 let backendUrl;
 let quitting = false;
@@ -37,7 +41,7 @@ const icon = nativeImage.createFromPath(join(assets, "icon.png"));
 const windowIconPath = join(assets, windows ? "icon.ico" : "icon.png");
 
 function openWindow() {
-  if (!window) return;
+  if (!window || window.isDestroyed() || quitting) return;
   if (window.isMinimized()) window.restore();
   window.show();
   window.focus();
@@ -46,12 +50,62 @@ function openWindow() {
 function startTray() {
   tray = new Tray(icon.resize({ width: process.platform === "darwin" ? 18 : 24 }));
   tray.setToolTip("Meta-Harness");
+  updateTray();
+  tray.on("click", openWindow);
+}
+
+function workspaceAction(action) {
+  if (!window || window.isDestroyed() || quitting) return;
+  openWindow();
+  window.webContents.send("meta-harness:workspace-action", action);
+}
+
+function updateTray() {
+  if (!tray || tray.isDestroyed()) return;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "Open Meta-Harness", click: openWindow },
+    { label: "New Quick Session", click: () => workspaceAction({ type: "quick" }) },
+    ...(activeTurns > 0 ? [{ label: `Stop active turns (${activeTurns})`, click: () => workspaceAction({ type: "stop" }) }] : []),
     { type: "separator" },
     { label: "Quit Meta-Harness", click: () => app.quit() },
   ]));
-  tray.on("click", openWindow);
+}
+
+function updateAttention() {
+  if (!window || window.isDestroyed()) return;
+  const visibleCount = window.isFocused() ? 0 : waitingCount;
+  if (process.platform === "darwin") app.setBadgeCount(visibleCount);
+  if (windows) window.setOverlayIcon(visibleCount ? icon.resize({ width: 16, height: 16 }) : null,
+    visibleCount ? "Meta-Harness is waiting for input" : "");
+}
+
+function windowStatePath() {
+  return join(app.getPath("userData"), "window-state.json");
+}
+
+function readWindowState() {
+  try {
+    const { x, y, width, height, maximized } = JSON.parse(readFileSync(windowStatePath(), "utf8"));
+    if (![x, y, width, height].every(Number.isSafeInteger) || width < 420 || height < 540) return {};
+    const rect = { x, y, width, height };
+    const area = screen.getDisplayMatching(rect).workArea;
+    const overlapWidth = Math.min(x + width, area.x + area.width) - Math.max(x, area.x);
+    const overlapHeight = Math.min(y + height, area.y + area.height) - Math.max(y, area.y);
+    if (overlapWidth < 120 || overlapHeight < 120) return {};
+    return { bounds: rect, maximized: maximized === true };
+  } catch {
+    return {};
+  }
+}
+
+function persistWindowState() {
+  clearTimeout(windowStateTimer);
+  if (!window || window.isDestroyed() || window.isMinimized()) return;
+  try {
+    writeFileSync(windowStatePath(), JSON.stringify({ ...window.getNormalBounds(), maximized: window.isMaximized() }));
+  } catch {
+    // A read-only user data directory should not interfere with quitting.
+  }
 }
 
 function showStartupError(error) {
@@ -69,9 +123,11 @@ function openExternalHttp(url, localOrigin) {
 
 function createWindow(url) {
   const origin = new URL(url).origin;
+  const windowState = readWindowState();
   window = new BrowserWindow({
     width: 1260,
     height: 840,
+    ...windowState.bounds,
     minWidth: 420,
     minHeight: 540,
     icon: windowIconPath,
@@ -99,26 +155,42 @@ function createWindow(url) {
     return { action: "deny" };
   });
   window.webContents.on("will-navigate", (event, target) => {
-    if (URL.parse(target)?.origin !== origin) {
+    const parsed = URL.parse(target);
+    if (parsed?.origin !== origin || parsed.pathname !== "/") {
       event.preventDefault();
       openExternalHttp(target, origin);
     }
   });
+  window.webContents.on("will-redirect", (event, target, _isInPlace, isMainFrame) => {
+    const parsed = URL.parse(target);
+    if (isMainFrame && (parsed?.origin !== origin || parsed.pathname !== "/")) {
+      event.preventDefault();
+    }
+  });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-  window.once("ready-to-show", openWindow);
+  window.once("ready-to-show", () => { if (windowState.maximized) window?.maximize(); openWindow(); });
+  const scheduleStateSave = () => {
+    clearTimeout(windowStateTimer);
+    windowStateTimer = setTimeout(persistWindowState, 250);
+  };
+  for (const event of ["resize", "move", "maximize", "unmaximize"]) window.on(event, scheduleStateSave);
+  window.on("focus", updateAttention);
+  window.on("blur", updateAttention);
   window.on("close", (event) => {
     if (!quitting) {
       event.preventDefault();
       window.hide();
     }
   });
+  window.on("closed", () => { window = null; });
   void window.loadURL(url).catch(showStartupError);
 }
 
 function fromMainWindow(event) {
   const frame = event.senderFrame;
   return window && !window.isDestroyed() && event.sender === window.webContents &&
-    frame && !frame.parent && backendUrl && URL.parse(frame.url)?.origin === new URL(backendUrl).origin;
+    frame && !frame.parent && backendUrl && frame.origin === new URL(backendUrl).origin &&
+    URL.parse(frame.url)?.pathname === "/";
 }
 
 function parseProxy(value) {
@@ -378,10 +450,22 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
     });
     return canceled ? null : filePaths[0] ?? null;
   });
-  ipcMain.handle("meta-harness:notify", (event, body) => {
+  ipcMain.handle("meta-harness:activity", (event, active, waiting) => {
+    if (!fromMainWindow(event) || ![active, waiting].every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 10_000)) return;
+    const changed = activeTurns !== active;
+    activeTurns = active;
+    waitingCount = waiting;
+    if (changed) updateTray();
+    updateAttention();
+  });
+  ipcMain.handle("meta-harness:notify", (event, body, sessionId) => {
     if (!fromMainWindow(event) || !Notification.isSupported() || typeof body !== "string" || body.length > 200) return false;
     const notification = new Notification({ title: "Meta-Harness", body });
-    notification.on("click", openWindow);
+    notification.on("click", () => {
+      if (typeof sessionId === "string" && /^[\w-]{1,64}$/.test(sessionId)) {
+        workspaceAction({ type: "navigate", sessionId });
+      } else openWindow();
+    });
     notification.show();
     return true;
   });
@@ -399,6 +483,9 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
   app.on("window-all-closed", () => undefined);
   app.on("before-quit", (event) => {
     quitting = true;
+    persistWindowState();
+    tray?.destroy();
+    tray = null;
     updateDownloader?.kill();
     if (!backend) return;
     event.preventDefault();

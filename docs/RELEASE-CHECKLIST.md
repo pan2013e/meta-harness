@@ -8,6 +8,8 @@ For 1.0.0 the owner waived the manual soak and authorized publication after auto
 
 The owner authorized publication of 1.1.1 on December 5, 2026. The [candidate CI run](https://github.com/pan2013e/meta-harness/actions/runs/47488643368) passed on Windows, macOS, and Linux, including real Linux FUSE and loopback OpenSSH. Manual live-account checks, clean-machine package installations, and a deployment soak remain unverified for this candidate.
 
+The owner authorized merging PR #28 and publishing v1.3.0 on December 7, 2026. Candidate verification covers the Windows, macOS, and Linux CI matrix, including FUSE, loopback OpenSSH, browser profiles, and Docker PTY access. The native Electron smoke passed on hosted macOS and a standard-user Windows desktop. Live provider sign-ins, clean-machine package upgrades, and a deployment soak remain unverified. Virtual worktrees and SSH workspaces remain Beta. [Candidate verification](https://github.com/pan2013e/meta-harness/pull/28#issuecomment-7476843193)
+
 ## Candidate and CI
 
 - [ ] When running a soak, record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades.

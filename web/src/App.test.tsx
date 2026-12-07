@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import axe from "axe-core";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { App } from "./App";
 import { MarkdownBlock } from "./components/common/MarkdownBlock";
@@ -355,6 +356,18 @@ it.each(["direct", "codex"])("restores an unsent answer and keeps a %s question 
   expect(details.open).toBe(true);
   expect(within(details).getByText("Confirm migration")).toBeTruthy();
   expect(within(details).getByText("Yes")).toBeTruthy();
+});
+
+it("moves keyboard focus to the workspace from the skip link", async () => {
+  useAppStore.setState({ bootstrapping: false, init: vi.fn().mockResolvedValue(undefined) });
+  render(<App />);
+  const link = screen.getByRole("link", { name: "Skip to main content" });
+  const main = document.querySelector(link.getAttribute("href")!);
+  expect(main?.getAttribute("tabindex")).toBe("-1");
+  fireEvent.click(link);
+  expect(document.activeElement).toBe(main);
+  const audit = await axe.run(link, { runOnly: ["link-name"] });
+  expect(audit.violations).toEqual([]);
 });
 
 it("keeps the desktop sidebar docked and opens a dismissible drawer at narrow widths", () => {
@@ -863,6 +876,12 @@ describe("Opening project folders", () => {
   });
 });
 
+it("hides the timeline for a completed turn with no recorded activity", () => {
+  const { container } = render(<TurnActivityTimeline turnId="empty" sessionId="session" actor="@codex"
+    streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
+  expect(container.childElementCount).toBe(0);
+});
+
 it("delivers enabled desktop notifications for activity in another session", () => {
   const notify = vi.fn().mockResolvedValue(true);
   vi.stubGlobal("metaHarnessDesktop", { notify });
@@ -870,7 +889,7 @@ it("delivers enabled desktop notifications for activity in another session", () 
   const store = useAppStore.getState();
   store.handleWsEvent({ type: "activity.notification", session_id: "other", member_handle: "codex", kind: "approval_required", id: "approval" });
   store.handleWsEvent({ type: "activity.notification", session_id: "other", member_handle: "claude", kind: "turn_completed", id: "turn" });
-  expect(notify).toHaveBeenCalledExactlyOnceWith("@codex is waiting for approval.");
+  expect(notify).toHaveBeenCalledExactlyOnceWith("@codex is waiting for approval.", "other");
 });
 
 it("checks shared Antigravity usage on request and keeps it separate from the private quota", async () => {
@@ -1291,17 +1310,17 @@ describe("Startup and file previews", () => {
     });
     vi.spyOn(WsHubClient.prototype, "connect").mockImplementation(() => undefined);
     render(<App />);
-    expect(screen.getByRole("status").textContent).toContain("Connecting to the server");
+    expect(screen.getByRole("status", { name: "Workspace startup" }).textContent).toContain("Connecting to the server");
 
     connect();
     await screen.findByRole("textbox", { name: "Message group chat" });
-    expect(screen.getByRole("status").textContent).toMatch(/Loading model choices.*Checking subscription usage/);
+    expect(screen.getByRole("status", { name: "Workspace startup" }).textContent).toMatch(/Loading model choices.*Checking subscription usage/);
 
     loadModels();
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Checking subscription usage"));
+    await waitFor(() => expect(screen.getByRole("status", { name: "Workspace startup" }).textContent).toBe("Checking subscription usage"));
     expect(useAppStore.getState().probes[0].auth_detected).toBe(true);
     loadQuota();
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Workspace startup" })).toBeNull());
   });
 
   it("renders HTML at the session file URL in an isolated frame", async () => {
@@ -2459,10 +2478,13 @@ describe("UI primitives", () => {
     expect(screen.getByText("-1")).toBeTruthy();
   });
 
-  it("presents the user's message on the right and collapsible worked steps for multi-step agent turns", () => {
+  it("copies and re-runs the user's message and shows elapsed worked steps", async () => {
+    const copyText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("metaHarnessDesktop", { copyText });
     render(
       <MessageRow
         consultReplies={[]}
+        onReply={vi.fn()}
         message={{
           id: "message",
           seq: 1,
@@ -2483,6 +2505,12 @@ describe("UI primitives", () => {
     expect(
       screen.getByRole("article", { name: "Your message" }).classList.contains("justify-end")
     ).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy your message" }));
+    await screen.findByRole("button", { name: "Message copied" });
+    expect(copyText).toHaveBeenCalledWith("Check the workspace");
+    fireEvent.click(screen.getByRole("button", { name: "Re-run message" }));
+    expect(useAppStore.getState().composerInsertRequest?.text).toBe("Check the workspace");
 
     const complete: ChatMessage = {
       id: "agent_msg",
@@ -2511,6 +2539,15 @@ describe("UI primitives", () => {
     rerender(<MessageRow consultReplies={[]} message={complete} />);
     expect(screen.getByText("Final polished answer")).toBeTruthy();
     expect(screen.getByText(/Worked · 1 step/)).toBeTruthy();
+    act(() => useAppStore.setState({ trajectories: [{
+      turn_id: "t_99", session_id: "session", member_handle: "codex", adapter_id: "codex",
+      model: null, effort: null, worktree_branch: null, head_commit_sha: null, status: "completed",
+      summary: "", touched_files: [], diff_stat: { files_changed: 0, insertions: 0, deletions: 0 },
+      started_at: 1_000, finished_at: 15_000,
+    }] }));
+    expect(screen.getByText(/Worked 14s · 1 step/)).toBeTruthy();
+    rerender(<MessageRow consultReplies={[]} message={{ ...complete, metadata: { streaming: false } }} />);
+    expect(screen.queryByText(/Worked 14s/)).toBeNull();
   });
 
   it("shows live steps before the first reply and keeps them open when the reply arrives", async () => {
@@ -2549,6 +2586,9 @@ describe("UI primitives", () => {
 
     const { rerender } = render(<ChatPane />);
     const activity = within(screen.getByRole("region", { name: "Live agent activity" }));
+    const cancel = vi.spyOn(api, "cancelSession").mockResolvedValue({ cancelled: true });
+    fireEvent.click(activity.getByRole("button", { name: "Stop @codex" }));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith("session", "codex");
     const agy = activity.getByRole("button", { name: /Working @antigravity.*Steps/ });
     const codex = activity.getByRole("button", { name: /Working @codex.*Steps/ });
     fireEvent.click(agy);
@@ -3034,8 +3074,12 @@ describe("UI primitives", () => {
     fireEvent.click(codexMenu.getByRole("button", { name: "gpt-6-astra" }));
     const slider = codexMenu.getByRole("slider", { name: "Reasoning effort" });
     expect(slider.getAttribute("aria-valuetext")).toBe("Default · Medium");
-    expect((slider as HTMLInputElement).value).toBe("1");
-    fireEvent.change(slider, { target: { value: "3" } });
+    expect((slider as HTMLInputElement).value).toBe("0");
+    fireEvent.change(slider, { target: { value: "1" } });
+    expect(slider.getAttribute("aria-valuetext")).toBe("Low");
+    fireEvent.change(slider, { target: { value: "0" } });
+    expect(slider.getAttribute("aria-valuetext")).toBe("Default · Medium");
+    fireEvent.change(slider, { target: { value: "4" } });
     expect(slider.getAttribute("aria-valuetext")).toBe("Ultra");
     fireEvent.click(codexMenu.getByRole("button", { name: "Done" }));
 
@@ -3046,7 +3090,7 @@ describe("UI primitives", () => {
     const claudeMenu = within(screen.getByRole("tabpanel", { name: "@reviewer" }));
     expect(claudeMenu.queryByRole("button", { name: "gpt-6-astra" })).toBeNull();
     fireEvent.click(claudeMenu.getByRole("button", { name: "Sonnet" }));
-    fireEvent.change(claudeMenu.getByRole("slider"), { target: { value: "1" } });
+    fireEvent.change(claudeMenu.getByRole("slider"), { target: { value: "2" } });
     fireEvent.keyDown(multiMenu.getByRole("tab", { name: "@reviewer" }), { key: "ArrowLeft" });
     expect(multiMenu.getByRole("tab", { name: "@codex" }).getAttribute("aria-selected")).toBe("true");
     expect(multiMenu.getByRole("slider").getAttribute("aria-valuetext")).toBe("Ultra");
@@ -3084,7 +3128,8 @@ describe("UI primitives", () => {
     await waitFor(() => expect((send as HTMLButtonElement).disabled).toBe(true));
     draft("/diff");
     fireEvent.click(send);
-    expect(useAppStore.getState().diffModalOpen).toBe(true);
+    expect(useAppStore.getState().workspaceTabs.some((tab) => tab.kind === "diff" &&
+      tab.id === useAppStore.getState().activeTabId)).toBe(true);
   });
 
   it("removes clutter texts, unifies Open/New buttons, supports Archived section, and hides Promote in standalone mode", async () => {

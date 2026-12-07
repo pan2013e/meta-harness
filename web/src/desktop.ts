@@ -14,7 +14,9 @@ declare global {
       setTitleBarColors: (color: string, symbolColor: string) => Promise<void>;
       selectProjectFolder: () => Promise<string | null>;
       selectSkillsFolder: () => Promise<string | null>;
-      notify: (body: string) => Promise<boolean>;
+      notify: (body: string, sessionId?: string) => Promise<boolean>;
+      onWorkspaceAction?: (listener: (action: { type: "navigate"; sessionId: string } | { type: "quick" | "stop" }) => void) => () => void;
+      setActivity?: (activeTurns: number, waiting: number) => Promise<void>;
       checkProxy: () => Promise<OutboundProxyStatus>;
       saveProxy: (value: string | null, allowUnreachable?: boolean) => Promise<{ saved: boolean; status: OutboundProxyStatus }>;
     };

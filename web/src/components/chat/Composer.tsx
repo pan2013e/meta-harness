@@ -32,9 +32,11 @@ import { HarnessAvatar, QuotaSnapshotSummary } from "../common/Badges";
 import { HelpBubble } from "../common/HelpBubble";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { markdownSketchboardLink } from "../../sketchboardLinks";
+import { selectionRangeWithin } from "../../desktop";
 import {
   DEFAULT_SLASH_COMMANDS,
   MentionEditor,
+  serializeMentionDom,
   type MentionEditorHandle,
   type SlashCommandKind,
 } from "./MentionEditor";
@@ -43,7 +45,7 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
-function encodeImage(file: File): Promise<ChatImageInput> {
+function encodeFile(file: File): Promise<ChatImageInput> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error(`Could not read ${file.name}.`));
@@ -51,7 +53,7 @@ function encodeImage(file: File): Promise<ChatImageInput> {
     reader.onload = () => {
       const dataUrl = typeof reader.result === "string" ? reader.result : "";
       const data = dataUrl.split(",", 2)[1];
-      if (!data) reject(new Error(`Could not read ${file.name}.`));
+      if (data === undefined) reject(new Error(`Could not read ${file.name}.`));
       else resolve({ mime_type: file.type, data });
     };
     reader.readAsDataURL(file);
@@ -276,6 +278,21 @@ export const Composer = memo(function Composer({
   const setSending = (sending: boolean) => updateComposerDraft(draftKey, () => ({ sending }));
   const imageInput = useRef<HTMLInputElement>(null);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [fileHints, setFileHints] = useState<string[]>([]);
+  const history = useRef<{ draftKey: string; offset: number; original: string } | null>(null);
+  const priorPrompts = useChatStore((state) => state.messages);
+  const fileMatch = text.match(/(?:^|\s)@file(?:[ \t]+([^\n]*))?$/);
+  const fileQuery = fileMatch?.[1] ?? (fileMatch ? "" : null);
+  useEffect(() => {
+    if (fileQuery === null || !activeSession) { setFileHints([]); return; }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void api.workspaceFileIndex(activeSession.id, fileQuery, controller.signal).then(({ paths }) => {
+        if (!controller.signal.aborted) setFileHints(paths.slice(0, 8));
+      }).catch(() => { if (!controller.signal.aborted) setFileHints([]); });
+    }, 160);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [activeSession?.id, fileQuery]);
   const [slashQuery, setSlashQuery] = useState<string | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [menuDismissed, setMenuDismissed] = useState(false);
@@ -295,19 +312,22 @@ export const Composer = memo(function Composer({
   const modelMenuId = useId();
   const options = useContextMenu("Composer options");
 
-  const addImages = (files: File[]) => {
+  const addFiles = (files: File[]) => {
     const current = chatStore.getState().composerDrafts[draftKey] ?? EMPTY_COMPOSER_DRAFT;
     if (current.sending || !files.length) return;
-    if (current.images.length + files.length > MAX_IMAGES) {
-      setError("Attach up to four images per message.");
+    const combined = [...current.images.map(({ file }) => file), ...files];
+    const imageFiles = combined.filter((file) => IMAGE_TYPES.includes(file.type));
+    const otherFiles = combined.filter((file) => !IMAGE_TYPES.includes(file.type));
+    if (imageFiles.length > MAX_IMAGES || otherFiles.length > 4) {
+      setError("Attach up to four images and four other files.");
       return;
     }
-    if (files.some((file) => !IMAGE_TYPES.includes(file.type))) {
-      setError("Attach a PNG, JPEG, GIF, or WebP image.");
+    if (files.some((file) => file.size > MAX_IMAGE_BYTES || (!file.size && IMAGE_TYPES.includes(file.type)))) {
+      setError("Each attachment must be at most 5 MiB.");
       return;
     }
-    if (files.some((file) => !file.size || file.size > MAX_IMAGE_BYTES)) {
-      setError("Each image must be between 1 byte and 5 MiB.");
+    if (otherFiles.reduce((total, file) => total + file.size, 0) > 15 * 1024 * 1024) {
+      setError("File attachments can total up to 15 MiB.");
       return;
     }
     const added = files.map((file) => ({ file, url: URL.createObjectURL(file) }));
@@ -639,6 +659,7 @@ export const Composer = memo(function Composer({
   );
   const effortIndex = effortChoices.findIndex((choice) => choice.value === (openModelDraft?.effort ?? inheritedEffort));
   const currentEffort = effortChoices[effortIndex];
+  const effortSliderPosition = openModelDraft?.effort ? effortIndex + 1 : 0;
   const effortsLabel = currentEffort ? EFFORT_LABELS[currentEffort.value] ?? currentEffort.label : null;
   const effortLabel = openModelDraft?.effort && effortsLabel
     ? effortsLabel
@@ -848,9 +869,17 @@ export const Composer = memo(function Composer({
       retry: { id, content: raw, overrides: overridesKey, imageUrls },
     }));
     try {
-      const attachments = images.length ? await Promise.all(images.map(({ file }) => encodeImage(file))) : [];
+      const files = images.length ? await Promise.all(images.map(async ({ file }) => ({
+        ...await encodeFile(file), filename: file.name,
+      }))) : [];
+      const imageAttachments = files.filter(({ mime_type }) => IMAGE_TYPES.includes(mime_type));
+      const otherAttachments = files.filter(({ mime_type }) => !IMAGE_TYPES.includes(mime_type));
       checkSendTarget();
-      await sendMessage(raw, attachments.length ? { ...opts, images: attachments } : opts);
+      await sendMessage(raw, files.length ? {
+        ...opts,
+        ...(imageAttachments.length ? { images: imageAttachments.map(({ mime_type, data }) => ({ mime_type, data })) } : {}),
+        ...(otherAttachments.length ? { attachments: otherAttachments } : {}),
+      } : opts);
       clearSentQuotes();
       for (const { url } of images) URL.revokeObjectURL(url);
       updateComposerDraft(draftKey, (draft) => ({ retry: undefined, images: draft.images.filter((image) => !images.includes(image)) }));
@@ -995,6 +1024,18 @@ export const Composer = memo(function Composer({
               ))}
             </section>
           )}
+          {fileQuery !== null && fileHints.length > 0 && <div className="max-h-36 overflow-y-auto rounded border border-line bg-elevated p-1" aria-label="Workspace file suggestions">
+            {fileHints.map((path) => <button key={path} type="button" className="block w-full truncate rounded px-2 py-1 text-left font-mono text-xs hover:bg-hover"
+              onClick={() => {
+                if (!fileMatch) return;
+                const label = path.replace(/[\[\]]/g, "");
+                const href = path.split("/").map((part) => encodeURIComponent(part)
+                  .replace(/\(/g, "%28").replace(/\)/g, "%29")).join("/");
+                const prefix = text.slice(0, (fileMatch.index ?? 0) + (fileMatch[0].startsWith("@") ? 0 : 1));
+                setText(`${prefix}[${label}](${href}) `);
+                setFileHints([]);
+              }}>{path}</button>)}
+          </div>}
           <MentionEditor
             ref={editorRef}
             value={text}
@@ -1005,12 +1046,35 @@ export const Composer = memo(function Composer({
                 ? "Message the group…"
                 : "No agent harnesses available. Type / for local commands."
             }
-            onChange={setText}
+            onChange={(value) => { history.current = null; setText(value); }}
             onMentionQuery={setMentionQuery}
             onSlashQuery={setSlashQuery}
-            onPasteImages={addImages}
+            onPasteImages={addFiles}
+            onDropFiles={addFiles}
             onPasteError={setError}
             onKeyDown={(e) => {
+              if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+                  mentionQuery === null && slashQuery === null && fileQuery === null) {
+                const recalled = history.current?.draftKey === draftKey ? history.current : null;
+                const caret = selectionRangeWithin(e.currentTarget)?.cloneRange();
+                const collapsed = caret?.collapsed;
+                if (caret && collapsed) caret.setStart(e.currentTarget, 0);
+                const firstLine = !text || (caret && collapsed && !serializeMentionDom(caret.cloneContents()).includes("\n"));
+                if (firstLine && (e.key === "ArrowUp" || recalled)) {
+                  const prompts = priorPrompts.filter((message) => message.sender_kind === "user" && message.content.trim()).slice().reverse();
+                  if (prompts.length) {
+                    e.preventDefault();
+                    const offset = (recalled?.offset ?? -1) + (e.key === "ArrowUp" ? 1 : -1);
+                    if (offset < 0) { setText(recalled?.original ?? ""); history.current = null; }
+                    else {
+                      const next = Math.min(offset, prompts.length - 1);
+                      history.current = { draftKey, offset: next, original: recalled?.original ?? text };
+                      setText(prompts[next].content);
+                    }
+                    return;
+                  }
+                }
+              }
               if (e.key === "Enter" && !e.ctrlKey && !e.metaKey &&
                   window.matchMedia?.("(pointer: coarse)").matches) return;
               if (e.key === "Enter" && !e.shiftKey &&
@@ -1063,11 +1127,12 @@ export const Composer = memo(function Composer({
           />
 
           {images.length > 0 && (
-            <div className="flex flex-wrap gap-2" aria-label="Image attachments">
+            <div className="flex flex-wrap gap-2" aria-label="Attachments">
               {images.map(({ file, url }, index) => (
                 <div key={url} className="relative rounded-lg border border-line bg-inset">
-                  <img src={url} alt={file.name || `Image ${index + 1}`} className="h-16 w-20 rounded-lg object-contain" />
-                  <button type="button" aria-label={`Remove image ${index + 1}`} disabled={sending}
+                  {IMAGE_TYPES.includes(file.type) ? <img src={url} alt={file.name || `Image ${index + 1}`} className="h-16 w-20 rounded-lg object-contain" />
+                    : <span className="block max-w-52 truncate px-2 py-2 pr-7 text-xs" title={file.name}>{file.name}</span>}
+                  <button type="button" aria-label={IMAGE_TYPES.includes(file.type) ? `Remove image ${index + 1}` : `Remove ${file.name}`} disabled={sending}
                     className="absolute right-0.5 top-0.5 rounded bg-app/90 p-1 text-ink hover:bg-hover"
                     onClick={() => {
                       URL.revokeObjectURL(url);
@@ -1224,17 +1289,15 @@ export const Composer = memo(function Composer({
                                     type="range"
                                     aria-label="Reasoning effort"
                                     aria-valuetext={effortLabel}
-                                    min={-1}
-                                    max={effortChoices.length - 1}
+                                    min={0}
+                                    max={effortChoices.length}
                                     step={1}
-                                    value={openModelDraft.effort === null && effortIndex <= 0 ? -1 : effortIndex}
+                                    value={effortSliderPosition}
                                     onChange={(event) => editModelSettings({
                                       ...openModelDraft,
-                                      effort: effortChoices[event.currentTarget.valueAsNumber]?.value ?? null,
+                                      effort: effortChoices[event.currentTarget.valueAsNumber - 1]?.value ?? null,
                                     })}
-                                    className={`mt-1.5 block h-5 w-full rounded cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink ${effortIndex < 0
-                                      ? "[&::-webkit-slider-thumb]:opacity-0 [&::-moz-range-thumb]:opacity-0"
-                                      : ""}`}
+                                    className="mt-1.5 block h-5 w-full cursor-pointer rounded accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
                                   />
                                   {openModelDraft.effort && (
                                     <button type="button" className="text-[10px] text-ink-muted hover:text-brand-ink"
@@ -1459,24 +1522,24 @@ export const Composer = memo(function Composer({
               )}
               <button
                 type="button"
-                title="Attach images"
-                aria-label="Attach images"
-                disabled={sending || images.length >= MAX_IMAGES}
+                title="Attach images or files"
+                aria-label="Attach images or files"
+                disabled={sending || images.length >= 8}
                 onClick={() => imageInput.current?.click()}
                 className="rounded-lg p-2 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-40"
               >
                 <Paperclip className="h-4 w-4" />
               </button>
-              <input type="file" hidden multiple accept={IMAGE_TYPES.join(",")} ref={imageInput}
+              <input type="file" hidden multiple ref={imageInput}
                 onChange={(event) => {
-                  addImages(Array.from(event.currentTarget.files ?? []));
+                  addFiles(Array.from(event.currentTarget.files ?? []));
                   event.currentTarget.value = "";
                 }} />
               <button
                 type="button"
                 aria-label="Send"
                 aria-busy={sending || undefined}
-                title="Send message (Ctrl+Enter)"
+                title="Send message"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white transition-colors"

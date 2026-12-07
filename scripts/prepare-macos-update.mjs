@@ -7,6 +7,8 @@ import { basename, dirname, join, resolve } from "node:path";
 const installerName = "meta-harness-desktop-macos-arm64.dmg";
 const prefix = "meta-harness-update-macos-arm64-";
 const maxImageSize = 512 * 1024 * 1024;
+// Match the updater's 30-bit Zstandard window limit for verified delta images.
+const deltaMemory = "--memory=1GiB";
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const [version, filename] = process.argv.slice(2);
 if (process.argv.length !== 4 || !semver.test(version) || basename(filename ?? "") !== installerName) {
@@ -65,10 +67,10 @@ async function prepareDelta(scratch, target, fullSize, imageHash) {
   }
   const name = prefix + "from-" + sourceVersion + "-" + digest + ".zst";
   const delta = join(scratch, name);
-  run("zstd", ["-q", "-6", "--patch-from=" + source, target, "-o", delta]);
+  run("zstd", ["-q", "-6", deltaMemory, "--patch-from=" + source, target, "-o", delta]);
   if (statSync(delta).size > fullSize * 0.8) return;
   const reconstructed = join(scratch, "reconstructed.dmg");
-  run("zstd", ["-qd", "--patch-from=" + source, delta, "-o", reconstructed]);
+  run("zstd", ["-qd", deltaMemory, "--patch-from=" + source, delta, "-o", reconstructed]);
   if (await sha256(reconstructed) !== imageHash) throw new Error("Delta verification failed.");
   copyFileSync(delta, join(output, name), constants.COPYFILE_EXCL);
   console.log("Prepared a verified macOS update delta from " + sourceVersion + ".");

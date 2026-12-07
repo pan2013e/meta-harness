@@ -312,6 +312,14 @@ impl AcpSupervisor {
             extra_env.push(("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), "true".into()));
         }
         crate::profile::apply_profile(&spec.adapter, &command, &mut args, &mut extra_env).await?;
+        if spec.effective_scope.read_only
+            || spec
+                .fs_isolation
+                .as_ref()
+                .is_some_and(|policy| policy.read_only_workspace)
+        {
+            extra_env.extend(crate::read_only_command::environment());
+        }
         let active_turn_id = Arc::new(RwLock::new(None));
         let broker_ctx = MemberBrokerContext {
             session_id: spec.session_id.clone(),

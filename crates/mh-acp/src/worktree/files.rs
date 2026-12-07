@@ -258,6 +258,121 @@ pub async fn replace_workspace_file(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum WorkspaceFileOperation {
+    NewFile,
+    NewFolder,
+    Rename { name: String },
+    Delete { directory: bool },
+}
+
+pub async fn mutate_workspace_tree(
+    root: &Path,
+    path: &str,
+    operation: WorkspaceFileOperation,
+) -> Result<Option<String>, AcpError> {
+    if path.is_empty() || !valid_path(path) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Choose a workspace path.").into());
+    }
+    let destination = if let WorkspaceFileOperation::Rename { name } = &operation {
+        if !valid_name(name) || name.contains('/') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Choose a single file or folder name.",
+            )
+            .into());
+        }
+        let renamed = match path.rsplit_once('/') {
+            Some((parent, _)) => format!("{parent}/{name}"),
+            None => name.clone(),
+        };
+        if renamed == path {
+            return Ok(Some(renamed));
+        }
+        Some(renamed)
+    } else {
+        None
+    };
+    if let Some(workspace) = virtual_worktrees::workspace(root) {
+        let rel = RelPath::try_from(path.to_owned()).map_err(virtual_worktrees::vfs_error)?;
+        match operation {
+            WorkspaceFileOperation::NewFile => {
+                workspace
+                    .create(&rel, EntryKind::File, 0o644, &[])
+                    .await
+                    .map_err(virtual_worktrees::vfs_error)?;
+            }
+            WorkspaceFileOperation::NewFolder => {
+                workspace
+                    .create(&rel, EntryKind::Directory, 0o755, &[])
+                    .await
+                    .map_err(virtual_worktrees::vfs_error)?;
+            }
+            WorkspaceFileOperation::Rename { .. } | WorkspaceFileOperation::Delete { .. } => {
+                let info = workspace
+                    .lookup(&rel)
+                    .map_err(virtual_worktrees::vfs_error)?;
+                if !matches!(info.kind, EntryKind::File | EntryKind::Directory) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Choose a regular file or folder.",
+                    )
+                    .into());
+                }
+                if let Some(next) = &destination {
+                    let next =
+                        RelPath::try_from(next.clone()).map_err(virtual_worktrees::vfs_error)?;
+                    workspace
+                        .rename(&rel, &next, false)
+                        .await
+                        .map_err(virtual_worktrees::vfs_error)?;
+                } else if let WorkspaceFileOperation::Delete { directory } = operation {
+                    workspace
+                        .remove(&rel, directory)
+                        .await
+                        .map_err(virtual_worktrees::vfs_error)?;
+                }
+            }
+        }
+    } else {
+        let root = root.to_owned();
+        let path = path.to_owned();
+        let next = destination.clone();
+        tokio::task::spawn_blocking(move || {
+            use mh_core::scoped_file;
+            let root = dunce::canonicalize(root)?;
+            let target = root.join(path);
+            match operation {
+                WorkspaceFileOperation::NewFile => {
+                    scoped_file::create_new_in_existing_directory(&target).map(drop)
+                }
+                WorkspaceFileOperation::NewFolder => scoped_file::create_dir(&target),
+                WorkspaceFileOperation::Rename { .. } => scoped_file::rename_new(
+                    &target,
+                    &root.join(next.ok_or(io::ErrorKind::InvalidInput)?),
+                ),
+                WorkspaceFileOperation::Delete { directory } => {
+                    let info = scoped_file::symlink_metadata(&target)?;
+                    if directory && info.is_dir() {
+                        scoped_file::remove_empty_dir(&target)
+                    } else if !directory && info.is_file() {
+                        scoped_file::remove_file(&target)
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "The file or folder has changed.",
+                        ))
+                    }
+                }
+            }
+        })
+        .await
+        .map_err(io::Error::other)??;
+    }
+    Ok(destination)
+}
+
 pub async fn prepare_file_edit(
     repo: &Path,
     root: &Path,
@@ -281,6 +396,18 @@ pub async fn prepare_file_edit(
     let verified = verify_managed_checkout(repo, root).await?;
     verified.require_managed_head()?;
     let checkout = verified.checkout();
+    let mut tracked = checkout_git(
+        checkout,
+        Some(&verified),
+        &[],
+        &["ls-files", "-z", "--", relative],
+    );
+    tracked.env("GIT_LITERAL_PATHSPECS", "1");
+    let (_, has_index_entry) = git_prefix(tracked, 0).await?;
+    if !has_index_entry {
+        // Files added in the tree remain working-tree files until committed.
+        return Ok(None);
+    }
     let command = checkout_git(
         checkout,
         Some(&verified),
@@ -288,20 +415,14 @@ pub async fn prepare_file_edit(
         &["status", "--porcelain", "-z"],
     );
     let (_, dirty) = git_prefix(command, 0).await?;
-    if dirty || verified.git_dir().join("MERGE_HEAD").exists() {
+    if verified.git_dir().join("MERGE_HEAD").exists() {
         return Err(AcpError::Git(
-            "Finish pending integration changes before editing a file.".into(),
+            "Finish the pending integration merge before editing a file.".into(),
         ));
     }
-    let mut command = checkout_git(
-        checkout,
-        Some(&verified),
-        &[],
-        &["ls-files", "--error-unmatch", "--", relative],
-    );
-    command.env("GIT_LITERAL_PATHSPECS", "1");
-    git_prefix(command, 4096).await?;
-    Ok(Some(verified))
+    // A file-tree operation may have left uncommitted changes. Allow a scoped
+    // save without a checkpoint until the checkout is clean again.
+    Ok((!dirty).then_some(verified))
 }
 
 pub async fn commit_file_edit(

@@ -136,9 +136,28 @@ impl SwitchEngine {
         cwd: &Path,
         read_only: bool,
     ) -> Result<Option<mh_acp::FsIsolationPolicy>, SwitchError> {
+        self.prepare_worker_fs_policy(session, root, cwd, read_only)
+            .await
+            .map(|(policy, _)| policy)
+    }
+
+    pub(crate) async fn prepare_worker_fs_policy(
+        &self,
+        session: &Session,
+        root: &Path,
+        cwd: &Path,
+        read_only: bool,
+    ) -> Result<
+        (
+            Option<mh_acp::FsIsolationPolicy>,
+            Option<mh_acp::worktree::VerifiedCheckout>,
+        ),
+        SwitchError,
+    > {
         let Some(boundary) = &self.remote_project_root else {
-            return Ok(None);
+            return Ok((None, None));
         };
+        let mut verified = None;
         let mut policy = mh_acp::FsIsolationPolicy {
             read_only_workspace: read_only,
             workspace_root: root.to_owned(),
@@ -161,21 +180,26 @@ impl SwitchEngine {
                 mh_acp::worktree::scoped_git_directories(cwd).await?
             } else {
                 let checkout = mh_acp::worktree::verify_managed_checkout(root, cwd).await?;
+                let already_isolated = checkout.has_isolated_worker_ref();
                 if !read_only {
                     checkout.require_managed_head()?;
+                    if !already_isolated {
+                        mh_acp::worktree::isolate_worker_git_branch(cwd, &session.id).await?;
+                    }
                 }
-                (
+                let directories = (
                     checkout.common_dir().to_owned(),
                     checkout.git_dir().to_owned(),
-                )
+                );
+                if read_only || already_isolated {
+                    verified = Some(checkout);
+                }
+                directories
             };
             policy.git_common_dir = Some(common);
             policy.worktree_git_dir = Some(git_dir);
-            if !read_only {
-                mh_acp::worktree::isolate_worker_git_branch(cwd, &session.id).await?;
-            }
         }
-        Ok(Some(policy))
+        Ok((Some(policy), verified))
     }
 
     pub(crate) async fn post_merge_fs_policy(

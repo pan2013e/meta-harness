@@ -1343,6 +1343,25 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (index < 0) return;
       const tab = workspaceTabs[index];
       if (tab.kind === "file" && tab.dirty && !window.confirm(`Discard unsaved changes to ${tab.title}?`)) return;
+      if (tab.kind === "draft") {
+        const key = composerDraftKey(undefined, tab.projectId);
+        const draft = get().composerDrafts[key];
+        if (draft?.sending) {
+          notifyInApp("Wait for the message to finish sending before closing this draft.", "info");
+          return;
+        }
+        for (const image of draft?.images ?? []) URL.revokeObjectURL(image.url);
+        const pending = pendingDraftSessions.get(tab.projectId);
+        pendingDraftSessions.delete(tab.projectId);
+        set((state) => {
+          const composerDrafts = { ...state.composerDrafts };
+          delete composerDrafts[key];
+          const sessions = pending && tab.projectId === state.activeProjectId
+            ? [pending, ...state.sessions.filter((session) => session.id !== pending.id)].sort(compareSessions)
+            : state.sessions;
+          return { composerDrafts, sessions };
+        });
+      }
       const remaining = workspaceTabs.filter(({ id }) => id !== tabId);
       set({ workspaceTabs: remaining, ...(get().splitWorkspaceTabId === tabId ? { splitWorkspaceTabId: null } : {}) });
       if (activeTabId !== tabId) return;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use similar::TextDiff;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Mutex, RwLock, watch};
 
 use mh_core::{
@@ -18,6 +18,7 @@ use crate::protocol::{
     FsReadTextFileParams, FsWriteTextFileParams, RequestPermissionParams, SWITCH_MCP_SERVER_NAME,
     TerminalCreateParams, TerminalIdParams, parse_permission_options,
 };
+use crate::read_only_command;
 use crate::worker_process::{self, WorkerIo};
 use crate::{AcpError, TurnActivity};
 
@@ -482,8 +483,30 @@ impl WorkspaceBroker {
             let scope = self.ctx.effective_scope.read().await;
             (scope.read_only, scope.has_restrictions())
         };
-        if read_only
-            || (path_scoped || self.ctx.fs_isolation.is_some()) && !cwd_inside
+        let read_only = read_only
+            || self
+                .ctx
+                .fs_isolation
+                .as_ref()
+                .is_some_and(|policy| policy.read_only_workspace);
+        let remote = crate::ssh_worktrees::lookup(&self.ctx.member_worktree);
+        if read_only {
+            let plan = read_only_command::plan(&params.command, &params.args)
+                .filter(|plan| {
+                    params.env.is_empty()
+                        && cwd_inside
+                        && remote.is_none()
+                        && plan.paths_in(&cwd, &self.ctx.member_worktree)
+                })
+                .ok_or_else(|| AcpError::PermissionDenied(crate::read_only_command_hint()))?;
+            if self.ctx.active_turn_id.read().await.is_none() {
+                return Err(AcpError::Cancelled);
+            }
+            return self
+                .start_read_only_terminal(full_cmd, cwd, plan, params.output_byte_limit)
+                .await;
+        }
+        if (path_scoped || self.ctx.fs_isolation.is_some()) && !cwd_inside
             || self
                 .ctx
                 .fs_isolation
@@ -495,7 +518,6 @@ impl WorkspaceBroker {
                     .into(),
             ));
         }
-        let remote = crate::ssh_worktrees::lookup(&self.ctx.member_worktree);
         if remote.is_some() && (!cwd_inside || path_scoped) {
             return Err(AcpError::PermissionDenied("SSH terminal commands require an unrestricted member and a directory inside its worktree.".into()));
         }
@@ -660,11 +682,83 @@ impl WorkspaceBroker {
             exit_code,
         });
 
+        self.register_terminal(terminal_id, term, &full_cmd, &cwd)
+            .await
+    }
+
+    async fn start_read_only_terminal(
+        &self,
+        full_cmd: String,
+        cwd: PathBuf,
+        plan: read_only_command::ReadOnlyPlan,
+        output_limit: Option<usize>,
+    ) -> Result<Value, AcpError> {
+        #[cfg(target_os = "linux")]
+        let scope = self
+            .scope
+            .as_ref()
+            .map(|scope| scope.upgrade().ok_or(AcpError::Cancelled))
+            .transpose()?;
+        #[cfg(target_os = "linux")]
+        let policy = self.ctx.fs_isolation.clone();
+        let root = self.ctx.member_worktree.clone();
+        let terminal_id = format!("term_{}", &uuid::Uuid::new_v4().simple().to_string()[..10]);
+        let (stop, mut stop_requested) = watch::channel(false);
+        let (exit, exit_code) = watch::channel(None);
+        let output = Arc::new(Mutex::new(TerminalOutput {
+            limit: output_limit.unwrap_or(64 * 1024).min(64 * 1024),
+            ..Default::default()
+        }));
+        let terminal = Arc::new(ManagedTerminal {
+            stop,
+            output: Arc::clone(&output),
+            exit_code,
+        });
+        let working_dir = cwd.clone();
+        tokio::spawn(async move {
+            let run = run_read_only_plan(
+                plan,
+                &working_dir,
+                &root,
+                &output,
+                #[cfg(target_os = "linux")]
+                scope.as_deref(),
+                #[cfg(target_os = "linux")]
+                policy.as_ref(),
+            );
+            let status = tokio::select! {
+                _ = async { let _ = stop_requested.wait_for(|stop| *stop).await; } => 130,
+                result = tokio::time::timeout(std::time::Duration::from_secs(15), run) => {
+                    match result {
+                        Ok(Ok(status)) => status,
+                        Ok(Err(error)) => {
+                            output.lock().await.append(error.to_string().as_bytes());
+                            1
+                        }
+                        Err(_) => {
+                            output.lock().await.append(b"Read-only command timed out.");
+                            124
+                        }
+                    }
+                }
+            };
+            let _ = exit.send(Some(status));
+        });
+        self.register_terminal(terminal_id, terminal, &full_cmd, &cwd)
+            .await
+    }
+
+    async fn register_terminal(
+        &self,
+        terminal_id: String,
+        term: Arc<ManagedTerminal>,
+        full_cmd: &str,
+        cwd: &Path,
+    ) -> Result<Value, AcpError> {
         self.terminals
             .lock()
             .await
             .insert(terminal_id.clone(), term);
-
         if let Some(turn_id) = self.ctx.active_turn_id.read().await.clone() {
             self.callbacks()
                 .await
@@ -818,9 +912,27 @@ impl WorkspaceBroker {
         let write_kind = matches!(kind, "edit" | "write" | "fs" | "delete" | "move");
         let (paths, incomplete_locations) = tool_call_paths(&params.tool_call);
         if read_only && !read_kind {
-            return Err(AcpError::PermissionDenied(
-                "Read-only turns cannot approve commands or file mutations.".into(),
-            ));
+            if kind == "execute"
+                && let Some((command, raw)) =
+                    read_only_command::permission_request(&params.tool_call["rawInput"])
+                && self.ctx.active_turn_id.read().await.is_some()
+                && crate::ssh_worktrees::lookup(&self.ctx.member_worktree).is_none()
+            {
+                let cwd = raw.map_or_else(
+                    || self.ctx.member_worktree.clone(),
+                    |path| resolve_member_path(&self.ctx.member_worktree, path),
+                );
+                if is_path_within(&cwd, &self.ctx.member_worktree)
+                    && cwd.is_dir()
+                    && command.paths_in(&cwd, &self.ctx.member_worktree)
+                    && let Some(allow) = options.iter().find(|option| option.kind == "allow_once")
+                {
+                    return Ok(
+                        json!({ "outcome": { "outcome": "selected", "optionId": allow.option_id } }),
+                    );
+                }
+            }
+            return Err(AcpError::PermissionDenied(crate::read_only_command_hint()));
         }
         if write_kind && scoped || filesystem_scoped && (read_kind || !paths.is_empty()) {
             let mut affected = std::collections::HashSet::with_capacity(paths.len());
@@ -1127,6 +1239,86 @@ async fn read_authorized_text(
     })
     .await
     .map_err(std::io::Error::other)?
+}
+
+const PIPE_LIMIT: usize = 64 * 1024;
+
+async fn read_pipe(pipe: impl AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut buffer = Vec::new();
+    pipe.take((PIPE_LIMIT + 1) as u64)
+        .read_to_end(&mut buffer)
+        .await?;
+    let truncated = buffer.len() > PIPE_LIMIT;
+    buffer.truncate(PIPE_LIMIT);
+    Ok((buffer, truncated))
+}
+
+async fn run_read_only_plan(
+    plan: read_only_command::ReadOnlyPlan,
+    cwd: &Path,
+    root: &Path,
+    output: &Mutex<TerminalOutput>,
+    #[cfg(target_os = "linux")] scope: Option<&crate::worker_scope::WorkerScope>,
+    #[cfg(target_os = "linux")] policy: Option<&crate::FsIsolationPolicy>,
+) -> Result<i32, AcpError> {
+    use read_only_command::RunIf;
+    let mut status = 0;
+    for (run_if, pipeline) in plan.0 {
+        if matches!(run_if, RunIf::Success) && status != 0
+            || matches!(run_if, RunIf::Failure) && status == 0
+        {
+            continue;
+        }
+        let mut input = Vec::new();
+        for command in pipeline {
+            // Validate again after preceding commands have exited.
+            if !command.paths_in(cwd, root) {
+                return Err(AcpError::PermissionDenied(crate::read_only_command_hint()));
+            }
+            let (program, args) = command.resolve()?;
+            let WorkerIo {
+                mut process,
+                stdin,
+                stdout,
+                stderr,
+            } = worker_process::spawn(
+                program.as_os_str(),
+                args,
+                cwd,
+                read_only_command::environment().collect(),
+                true,
+                #[cfg(target_os = "linux")]
+                scope,
+                #[cfg(target_os = "linux")]
+                policy,
+            )
+            .await?;
+            let write = async {
+                if let Some(mut stdin) = stdin
+                    && let Err(error) = stdin.write_all(&input).await
+                    && error.kind() != std::io::ErrorKind::BrokenPipe
+                {
+                    return Err(error);
+                }
+                Ok(())
+            };
+            let read_stderr = async {
+                match stderr {
+                    Some(stderr) => read_pipe(stderr).await,
+                    None => Ok((Vec::new(), false)),
+                }
+            };
+            let ((), (data, truncated), (errors, truncated_errors)) =
+                tokio::try_join!(write, read_pipe(stdout), read_stderr)?;
+            status = process.wait().await?;
+            input = data;
+            let mut output = output.lock().await;
+            output.append(&errors);
+            output.truncated |= truncated || truncated_errors;
+        }
+        output.lock().await.append(&input);
+    }
+    Ok(status)
 }
 
 async fn pump_stream<R: tokio::io::AsyncRead + Unpin>(
@@ -1651,6 +1843,198 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(std::fs::read_to_string(new_file).unwrap(), "changed");
+    }
+
+    #[tokio::test]
+    async fn read_only_git_commands_are_brokered_and_rejections_explain_the_allowlist() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        crate::worktree::init_git_repo(&root).await.unwrap();
+        std::fs::write(root.join("pending.txt"), "pending").unwrap();
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                effective_scope: Arc::new(RwLock::new(
+                    mh_core::EffectiveAccessScope::resolve(
+                        &mh_core::AccessScopeSpec {
+                            read_only: true,
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .unwrap(),
+                )),
+                fs_isolation: None,
+                session_id: "s1".into(),
+                member_handle: "fixture".into(),
+                project_root: root.clone(),
+                member_worktree: root.clone(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::RequireApproval,
+                active_turn_id: Arc::new(RwLock::new(Some("turn".into()))),
+                rules: Default::default(),
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+
+        let terminal = broker
+            .handle_terminal_create(
+                serde_json::from_value(json!({
+                    "sessionId": "s1", "command": "git", "args": ["status", "--short"]
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let id = terminal["terminalId"].as_str().unwrap();
+        let id_params = || TerminalIdParams {
+            session_id: "s1".into(),
+            terminal_id: id.into(),
+        };
+        assert_eq!(
+            broker
+                .handle_terminal_wait_for_exit(id_params(), None)
+                .await
+                .unwrap()["exitCode"],
+            0
+        );
+        let output = broker.handle_terminal_output(id_params()).await.unwrap();
+        assert!(
+            output["output"].as_str().unwrap().contains("pending.txt"),
+            "{output}"
+        );
+        broker.handle_terminal_release(id_params()).await.unwrap();
+
+        let denied = broker
+            .handle_terminal_create(
+                serde_json::from_value(json!({
+                    "sessionId": "s1", "command": "git status --short && git add pending.txt"
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap_err();
+        assert!(denied.to_string().contains("git log -n 5"));
+        let pipeline = broker
+            .handle_terminal_create(
+                serde_json::from_value(json!({
+                    "sessionId":"s1",
+                    "command":"git status --short | grep pending && git status --short",
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let tuple = || TerminalIdParams {
+            session_id: "s1".into(),
+            terminal_id: pipeline["terminalId"].as_str().unwrap().into(),
+        };
+        assert_eq!(
+            broker
+                .handle_terminal_wait_for_exit(tuple(), None)
+                .await
+                .unwrap()["exitCode"],
+            0
+        );
+        let output = broker.handle_terminal_output(tuple()).await.unwrap();
+        assert_eq!(
+            output["output"]
+                .as_str()
+                .unwrap()
+                .matches("pending.txt")
+                .count(),
+            2,
+            "{output}"
+        );
+        broker.handle_terminal_release(tuple()).await.unwrap();
+
+        std::fs::create_dir(root.join(".meta-harness")).unwrap();
+        std::fs::write(root.join(".meta-harness/private.txt"), "not listed").unwrap();
+        let terminal = broker
+            .handle_terminal_create(
+                serde_json::from_value(json!({
+                    "sessionId":"s1",
+                    "command":"find . -maxdepth 2 -name '*.txt' -type f",
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ident = || TerminalIdParams {
+            session_id: "s1".into(),
+            terminal_id: terminal["terminalId"].as_str().unwrap().into(),
+        };
+        assert_eq!(
+            broker
+                .handle_terminal_wait_for_exit(ident(), None)
+                .await
+                .unwrap()["exitCode"],
+            0
+        );
+        let output = broker.handle_terminal_output(ident()).await.unwrap();
+        let output = output["output"].as_str().unwrap();
+        assert!(
+            output.contains("pending.txt") && !output.contains("private.txt"),
+            "{output}"
+        );
+        broker.handle_terminal_release(ident()).await.unwrap();
+        if crate::platform::probe_executable("rg").is_some() {
+            let terminal = broker
+                .handle_terminal_create(
+                    serde_json::from_value(json!({
+                        "sessionId":"s1",
+                        "command":"rg -n pending | head -n 1",
+                    }))
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let ident = || TerminalIdParams {
+                session_id: "s1".into(),
+                terminal_id: terminal["terminalId"].as_str().unwrap().into(),
+            };
+            assert_eq!(
+                broker
+                    .handle_terminal_wait_for_exit(ident(), None)
+                    .await
+                    .unwrap()["exitCode"],
+                0
+            );
+            let output = broker.handle_terminal_output(ident()).await.unwrap();
+            assert!(
+                output["output"]
+                    .as_str()
+                    .unwrap()
+                    .contains("pending.txt:1:pending"),
+                "{output}"
+            );
+            broker.handle_terminal_release(ident()).await.unwrap();
+        }
+        let request = |command: &str, cwd: &Path| RequestPermissionParams {
+            session_id: "s1".into(),
+            tool_call: json!({"kind":"execute","title":"Git status","rawInput":{"command":command,"cwd":cwd}}),
+            options: vec![json!({"optionId":"allow","kind":"allow_once"})],
+        };
+        let approved = broker
+            .handle_request_permission(request("git status --short", &root))
+            .await
+            .unwrap();
+        assert_eq!(approved["outcome"]["optionId"], "allow");
+        let denied = broker
+            .handle_request_permission(request("git status --short", root.parent().unwrap()))
+            .await
+            .unwrap_err();
+        assert!(denied.to_string().contains("git status [-sb"));
+        assert!(
+            broker
+                .handle_request_permission(request("git add .", &root))
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

@@ -105,6 +105,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     location: MenuLocation;
@@ -116,8 +117,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     try {
       const { message } = await api.gitPullProject(projectId);
       notifyInApp(message, "success");
+      return true;
     } catch (error) {
       reportInAppError(error);
+      return false;
     } finally {
       setPendingPulls((pending) => {
         const next = new Set(pending);
@@ -225,7 +228,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   </>;
 
   return (
-    <aside aria-label="Workspace navigation" className={`workspace-sidebar flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
+    <aside aria-label="Workspace navigation" onKeyDown={(event) => {
+      if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== "f" || !filterInput.current) return;
+      event.preventDefault();
+      filterInput.current.focus();
+      filterInput.current.select();
+    }} className={`workspace-sidebar flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
       <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -253,21 +262,6 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             Project
           </span>
           <div className="flex items-center gap-1">
-            {activeProject?.is_git_repo && activeProject.kind !== "ssh" && (
-              <button
-                type="button"
-                aria-label={pullingProject ? "Pulling…" : "Pull from upstream"}
-                title="Pull from upstream"
-                disabled={pullingProject}
-                aria-busy={pullingProject || undefined}
-                onClick={() => void pullProject(activeProject.id)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
-              >
-                {pullingProject
-                  ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                  : <Download aria-hidden="true" className="h-3.5 w-3.5" />}
-              </button>
-            )}
             {window.metaHarnessDesktop?.selectProjectFolder && (
               <>
                 <button type="button" aria-label="Clone repository" title="Clone repository" disabled={pickingFolder}
@@ -422,7 +416,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       )}
       {sidebarTab === "files" && fileTarget
         ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading files…</p>}>
-          <FileTreePane key={`${fileTarget.kind}:${fileTarget.id}`} target={fileTarget} onNavigate={onNavigate} />
+          <FileTreePane key={`${fileTarget.kind}:${fileTarget.id}`} target={fileTarget} onNavigate={onNavigate}
+            filterRef={filterInput}
+            writable={fileTarget.kind === "session" && !fileSession?.side_chat_parent_id && activeProject?.kind !== "ssh"}
+            pull={activeProject?.is_git_repo && activeProject.kind !== "ssh"
+              ? { pending: pullingProject, run: () => pullProject(activeProject.id) } : undefined} />
         </Suspense>
         : <div className="contents">
       {/* Sessions List */}
@@ -430,6 +428,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         <div className="flex items-center gap-1.5">
           <SearchInput
             size="sm"
+            inputRef={filterInput}
             ariaLabel="Filter sessions"
             placeholder="Filter sessions"
             value={sessionFilter}

@@ -9,23 +9,14 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 
 const CodePreview = lazy(() => import("./preview/CodePreview"));
 const PdfPreview = lazy(() => import("./preview/PdfPreview"));
-
-export const CODE_LANGUAGES: Readonly<Record<string, string>> = {
-  bat: "bat", c: "cpp", cc: "cpp", cpp: "cpp", cs: "csharp", css: "css",
-  go: "go", h: "cpp", hpp: "cpp", htm: "html", html: "html", ini: "ini",
-  java: "java", js: "javascript", json: "json", jsx: "javascript",
-  kt: "kotlin", md: "markdown", mjs: "javascript", php: "php", ps1: "powershell",
-  py: "python", rb: "ruby", rs: "rust", sh: "shell", sql: "sql", swift: "swift",
-  toml: "ini", ts: "typescript", tsx: "typescript", txt: "plaintext",
-  xml: "xml", yaml: "yaml", yml: "yaml",
-};
+const MarkdownPreview = lazy(() => import("../common/MarkdownBlock").then(({ MarkdownBlock }) => ({ default: MarkdownBlock })));
 
 type Preview =
   | { type: "loading" }
   | { type: "html"; src: string }
   | { type: "image"; url: string }
   | { type: "pdf"; file: Blob }
-  | { type: "code"; value: string; language: string }
+  | { type: "code"; value: string }
   | { type: "unavailable" };
 
 export function FilePreview({ sessionId, projectId, path, location, onClose }: {
@@ -37,6 +28,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
 }) {
   const [preview, setPreview] = useState<Preview>({ type: "loading" });
   const [refresh, setRefresh] = useState(0);
+  const [sourceView, setSourceView] = useState(Boolean(location));
   const [editing, setEditing] = useState<{ initialContent: string; savedContent: string; etag: string; documentVersion: number } | null>(null);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -125,7 +117,11 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
   const segments = path.split(/[\\/]/).filter(Boolean);
   const filename = segments.at(-1) || path;
   const parentPath = segments.length > 1 ? segments.slice(0, -1).join("/") : "";
+  const markdown = /\.(?:md|markdown|mdown|mkd)$/i.test(filename);
+  const html = Boolean(sessionId) && /\.html?$/i.test(filename);
+  const renderHtml = html && !sourceView;
 
+  useEffect(() => { if (location) setSourceView(true); }, [location]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -133,9 +129,8 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
     const load = async () => {
       try {
         const previewUrl = url + "?preview=true";
-        const htmlFile = Boolean(sessionId) && /\.html?$/i.test(filename);
         const response = await fetch(previewUrl, {
-          method: htmlFile ? "HEAD" : "GET",
+          method: renderHtml ? "HEAD" : "GET",
           signal: abort.signal, credentials: "same-origin",
         });
         if (!response.ok) {
@@ -144,7 +139,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         }
         if (abort.signal.aborted) return;
         const mime = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() ?? "";
-        if (mime === "text/html" && sessionId) {
+        if (renderHtml && mime === "text/html" && sessionId) {
           void response.body?.cancel().catch(() => undefined);
           const grant = response.headers.get("x-meta-harness-preview");
           if (!grant) throw new Error("The server could not start the webpage preview.");
@@ -171,8 +166,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
           throw new Error("Preview is unavailable for this file type.");
         }
         if (value.includes("\0")) throw new Error("Preview is unavailable for this file type.");
-        const extension = filename.split(".").pop()?.toLowerCase() ?? "";
-        if (!abort.signal.aborted) setPreview({ type: "code", value, language: CODE_LANGUAGES[extension] || "plaintext" });
+        if (!abort.signal.aborted) setPreview({ type: "code", value });
       } catch (error) {
         if (!abort.signal.aborted) {
           notifyInApp(error instanceof TypeError
@@ -187,9 +181,17 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
       abort.abort();
       if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
-  }, [filename, path, projectId, refresh, sessionId, url]);
+  }, [path, refresh, renderHtml, sessionId, url]);
 
   const loading = <p role="status" className="p-5 text-sm text-ink-muted">Loading preview…</p>;
+  const viewToggle = (markdown || html) && !editing && (
+    <button type="button" className="settings-button h-7 shrink-0 px-2" onClick={() => {
+      if (html) setPreview({ type: "loading" });
+      setSourceView((value) => !value);
+    }}>
+      {sourceView ? "Preview" : "View source"}
+    </button>
+  );
   const content = (
       <div className="flex h-full flex-col" onKeyDownCapture={(event) => {
         if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
@@ -204,6 +206,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
             <span className="shrink-0 font-medium text-ink">{filename}</span>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-1">
+            {viewToggle}
             {canEdit && !editing && (preview.type === "code" || preview.type === "html") && (
               <button type="button" className="settings-button h-7 px-2" disabled={saving} onClick={() => void loadEditor()}>
                 <Pencil className="h-3 w-3" />
@@ -257,6 +260,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         </div>}
         {onClose && <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
           <h2 id="file-preview-title" className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{filename}</h2>
+          {viewToggle}
           <DownloadLink href={url} download={filename} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover">
             <Download className="h-3.5 w-3.5" /> Download
           </DownloadLink>
@@ -268,7 +272,6 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         <div className="min-h-0 flex-1 overflow-auto bg-inset">
           <Suspense fallback={loading}>
             {editing ? <CodePreview key={editing.documentVersion} value={editing.initialContent}
-              language={CODE_LANGUAGES[filename.split(".").at(-1)?.toLowerCase() ?? ""] ?? "plaintext"}
               filename={filename} location={location} onChange={handleDraftChange} readOnly={!canEdit} /> : <>
             {preview.type === "loading" && loading}
             {preview.type === "unavailable" && <p className="p-5 text-sm text-ink-muted">Preview unavailable. You can still download the file.</p>}
@@ -286,7 +289,11 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
                   }} />
               </div>
             )}
-            {preview.type === "code" && <CodePreview value={preview.value} language={preview.language} filename={filename} location={location} />}
+            {preview.type === "code" && (markdown && !sourceView ? (
+              <article aria-label="Markdown preview" className="mx-auto max-w-4xl p-5 sm:p-8">
+                <MarkdownPreview content={preview.value} sessionId={sessionId ?? null} file={{ path, projectId }} />
+              </article>
+            ) : <CodePreview value={preview.value} filename={filename} location={location} />)}
             {preview.type === "pdf" && <PdfPreview file={preview.file} />}
             </>}
           </Suspense>

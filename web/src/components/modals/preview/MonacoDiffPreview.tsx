@@ -1,18 +1,16 @@
 import { useEffect, useRef } from "react";
 import { editor } from "monaco-editor/editor/editor.api.js";
-import "monaco-editor/basic-languages/monaco.contribution.js";
 import "monaco-editor/editor/browser/widget/diffEditor/diffEditor.contribution.js";
 import "monaco-editor/features/codicon/register.js";
-import EditorWorker from "monaco-editor/editor/editor.worker.js?worker";
+import { fileLanguage } from "./monacoLanguages";
 import { useEffectiveTheme } from "../../common/useEffectiveTheme";
 import { useAppStore } from "../../../store/useAppStore";
 
-globalThis.MonacoEnvironment ??= { getWorker: () => new EditorWorker() };
-
-export default function MonacoDiffPreview({ original, modified, language, sideBySide, ignoreWhitespace, direction }: {
-  original: string; modified: string; language: string; sideBySide: boolean; ignoreWhitespace: boolean;
+export default function MonacoDiffPreview({ original, modified, filename, sideBySide, ignoreWhitespace, direction }: {
+  original: string; modified: string; filename: string; sideBySide: boolean; ignoreWhitespace: boolean;
   direction: { value: "next" | "previous" } | null;
 }) {
+  const language = fileLanguage(filename);
   const host = useRef<HTMLDivElement>(null);
   const diff = useRef<editor.IStandaloneDiffEditor>(null);
   const theme = useEffectiveTheme();

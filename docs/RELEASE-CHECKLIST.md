@@ -12,6 +12,8 @@ The owner authorized merging PR #28 and publishing v1.3.0 on December 7, 2026. C
 
 The owner authorized merging PR #32 and publishing v1.4.0 on December 7, 2026. Candidate CI records the automated checks, including a registry fixture that verifies unchanged Docker layers by digest. Live provider sign-ins, clean-machine upgrades, and a deployment soak remain unverified for this release. [Candidate verification](https://github.com/pan2013e/meta-harness/pull/32/checks)
 
+The owner authorized merging PR #33 and publishing v1.5.0 on December 8, 2026, subject to passing verification. Candidate checks cover the read-only command allowlist and workspace file operations. Live provider timing and clean-machine upgrades remain unverified. [Candidate checks](https://github.com/pan2013e/meta-harness/pull/33/checks)
+
 ## Candidate and CI
 
 - [ ] When running a soak, record the full Git revision and the start and end dates. Exercise ordinary projects over repeated sessions, restarts, and upgrades.

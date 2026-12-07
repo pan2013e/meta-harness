@@ -318,6 +318,10 @@ export const api = {
   workspaceDirectory: (sessionId: string, path: string, signal?: AbortSignal) =>
     apiFetch<{ entries: WorkspaceFileEntry[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/tree?${new URLSearchParams({ path })}`, { signal }),
+  mutateWorkspaceTree: (sessionId: string, data: WorkspaceTreeOperation & { path: string }) =>
+    apiFetch<{ renamed_path: string | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/tree`, {
+      method: "POST", body: JSON.stringify(data),
+    }),
   workspaceFileIndex: (sessionId: string, q: string, signal?: AbortSignal) =>
     apiFetch<{ paths: string[] }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/files-index?${new URLSearchParams({ q })}`, { signal }),
@@ -1143,3 +1147,8 @@ export class WsHubClient {
     };
   }
 }
+
+export type WorkspaceTreeOperation =
+  | { operation: "new_file" | "new_folder" }
+  | { operation: "rename"; name: string }
+  | { operation: "delete"; directory: boolean };

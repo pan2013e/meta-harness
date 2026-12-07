@@ -244,6 +244,10 @@ Finish active work, back up your deployment settings, and run the following on t
 node scripts/update-container.mjs X.Y.Z
 ```
 
+Docker automatically reuses cached image layers. Starting with releases that ship the updated helper, run the same command with your current version after a tools-only refresh. The helper compares image IDs and replaces the container when the ID changes. If the replacement fails, it restores the exact previous local image.
+
+App-only releases can reuse the runtime and harness layers. A tools-only refresh preserves the application and system layers and the harness layers that have not changed.
+
 For a deployment created before this helper shipped, or to apply custom Compose changes, use the manual procedure below.
 
 Copy the new release's deployment files into a separate directory first. Replace unmodified stock Compose files with the versions shipped with the new image. Review local Compose settings and carry forward the [package allowlist override](#install-development-tools) if you use a custom catalog. Keep the existing deployment directory, project name and local settings in `.env`, then update `MH_IMAGE` to the new version. This preserves the workspace and runtime volumes.

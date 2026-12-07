@@ -17,6 +17,9 @@ on:
       resume_run_id:
         description: Optional ID of the Store workflow run that saved the AppX and submission receipt
         type: string
+      diagnostic_public_key:
+        description: Optional base64 RSA public key for encrypting a Store validation message
+        type: string
       mandatory_after_utc:
         description: Optional mandatory-update time, such as 2026-12-08T01:00:00Z
         type: string
@@ -222,6 +225,7 @@ jobs:
           STORE_VERSION: ${{ needs.package.outputs.version }}
           STORE_MANDATORY_AFTER: ${{ inputs.mandatory_after_utc }}
           STORE_WHATS_NEW: ${{ inputs.whats_new }}
+          MH_STORE_DIAGNOSTIC_PUBLIC_KEY: ${{ inputs.diagnostic_public_key }}
         run: |
           $arguments = @{
             PackagePath = 'store-upload/meta-harness-store-windows-x64.appx'

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Resume a Microsoft Store submission with its verified AppX and receipt. Update the Partner Center draft before uploading the package archive.
+
 ## 1.3.0
 
 Meta-Harness 1.3.0 adds workspace file editing, dockable diff review, transcript search, and more control over agent turns. It also lets Antigravity open pseudo-terminals in Docker.

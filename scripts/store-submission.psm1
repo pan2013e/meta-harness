@@ -204,16 +204,16 @@ function Invoke-StoreSubmission {
         throw "Submission $id is no longer an editable draft."
     }
     $payload = Make-StoreUpdate $draft $Package $MandatoryAfterUtc $WhatsNew
+    $reply = & $Api PUT "/submissions/$id" $payload
+    if ($reply.id -cne $id -or !($reply.applicationPackages | Where-Object fileName -CEQ $Package.fileName)) {
+        throw "Partner Center did not confirm the package for submission $id."
+    }
     $uploadZip = Join-Path ([IO.Path]::GetTempPath()) ('mh-store-upload-' + [Guid]::NewGuid().ToString('n') + '.zip')
     try {
         New-StoreUploadZip $Package $uploadZip
         & $Upload $draft.fileUploadUrl $uploadZip
     } finally {
         if ([IO.File]::Exists($uploadZip)) { [IO.File]::Delete($uploadZip) }
-    }
-    $reply = & $Api PUT "/submissions/$id" $payload
-    if ($reply.id -cne $id -or !($reply.applicationPackages | Where-Object fileName -CEQ $Package.fileName)) {
-        throw "Partner Center did not confirm the package for submission $id."
     }
     # Record intent before the non-idempotent request to handle a lost response safely.
     $receipt.commitRequested = $true
@@ -231,6 +231,35 @@ function Invoke-StoreSubmission {
     throw "Submission $id still reports PendingCommit. Keep the receipt and verify the existing submission before trying again."
 }
 
+function Get-StoreUpdateError {
+    param([string]$Body)
+
+    # Responses can contain signed upload URLs and unpublished listing details.
+    # Record only structured codes and names of known submission fields.
+    try { $errorResponse = $Body | ConvertFrom-Json -AsHashtable }
+    catch { return }
+    if ($errorResponse -isnot [System.Collections.IDictionary]) { return }
+    if ($errorResponse['error'] -is [System.Collections.IDictionary]) {
+        $errorResponse = $errorResponse['error']
+    }
+    $values = @(
+        $errorResponse['code']
+        foreach ($detail in $errorResponse['details']) {
+            if ($detail -is [System.Collections.IDictionary]) { $detail['code'] }
+        }
+    )
+    $codes = $values |
+        Where-Object { $_ -is [string] -and $_ -cmatch '^[A-Za-z][A-Za-z0-9._-]{0,63}$' } |
+        Select-Object -Unique -First 8
+    $fields = @(
+        'applicationCategory', 'applicationPackages', 'fileName', 'fileStatus', 'minimumDirectXVersion',
+        'minimumSystemRam', 'targetDeviceFamilies', 'listings', 'pricing', 'releaseNotes', 'packageDeliveryOptions',
+        'packageRollout', 'mandatoryUpdateEffectiveDate', 'targetPublishDate', 'notesForCertification', 'trailers'
+    ) | Where-Object { $Body -match ('\b' + $_ + '\b') }
+    if ($codes) { "codes $($codes -join ', ')" }
+    if ($fields) { "fields $($fields -join ', ')" }
+}
+
 function Invoke-StoreHttp {
     param($Client, [string]$Method, [uri]$Uri, [string]$Operation, $Content, [string]$Token)
 
@@ -242,7 +271,13 @@ function Invoke-StoreHttp {
         catch { throw "$Operation failed to reach Microsoft." }
         try {
             if (!$response.IsSuccessStatusCode) {
-                throw "$Operation returned HTTP $([int]$response.StatusCode)."
+                $detail = ''
+                if ($Operation -like 'Store PUT /submissions/*') {
+                    $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                    $summary = @(Get-StoreUpdateError $body)
+                    if ($summary.Count) { $detail = " ($($summary -join '; '))" }
+                }
+                throw "$Operation returned HTTP $([int]$response.StatusCode)$detail."
             }
             if ($Operation -cne 'Upload package') {
                 $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()

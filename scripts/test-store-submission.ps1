@@ -126,12 +126,17 @@ try {
     }
     Assert-That ($access.readAccess -and $access.appId -ceq $package.appId) 'The access check did not verify the listing.'
 
+    $errorSummary = & (Get-Module store-submission) {
+        Get-StoreUpdateError '{"code":"InvalidRequest","details":[{"code":"InvalidPackage","message":"applicationPackages validation failed at https://storage.invalid?sig=sensitive"}]}'
+    }
+    Assert-That (($errorSummary -join ' ') -ceq 'codes InvalidRequest, InvalidPackage fields applicationPackages') 'Store diagnostics exposed response data or lost validation details.'
+
     $fake = New-StoreTestBackend
     $receipt = Join-Path $scratch.FullName 'submission.json'
     $result = Invoke-StoreSubmission $package $receipt $fake.api $fake.upload '2026-12-08T01:00:00Z' 'New browser improvements' 0
     Assert-That ($result.status -ceq 'Certification') 'The script did not report certification.'
     Assert-That ($fake.state.zipEntries.Count -eq 1 -and $fake.state.zipEntries[0] -ceq $package.fileName) 'The upload ZIP contains the wrong entries.'
-    Assert-That (($fake.state.requests -join '|') -ceq 'GET |GET /submissions/100|POST /submissions|UPLOAD|PUT /submissions/101|POST /submissions/101/commit|GET /submissions/101/status') 'Submission operations were out of order.'
+    Assert-That (($fake.state.requests -join '|') -ceq 'GET |GET /submissions/100|POST /submissions|PUT /submissions/101|UPLOAD|POST /submissions/101/commit|GET /submissions/101/status') 'Submission operations were out of order.'
     $payload = $fake.state.payload
     Assert-That ($payload.applicationPackages[0].fileStatus -ceq 'PendingDelete') 'The old desktop x64 package was not retired.'
     Assert-That ($payload.applicationPackages[1].fileStatus -ceq 'Uploaded') 'The ARM64 package was changed.'

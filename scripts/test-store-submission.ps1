@@ -131,6 +131,21 @@ try {
     }
     Assert-That (($errorSummary -join ' ') -ceq 'codes InvalidRequest, InvalidPackage fields applicationPackages') 'Store diagnostics exposed response data or lost validation details.'
 
+    $key = [Security.Cryptography.RSA]::Create(2048)
+    $previousKey = $env:MH_STORE_DIAGNOSTIC_PUBLIC_KEY
+    try {
+        $env:MH_STORE_DIAGNOSTIC_PUBLIC_KEY = [Convert]::ToBase64String($key.ExportSubjectPublicKeyInfo())
+        $encrypted = & (Get-Module store-submission) {
+            Get-StoreUpdateError '{"code":"InvalidRequest","message":"Fixture validation detail"}'
+        } 6>&1 | Where-Object { "$_" -clike 'STORE_VALIDATION_ENCRYPTED=*' }
+        $ciphertext = [Convert]::FromBase64String("$encrypted".Substring('STORE_VALIDATION_ENCRYPTED='.Length))
+        $plaintext = $key.Decrypt($ciphertext, [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+        Assert-That ([Text.Encoding]::UTF8.GetString($plaintext) -ceq 'Fixture validation detail') 'The private validation message could not be decrypted.'
+    } finally {
+        $env:MH_STORE_DIAGNOSTIC_PUBLIC_KEY = $previousKey
+        $key.Dispose()
+    }
+
     $fake = New-StoreTestBackend
     $receipt = Join-Path $scratch.FullName 'submission.json'
     $result = Invoke-StoreSubmission $package $receipt $fake.api $fake.upload '2026-12-08T01:00:00Z' 'New browser improvements' 0

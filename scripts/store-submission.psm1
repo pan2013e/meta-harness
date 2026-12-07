@@ -258,6 +258,30 @@ function Get-StoreUpdateError {
     ) | Where-Object { $Body -match ('\b' + $_ + '\b') }
     if ($codes) { "codes $($codes -join ', ')" }
     if ($fields) { "fields $($fields -join ', ')" }
+
+    $publicKey = $env:MH_STORE_DIAGNOSTIC_PUBLIC_KEY
+    $message = [string]$errorResponse['message']
+    if ($publicKey -and $message) {
+        $rsa = [Security.Cryptography.RSA]::Create()
+        try {
+            if ($publicKey.Length -gt 1024) { throw 'Public key is too long.' }
+            $keyBytes = [Convert]::FromBase64String($publicKey)
+            $bytesRead = 0
+            $rsa.ImportSubjectPublicKeyInfo($keyBytes, [ref]$bytesRead)
+            if ($bytesRead -ne $keyBytes.Length -or $rsa.KeySize -notin 2048,3072,4096) {
+                throw 'Use a 2048-, 3072-, or 4096-bit RSA public key.'
+            }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($message)
+            $limit = $rsa.KeySize / 8 - 66
+            if ($bytes.Length -gt $limit) { $bytes = [byte[]]$bytes[0..($limit - 1)] }
+            $encrypted = $rsa.Encrypt($bytes, [Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+            Write-Host ('STORE_VALIDATION_ENCRYPTED=' + [Convert]::ToBase64String($encrypted))
+        } catch {
+            Write-Warning 'Could not encrypt the Store validation message with the supplied public key.'
+        } finally {
+            $rsa.Dispose()
+        }
+    }
 }
 
 function Invoke-StoreHttp {

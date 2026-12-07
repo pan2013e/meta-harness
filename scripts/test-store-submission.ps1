@@ -52,15 +52,22 @@ function New-StoreTestBackend {
                     listings = @{ 'en-us' = @{ baseListing = @{ title = 'Meta-Harness'; releaseNotes = 'Previous notes' } } }
                     packageDeliveryOptions = @{ packageRollout = @{ isPackageRollout = $false }; isMandatoryUpdate = $true }
                     applicationPackages = @(
-                        @{ fileName='old-x64.appx'; architecture='x64'; version='1.2.0.0'; fileStatus='Uploaded'
+                        @{ id='201'; fileName='meta-harness-store-windows-x64.appx'; architecture='x64'
+                           version='1.2.0.0'; fileStatus='Uploaded'
                            targetDeviceFamilies=@('Windows.Desktop min version 10.0.14316.0') },
-                        @{ fileName='old-arm64.appx'; architecture='ARM64'; version='1.2.0.0'; fileStatus='Uploaded' }
+                        @{ id='202'; fileName='old-arm64.appx'; architecture='ARM64'; version='1.2.0.0'; fileStatus='Uploaded' }
                     )
                 }
                 return $state.draft
             }
             'GET /submissions/101' { return $state.draft }
             'PUT /submissions/101' {
+                foreach ($existing in $state.draft.applicationPackages) {
+                    $record = $Body.applicationPackages | Where-Object fileName -CEQ $existing.fileName
+                    if ($existing.id -and $record.id -cne $existing.id) {
+                        throw "Partner Center requires the ID of an existing package ($($existing.fileName))."
+                    }
+                }
                 $state.payload = $Body
                 return @{ id = '101'; applicationPackages = $Body.applicationPackages }
             }
@@ -155,6 +162,8 @@ try {
     $payload = $fake.state.payload
     Assert-That ($payload.applicationPackages[0].fileStatus -ceq 'PendingDelete') 'The old desktop x64 package was not retired.'
     Assert-That ($payload.applicationPackages[1].fileStatus -ceq 'Uploaded') 'The ARM64 package was changed.'
+    Assert-That ($payload.applicationPackages[0].id -ceq '201' -and $payload.applicationPackages[1].id -ceq '202') 'An existing package lost its ID.'
+    Assert-That (!$payload.applicationPackages[2].id) 'A new upload must leave ID allocation to Partner Center.'
     Assert-That ($payload.packageDeliveryOptions.isMandatoryUpdate -and $payload.packageDeliveryOptions.mandatoryUpdateEffectiveDate -ceq '2026-12-08T01:00:00Z') 'Mandatory settings were lost.'
     Assert-That ($payload.listings['en-us'].baseListing.title -ceq 'Meta-Harness' -and $payload.listings['en-us'].baseListing.releaseNotes -ceq 'New browser improvements') 'The listing update changed the wrong fields.'
     Assert-That (!(Get-Content -Raw -LiteralPath $receipt).Contains('signed')) 'The receipt contains a private upload URL.'
@@ -170,11 +179,13 @@ try {
     $retry.state.failUpload = $true
     Assert-Rejected { Invoke-StoreSubmission $package $retryReceipt $retry.api $retry.upload '' '' 0 } 'Temporary upload failure'
     $retry.state.failUpload = $false
+    $retry.state.draft.applicationPackages += @{ id='203'; fileName=$package.fileName; fileStatus='PendingUpload' }
     $retry.state.failCommit = $true
     Assert-Rejected { Invoke-StoreSubmission $package $retryReceipt $retry.api $retry.upload '' '' 0 } 'Commit connection interrupted'
     Assert-Rejected { Invoke-StoreSubmission $package $retryReceipt $retry.api $retry.upload '' '' 0 } 'Check the existing attempt'
     Assert-That (@($retry.state.requests | Where-Object { $_ -ceq 'POST /submissions' }).Count -eq 1) 'An upload retry created a second draft.'
     Assert-That (@($retry.state.requests | Where-Object { $_ -ceq 'POST /submissions/101/commit' }).Count -eq 1) 'An ambiguous commit was replayed.'
+    Assert-That ($retry.state.payload.applicationPackages[-1].id -ceq '203') 'Retrying an upload lost the pending package ID.'
     Assert-That (!$retry.state.payload.packageDeliveryOptions.isMandatoryUpdate) 'A prior mandatory schedule carried into the update.'
     Write-Output 'Microsoft Store submission tests passed.'
 } finally {

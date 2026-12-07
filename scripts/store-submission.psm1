@@ -113,28 +113,35 @@ function Make-StoreUpdate {
     foreach ($key in $Draft.Keys) {
         if ($key -notin @('id','status','statusDetails','fileUploadUrl','friendlyName')) { $payload[$key] = $Draft[$key] }
     }
+    $upload = @{
+        fileName = $Package.fileName
+        fileStatus = 'PendingUpload'
+        minimumDirectXVersion = 'None'
+        minimumSystemRam = 'None'
+    }
     $payload.applicationPackages = @(
         foreach ($existing in $Draft.applicationPackages) {
-            if ($existing.fileName -ceq $Package.fileName) { continue }
+            if ($existing.fileName -ceq $Package.fileName) {
+                if ($existing.fileStatus -ne 'PendingUpload') { throw 'An existing package has the same upload name.' }
+                if ($existing.id) { $upload.id = $existing.id }
+                continue
+            }
             if ($existing.fileStatus -eq 'PendingUpload') { throw 'The draft contains another pending package.' }
+            if (!$existing.id) { throw 'Partner Center returned an existing package without its ID.' }
             $sameFamilies = $Package.targetDeviceFamilies.Count -gt 0 -and
                 $existing.targetDeviceFamilies.Count -eq $Package.targetDeviceFamilies.Count -and
                 !(Compare-Object $Package.targetDeviceFamilies $existing.targetDeviceFamilies)
             $replace = $existing.architecture -ieq 'x64' -and $sameFamilies -and
                 ([version]$existing.version -lt [version]$Package.version)
             @{
+                id = $existing.id
                 fileName = $existing.fileName
                 fileStatus = if ($replace) { 'PendingDelete' } else { $existing.fileStatus }
                 minimumDirectXVersion = $existing.minimumDirectXVersion ?? 'None'
                 minimumSystemRam = $existing.minimumSystemRam ?? 'None'
             }
         }
-        @{
-            fileName = $Package.fileName
-            fileStatus = 'PendingUpload'
-            minimumDirectXVersion = 'None'
-            minimumSystemRam = 'None'
-        }
+        $upload
     )
     if (!$payload.packageDeliveryOptions) { $payload.packageDeliveryOptions = [ordered]@{} }
     $payload.packageDeliveryOptions.isMandatoryUpdate = [bool]$MandatoryAfterUtc

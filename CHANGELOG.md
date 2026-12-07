@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve existing package IDs when updating or resuming a Microsoft Store submission.
 - Encrypt detailed Partner Center validation errors when diagnosing a rejected Store update.
 - Resume a Microsoft Store submission with its verified AppX and receipt. Update the Partner Center draft before uploading the package archive.
 

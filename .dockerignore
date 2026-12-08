@@ -27,6 +27,11 @@ web/public/third-party-licenses.txt
 !compose.loopback.yaml
 !compose.tailscale.yaml
 !compose.fuse.yaml
+!compose.egress.yaml
+!compose.egress-mihomo.yaml
+!deploy/egress/
+!deploy/egress/mihomo.example.yaml
+!deploy/egress/squid.conf
 !deploy/tailscale/
 !deploy/tailscale/serve.json
 !docs/

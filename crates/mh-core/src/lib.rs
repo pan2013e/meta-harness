@@ -41,3 +41,4 @@ mod questions;
 pub use questions::{Question, QuestionAction, QuestionField, QuestionFieldKind, QuestionResponse};
 
 pub mod job_schedule;
+pub mod sketchboard_plan;

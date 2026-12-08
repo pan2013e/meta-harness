@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 30;
+pub const LATEST_SCHEMA_VERSION: i64 = 31;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -680,6 +680,22 @@ pub(crate) fn apply_migrations_through(
     if current_ver < 29 && latest_version >= 29 {
         conn.execute_batch(
             "BEGIN;
+             CREATE TABLE sketchboard_plan_runs (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                board_id TEXT NOT NULL REFERENCES whiteboards(id) ON DELETE CASCADE,
+                active INTEGER NOT NULL,
+                state_json TEXT NOT NULL
+             );
+             CREATE UNIQUE INDEX idx_active_sketchboard_plan_session ON sketchboard_plan_runs(session_id) WHERE active = 1;
+             CREATE INDEX idx_sketchboard_plan_board ON sketchboard_plan_runs(board_id);
+             INSERT INTO schema_migrations (version) VALUES (29);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 30 && latest_version >= 30 {
+        conn.execute_batch(
+            "BEGIN;
              CREATE TABLE scheduled_jobs (
                  id TEXT PRIMARY KEY,
                  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -700,11 +716,11 @@ pub(crate) fn apply_migrations_through(
                  UNIQUE(job_id, scheduled_at)
              );
              CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
-             INSERT INTO schema_migrations (version) VALUES (29);
+             INSERT INTO schema_migrations (version) VALUES (30);
              COMMIT;",
         )?;
     }
-    if current_ver < 30 && latest_version >= 30 {
+    if current_ver < 31 && latest_version >= 31 {
         conn.execute_batch(
             "BEGIN;
              CREATE TABLE job_push_key (
@@ -725,7 +741,7 @@ pub(crate) fn apply_migrations_through(
                  PRIMARY KEY(login_id, message_json)
              );
              CREATE INDEX idx_job_push_snooze_due ON job_push_snoozes(due_at);
-             INSERT INTO schema_migrations (version) VALUES (30);
+             INSERT INTO schema_migrations (version) VALUES (31);
              COMMIT;",
         )?;
     }
@@ -737,6 +753,38 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn scheduled_jobs_upgrade_preserves_existing_sketchboard_plans() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_migrations_through(&conn, 29).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Plan',1,2);
+             INSERT INTO whiteboards (id,session_id,title,created_at,updated_at) VALUES ('b','s','Board',1,2);
+             INSERT INTO sketchboard_plan_runs (id,session_id,board_id,active,state_json)
+             VALUES ('run','s','b',1,'{}');",
+        ).unwrap();
+        apply_migrations(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), LATEST_SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM sketchboard_plan_runs", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            1
+        );
+        for table in [
+            "scheduled_jobs",
+            "scheduled_job_runs",
+            "job_push_devices",
+            "job_push_snoozes",
+        ] {
+            let exists = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table], |row| row.get::<_, bool>(0)).unwrap();
+            assert!(exists, "{table}");
+        }
+    }
 
     #[test]
     fn v21_adds_whiteboards_and_active_whiteboard_column() {

@@ -1,4 +1,6 @@
 mod consult;
+mod plans;
+pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
@@ -80,6 +82,7 @@ struct PromptAccounting {
 pub enum TurnPurpose {
     Normal,
     AgentDispatch,
+    SketchboardPlan,
     OrchestratorTriage,
     ExecutorConflictResolution(ConflictResolution),
     ConflictResolution(ConflictResolution),
@@ -101,6 +104,7 @@ impl TurnPurpose {
 
 enum TurnContext {
     FollowUp,
+    PlanTask(watch::Sender<u64>),
     PeerHandoff(Arc<ChatMessage>),
     UserMessage(String),
     Resume {
@@ -191,6 +195,7 @@ fn turn_instructions(
     let source = match purpose {
         TurnPurpose::Normal | TurnPurpose::OrchestratorTriage => "the user".to_owned(),
         TurnPurpose::AgentDispatch => "another agent in this session".to_owned(),
+        TurnPurpose::SketchboardPlan => "an owner-confirmed Sketchboard plan".to_owned(),
         TurnPurpose::PeerConsult { caller, .. } => format!("another agent (@{caller})"),
         TurnPurpose::ConflictResolution(_)
         | TurnPurpose::ExecutorConflictResolution(_)
@@ -808,6 +813,7 @@ pub struct SwitchEngine {
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
     pub(crate) monitor: crate::monitor::MonitorManager,
+    plans: plans::PlanWorkers,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
     runtime_generation: AtomicU64,
 }
@@ -890,6 +896,7 @@ impl SwitchEngine {
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
             monitor: Default::default(),
+            plans: Default::default(),
             runtimes: Mutex::new(HashMap::new()),
             runtime_generation: AtomicU64::new(0),
         });
@@ -2927,6 +2934,7 @@ impl SwitchEngine {
 
     pub async fn cancel_all_in_session(&self, session_id: &str) {
         self.stop_monitor(session_id).await;
+        self.cancel_active_plan(session_id).await;
         let rt = {
             let runtimes = self.runtimes.lock().await;
             let Some(rt) = runtimes.get(session_id) else {
@@ -3063,6 +3071,7 @@ impl SwitchEngine {
                     cancellation,
                     checkout,
                 } => (Some(cancellation), checkout.as_ref()),
+                TurnContext::PlanTask(signal) => (Some(signal), None),
                 _ => (None, None),
             };
             let mut cancellation = consult_cancellation
@@ -3344,6 +3353,11 @@ impl SwitchEngine {
                 )
                 .await?
             };
+            if matches!(purpose, TurnPurpose::SketchboardPlan)
+                && let Some(branch) = session.integration_branch.as_deref()
+            {
+                mh_acp::worktree::sync_member_worktree(&work_cwd, branch).await?;
+            }
             let temporary_checkout = side_parent.is_none()
                 && access.read_only
                 && uses_integration
@@ -4523,6 +4537,20 @@ impl SwitchEngine {
             scope.first_message,
         );
         buf.push_str(&scope.access.prompt_instructions());
+        if matches!(purpose, TurnPurpose::SketchboardPlan) {
+            buf.push_str(&member.persona_prompt);
+            buf.push('\n');
+            buf.push_str(task_brief);
+            return (
+                buf,
+                Vec::new(),
+                PromptOverhead {
+                    mechanisms: String::new(),
+                    telemetry: String::new(),
+                },
+                Vec::new(),
+            );
+        }
         if let Some(parent) = &session.side_chat_parent_id {
             buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
             buf.push_str(&mh_acp::read_only_command_hint());
@@ -4811,7 +4839,8 @@ impl SwitchEngine {
                     let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
                 }
             };
-            let auto_merge = session.permission_policy == mh_core::PermissionPolicy::Unattended
+            let auto_merge = matches!(purpose, TurnPurpose::SketchboardPlan)
+                || session.permission_policy == mh_core::PermissionPolicy::Unattended
                 || self.config.read().await.git.auto_merge_clean_turns;
             let _checkout = if auto_merge {
                 let mut cancellation = turn.cancellation.clone();
@@ -5735,7 +5764,7 @@ fn build_slash_directive_prefix(cmds: &[String]) -> String {
     let mut parts = Vec::new();
     for cmd in cmds {
         match cmd.as_str() {
-            "plan" => parts.push("Slash command `/plan`: Analyze the codebase carefully and present an explicit step-by-step plan before modifying files. When helpful for shared understanding, inspect (`whiteboard_read`) and sketch architecture, task checklists, or diagrams on the active whiteboard (`whiteboard_mutate`, or `whiteboard_create_board` if orchestrator)."),
+            "plan" => parts.push("Slash command `/plan`: Analyze the codebase carefully and present an explicit step-by-step plan before modifying files. When helpful for shared understanding, inspect (`whiteboard_read`) and write draft note or checklist cards and directed prerequisite arrows on the active whiteboard (`whiteboard_mutate`, or `whiteboard_create_board` if orchestrator). Keep runnable cards in a group so the owner can preview and confirm the plan before dispatch."),
             "review" => parts.push("Slash command `/review`: Review recent changes critically for bugs, race conditions, security flaws, and test coverage."),
             "test" => parts.push("Slash command `/test`: Write or run tests covering the requested functionality and verify all cases pass."),
             "fix" => parts.push("Slash command `/fix`: Identify the root cause cleanly and apply a targeted, verified fix."),

@@ -392,6 +392,7 @@ async fn run(
     let (store, recovered) = tokio::task::spawn_blocking(move || {
         let store = Store::open(&database_path)?;
         store.recover_scheduled_runs()?;
+        store.pause_interrupted_plans()?;
         let recovered = store.reconcile_startup_state()?;
         Ok::<_, mh_store::StoreError>((store, recovered))
     })

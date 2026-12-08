@@ -1,3 +1,4 @@
+import type { SketchboardPlanTask } from "../../types/api";
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Bot,
@@ -68,6 +69,7 @@ const COLOR_KEYS = ["default", "brand", "pos", "warn", "neg", "skill"] as const;
 
 export function WhiteboardCard({
   node,
+  planTask,
   selected,
   highlighted,
   dimmed,
@@ -89,6 +91,7 @@ export function WhiteboardCard({
   onFit,
 }: {
   node: WhiteboardNode;
+  planTask?: SketchboardPlanTask;
   selected: boolean;
   highlighted: boolean;
   dimmed: boolean;
@@ -320,7 +323,7 @@ export function WhiteboardCard({
               node.status ? STATUS_META[node.status].badge : "border-line bg-panel/60 text-ink-muted"
             }`}
           >
-            {node.status ? STATUS_META[node.status].label : "Status"}
+            {planTask ? <span className="capitalize">{planTask.status}</span> : node.status ? STATUS_META[node.status].label : "Status"}
           </button>
         )}
 

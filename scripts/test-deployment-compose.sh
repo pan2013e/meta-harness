@@ -101,6 +101,9 @@ check_egress_runtime() (
   compose=(docker compose -p "$project" -f compose.yaml -f compose.loopback.yaml
     -f compose.egress.yaml -f "$scratch/fixture.yaml")
   cleanup() {
+    if (( $? != 0 )); then
+      "${compose[@]}" logs --no-color egress-proxy fixture >&2 || true
+    fi
     "${compose[@]}" down --volumes --remove-orphans
     rm -rf -- "$scratch"
   }

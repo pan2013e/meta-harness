@@ -315,6 +315,29 @@ export interface PackageStatus {
 }
 
 export const api = {
+  previewSketchboardPlan: (sessionId: string, boardId: string, selection: import("../types/api").SketchboardPlanSelection, signal: AbortSignal) =>
+    apiFetch<import("../types/api").SketchboardPlanPreview>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/sketchboard-plan/preview`, {
+        method: "POST", signal, body: JSON.stringify({ board_id: boardId, selection }),
+      },
+    ),
+  sketchboardPlan: (sessionId: string, signal: AbortSignal) =>
+    apiFetch<import("../types/api").SketchboardPlanRun | null>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/sketchboard-plan`, { signal },
+    ),
+  startSketchboardPlan: (sessionId: string, boardId: string, selection: import("../types/api").SketchboardPlanSelection,
+    revision: number, assignments: Record<string, string>) =>
+    apiFetch<import("../types/api").SketchboardPlanRun>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/sketchboard-plan`, {
+        method: "POST", body: JSON.stringify({ board_id: boardId, selection, expected_revision: revision, assignments }),
+      },
+    ),
+  controlSketchboardPlan: (sessionId: string, runId: string, control: import("../types/api").SketchboardPlanControl) =>
+    apiFetch<import("../types/api").SketchboardPlanRun>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/sketchboard-plan/${encodeURIComponent(runId)}`, {
+        method: "POST", body: JSON.stringify(control),
+      },
+    ),
   getMonitor: (id: string, signal?: AbortSignal) =>
     apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { signal }),
   setMonitor: (id: string, config: MonitorConfig) =>

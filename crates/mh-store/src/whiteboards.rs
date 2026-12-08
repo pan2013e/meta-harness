@@ -295,6 +295,18 @@ impl Store {
         let mut annotated_node_ids = Vec::new();
         let mut changed_node_ids = Vec::new();
 
+        let plan_locked = crate::sketchboard_plans::plan_locked_cards(&tx, board_id)?;
+        for operation in &ops {
+            if matches!(
+                operation,
+                WhiteboardMutationOp::UpdateNode { id, .. } | WhiteboardMutationOp::DeleteNode { id }
+                    if plan_locked.contains(id)
+            ) {
+                return Err(StoreError::Conflict(
+                    "This card is locked by a running plan.".into(),
+                ));
+            }
+        }
         for op in ops {
             match op {
                 WhiteboardMutationOp::AddNode {
@@ -765,6 +777,12 @@ impl Store {
         let actor_id = normalize_actor(actor_id, actor_kind.as_str());
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !crate::sketchboard_plans::plan_locked_cards(&tx, board_id)?.is_empty() {
+            return Err(StoreError::Conflict(
+                "Cancel the running plan before restoring this board.".into(),
+            ));
+        }
+
         let mut detail = read_whiteboard_in_conn(&tx, board_id)?;
         let snapshot_json: String = tx
             .query_row(

@@ -1,0 +1,526 @@
+use std::collections::BTreeMap;
+
+use mh_core::{
+    sketchboard_plan::{PlanPreview, PlanRun, PlanRunStatus, PlanTask, PlanTaskStatus},
+    whiteboard::WhiteboardNodeKind,
+};
+use mh_store::StoreError;
+use tokio::task::JoinSet;
+
+use super::*;
+
+#[derive(Default)]
+pub(super) struct PlanWorkers {
+    active: Mutex<HashMap<String, watch::Sender<u64>>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlanControl {
+    Cancel,
+    Resume,
+    Retry {
+        card_id: String,
+        assignee: Option<String>,
+    },
+    Skip {
+        card_id: String,
+    },
+}
+
+impl SwitchEngine {
+    pub async fn start_sketchboard_plan(
+        self: &Arc<Self>,
+        session_id: String,
+        preview: PlanPreview,
+        assignments: BTreeMap<String, String>,
+    ) -> Result<PlanRun, SwitchError> {
+        let runtime = self.runtime(&session_id).await?;
+        let _lifecycle = runtime.lifecycle_lock.lock().await;
+        let session = self.store.get_session(&session_id)?;
+        if session.archived_at.is_some()
+            || session.side_chat_parent_id.is_some()
+            || session.isolation_mode != IsolationMode::WorktreePerMember
+        {
+            return Err(SwitchError::Validation(
+                "Use an open group chat with isolated worktrees.".into(),
+            ));
+        }
+        if self.plans.active.lock().await.contains_key(&session_id) {
+            return Err(SwitchError::Validation(
+                "Wait for the previous plan’s turns to finish.".into(),
+            ));
+        }
+        for (card, assignee) in &assignments {
+            if !preview.tasks.iter().any(|spec| &spec.card_id == card) {
+                return Err(SwitchError::Validation(
+                    "An assigned card is outside the plan.".into(),
+                ));
+            }
+            let member = self.store.get_member(&session_id, assignee)?;
+            if member.access.read_only {
+                return Err(SwitchError::Validation(format!(
+                    "@{assignee} has a read-only workspace."
+                )));
+            }
+        }
+        let revision = preview.revision;
+        let run = PlanRun::new(session_id, preview, &assignments);
+        self.store.start_plan(&run, revision)?;
+        self.launch_plan_worker(&run, &runtime).await;
+        Ok(run)
+    }
+
+    pub async fn control_sketchboard_plan(
+        self: &Arc<Self>,
+        session_id: &str,
+        id: &str,
+        action: PlanControl,
+    ) -> Result<PlanRun, SwitchError> {
+        let runtime = self.runtime(session_id).await?;
+        let _lifecycle = runtime.lifecycle_lock.lock().await;
+        if let PlanControl::Retry {
+            assignee: Some(assignee),
+            ..
+        } = &action
+            && self
+                .store
+                .get_member(session_id, assignee)?
+                .access
+                .read_only
+        {
+            return Err(SwitchError::Validation("Assign a writable member.".into()));
+        }
+        let run = self.store.update_plan(session_id, id, |run| {
+            match action {
+                PlanControl::Cancel => {
+                    run.status = PlanRunStatus::Cancelled;
+                    for task in &mut run.tasks {
+                        if task.status == PlanTaskStatus::Running {
+                            task.status = PlanTaskStatus::Pending;
+                        }
+                    }
+                }
+                PlanControl::Resume => {
+                    if run.status != PlanRunStatus::Paused {
+                        return Err(StoreError::Conflict("The plan is already running.".into()));
+                    }
+                    run.status = PlanRunStatus::Running;
+                }
+                PlanControl::Retry {
+                    ref card_id,
+                    assignee,
+                } => {
+                    let task = retryable_task(run, card_id)?;
+                    task.status = PlanTaskStatus::Pending;
+                    if assignee.is_some() {
+                        task.assignee = assignee;
+                    }
+                    task.turn_id = None;
+                    task.outcome = None;
+                    run.update_dependencies();
+                }
+                PlanControl::Skip { ref card_id } => {
+                    let task = retryable_task(run, card_id)?;
+                    task.status = PlanTaskStatus::Skipped;
+                    run.update_dependencies();
+                }
+            }
+            Ok(())
+        })?;
+        if run.status == PlanRunStatus::Cancelled {
+            self.cancel_plan_worker(session_id).await;
+        } else if run.status == PlanRunStatus::Running {
+            self.launch_plan_worker(&run, &runtime).await;
+        }
+        Ok(run)
+    }
+
+    async fn cancel_plan_worker(&self, session_id: &str) {
+        if let Some(signal) = self.plans.active.lock().await.get(session_id) {
+            signal.send_modify(|generation| *generation = generation.wrapping_add(1));
+        }
+    }
+
+    pub(super) async fn cancel_active_plan(&self, session_id: &str) {
+        self.cancel_plan_worker(session_id).await;
+        if let Ok(Some(run)) = self.store.latest_plan(session_id)
+            && run.status.is_open()
+            && let Err(error) = self.store.update_plan(session_id, &run.id, |plan| {
+                plan.status = PlanRunStatus::Cancelled;
+                for task in &mut plan.tasks {
+                    if task.status == PlanTaskStatus::Running {
+                        task.status = PlanTaskStatus::Pending;
+                    }
+                }
+                Ok(())
+            })
+        {
+            warn!(%error, "Could not cancel the Sketchboard plan");
+        }
+    }
+
+    async fn launch_plan_worker(self: &Arc<Self>, run: &PlanRun, runtime: &Arc<SessionRuntime>) {
+        let mut workers = self.plans.active.lock().await;
+        if workers.contains_key(&run.session_id) {
+            return;
+        }
+        let (cancel, signal) = watch::channel(*runtime.cancel_signal.borrow());
+        workers.insert(run.session_id.clone(), cancel.clone());
+        let chain_id = run.id.clone();
+        let chain_guard = {
+            let mut chains = runtime.chains.lock().await;
+            let chain = chains
+                .entry(chain_id.clone())
+                .or_insert_with(|| ChainState::new(&chain_id, run.budget));
+            chain.reserve()
+        };
+        let engine = Arc::clone(self);
+        let session_id = run.session_id.clone();
+        tokio::spawn(async move {
+            let _chain = chain_guard;
+            let mut signal = signal;
+            if let Err(error) = engine
+                .run_plan_worker(&session_id, &chain_id, cancel, &mut signal)
+                .await
+                && !matches!(error, SwitchError::Cancelled)
+            {
+                warn!(%error, %session_id, "Sketchboard plan worker stopped");
+                let _ = engine.store.update_plan(&session_id, &chain_id, |plan| {
+                    plan.status = PlanRunStatus::Paused;
+                    for task in &mut plan.tasks {
+                        if task.status == PlanTaskStatus::Running {
+                            task.status = PlanTaskStatus::Pending;
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            engine.plans.active.lock().await.remove(&session_id);
+        });
+    }
+
+    async fn run_plan_worker(
+        self: &Arc<Self>,
+        session_id: &str,
+        id: &str,
+        cancel: watch::Sender<u64>,
+        signal: &mut watch::Receiver<u64>,
+    ) -> Result<(), SwitchError> {
+        let mut workers = JoinSet::new();
+        let mut active_members = HashSet::new();
+        loop {
+            let plan = self
+                .store
+                .latest_plan(session_id)?
+                .filter(|plan| plan.id == id)
+                .ok_or(SwitchError::Cancelled)?;
+            if signal.has_changed().unwrap_or(true) || plan.status == PlanRunStatus::Cancelled {
+                while workers.join_next().await.is_some() {}
+                return Err(SwitchError::Cancelled);
+            }
+            if plan.status != PlanRunStatus::Running {
+                while workers.join_next().await.is_some() {}
+                return Ok(());
+            }
+            if plan.tasks.iter().all(|task| task.status.completed()) {
+                let finished = self.store.update_plan(session_id, id, |run| {
+                    run.status = PlanRunStatus::Completed;
+                    Ok(())
+                })?;
+                self.publish_plan_completion(&finished)?;
+                return Ok(());
+            }
+            let board = self.store.get_whiteboard(&plan.board_id)?;
+            if board.summary.archived_at.is_some() {
+                self.cancel_active_plan(session_id).await;
+                continue;
+            }
+            let mut members = self.store.list_members(session_id)?;
+            members.retain(|member| !member.access.read_only);
+            let available = self.available_members(&members).await;
+            let session = self.store.get_session(session_id)?;
+            let mut exhausted = false;
+            for task in plan.ready() {
+                if workers.len() >= 8 {
+                    break;
+                }
+                let card = board.document.nodes.iter().find(|node| {
+                    node.id == task.spec.card_id
+                        && matches!(
+                            node.kind,
+                            WhiteboardNodeKind::Note | WhiteboardNodeKind::Checklist
+                        )
+                });
+                let Some(card) = card else {
+                    self.plan_result(
+                        session_id,
+                        id,
+                        &task.spec.card_id,
+                        Err(SwitchError::Validation("The card was removed.".into())),
+                    )?;
+                    continue;
+                };
+                let assignee = if let Some(assignee) = &task.assignee {
+                    if !members.iter().any(|member| &member.handle == assignee) {
+                        self.plan_result(
+                            session_id,
+                            id,
+                            &task.spec.card_id,
+                            Err(SwitchError::Validation(
+                                "The assigned member is unavailable.".into(),
+                            )),
+                        )?;
+                        continue;
+                    }
+                    (available.contains(assignee) && !active_members.contains(assignee))
+                        .then(|| assignee.clone())
+                } else {
+                    members
+                        .iter()
+                        .find(|member| {
+                            available.contains(&member.handle)
+                                && !active_members.contains(&member.handle)
+                                && session.orchestrator_member.as_deref()
+                                    != Some(member.handle.as_str())
+                        })
+                        .or_else(|| {
+                            members.iter().find(|member| {
+                                available.contains(&member.handle)
+                                    && !active_members.contains(&member.handle)
+                            })
+                        })
+                        .map(|member| member.handle.clone())
+                };
+                let Some(assignee) = assignee else { continue };
+                match self
+                    .try_consume_hop(session_id, id, Vec::new(), &[], None)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(SwitchError::HopLimitReached { .. }) => {
+                        exhausted = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+                let spec = DispatchTaskSpec {
+                    target: assignee.clone(),
+                    access: Default::default(),
+                    model: None,
+                    effort: None,
+                    mode: "parallel".into(),
+                    task_brief: task_brief(&plan, task, card),
+                };
+                self.store.update_plan(session_id, id, |plan| {
+                    let item = plan
+                        .tasks
+                        .iter_mut()
+                        .find(|item| item.spec.card_id == card.id)
+                        .filter(|item| item.status == PlanTaskStatus::Pending)
+                        .ok_or_else(|| {
+                            StoreError::Conflict("The task changed before dispatch.".into())
+                        })?;
+                    item.status = PlanTaskStatus::Running;
+                    item.assignee = Some(assignee.clone());
+                    item.spec.title = card.title.clone();
+                    Ok(())
+                })?;
+                active_members.insert(assignee.clone());
+                let engine = Arc::clone(self);
+                let (session_id, id, card_id) =
+                    (session_id.to_owned(), id.to_owned(), card.id.clone());
+                let cancel = cancel.clone();
+                workers.spawn(async move {
+                    let result = engine
+                        .execute_member_turn_with_context(
+                            &session_id,
+                            &id,
+                            spec,
+                            TurnPurpose::SketchboardPlan,
+                            TurnContext::PlanTask(cancel),
+                        )
+                        .await;
+                    let result = match result {
+                        Ok(output) => engine
+                            .ensure_plan_merge(&session_id, &assignee)
+                            .await
+                            .map(|()| output),
+                        Err(error) => Err(error),
+                    };
+                    (card_id, assignee, result)
+                });
+            }
+            if exhausted && workers.is_empty() {
+                self.store.update_plan(session_id, id, |plan| {
+                    plan.status = PlanRunStatus::Paused;
+                    Ok(())
+                })?;
+                return Ok(());
+            }
+            tokio::select! {
+                _ = signal.changed() => {
+                    while workers.join_next().await.is_some() {}
+                    return Err(SwitchError::Cancelled);
+                }
+                Some(completed) = workers.join_next(), if !workers.is_empty() => {
+                    let (card_id, member, result) = completed.map_err(std::io::Error::other)?;
+                    active_members.remove(&member);
+                    self.plan_result(session_id, id, &card_id, result)?;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+        }
+    }
+
+    async fn ensure_plan_merge(&self, session_id: &str, assignee: &str) -> Result<(), SwitchError> {
+        let session = self.store.get_session(session_id)?;
+        let member = self.store.get_member(session_id, assignee)?;
+        let (Some(integration), Some(branch)) = (
+            session.integration_branch.as_deref(),
+            member.worktree_branch.as_deref(),
+        ) else {
+            return Err(SwitchError::Validation(
+                "The task had no verified integration worktree.".into(),
+            ));
+        };
+        let project = self.resolve_session_repo_root(&session)?;
+        if !mh_acp::worktree::integration_contains_member(&project, integration, branch).await? {
+            return Err(SwitchError::Validation(
+                "The task’s changes have not merged into integration.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn plan_result(
+        &self,
+        session_id: &str,
+        id: &str,
+        card: &str,
+        result: Result<(String, String), SwitchError>,
+    ) -> Result<(), SwitchError> {
+        self.store.update_plan(session_id, id, |plan| {
+            let item = plan
+                .tasks
+                .iter_mut()
+                .find(|item| item.spec.card_id == card)
+                .ok_or_else(|| StoreError::NotFound("Plan card disappeared.".into()))?;
+            match result {
+                Ok((turn, reply)) => {
+                    item.status = PlanTaskStatus::Done;
+                    item.turn_id = Some(turn);
+                    item.outcome = Some(truncate_str(&reply, 400));
+                }
+                Err(error) => {
+                    item.status = PlanTaskStatus::Failed;
+                    item.outcome = Some(error.to_string());
+                }
+            }
+            plan.update_dependencies();
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn publish_plan_completion(&self, plan: &PlanRun) -> Result<(), SwitchError> {
+        let mut content = String::from(
+            "Sketchboard plan finished.
+",
+        );
+        for task in &plan.tasks {
+            let outcome = task.outcome.as_deref().unwrap_or("Skipped");
+            content.push_str(&format!(
+                "
+- {} — {}",
+                task.spec.title, outcome
+            ));
+            if let Some(turn_id) = &task.turn_id {
+                content.push_str(&format!(" (turn `{turn_id}`)"));
+            }
+        }
+        let message = self.store.append_message(NewMessageParams {
+            id: None,
+            session_id: plan.session_id.clone(),
+            chain_id: plan.id.clone(),
+            parent_msg_id: None,
+            sender_kind: SenderKind::System,
+            sender_id: "sketchboard".into(),
+            recipients: Vec::new(),
+            kind: MessageKind::SystemNotice,
+            content: content.clone(),
+            turn_id: None,
+            metadata: json!({"plan_id": plan.id, "board_id": plan.board_id}),
+        })?;
+        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+        if let Some(project_id) = self.store.get_session(&plan.session_id)?.project_id {
+            self.store.record_curated_job(RecordEpisodicJobParams {
+                project_id,
+                session_id: Some(plan.session_id.clone()),
+                turn_id: None,
+                member_handle: "sketchboard".into(),
+                adapter_id: "system".into(),
+                model: None,
+                effort: None,
+                task_brief: "Execute a confirmed Sketchboard plan".into(),
+                curated_summary: content,
+                touched_modules: Vec::new(),
+                outcome: "completed".into(),
+                curated_by: "system".into(),
+                pinned: false,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn retryable_task<'a>(run: &'a mut PlanRun, card_id: &str) -> Result<&'a mut PlanTask, StoreError> {
+    run.tasks
+        .iter_mut()
+        .find(|task| task.spec.card_id == card_id)
+        .filter(|task| {
+            matches!(
+                task.status,
+                PlanTaskStatus::Failed | PlanTaskStatus::Blocked
+            )
+        })
+        .ok_or_else(|| {
+            StoreError::Conflict("Only failed or blocked tasks can be retried or skipped.".into())
+        })
+}
+
+fn task_brief(plan: &PlanRun, task: &PlanTask, card: &mh_core::WhiteboardNode) -> String {
+    let mut brief = format!(
+        "Complete the Sketchboard task: {}
+{}
+",
+        card.title, card.body
+    );
+    for item in &card.checklist {
+        brief.push_str(&format!(
+            "
+- {}",
+            item.text
+        ));
+    }
+    for prerequisite in &task.spec.dependencies {
+        if let Some(prior) = plan
+            .tasks
+            .iter()
+            .find(|item| item.spec.card_id == *prerequisite)
+        {
+            brief.push_str(&format!(
+                "
+Upstream {}: {}",
+                prior.spec.title,
+                prior.outcome.as_deref().unwrap_or("Skipped")
+            ));
+        }
+    }
+    brief.push_str(&format!(
+        "
+Sketchboard ID: {}. Use whiteboard_read for additional context if needed.",
+        plan.board_id
+    ));
+    brief
+}

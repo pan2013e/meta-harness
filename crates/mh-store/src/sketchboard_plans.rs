@@ -1,0 +1,128 @@
+use mh_core::sketchboard_plan::{PlanRun, PlanRunStatus, PlanTaskStatus};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use crate::{Store, StoreError};
+
+fn active_plan(conn: &Connection, session: &str) -> Result<Option<PlanRun>, StoreError> {
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT state_json FROM sketchboard_plan_runs WHERE session_id = ?1 AND active = 1",
+            [session],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(text.as_deref().map(serde_json::from_str).transpose()?)
+}
+
+pub(crate) fn plan_locked_cards(
+    conn: &Connection,
+    board_id: &str,
+) -> Result<std::collections::HashSet<String>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT state_json FROM sketchboard_plan_runs WHERE board_id = ?1 AND active = 1",
+    )?;
+    let rows = statement.query_map([board_id], |row| row.get::<_, String>(0))?;
+    let mut locked = std::collections::HashSet::new();
+    for row in rows {
+        let run: PlanRun = serde_json::from_str(&row?)?;
+        locked.extend(
+            run.tasks
+                .into_iter()
+                .filter(|task| task.status.locks_card())
+                .map(|task| task.spec.card_id),
+        );
+    }
+    Ok(locked)
+}
+
+impl Store {
+    pub fn latest_plan(&self, session_id: &str) -> Result<Option<PlanRun>, StoreError> {
+        let conn = self.conn()?;
+        let text: Option<String> = conn.query_row(
+            "SELECT state_json FROM sketchboard_plan_runs WHERE session_id = ?1 ORDER BY rowid DESC LIMIT 1",
+            [session_id],
+            |row| row.get(0),
+        ).optional()?;
+        Ok(text.as_deref().map(serde_json::from_str).transpose()?)
+    }
+
+    pub fn start_plan(
+        &self,
+        run: &PlanRun,
+        expected_board_revision: i64,
+    ) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if active_plan(&tx, &run.session_id)?.is_some() {
+            return Err(StoreError::Conflict(
+                "This chat already has an active plan.".into(),
+            ));
+        }
+        let revision: i64 = tx
+            .query_row(
+                "SELECT revision FROM whiteboards WHERE id = ?1 AND archived_at IS NULL",
+                [&run.board_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("Sketchboard is unavailable.".into()))?;
+        if revision != expected_board_revision {
+            return Err(StoreError::Conflict(
+                "The Sketchboard changed. Preview the plan again.".into(),
+            ));
+        }
+        tx.execute(
+            "INSERT INTO sketchboard_plan_runs(id, session_id, board_id, active, state_json) VALUES (?1, ?2, ?3, 1, ?4)",
+            params![run.id, run.session_id, run.board_id, serde_json::to_string(run)?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn update_plan(
+        &self,
+        session: &str,
+        id: &str,
+        update: impl FnOnce(&mut PlanRun) -> Result<(), StoreError>,
+    ) -> Result<PlanRun, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut run = active_plan(&tx, session)?
+            .filter(|run| run.id == id)
+            .ok_or_else(|| StoreError::Conflict("The plan is no longer active.".into()))?;
+        update(&mut run)?;
+        tx.execute(
+            "UPDATE sketchboard_plan_runs SET active = ?2, state_json = ?3 WHERE id = ?1",
+            params![run.id, run.status.is_open(), serde_json::to_string(&run)?],
+        )?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    pub fn pause_interrupted_plans(&self) -> Result<(), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let rows = {
+            let mut statement =
+                tx.prepare("SELECT state_json FROM sketchboard_plan_runs WHERE active = 1")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for row in rows {
+            let mut run: PlanRun = serde_json::from_str(&row)?;
+            run.status = PlanRunStatus::Paused;
+            for task in &mut run.tasks {
+                if task.status == PlanTaskStatus::Running {
+                    task.status = PlanTaskStatus::Pending;
+                }
+            }
+            tx.execute(
+                "UPDATE sketchboard_plan_runs SET state_json = ?2 WHERE id = ?1",
+                params![run.id, serde_json::to_string(&run)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

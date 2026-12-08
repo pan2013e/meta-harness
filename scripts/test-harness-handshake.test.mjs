@@ -18,10 +18,7 @@ test("requires an ACP session ID after initialize", async () => {
   await assert.rejects(checkHandshake(process.execPath, agent({ result: {} })), /no session ID/);
 });
 
-test("distinguishes a documented sign-in response from a protocol error", async () => {
+test("treats a sign-in response as a failed session when fixture authentication was not completed", async () => {
   const signIn = agent({ error: { code: -32000, message: "Authentication required" } });
   await assert.rejects(checkHandshake(process.execPath, signIn), /rejected session/);
-  assert.equal(await checkHandshake(process.execPath, signIn, { allowSignIn: true }), "requires sign-in");
-  const broken = agent({ error: { code: -32000, message: "Internal failures" } });
-  await assert.rejects(checkHandshake(process.execPath, broken, { allowSignIn: true }), /rejected session/);
 });

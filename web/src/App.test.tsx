@@ -1496,6 +1496,7 @@ describe("First-Run Doctor", () => {
 it("downloads the authenticated diagnostics response through Settings About", async () => {
   useAppStore.setState({ settingsSection: "about" });
   vi.spyOn(api, "buildInfo").mockResolvedValue({ version: "0.31.0", commit: null, release_build: false });
+  vi.spyOn(api, "installedHarnessVersion").mockResolvedValue({ version: { installed: null } });
   const bundle = new Blob(["{}"], { type: "application/json" });
   const readBlob = vi.fn().mockResolvedValue(bundle);
   const fetch = vi.fn().mockResolvedValue({ ok: true, blob: readBlob });

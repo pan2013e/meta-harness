@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdtempDisposable } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-export async function checkHandshake(executable, args, { allowSignIn = false } = {}) {
+export async function checkHandshake(executable, args, { fixtureEnv, prepare, authMethod } = {}) {
   await using home = await mkdtempDisposable(join(tmpdir(), "mh-acp-probe-"));
+  await prepare?.(home.path);
   const child = spawn(executable, args, {
     cwd: home.path,
     env: {
@@ -16,6 +17,7 @@ export async function checkHandshake(executable, args, { allowSignIn = false } =
       LANG: "C.UTF-8",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
       AGY_CLI_NONINTERACTIVE_HEADLESS: "true",
+      ...fixtureEnv,
     },
     stdio: ["pipe", "pipe", "inherit"],
     windowsHide: true,
@@ -52,10 +54,15 @@ export async function checkHandshake(executable, args, { allowSignIn = false } =
     if (initialized.error || initialized.result?.protocolVersion !== 1) {
       throw new Error(`${executable} did not initialize ACP v1`);
     }
+    if (authMethod) {
+      if (!initialized.result.authMethods?.some(method => method.id === authMethod)) {
+        throw new Error(`${executable} did not advertise the offline fixture's auth method`);
+      }
+      const auth = await request("authenticate", { methodId: authMethod });
+      if (auth.error || !auth.result) throw new Error(`${executable} rejected offline fixture authentication`);
+    }
     const session = await request("session/new", { cwd: home.path, mcpServers: [] });
     if (session.error) {
-      if (allowSignIn && session.error.code === -32000 &&
-          /^authentication required\.?$/i.test(session.error.message ?? "")) return "requires sign-in";
       throw new Error(`${executable} rejected session/new (${session.error.code})`);
     }
     if (typeof session.result?.sessionId !== "string" || !session.result.sessionId) {
@@ -72,8 +79,28 @@ export async function checkHandshake(executable, args, { allowSignIn = false } =
 }
 
 if (import.meta.main) {
-  const codex = await checkHandshake("codex-acp", []);
-  const claude = await checkHandshake("claude-agent-acp", []);
-  const agy = await checkHandshake("agy", ["acp"], { allowSignIn: true });
+  const harnessBin = process.env.MH_ACP_PROBE_BIN ?? "/usr/local/bin";
+  const offlineEndpoint = "http://127.0.0.1:1";
+  // These placeholders belong to throwaway profiles on a network-isolated
+  // runner. No prompt or provider login is performed.
+  const codex = await checkHandshake("codex-acp", [], {
+    fixtureEnv: {
+      CODEX_PATH: join(harnessBin, "codex"),
+      CODEX_API_KEY: "fixture-key",
+      OPENAI_BASE_URL: offlineEndpoint,
+    },
+    authMethod: "api-key",
+  });
+  const claude = await checkHandshake("claude-agent-acp", [], {
+    fixtureEnv: { CLAUDE_CODE_EXECUTABLE: join(harnessBin, "claude") },
+  });
+  const agy = await checkHandshake("agy", ["acp", "--disable-telemetry"], {
+    fixtureEnv: { GEMINI_API_KEY: "fixture-key", GOOGLE_GEMINI_BASE_URL: offlineEndpoint },
+    async prepare(home) {
+      const directory = join(home, ".gemini", "antigravity-cli");
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, "settings.json"), JSON.stringify({ modelProvider: "gemini" }));
+    },
+  });
   console.log(JSON.stringify({ codex, claude, agy }));
 }

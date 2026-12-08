@@ -11,7 +11,7 @@ const formatPin = version => {
 };
 const resultText = (result, adapter) => {
   const status = result[adapter];
-  if (status === "session opened" || (adapter === "agy" && status === "requires sign-in")) return status;
+  if (status === "session opened") return status;
   throw new Error(`Missing compatibility result for ${adapter}`);
 };
 const rows = [
@@ -27,4 +27,4 @@ for (const [name, version, launcher, adapter] of rows) {
   console.log(`| ${name} | ${formatPin(version)} | ${launcher} | ${results.map(result => resultText(result, adapter)).join(" | ")} |`);
 }
 console.log();
-console.log("The offline check sends ACP `initialize` and `session/new`. Antigravity requires provider sign-in to open a session.");
+console.log("The offline check opens an ACP session for every harness. Codex and Antigravity use placeholder keys in disposable profiles with networking disabled.");

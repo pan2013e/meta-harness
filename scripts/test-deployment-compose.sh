@@ -108,11 +108,23 @@ check_egress_runtime() (
     rm -rf -- "$scratch"
   }
   trap cleanup EXIT
+  export MH_EGRESS_TEST_DIR="$scratch"
+  openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=fixture \
+    -addext subjectAltName=DNS:fixture -keyout "$scratch/key.pem" -out "$scratch/cert.pem" 2>/dev/null
   cat > "$scratch/fixture.yaml" <<'YAML'
 services:
   fixture:
     image: node:24-trixie-slim
-    command: [node, -e, "require('node:http').createServer((_, response) => response.end('upstream')).listen(80)"]
+    command:
+      - node
+      - -e
+      - |
+        const { readFileSync } = require('node:fs');
+        require('node:https').createServer({
+          key: readFileSync('/tls/key.pem'), cert: readFileSync('/tls/cert.pem'),
+        }, (_, response) => response.end('upstream')).listen(443);
+    volumes:
+      - ${MH_EGRESS_TEST_DIR}:/tls:ro
     networks:
       egress_upstream:
         ipv4_address: 192.0.2.22
@@ -130,7 +142,7 @@ import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const upstream = '192.0.2.22';
-const upstreamUrl = 'http://fixture/';
+const upstreamUrl = 'https://fixture/';
 const fetchText = async (url) => {
   const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
   assert.ok(response.ok, `HTTP ${response.status} from ${url}`);
@@ -138,7 +150,7 @@ const fetchText = async (url) => {
 };
 
 await assert.rejects(new Promise((resolve, reject) => {
-  const socket = createConnection(80, upstream, () => {
+  const socket = createConnection(443, upstream, () => {
     socket.destroy();
     resolve();
   });
@@ -170,7 +182,8 @@ try {
 }
 JS
   local probe=(run --rm --no-deps -T --entrypoint node
-    -e HTTP_PROXY=http://egress-proxy:3128 -e NO_PROXY=localhost,127.0.0.1,::1
+    -v "$scratch/cert.pem:/egress-fixture-ca.pem:ro" -e NODE_EXTRA_CA_CERTS=/egress-fixture-ca.pem
+    -e HTTPS_PROXY=http://egress-proxy:3128 -e NO_PROXY=localhost,127.0.0.1,::1
     app --use-env-proxy --input-type=module -)
   "${compose[@]}" up -d fixture egress-proxy
   "${compose[@]}" "${probe[@]}" proxy-up < "$scratch/probe.mjs"

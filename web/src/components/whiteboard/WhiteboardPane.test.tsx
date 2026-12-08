@@ -144,7 +144,7 @@ describe("WhiteboardPane and integrations", () => {
       whiteboardSplitOpen: false,
       whiteboardHighlightedNodeIds: [],
       whiteboardFocusRequest: null,
-      composerInsertRequest: null,
+      composerFocusKey: null,
       activeTabId: null,
       workspaceTabs: [],
     });

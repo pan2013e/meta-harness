@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep text inserted by **Re-run message**, **Reply**, and **Send selection to chat** in the intended chat draft when switching workspaces.
+
 ## 1.6.0
 
 Meta-Harness 1.6.0 adds container proxy controls and restores development tools for unmentioned orchestrator messages.

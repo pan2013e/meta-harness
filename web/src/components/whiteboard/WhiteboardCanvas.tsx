@@ -1,3 +1,4 @@
+import type { SketchboardPlanTask } from "../../types/api";
 import {
   useCallback,
   useEffect,
@@ -114,6 +115,7 @@ function bestEdgeGeometry(from: WhiteboardNode, to: WhiteboardNode) {
 
 export function WhiteboardCanvas({
   board,
+  planTasks,
   sessionId,
   canPromoteToFact,
   members,
@@ -130,6 +132,7 @@ export function WhiteboardCanvas({
   onCopyCardLink,
 }: {
   board: WhiteboardDetail;
+  planTasks?: SketchboardPlanTask[];
   sessionId: string | null;
   canPromoteToFact: boolean;
   members: SessionMember[];
@@ -901,6 +904,7 @@ export function WhiteboardCanvas({
         {/* Cards & Groups */}
         {orderedNodes.map((node) => (
           <WhiteboardCard
+            planTask={planTasks?.find(task => task.card_id === node.id)}
             key={node.id}
             node={node}
             selected={selectedNodeId === node.id}

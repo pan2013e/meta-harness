@@ -916,3 +916,41 @@ export interface StatusRevision {
   files: { path: string; bytes: number; binary: boolean }[];
   bytes: number;
 }
+
+export interface SketchboardPlanPreview {
+  board_id: string;
+  revision: number;
+  group_id: string | null;
+  hop_budget: number;
+  tasks: { card_id: string; title: string; dependencies: string[]; estimated_input_tokens: number }[];
+}
+
+export type SketchboardPlanSelection =
+  | { kind: "group"; group_id: string }
+  | { kind: "cards"; card_ids: string[] };
+
+export type SketchboardPlanControl =
+  | { action: "cancel" | "resume" }
+  | { action: "retry"; card_id: string; assignee?: string }
+  | { action: "skip"; card_id: string };
+
+export interface SketchboardPlanTask {
+  card_id: string;
+  title: string;
+  dependencies: string[];
+  estimated_input_tokens: number;
+  status: "pending" | "running" | "done" | "failed" | "blocked" | "skipped";
+  assignee: string | null;
+  turn_id: string | null;
+  outcome: string | null;
+}
+
+export interface SketchboardPlanRun {
+  id: string;
+  session_id: string;
+  board_id: string;
+  group_id: string | null;
+  status: "running" | "paused" | "cancelled" | "completed";
+  budget: number;
+  tasks: SketchboardPlanTask[];
+}

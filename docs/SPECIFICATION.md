@@ -530,10 +530,9 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 
 ---
 
-## 9. Sketchboard Plan Execution (Planned)
+## 9. Sketchboard Plan Execution
 
-> [!NOTE]
-> This section describes an agreed design that is not implemented yet. See [ADR 0003](adr/0003-sketchboard-plan-execution.md) for the reasoning and rejected alternatives.
+[ADR 0003](adr/0003-sketchboard-plan-execution.md) records the design decisions.
 
 ### 9.1 Plan model
 
@@ -547,8 +546,8 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 
 1. **Run plan** on a group card or selection opens a preview listing:
    - the tasks in dependency order;
-   - the resolved assignees;
-   - an estimated quota cost per adapter;
+   - the selected assignees and any cards with automatic assignment;
+   - estimated card input tokens per adapter;
    - the plan's hop budget (number of tasks plus a small margin for consults and handoffs).
 2. The preview rejects plans whose arrows form a cycle, and arrows that point outside the selection.
 3. One confirmation approves the whole plan, including the hop budget. That confirmation also satisfies the session's `confirm_before_dispatch` for the plan's dispatches. Changing a card's status never starts a plan.
@@ -572,7 +571,7 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 
 - During a run, `running`, `done` and `failed` cards are locked except for Cancel and Retry. Pending cards stay editable, and edits take effect when the task starts. Deleting a pending card blocks its dependents. Cards and arrows added during a run are not part of it.
 - Stop All, or **Cancel plan** on the group card, cancels the plan's active tasks. Their cards go back to `agreed`, and `done` cards stay done.
-- Plan runs and task states are stored in SQLite. After a restart, a running plan is paused: interrupted tasks go back to `agreed`, and a banner offers **Resume plan**, which needs explicit confirmation.
+- Plan runs and task states are stored in SQLite. After a restart, a running plan is paused. Interrupted tasks return to pending, and **Resume plan** needs explicit confirmation.
 
 ### 9.5 Completion
 

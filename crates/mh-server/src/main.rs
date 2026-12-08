@@ -391,6 +391,7 @@ async fn run(
     let database_path = paths.db_path();
     let (store, recovered) = tokio::task::spawn_blocking(move || {
         let store = Store::open(&database_path)?;
+        store.pause_interrupted_plans()?;
         let recovered = store.reconcile_startup_state()?;
         Ok::<_, mh_store::StoreError>((store, recovered))
     })

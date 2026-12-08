@@ -47,7 +47,7 @@ pub(crate) fn err_resp(status: StatusCode, msg: impl Into<String>) -> (StatusCod
     (status, Json(json!({ "error": msg.into() })))
 }
 
-fn map_switch_err(err: SwitchError) -> (StatusCode, Json<Value>) {
+pub(crate) fn map_switch_err(err: SwitchError) -> (StatusCode, Json<Value>) {
     match err {
         SwitchError::NotFound(m) => err_resp(StatusCode::NOT_FOUND, m),
         SwitchError::Validation(_) | SwitchError::CycleDetected(_) => {

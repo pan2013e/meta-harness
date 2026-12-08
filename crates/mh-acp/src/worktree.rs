@@ -1303,6 +1303,25 @@ pub async fn dehydrate_worktree_with_storage(
     Ok(true)
 }
 
+/// Check that the executor branch's committed work has reached integration.
+pub async fn integration_contains_member(
+    root: &Path,
+    integration_branch: &str,
+    member_branch: &str,
+) -> Result<bool, AcpError> {
+    let (merged, _, _) = run_git(
+        root,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            &format!("refs/heads/{member_branch}"),
+            &format!("refs/heads/{integration_branch}"),
+        ],
+    )
+    .await?;
+    Ok(merged)
+}
+
 pub async fn sync_member_worktree(
     member_wt: &Path,
     integration_branch: &str,

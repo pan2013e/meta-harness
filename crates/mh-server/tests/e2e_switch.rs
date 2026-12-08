@@ -1,3 +1,6 @@
+#[path = "e2e_switch/sketchboard_plan.rs"]
+mod sketchboard_plan;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;

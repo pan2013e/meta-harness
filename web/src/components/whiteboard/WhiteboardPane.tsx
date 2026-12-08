@@ -6,9 +6,10 @@ import { api } from "../../api/client";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { composerDraftKey, useAppStore } from "../../store/useAppStore";
-import type { WhiteboardMutationOp, WhiteboardNode } from "../../types/api";
+import type { SketchboardPlanRun, WhiteboardMutationOp, WhiteboardNode } from "../../types/api";
 import { WhiteboardCanvas } from "./WhiteboardCanvas";
 import { WhiteboardToolbar } from "./WhiteboardToolbar";
+import { SketchboardPlanPreview } from "./SketchboardPlanPreview";
 import { markdownSketchboardLink, sketchboardHref, sketchboardTitle } from "../../sketchboardLinks";
 
 export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "split"; boardId?: string }) {
@@ -62,6 +63,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
     openFileTab: s.openFileTab,
   })));
 
+  const [plan, setPlan] = useState<SketchboardPlanRun | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [fitRequest, requestFit] = useState(0);
@@ -307,6 +309,11 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
         onCloseSplit={mode === "split" ? () => setWhiteboardSplitOpen(false) : undefined}
       />
 
+      {board && activeSession && !activeSession.archived_at && !activeSession.side_chat_parent_id &&
+        activeSession.isolation_mode !== "shared_cwd" && (
+          <SketchboardPlanPreview key={activeSession.id + board.id} sessionId={activeSession.id} board={board} members={members} onPlanChange={setPlan} />
+        )}
+
       {whiteboardLoading && !board ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">
           <Loader2 className="h-4 w-4 animate-spin text-brand-ink" />
@@ -329,6 +336,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       ) : (
         <WhiteboardCanvas
           board={board}
+          planTasks={plan?.board_id === board.id && plan.session_id === activeSession?.id ? plan.tasks : undefined}
           sessionId={activeSession?.id ?? null}
           canPromoteToFact={board.project_id != null}
           members={members}

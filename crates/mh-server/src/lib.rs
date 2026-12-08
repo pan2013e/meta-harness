@@ -17,6 +17,7 @@ pub mod release;
 pub mod routes;
 mod service_latency;
 mod settings;
+mod sketchboard_plans;
 mod skills;
 mod status_page;
 mod storage_recovery;
@@ -345,6 +346,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/projects/{id}/whiteboards",
             get(whiteboards::list_project_whiteboards).post(whiteboards::create_project_whiteboard),
+        )
+        .route(
+            "/api/sessions/{id}/sketchboard-plan/preview",
+            post(sketchboard_plans::preview),
+        )
+        .route(
+            "/api/sessions/{id}/sketchboard-plan",
+            get(sketchboard_plans::latest).post(sketchboard_plans::start),
+        )
+        .route(
+            "/api/sessions/{id}/sketchboard-plan/{run_id}",
+            post(sketchboard_plans::control),
         )
         .route(
             "/api/sessions/{id}/whiteboards",

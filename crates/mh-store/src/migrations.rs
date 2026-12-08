@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 28;
+pub const LATEST_SCHEMA_VERSION: i64 = 29;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -674,6 +674,33 @@ pub(crate) fn apply_migrations_through(
                  PRIMARY KEY(session_id, dedupe_key)
              );
              INSERT INTO schema_migrations (version) VALUES (28);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 29 && latest_version >= 29 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE scheduled_jobs (
+                 id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 enabled INTEGER NOT NULL,
+                 next_at INTEGER NOT NULL,
+                 settings_json TEXT NOT NULL
+             );
+             CREATE INDEX idx_jobs_due ON scheduled_jobs(enabled, next_at);
+             CREATE INDEX idx_jobs_project ON scheduled_jobs(project_id);
+             CREATE TABLE scheduled_job_runs (
+                 id TEXT PRIMARY KEY,
+                 job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+                 session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                 scheduled_at INTEGER NOT NULL,
+                 started_at INTEGER,
+                 status TEXT NOT NULL,
+                 detail TEXT,
+                 UNIQUE(job_id, scheduled_at)
+             );
+             CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
+             INSERT INTO schema_migrations (version) VALUES (29);
              COMMIT;",
         )?;
     }

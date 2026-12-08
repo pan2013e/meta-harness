@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono.workspace = true
+chrono-tz = "0.10"
+croner = { version = "5", default-features = false, features = ["chrono", "std"] }
 base64 = "0.22"
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"

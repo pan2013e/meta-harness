@@ -15,6 +15,7 @@ pub mod proxy_health;
 pub mod pty;
 pub mod release;
 pub mod routes;
+mod scheduled_jobs;
 mod service_latency;
 mod settings;
 mod skills;
@@ -341,6 +342,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/memory/jobs/{job_id}",
             patch(routes::patch_memory_job).delete(routes::delete_memory_job),
+        )
+        .route(
+            "/api/projects/{id}/jobs",
+            get(scheduled_jobs::list).post(scheduled_jobs::create),
+        )
+        .route(
+            "/api/projects/{id}/jobs/{job_id}",
+            axum::routing::put(scheduled_jobs::update).delete(scheduled_jobs::delete),
+        )
+        .route(
+            "/api/projects/{id}/jobs/{job_id}/runs",
+            get(scheduled_jobs::history),
         )
         .route(
             "/api/projects/{id}/whiteboards",

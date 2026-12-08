@@ -251,6 +251,84 @@ fn github_clone_helper(cli: &Path) -> Result<String, AcpError> {
     ))
 }
 
+/// Push the verified integration ref to a new branch on the local project's
+/// GitHub HTTPS origin. Used by a job that explicitly opts into a draft PR.
+pub async fn push_scheduled_job_branch(
+    root: &Path,
+    integration: &str,
+    destination: &str,
+    gh: &Path,
+) -> Result<String, AcpError> {
+    if crate::ssh_worktrees::is_remote(root)
+        || !integration.starts_with("mh/")
+        || !destination.starts_with("meta-harness/job-")
+        || !integration
+            .bytes()
+            .chain(destination.bytes())
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'/'))
+    {
+        return Err(AcpError::Git(
+            "Draft jobs need a local GitHub checkout and a managed branch.".into(),
+        ));
+    }
+    let origin = git_value(root, &["remote", "get-url", "origin"]).await?;
+    let name = origin
+        .strip_prefix("https://github.com/")
+        .and_then(|path| {
+            let name = path.strip_suffix(".git").unwrap_or(path);
+            let (owner, repo) = name.split_once('/')?;
+            let valid = |part: &str| {
+                !part.is_empty()
+                    && !part.starts_with('-')
+                    && part.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            };
+            (valid(owner) && valid(repo)).then_some(name)
+        })
+        .ok_or_else(|| {
+            AcpError::Git(
+                "Set the project's HTTPS GitHub origin before opening job pull requests.".into(),
+            )
+        })?;
+    let canonical = format!("https://github.com/{name}.git");
+    let refspec = format!("refs/heads/{integration}:refs/heads/{destination}");
+    let helper = github_clone_helper(gh)?;
+    let mut command = workspace_git_with_config(
+        root,
+        &[
+            "credential.helper=",
+            "credential.https://github.com.helper=",
+            &helper,
+            "http.followRedirects=false",
+        ],
+        &["push", "--", &canonical, &refspec],
+    );
+    isolate_github_cli_environment(&mut command);
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("GIT_ALLOW_PROTOCOL", "https");
+    for key in [
+        "GIT_TRACE",
+        "GIT_TRACE_CURL",
+        "GIT_TRACE_PACKET",
+        "GIT_TRACE2",
+        "GIT_TRACE2_EVENT",
+        "GIT_TRACE2_PERF",
+        "GIT_CURL_VERBOSE",
+    ] {
+        command.env_remove(key);
+    }
+    if !wait_for_git(command, false).await?.status.success() {
+        return Err(AcpError::Git(
+            "GitHub rejected the scheduled job branch. Check GitHub sign-in and repository access."
+                .into(),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
 pub async fn clone_repository(
     source: &str,
     destination: &Path,

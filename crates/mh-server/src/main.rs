@@ -391,6 +391,7 @@ async fn run(
     let database_path = paths.db_path();
     let (store, recovered) = tokio::task::spawn_blocking(move || {
         let store = Store::open(&database_path)?;
+        store.recover_scheduled_runs()?;
         let recovered = store.reconcile_startup_state()?;
         Ok::<_, mh_store::StoreError>((store, recovered))
     })
@@ -469,6 +470,7 @@ async fn run(
     });
     let internal_mcp_url = format!("http://{bridge_addr}/internal/mcp");
     switch.set_internal_mcp_url(internal_mcp_url).await;
+    let job_scheduler = mh_server::start_scheduled_jobs(state.clone());
 
     let scheme = if tls.is_some() { "https" } else { "http" };
     let authority = bind.rsplit_once(':').map_or_else(
@@ -535,6 +537,7 @@ async fn run(
         error = watch_backend_memory(memory_limit) => Err(error),
     };
 
+    job_scheduler.abort();
     info!("shutting down ACP child processes...");
     github.shutdown().await;
     supervisor.shutdown_all().await;

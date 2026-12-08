@@ -2925,7 +2925,7 @@ dependencies = [
 
 [[package]]
 name = "mh-acp"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2954,7 +2954,7 @@ dependencies = [
 
 [[package]]
 name = "mh-core"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "base64 0.22.1",
  "cap-fs-ext",
@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "mh-server"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -3032,6 +3032,7 @@ dependencies = [
  "uuid",
  "webauthn-authenticator-rs",
  "webauthn-rs",
+ "webpush",
  "which",
  "windows-sys 0.59.0",
  "winresource",
@@ -3041,7 +3042,7 @@ dependencies = [
 
 [[package]]
 name = "mh-store"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "chrono",
  "libc",
@@ -3056,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "mh-switch"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3078,7 +3079,7 @@ dependencies = [
 
 [[package]]
 name = "mh-vfs"
-version = "1.10.0"
+version = "1.10.1"
 dependencies = [
  "async-trait",
  "dunce",
@@ -5962,6 +5963,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7265c9301c16a8711c992c2d8da90ee77ef54b1ed51482d6dfeb00dc756b1297"
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "webpush"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51530c38888a5d5401c689128389be2e094caa5fd0a91df52ade32d7efc277fe"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "hkdf",
+ "http",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

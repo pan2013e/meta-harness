@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 29;
+pub const LATEST_SCHEMA_VERSION: i64 = 30;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -701,6 +701,31 @@ pub(crate) fn apply_migrations_through(
              );
              CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
              INSERT INTO schema_migrations (version) VALUES (29);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 30 && latest_version >= 30 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE job_push_key (
+                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE job_push_devices (
+                 login_id TEXT PRIMARY KEY,
+                 authority TEXT NOT NULL,
+                 expires INTEGER NOT NULL,
+                 settings_json TEXT NOT NULL
+             );
+             CREATE INDEX idx_job_push_expiry ON job_push_devices(expires);
+             CREATE TABLE job_push_snoozes (
+                 login_id TEXT NOT NULL REFERENCES job_push_devices(login_id) ON DELETE CASCADE,
+                 due_at INTEGER NOT NULL,
+                 message_json TEXT NOT NULL,
+                 PRIMARY KEY(login_id, message_json)
+             );
+             CREATE INDEX idx_job_push_snooze_due ON job_push_snoozes(due_at);
+             INSERT INTO schema_migrations (version) VALUES (30);
              COMMIT;",
         )?;
     }

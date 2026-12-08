@@ -1,3 +1,5 @@
+mod job_push;
+pub use job_push::JobPushDevice;
 mod backups;
 mod devices;
 pub mod error;

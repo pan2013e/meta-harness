@@ -285,6 +285,14 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
 
+### Schedule a background job
+
+In a Git project, open **Settings → Jobs**. Choose a five-field cron schedule, an IANA time zone, and the harness or persona to run. For a weekly schedule, you can also enter `/schedule weekly mon 03:00 @codex` followed by the instruction in the composer. The desktop and native CLI run jobs while Meta-Harness is open.
+
+Each run opens a new group chat from the current base branch. **Run history** links to the chat when the work needs review or the job stops. Review the changes through **Review & Promote**, then mark the run reviewed to allow the next scheduled run. Opt in to draft pull requests from a local GitHub HTTPS checkout after signing in to GitHub CLI.
+
+On an HTTPS Docker deployment, open **Settings → Notifications → Enable mobile push** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
+
 ### Sharing a diagnostics report
 
 Use **Settings → About → Report a problem** to open a GitHub bug report with the app version, platform, deployment mode, and available built-in CLI versions. Review the form before submitting it. For a vulnerability, use the repository’s [private reporting form](https://github.com/pan2013e/meta-harness/security/advisories/new).

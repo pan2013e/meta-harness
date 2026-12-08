@@ -227,3 +227,12 @@ mod tests {
         assert_eq!(schedule.parsed().unwrap_err(), JobScheduleError::TimeZone);
     }
 }
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum JobEventKind {
+    NeedsReview,
+    NeedsApproval,
+    Failed,
+    Skipped,
+}

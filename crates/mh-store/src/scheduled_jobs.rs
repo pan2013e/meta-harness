@@ -150,7 +150,10 @@ impl Store {
 
     /// Schedule one current occurrence per job, even if several were missed.
     /// The next occurrence and the overlap decision commit with the run row.
-    pub fn enqueue_due_jobs(&self, now: DateTime<Utc>) -> Result<(), StoreError> {
+    pub fn enqueue_due_jobs(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(String, String)>, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let due = {
@@ -162,6 +165,7 @@ impl Store {
                 .query_map([now.timestamp()], read_job)?
                 .collect::<Result<Vec<_>, _>>()?
         };
+        let mut skipped = Vec::new();
         for job in due {
             let Some(occurrence) = job
                 .settings
@@ -187,7 +191,7 @@ impl Store {
             } else {
                 JobRunStatus::Queued
             };
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT OR IGNORE INTO scheduled_job_runs(id, job_id, scheduled_at, status, detail)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
@@ -198,13 +202,16 @@ impl Store {
                     detail
                 ],
             )?;
+            if inserted == 1 && detail.is_some() {
+                skipped.push((job.project_id, job.id.clone()));
+            }
             tx.execute(
                 "UPDATE scheduled_jobs SET next_at = ?2 WHERE id = ?1",
                 params![job.id, occurrence.next_at.timestamp()],
             )?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(skipped)
     }
 }
 

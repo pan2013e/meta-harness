@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
@@ -527,10 +528,22 @@ function PermissionInlineCard({
       });
   };
 
+  useEffect(() => {
+    if (!isPending || !prompt?.request_id) return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("job_permission") !== prompt.request_id) return;
+    const container = document.getElementById("permission-" + prompt.request_id);
+    if (!container) return;
+    container.scrollIntoView?.({ block: "center" });
+    container.focus({ preventScroll: true });
+    url.searchParams.delete("job_permission");
+    window.history.replaceState({}, "", url);
+  }, [isPending, prompt?.request_id]);
+
   if (!prompt?.request_id || !isPending) return null;
 
   return (
-    <div className="px-5 py-1.5">
+    <div id={"permission-" + prompt.request_id} tabIndex={-1} className="px-5 py-1.5">
       <div className="mx-auto max-w-[50rem] rounded-[10px] border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">

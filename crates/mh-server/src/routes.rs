@@ -1246,6 +1246,13 @@ async fn create_session_internal(
     project_id: Option<String>,
     body: CreateSessionRequest,
 ) -> ApiResult<Value> {
+    if body.permission_policy == Some(PermissionPolicy::Unattended) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Unattended permissions are reserved for scheduled job runs.",
+        ));
+    }
+
     // Finish provisioning or rollback even when the client disconnects during a Git operation.
     tokio::spawn(provision_session(state, project_id, body))
         .await
@@ -2114,6 +2121,13 @@ pub async fn patch_session(
     AxumPath(session_id): AxumPath<String>,
     Json(body): Json<PatchSessionRequest>,
 ) -> ApiResult<Value> {
+    if body.permission_policy == Some(PermissionPolicy::Unattended) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "Unattended permissions are reserved for scheduled job runs.",
+        ));
+    }
+
     require_group_chat(&state, &session_id)?;
     let check_command_override = validate_check_command(body.check_command_override)?;
     let runtime = state

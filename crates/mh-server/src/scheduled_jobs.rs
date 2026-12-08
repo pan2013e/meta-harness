@@ -95,6 +95,10 @@ async fn save(
         || settings.instruction.is_empty()
         || settings.instruction.len() > 32_768
         || !(1..=1440).contains(&settings.approval_timeout_minutes)
+        || settings
+            .quota_reserve_percent
+            .values()
+            .any(|&value| value > 100)
     {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
@@ -137,6 +141,18 @@ async fn save(
         .save_scheduled_job(&project.id, id, settings, chrono::Utc::now())
         .map(Json)
         .map_err(store_error)
+}
+
+pub async fn reviewed(
+    State(state): State<AppState>,
+    Path((project, job, run)): Path<(String, String, String)>,
+) -> Result<StatusCode, (StatusCode, Json<Value>)> {
+    state
+        .switch
+        .store
+        .review_scheduled_run(&project, &job, &run)
+        .map_err(store_error)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn store_error(error: StoreError) -> (StatusCode, Json<Value>) {

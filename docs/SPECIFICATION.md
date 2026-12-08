@@ -483,10 +483,9 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
 
 ---
 
-## 8. Scheduled Background Jobs and Push Approvals (Planned)
+## 8. Scheduled Background Jobs and Push Approvals
 
-> [!NOTE]
-> This section describes an agreed design that is not implemented yet. See [ADR 0002](adr/0002-scheduled-jobs-and-web-push.md) for the reasoning and rejected alternatives.
+[ADR 0002](adr/0002-scheduled-jobs-and-web-push.md) records the design decisions.
 
 ### 8.1 Job definitions
 
@@ -507,7 +506,7 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
 2. **Quota reserve.** The run starts only while every adapter it needs has remaining quota above the owner's per-adapter reserve, using the live probes and shared pools from §5.1. Otherwise it waits until the next quota window resets, then checks again.
 3. **Fresh session.** The run creates a new Git-backed session from the base branch's current HEAD. With the fetch option on, it first runs `git fetch` and a fast-forward-only update of the base branch. It never merges or rebases. If the fast-forward isn't possible, it uses the local base and records a warning.
 4. **Execution.** The run executes under the `unattended` permission policy (§8.3). The hop limit, Wait-For Graph, dispatch confirmation, and post-merge checks all apply as in interactive sessions.
-5. **Completion.** A successful run marks its session **Needs review** for the normal Review & Promote flow and sends the `needs_review` event. If the job opts in, it then pushes the session branch and opens a draft PR through the configured `gh` CLI. It never promotes into the project checkout automatically.
+5. **Completion.** A successful run marks its session **Needs review** for the normal Review & Promote flow and sends the `needs_review` event. For a local GitHub HTTPS checkout, an opted-in job pushes a dedicated review branch and opens a draft PR through the configured `gh` CLI. It never promotes into the project checkout automatically.
 6. **Failure or timeout.** The run cancels its turn cleanly, keeps the worktree and any partial diff for inspection, marks the run `failed` or `timed_out`, and sends the `failed` event.
 
 After downtime, the scheduler runs each missed job once at startup if the missed time is still within the catch-up window (6 hours by default). Runs missed beyond the window are recorded as skipped. Jobs on the desktop app and native CLI run only while the app is running, and the Jobs panel says so.

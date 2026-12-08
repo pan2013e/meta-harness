@@ -315,6 +315,29 @@ export interface PackageStatus {
 }
 
 export const api = {
+  jobPushStatus: (signal?: AbortSignal) =>
+    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null }>("/api/job-push", { signal }),
+  saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[]) =>
+    apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
+  removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
+
+  scheduledJobs: (project: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").ScheduledJob[]>(`/api/projects/${encodeURIComponent(project)}/jobs`, { signal }),
+  saveScheduledJob: (project: string, settings: import("../types/api").ScheduledJobSettings, job?: string) =>
+    apiFetch<import("../types/api").ScheduledJob>(
+      `/api/projects/${encodeURIComponent(project)}/jobs${job ? "/" + encodeURIComponent(job) : ""}`,
+      { method: job ? "PUT" : "POST", body: JSON.stringify(settings) },
+    ),
+  scheduledRuns: (project: string, job: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").ScheduledJobRun[]>(
+      `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/runs`, { signal },
+    ),
+  reviewScheduledRun: (project: string, job: string, run: string) =>
+    apiRequest(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/runs/${encodeURIComponent(run)}/review`,
+      { method: "POST" }),
+  deleteScheduledJob: (project: string, job: string) =>
+    apiRequest(`/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}`, { method: "DELETE" }),
+
   getMonitor: (id: string, signal?: AbortSignal) =>
     apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { signal }),
   setMonitor: (id: string, config: MonitorConfig) =>

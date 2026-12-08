@@ -5,6 +5,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
   Bell,
+  CalendarClock,
   Check,
   ChevronRight,
   Crown,
@@ -48,6 +49,7 @@ import { NetworkSettings } from "./NetworkSettings";
 import { GitHubSettings } from "./GitHubSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
+import { JobsSettings } from "./JobsSettings";
 import { version } from "../../../package.json";
 
 type SectionItem = readonly [SettingsSection, string, typeof X];
@@ -57,6 +59,7 @@ const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[
     label: "Workspace",
     items: [
       ["session", "Session", Sliders],
+      ["jobs", "Jobs", CalendarClock],
       ["harnesses", "Harnesses & Models", Terminal],
       ["personas", "Global Personas", UserPlus],
       ["skills", "Skills", Sparkles],
@@ -502,6 +505,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 </div>
               </section>
             ))}
+
+            {section === "jobs" && <JobsSettings key={activeProjectId ?? "no-project"} project={activeProjectId} remote={remote} />}
 
             {section === "storage" && (
               <div className="space-y-4 text-xs">

@@ -1222,6 +1222,22 @@ impl SwitchEngine {
         Ok(activity)
     }
 
+    pub async fn session_has_pending_work(&self, session_id: &str) -> bool {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return false;
+        };
+        if runtime
+            .chains
+            .lock()
+            .await
+            .values()
+            .any(ChainState::has_pending_turns)
+        {
+            return true;
+        }
+        runtime.git_check.lock().await.pending_chain().is_some()
+    }
+
     pub async fn publish_session_activity(&self, session_id: &str) {
         let store = self.store.clone();
         let id = session_id.to_owned();
@@ -4795,7 +4811,8 @@ impl SwitchEngine {
                     let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
                 }
             };
-            let auto_merge = self.config.read().await.git.auto_merge_clean_turns;
+            let auto_merge = session.permission_policy == mh_core::PermissionPolicy::Unattended
+                || self.config.read().await.git.auto_merge_clean_turns;
             let _checkout = if auto_merge {
                 let mut cancellation = turn.cancellation.clone();
                 match wait_for_turn_lock(

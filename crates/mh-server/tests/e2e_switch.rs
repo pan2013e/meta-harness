@@ -1,3 +1,6 @@
+#[path = "e2e_switch/scheduled_jobs.rs"]
+mod scheduled_jobs;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;

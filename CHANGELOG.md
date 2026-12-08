@@ -2,14 +2,14 @@
 
 ## Unreleased
 
-## 1.7.1
+## 1.7.2
 
-Meta-Harness 1.7.1 adds native session import and a background progress monitor, and fixes Claude Code model discovery.
+Meta-Harness 1.7.2 adds native session import and a background progress monitor, and fixes Claude Code model discovery.
 
 ### Install or upgrade
 
-- **Apple Silicon**. Use **Update and Quit** in the desktop app or download the unsigned DMG. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.7.1/README.md#install-on-apple-silicon)
-- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.7.1` or update your deployment with `node scripts/update-container.mjs 1.7.1`. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.7.1/docs/REMOTE.md#update-a-deployment)
+- **Apple Silicon**. Use **Update and Quit** in the desktop app or download the unsigned DMG. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.7.2/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.7.2` or update your deployment with `node scripts/update-container.mjs 1.7.2`. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.7.2/docs/REMOTE.md#update-a-deployment)
 - **Windows x64**. The Microsoft Store update becomes available after certification. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
 
 ### Changes

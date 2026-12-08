@@ -2,12 +2,25 @@
 
 ## Unreleased
 
+## 1.6.0
+
+Meta-Harness 1.6.0 adds container proxy controls and restores development tools for unmentioned orchestrator messages.
+
+### Install or upgrade
+
+- **Apple Silicon**. Use **Update and Quit** in the desktop app or download the unsigned DMG. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.6.0/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.6.0` or update your deployment with `node scripts/update-container.mjs 1.6.0`. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.6.0/docs/REMOTE.md#update-a-deployment)
+- **Windows x64**. The Microsoft Store update becomes available after certification. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
+
+### Changes
+
 - Default outbound proxy routing in remote Docker containers (`MH_REMOTE_ROOT`) to fail-closed whenever `MH_OUTBOUND_PROXY` is set (`MH_OUTBOUND_PROXY_FAIL_CLOSED=0` to opt out, `=1` to enforce everywhere), propagate `ALL_PROXY`, and surface fail-closed status and detected egress timezones in **Settings → Network** and diagnostics.
 - Align prompt `<client_time_zone>` and worker `TZ` with explicit adapter timezones or the active proxy's detected egress region (never falling back to the browser's timezone when proxied; configurable via `MH_PROMPT_TIME_ZONE` and `MH_PROXY_TIMEZONE_PROBE`).
 - Add per-adapter `outbound_proxy`, `timezone`, and `locale` configuration in `harnesses.toml` across ACP turns, brokered terminals (blocking agent-supplied proxy env overrides), quota probes, model probes, archive helpers, and web sign-in, with proxy credentials redacted in `/api/adapters`.
 - Enforce a strict non-secret environment allowlist for filesystem-scoped Linux container workers (`mh-acp::worker_scope`), and strip ambient `MH_*` server variables on direct worker and helper CLI launches.
 - Add Docker Compose internal-network egress proxy overrides (`compose.egress.yaml` with Squid and `compose.egress-mihomo.yaml` with multi-port Mihomo), deployment bundle verification, and a deployment-mode hardening matrix in `docs/REMOTE.md`.
 - Fix Settings modal heading hierarchy and streamline **Settings → GitHub** with contextual help tooltips, collapsible CLI switch/logout commands, and unified Git HTTPS and agent-access controls.
+- Give writable local container turns started by unmentioned orchestrator messages isolated Cargo and npm caches. Eligible turns also get GitHub CLI access and a conventional GitHub HTTPS `origin` in the private Git view when agent GitHub access is enabled.
 
 ## 1.5.0
 

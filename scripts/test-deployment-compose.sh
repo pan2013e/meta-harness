@@ -93,3 +93,102 @@ check_egress_stack compose.egress.yaml "http://egress-proxy:3128" false false
 check_egress_stack compose.egress.yaml "http://egress-proxy:3128" false true -f compose.fuse.yaml
 check_egress_stack compose.egress-mihomo.yaml "http://egress-proxy:7890" true false
 check_egress_stack compose.egress-mihomo.yaml "http://egress-proxy:7890" true true -f compose.fuse.yaml
+
+check_egress_runtime() (
+  scratch=$(mktemp -d)
+  export MH_IMAGE=${MH_IMAGE:-node:24-trixie-slim}
+  project="mh-egress-$(basename "$scratch" | tr -cd '[:alnum:]' | tr '[:upper:]' '[:lower:]')"
+  compose=(docker compose -p "$project" -f compose.yaml -f compose.loopback.yaml
+    -f compose.egress.yaml -f "$scratch/fixture.yaml")
+  cleanup() {
+    if (( $? != 0 )); then
+      "${compose[@]}" logs --no-color egress-proxy fixture >&2 || true
+    fi
+    "${compose[@]}" down --volumes --remove-orphans
+    rm -rf -- "$scratch"
+  }
+  trap cleanup EXIT
+  export MH_EGRESS_TEST_DIR="$scratch"
+  openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj /CN=fixture \
+    -addext subjectAltName=DNS:fixture -keyout "$scratch/key.pem" -out "$scratch/cert.pem" 2>/dev/null
+  cat > "$scratch/fixture.yaml" <<'YAML'
+services:
+  fixture:
+    image: node:24-trixie-slim
+    command:
+      - node
+      - -e
+      - |
+        const { readFileSync } = require('node:fs');
+        require('node:https').createServer({
+          key: readFileSync('/tls/key.pem'), cert: readFileSync('/tls/cert.pem'),
+        }, (_, response) => response.end('upstream')).listen(443);
+    volumes:
+      - ${MH_EGRESS_TEST_DIR}:/tls:ro
+    networks:
+      egress_upstream:
+        ipv4_address: 192.0.2.22
+networks:
+  egress_upstream:
+    internal: true
+    ipam:
+      config: [{subnet: 192.0.2.0/24}]
+YAML
+  cat > "$scratch/probe.mjs" <<'JS'
+import assert from 'node:assert/strict';
+import { lookup } from 'node:dns/promises';
+import { createServer } from 'node:http';
+import { createConnection } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const upstream = '192.0.2.22';
+const upstreamUrl = 'https://fixture/';
+const fetchText = async (url) => {
+  const response = await fetch(url, { signal: AbortSignal.timeout(1200) });
+  assert.ok(response.ok, `HTTP ${response.status} from ${url}`);
+  return response.text();
+};
+
+await assert.rejects(new Promise((resolve, reject) => {
+  const socket = createConnection(443, upstream, () => {
+    socket.destroy();
+    resolve();
+  });
+  socket.once('error', reject);
+  socket.setTimeout(1200, () => socket.destroy(new Error('Direct connect timed out')));
+}), 'the isolated app must not be able to connect directly');
+await assert.rejects(lookup('fixture'), 'the isolated app cannot resolve an upstream-only service');
+
+if (process.argv[2] === 'proxy-up') {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      assert.equal(await fetchText(upstreamUrl), 'upstream');
+      break;
+    } catch (error) {
+      if (attempt === 9) throw error;
+      await delay(500);
+    }
+  }
+} else {
+  await assert.rejects(fetchText(upstreamUrl), 'external requests must fail during a proxy outage');
+}
+
+const local = createServer((_, response) => response.end('loopback'));
+try {
+  await new Promise((resolve, reject) => local.listen(0, '127.0.0.1', resolve).once('error', reject));
+  assert.equal(await fetchText(`http://127.0.0.1:${local.address().port}/`), 'loopback');
+} finally {
+  local.close();
+}
+JS
+  local probe=(run --rm --no-deps -T --entrypoint node
+    -v "$scratch/cert.pem:/egress-fixture-ca.pem:ro" -e NODE_EXTRA_CA_CERTS=/egress-fixture-ca.pem
+    -e HTTPS_PROXY=http://egress-proxy:3128 -e NO_PROXY=localhost,127.0.0.1,::1
+    app --use-env-proxy --input-type=module -)
+  "${compose[@]}" up -d fixture egress-proxy
+  "${compose[@]}" "${probe[@]}" proxy-up < "$scratch/probe.mjs"
+  "${compose[@]}" stop egress-proxy
+  "${compose[@]}" "${probe[@]}" proxy-down < "$scratch/probe.mjs"
+)
+
+check_egress_runtime

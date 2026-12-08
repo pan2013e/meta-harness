@@ -3605,20 +3605,14 @@ impl SwitchEngine {
                     access.read_only || !visible_turn,
                 )
                 .await?;
-            if let Some(policy) = &mut fs_isolation
-                && !policy.read_only_workspace
-                && !mh_acp::ssh_worktrees::is_remote(&project_root)
-                && matches!(purpose, TurnPurpose::Normal | TurnPurpose::AgentDispatch)
-            {
-                let github_allowed = !access.has_restrictions();
-                self.configure_agent_development(
-                    policy,
-                    session_id,
-                    &member.handle,
-                    github_allowed,
-                )
-                .await?;
-            }
+            self.configure_agent_development(
+                fs_isolation.as_mut(),
+                session_id,
+                &member.handle,
+                &purpose,
+                &access,
+            )
+            .await?;
             let verified = if managed_local {
                 let checkout = match checked_workspace {
                     Some(checkout) => checkout,

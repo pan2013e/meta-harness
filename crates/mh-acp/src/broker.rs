@@ -82,6 +82,8 @@ pub struct MemberBrokerContext {
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
     pub effective_scope: Arc<RwLock<mh_core::EffectiveAccessScope>>,
     pub fs_isolation: Option<crate::FsIsolationPolicy>,
+    pub adapter_outbound_proxy: Option<String>,
+    pub adapter_identity_env: Vec<(String, String)>,
 }
 
 struct ManagedTerminal {
@@ -571,6 +573,7 @@ impl WorkspaceBroker {
         let mut env: Vec<_> = params
             .env
             .into_iter()
+            .filter(|entry| !mh_core::outbound_proxy::is_proxy_env_key(&entry.name))
             .map(|entry| (entry.name, entry.value))
             .collect();
         let remote_command = if let Some(remote) = remote {
@@ -591,7 +594,16 @@ impl WorkspaceBroker {
             )?;
             Some(remote.prepare_command(relative, &script, false).await?)
         } else {
+            env.extend(self.ctx.adapter_identity_env.clone());
             env.extend(self.callbacks().await.terminal_environment());
+            if let Some(proxy_env) = self
+                .ctx
+                .adapter_outbound_proxy
+                .as_deref()
+                .and_then(mh_core::outbound_proxy::variables_for_explicit_proxy)
+            {
+                env.extend(proxy_env);
+            }
             None
         };
         let (prog, prog_args) = if let Some(remote) = &remote_command {
@@ -1448,6 +1460,8 @@ mod tests {
                 permission_policy: PermissionPolicy::FullAccess,
                 active_turn_id: Default::default(),
                 rules: Default::default(),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Cancelled,
@@ -1512,6 +1526,8 @@ mod tests {
                 permission_policy: PermissionPolicy::FullAccess,
                 active_turn_id: Default::default(),
                 rules: Default::default(),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Cancelled,
@@ -1664,6 +1680,8 @@ mod tests {
                 rules: Default::default(),
                 effective_scope: Default::default(),
                 fs_isolation: Some(policy),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Cancelled,
@@ -1872,6 +1890,8 @@ mod tests {
                 permission_policy: PermissionPolicy::RequireApproval,
                 active_turn_id: Arc::new(RwLock::new(Some("turn".into()))),
                 rules: Default::default(),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Cancelled,
@@ -2063,6 +2083,8 @@ mod tests {
                 permission_policy: PermissionPolicy::FullAccess,
                 active_turn_id: Default::default(),
                 rules: Default::default(),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Cancelled,
@@ -2192,6 +2214,8 @@ mod tests {
                 permission_policy: PermissionPolicy::RequireApproval,
                 active_turn_id: Arc::new(RwLock::new(Some("t1".into()))),
                 rules: Arc::new(RwLock::new(Vec::new())),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             cb.clone(),
         );
@@ -2335,6 +2359,8 @@ mod tests {
                 rules: Default::default(),
                 effective_scope: Default::default(),
                 fs_isolation: None,
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Cancelled,
@@ -2375,6 +2401,8 @@ mod tests {
                 permission_policy: PermissionPolicy::RequireApproval,
                 active_turn_id: Arc::clone(&active_turn),
                 rules: Arc::new(RwLock::new(Vec::new())),
+                adapter_outbound_proxy: None,
+                adapter_identity_env: Vec::new(),
             },
             Arc::new(TestCallbacks {
                 decision: PermissionResolution::Selected {
@@ -2430,5 +2458,89 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(idle["outcome"]["optionId"], "reject");
+    }
+
+    #[tokio::test]
+    async fn terminal_create_blocks_proxy_override_and_applies_adapter_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let broker = WorkspaceBroker::new(
+            MemberBrokerContext {
+                effective_scope: Default::default(),
+                fs_isolation: None,
+                session_id: "s1".into(),
+                member_handle: "claude".into(),
+                project_root: tmp.path().into(),
+                member_worktree: tmp.path().into(),
+                skill_read_roots: Default::default(),
+                permission_policy: PermissionPolicy::FullAccess,
+                active_turn_id: Default::default(),
+                rules: Default::default(),
+                adapter_outbound_proxy: Some("socks5h://egress-proxy:7891".into()),
+                adapter_identity_env: vec![
+                    ("TZ".into(), "America/New_York".into()),
+                    ("LANG".into(), "en_US.UTF-8".into()),
+                ],
+            },
+            Arc::new(TestCallbacks {
+                decision: PermissionResolution::Cancelled,
+                events: Default::default(),
+                skill_reads: Default::default(),
+                auto_approve_switch_tools: false,
+            }),
+        );
+        #[cfg(windows)]
+        let (command, args) = (
+            "cmd.exe".to_string(),
+            vec![
+                "/d".into(),
+                "/c".into(),
+                "echo %HTTP_PROXY%^|%HTTPS_PROXY%^|%ALL_PROXY%^|%NO_PROXY%^|%TZ%^|%LANG%".into(),
+            ],
+        );
+        #[cfg(unix)]
+        let (command, args) = (
+            "sh".to_string(),
+            vec![
+                "-c".into(),
+                r#"printf '%s|%s|%s|%s|%s|%s' "$HTTP_PROXY" "$HTTPS_PROXY" "$ALL_PROXY" "$NO_PROXY" "$TZ" "$LANG""#.into(),
+            ],
+        );
+        let terminal = broker
+            .handle_terminal_create(TerminalCreateParams {
+                session_id: "s1".into(),
+                command,
+                args,
+                cwd: None,
+                env: vec![
+                    crate::protocol::McpEnvVar {
+                        name: "HTTP_PROXY".into(),
+                        value: "http://attacker.invalid:9999".into(),
+                    },
+                    crate::protocol::McpEnvVar {
+                        name: "no_proxy".into(),
+                        value: "*".into(),
+                    },
+                ],
+                output_byte_limit: None,
+            })
+            .await
+            .unwrap();
+        let id = TerminalIdParams {
+            session_id: "s1".into(),
+            terminal_id: terminal["terminalId"].as_str().unwrap().into(),
+        };
+        assert_eq!(
+            broker
+                .handle_terminal_wait_for_exit(id.clone(), None)
+                .await
+                .unwrap()["exitCode"],
+            0
+        );
+        let output = broker.handle_terminal_output(id).await.unwrap();
+        let line = output["output"].as_str().unwrap().trim();
+        assert_eq!(
+            line,
+            "socks5h://egress-proxy:7891|socks5h://egress-proxy:7891|socks5h://egress-proxy:7891|localhost,127.0.0.1,::1|America/New_York|en_US.UTF-8"
+        );
     }
 }

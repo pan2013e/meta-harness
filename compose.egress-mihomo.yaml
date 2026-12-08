@@ -1,0 +1,31 @@
+services:
+  app:
+    ports: !reset []
+    depends_on: [egress-proxy]
+    networks: [egress]
+    environment:
+      MH_OUTBOUND_PROXY: ${MH_OUTBOUND_PROXY:-http://egress-proxy:7890}
+      MH_OUTBOUND_PROXY_FAIL_CLOSED: "1"
+
+  egress-proxy:
+    image: ${MH_MIHOMO_IMAGE:-metacubex/mihomo:latest}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ${MH_MIHOMO_CONFIG:-./deploy/egress/mihomo.yaml}
+        target: /root/.config/mihomo/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [egress, egress_upstream]
+
+networks:
+  egress:
+    internal: true
+  egress_upstream: {}

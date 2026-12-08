@@ -55,16 +55,6 @@ pub struct UserMessageContext {
     pub attachments: Vec<(mh_core::ChatAttachment, String)>,
 }
 
-fn client_time_zone(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value.as_bytes()[0].is_ascii_alphabetic()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"/_+-".contains(&byte))
-        && value.split('/').all(|part| !part.is_empty())
-}
-
 struct PromptScope<'a> {
     skills: &'a [SkillSummary],
     time_zone: Option<&'a str>,
@@ -1621,7 +1611,10 @@ impl SwitchEngine {
                     metadata: json!({
                         "check_fix": client_context.check_fix,
                         "client_message_id": client_context.id,
-                        "client_time_zone": client_context.time_zone.as_deref().filter(|value| client_time_zone(value)),
+                        "client_time_zone": client_context
+                            .time_zone
+                            .as_deref()
+                            .filter(|value| mh_core::outbound_proxy::is_valid_time_zone(value)),
                     }),
                 },
                 &images,
@@ -3913,6 +3906,8 @@ impl SwitchEngine {
             }
 
             let profile_dir = adapter_cfg.profile_dir.clone();
+            let adapter_timezone = adapter_cfg.timezone.clone();
+            let adapter_outbound_proxy = adapter_cfg.outbound_proxy.clone();
             let preserve_fork = !temporary_checkout
                 && session.forked_from.is_some()
                 && member.acp_session_id.is_some();
@@ -4170,11 +4165,17 @@ impl SwitchEngine {
             } else {
                 task.task_brief.clone()
             };
-            let time_zone = self
+            let browser_time_zone = self
                 .store
                 .chain_client_time_zone(session_id, context_chain)
                 .ok()
                 .flatten();
+            let effective_time_zone = mh_core::outbound_proxy::resolve_prompt_time_zone(
+                adapter_timezone.as_deref(),
+                adapter_outbound_proxy.as_deref(),
+                browser_time_zone.as_deref(),
+                &mh_core::outbound_proxy::prompt_time_zone_policy(),
+            );
             let (full_prompt, activated_skills, accounting, wb_cursors) = self
                 .compose_prompt(
                     &session,
@@ -4184,7 +4185,7 @@ impl SwitchEngine {
                     &purpose,
                     PromptScope {
                         skills: &session_skills,
-                        time_zone: time_zone.as_deref().filter(|value| client_time_zone(value)),
+                        time_zone: effective_time_zone.as_deref(),
                         first_message: fresh_context || member.last_seen_msg_seq == 0,
                         access: &access,
                     },
@@ -7533,6 +7534,105 @@ mod prompt_and_tool_scope_tests {
         assert_eq!(oversized["nodes"][0]["detail"], "summary");
         assert_eq!(oversized["truncated"], true);
         assert!(oversized.to_string().len() <= 16 * 1024);
+    }
+
+    #[tokio::test]
+    async fn prompt_time_zone_prefers_adapter_or_proxy_and_omits_browser_leak() {
+        let store = Store::open_in_memory().unwrap();
+        let supervisor = AcpSupervisor::new(300);
+        let engine = SwitchEngine::new_with_paths(
+            AppConfig::default(),
+            store,
+            supervisor,
+            Arc::new(QuotaTracker::new()),
+            std::env::current_exe().unwrap(),
+            String::new(),
+            "token".into(),
+            mh_core::AppPaths {
+                config_dir: std::env::temp_dir(),
+                data_dir: std::env::temp_dir(),
+                workspaces_dir: std::env::temp_dir(),
+            },
+        );
+        let (session, members) = engine
+            .store
+            .create_session_with_members(
+                mh_store::CreateSessionParams {
+                    id: None,
+                    project_id: None,
+                    title: "Timezone check".into(),
+                    base_branch: None,
+                    base_commit_sha: None,
+                    integration_branch: None,
+                    integration_wt_path: None,
+                    isolation_mode: IsolationMode::SharedCwd,
+                    orchestrator_member: Some("claude".into()),
+                    confirm_before_dispatch: false,
+                    max_hops: 6,
+                    permission_policy: mh_core::PermissionPolicy::RequireApproval,
+                },
+                vec![mh_store::sessions::CreateSessionMember {
+                    handle: "claude".into(),
+                    adapter_id: "claude".into(),
+                    display_name: "Claude".into(),
+                    role: MemberRole::Both,
+                    persona_prompt: String::new(),
+                    active_model: None,
+                    active_effort: None,
+                    access: Default::default(),
+                }],
+            )
+            .unwrap();
+        let member = &members[0];
+
+        let proxy = "socks5h://egress-proxy:7891";
+        let resolved_undetected = mh_core::outbound_proxy::resolve_prompt_time_zone(
+            None,
+            Some(proxy),
+            Some("Asia/Singapore"),
+            &mh_core::outbound_proxy::PromptTimeZonePolicy::Auto,
+        );
+        assert_eq!(resolved_undetected, None);
+        let (omitted_prompt, _, _, _) = engine
+            .compose_prompt(
+                &session,
+                member,
+                &[],
+                "Hello",
+                &TurnPurpose::Normal,
+                PromptScope {
+                    skills: &[],
+                    time_zone: resolved_undetected.as_deref(),
+                    first_message: true,
+                    access: &mh_core::EffectiveAccessScope::default(),
+                },
+            )
+            .await;
+        assert!(!omitted_prompt.contains("<client_time_zone>"));
+
+        let resolved_explicit = mh_core::outbound_proxy::resolve_prompt_time_zone(
+            Some("America/New_York"),
+            Some(proxy),
+            Some("Asia/Singapore"),
+            &mh_core::outbound_proxy::PromptTimeZonePolicy::Auto,
+        );
+        assert_eq!(resolved_explicit.as_deref(), Some("America/New_York"));
+        let (explicit_prompt, _, _, _) = engine
+            .compose_prompt(
+                &session,
+                member,
+                &[],
+                "Hello",
+                &TurnPurpose::Normal,
+                PromptScope {
+                    skills: &[],
+                    time_zone: resolved_explicit.as_deref(),
+                    first_message: true,
+                    access: &mh_core::EffectiveAccessScope::default(),
+                },
+            )
+            .await;
+        assert!(explicit_prompt.contains("<client_time_zone>America/New_York</client_time_zone>"));
     }
 }
 

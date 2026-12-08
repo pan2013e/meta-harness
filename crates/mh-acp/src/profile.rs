@@ -195,6 +195,44 @@ pub(crate) async fn apply_profile(
     Ok(())
 }
 
+/// Environment variables configuring an adapter's per-account timezone and locale.
+pub fn adapter_identity_env(adapter: &AdapterConfig) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    if let Some(tz) = mh_core::outbound_proxy::effective_worker_time_zone(
+        adapter.timezone.as_deref(),
+        adapter.outbound_proxy.as_deref(),
+        &mh_core::outbound_proxy::prompt_time_zone_policy(),
+    ) {
+        env.push(("TZ".into(), tz));
+    }
+    if let Some(loc) = &adapter.locale {
+        env.push(("LANG".into(), loc.clone()));
+        env.push(("LC_ALL".into(), loc.clone()));
+    }
+    env
+}
+
+/// Environment variables configuring an adapter's per-account outbound proxy.
+pub fn adapter_proxy_env(adapter: &AdapterConfig) -> Vec<(String, String)> {
+    adapter
+        .outbound_proxy
+        .as_deref()
+        .and_then(mh_core::outbound_proxy::variables_for_explicit_proxy)
+        .unwrap_or_default()
+}
+
+/// Combined identity and outbound proxy environment variables for an adapter.
+pub fn adapter_network_and_identity_env(adapter: &AdapterConfig) -> Vec<(String, String)> {
+    let mut env = adapter_identity_env(adapter);
+    env.extend(adapter_proxy_env(adapter));
+    env
+}
+
+/// Applies an adapter's configured timezone, locale, and outbound proxy to a child command.
+pub fn apply_adapter_command_env(cmd: &mut tokio::process::Command, adapter: &AdapterConfig) {
+    cmd.envs(adapter_network_and_identity_env(adapter));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +288,24 @@ mod tests {
             ]
         );
         assert_eq!(env, [("GEMINI_HOME".into(), expected)]);
+    }
+
+    #[test]
+    fn adapter_identity_and_proxy_env_combine_cleanly() {
+        let adapter = AdapterConfig {
+            outbound_proxy: Some("socks5h://user:secret@egress-proxy:7891".into()),
+            timezone: Some("America/New_York".into()),
+            locale: Some("en_US.UTF-8".into()),
+            ..Default::default()
+        };
+        let env = adapter_network_and_identity_env(&adapter);
+        assert!(env.contains(&("TZ".into(), "America/New_York".into())));
+        assert!(env.contains(&("LANG".into(), "en_US.UTF-8".into())));
+        assert!(env.contains(&("LC_ALL".into(), "en_US.UTF-8".into())));
+        assert!(env.contains(&(
+            "HTTPS_PROXY".into(),
+            "socks5h://user:secret@egress-proxy:7891".into()
+        )));
+        assert!(env.contains(&("NO_PROXY".into(), "localhost,127.0.0.1,::1".into())));
     }
 }

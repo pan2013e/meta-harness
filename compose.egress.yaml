@@ -1,0 +1,29 @@
+services:
+  app:
+    ports: !reset []
+    depends_on: [egress-proxy]
+    networks: [egress]
+    environment:
+      MH_OUTBOUND_PROXY: ${MH_OUTBOUND_PROXY:-http://egress-proxy:3128}
+      MH_OUTBOUND_PROXY_FAIL_CLOSED: "1"
+
+  egress-proxy:
+    image: ${MH_EGRESS_PROXY_IMAGE:-ubuntu/squid:latest}
+    restart: unless-stopped
+    init: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - type: bind
+        source: ${MH_EGRESS_PROXY_CONFIG:-./deploy/egress/squid.conf}
+        target: /etc/squid/squid.conf
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [egress, egress_upstream]
+
+networks:
+  egress:
+    internal: true
+  egress_upstream: {}

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Default outbound proxy routing in remote Docker containers (`MH_REMOTE_ROOT`) to fail-closed whenever `MH_OUTBOUND_PROXY` is set (`MH_OUTBOUND_PROXY_FAIL_CLOSED=0` to opt out, `=1` to enforce everywhere), propagate `ALL_PROXY`, and surface fail-closed status and detected egress timezones in **Settings → Network** and diagnostics.
+- Align prompt `<client_time_zone>` and worker `TZ` with explicit adapter timezones or the active proxy's detected egress region (never falling back to the browser's timezone when proxied; configurable via `MH_PROMPT_TIME_ZONE` and `MH_PROXY_TIMEZONE_PROBE`).
+- Add per-adapter `outbound_proxy`, `timezone`, and `locale` configuration in `harnesses.toml` across ACP turns, brokered terminals (blocking agent-supplied proxy env overrides), quota probes, model probes, archive helpers, and web sign-in, with proxy credentials redacted in `/api/adapters`.
+- Enforce a strict non-secret environment allowlist for filesystem-scoped Linux container workers (`mh-acp::worker_scope`), and strip ambient `MH_*` server variables on direct worker and helper CLI launches.
+- Add Docker Compose internal-network egress proxy overrides (`compose.egress.yaml` with Squid and `compose.egress-mihomo.yaml` with multi-port Mihomo), deployment bundle verification, and a deployment-mode hardening matrix in `docs/REMOTE.md`.
+- Fix Settings modal heading hierarchy and streamline **Settings → GitHub** with contextual help tooltips, collapsible CLI switch/logout commands, and unified Git HTTPS and agent-access controls.
+
 ## 1.5.0
 
 Meta-Harness 1.5.0 shortens harness startup work and improves file browsing, previews, and chat navigation.

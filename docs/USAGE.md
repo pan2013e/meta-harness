@@ -251,7 +251,7 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 - **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
   - **Git skill updates:** Use **Check for updates** on a Git-installed skill. Review any local-edit notice before applying an update, which replaces that skill’s files and preserves its enabled setting.
 - **GitHub:** Sign in via GitHub CLI for **Clone repository**, optionally configure Git HTTPS credentials (`gh auth setup-git`), and (in Docker) manage the opt-in **Allow container agents to use GitHub** switch. [Connect GitHub](#connect-github)
-- **Network:** Shows the current route and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. A failed check switches to direct connections and shows **Proxy not used**. A successful check restores proxy routing. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. You can keep an unreachable proxy and use direct routing until it recovers, or restore automatic settings. The standalone app reads its explicit URL from `--proxy` at startup; Docker Compose supports `MH_OUTBOUND_PROXY`.
+- **Network:** Shows the current route, detected **Egress timezone** (when proxied), and a **Check now** button for an explicit proxy. Meta-Harness checks the proxy at startup and every minute by requesting HTTP 204 from `https://www.gstatic.com/generate_204`. On native desktop/CLI deployments, a failed check switches to direct connections (**Proxy not used**) unless `MH_OUTBOUND_PROXY_FAIL_CLOSED=1` is set; remote Docker containers default to fail-closed automatically whenever `MH_OUTBOUND_PROXY` is set (reporting **Proxy active (fail-closed)** or **Proxy unreachable (fail-closed)**, or set `MH_OUTBOUND_PROXY_FAIL_CLOSED=0` to allow direct fallback). When an explicit global or per-adapter proxy is active, Meta-Harness aligns prompt `<client_time_zone>` and worker `TZ` with the proxy's detected egress timezone (or `MH_PROMPT_TIME_ZONE`) instead of leaking the browser's timezone. The desktop app validates and checks a new proxy before saving it, then applies the change immediately. The standalone app reads its explicit URL from `--proxy` at startup; Docker Compose supports `MH_OUTBOUND_PROXY`, `MH_OUTBOUND_PROXY_FAIL_CLOSED`, `MH_PROMPT_TIME_ZONE`, `MH_PROXY_TIMEZONE_PROBE`, and the `compose.egress.yaml` / `compose.egress-mihomo.yaml` isolation overrides.
   - **Browser to Meta-Harness** *(browser UI)*: Click **Test connection** to measure median round-trip latency between the browser and the server.
   - **Service latency:** Measures the time to response headers for ChatGPT, Gemini, and Claude from the server's current route. It reports the HTTP status of each public website response. **Measure latency** refreshes the readings.
   - New network requests and subprocesses follow the current route. ACP harnesses switch on their next turn. A running turn or an open shell keeps its launch environment.
@@ -324,13 +324,13 @@ meta-harness serve [OPTIONS]
 | `--data-dir <PATH>` | Override session database & app data directory | OS app-data dir |
 | `--max-backend-memory-mib <MIB>` / `MH_MAX_BACKEND_MEMORY_MIB` | Optional backend resident memory guard in MiB (CLI flag takes precedence; backend exits if exceeded) | Disabled |
 | `MH_CONFIG_DIR`, `MH_DATA_DIR`, `MH_WORKSPACE_DIR` | Override config, data, and Quick Session directories | OS standard dirs / `~/.meta-harness/workspaces` |
-| `MH_PERSIST_PAIRING_TOKEN`, `MH_TRUSTED_PROXIES`, `MH_OUTBOUND_PROXY`, `MH_PORT_PREVIEW_PORTS`, `MH_PACKAGE_ALLOWLIST` | Docker remote container options for persisted pairing tokens, proxy CIDR trust, outbound proxy, demo port previews, and custom package allowlists | Unset / defaults ([Remote deployment](REMOTE.md)) |
+| `MH_PERSIST_PAIRING_TOKEN`, `MH_TRUSTED_PROXIES`, `MH_OUTBOUND_PROXY`, `MH_OUTBOUND_PROXY_FAIL_CLOSED`, `MH_PROMPT_TIME_ZONE`, `MH_PROXY_TIMEZONE_PROBE`, `MH_PORT_PREVIEW_PORTS`, `MH_PACKAGE_ALLOWLIST` | Docker remote container options for persisted pairing tokens, proxy CIDR trust, outbound proxy, fail-closed enforcement, prompt timezone policy (`auto`, `none`, or IANA zone), proxy timezone probing (`0` to disable), demo port previews, and custom package allowlists | Unset / defaults ([Remote deployment](REMOTE.md)) |
 | `MH_ALLOW_REMOTE_SSH=1` | Allows the container to open SSH workspaces with its OpenSSH identity and verified host keys | Disabled |
 
 The native app serves local clients. Use the isolated container for public or LAN access. The container requires HTTPS and authentication and uses a separate workspace and profile volume. Pair with the token printed in the container log or sign in with an enrolled passkey at the public HTTPS hostname. Remote browser sessions expire within 24 hours, or after 30 days when **Remember this device** is selected on HTTPS. **Workspace → Log out** (or **Settings → Authentication → Log out**) revokes the current browser session and closes its chat and terminal connections. API clients can send a bearer token over HTTPS. [Remote deployment and migration](REMOTE.md)
 
 > [!WARNING]
-> A remote Docker deployment is a **single-owner workspace**, not a multi-tenant service: every signed-in browser or bearer token has shell, workspace, and container runtime access (including signed-in harness credentials). Prefer private tailnet access over direct Internet exposure, keep pairing URLs and the runtime volume private, and review [Security model and responsibilities](REMOTE.md#security-model-and-responsibilities) and the [Web security audit](SECURITY-AUDIT.md) before exposing the web app publicly.
+> A remote Docker deployment is a **single-owner workspace**, not a multi-tenant service: every signed-in browser or bearer token has shell, workspace, and container runtime access (including signed-in harness credentials). Native desktop/CLI runs directly under your host OS user without Landlock worker isolation or network-enforced egress; use Docker (`compose.egress.yaml` / `compose.egress-mihomo.yaml`) for kernel-enforced filesystem, environment, and network/IP isolation. See [Deployment modes and security hardening](REMOTE.md#deployment-modes-and-security-hardening) and the [Web security audit](SECURITY-AUDIT.md).
 
 For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures outbound connections from the machine running the server. Browsers opening the web UI use their own network settings.
 
@@ -338,11 +338,14 @@ For example, `meta-harness serve --proxy http://127.0.0.1:7890` configures outbo
 
 For the standalone server, pass `--config path/to/harnesses.toml` to select a file. Otherwise the server checks `configs/harnesses.local.toml` in its working directory, then `harnesses.toml` in the app config directory. Restart the server or desktop app after editing the file.
 
-Override the settings you need for a built-in harness. This example gives Codex a separate profile directory.
+Override the settings you need for a built-in harness. This example gives Codex a separate profile directory and optionally pins an adapter-specific outbound proxy, timezone, and locale:
 
 ```toml
 [adapters.codex]
 profile_dir = "profiles/codex"
+# outbound_proxy = "socks5h://egress-proxy:7892"
+# timezone = "America/Los_Angeles"
+# locale = "en_US.UTF-8"
 ```
 
 Relative profile directories are resolved under the app data directory. Open **Settings → Harnesses & Models** to check discovery. To create a specialist that uses an existing harness and shares its quota, use **Settings → Global Personas**. [Full configuration example](../configs/harnesses.example.toml)

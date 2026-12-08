@@ -1140,3 +1140,89 @@ async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
     assert_eq!(std::fs::read(root.join("src/new")).unwrap(), b"created");
     assert_eq!(std::fs::read(config).unwrap(), original);
 }
+
+#[tokio::test]
+async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
+    use mh_acp::FsIsolationPolicy;
+    use std::os::unix::fs::PermissionsExt;
+
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let checkout = root.join("checkout");
+    let data = root.join("data");
+    let profile = data.join("profiles/claude");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&profile).unwrap();
+
+    let wrapper = root.join("worker-scope-wrapper.sh");
+    let executable = env!("CARGO_BIN_EXE_meta-harness");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nexport PATH=\"${{PATH:-/usr/local/bin:/usr/bin:/bin}}\" HOME=\"${{HOME:-/tmp}}\" LANG=\"C.UTF-8\" MH_TEST_AMBIENT_SECRET=\"do-not-leak\"\nexec '{}' \"$@\"\n",
+            executable.replace('\'', "'\\''")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let scope = WorkerScope::start(&wrapper).unwrap();
+    let policy = FsIsolationPolicy {
+        read_only_workspace: false,
+        workspace_root: checkout.clone(),
+        workspace_boundaries: vec![checkout.clone()],
+        writable_worktree: Some(checkout.clone()),
+        git_common_dir: None,
+        allowed_profile_dir: Some(profile.clone()),
+        ssh_config_dir: None,
+        data_dir: data,
+        worktree_git_dir: None,
+        worker_git: None,
+        github: None,
+        tool_cache: None,
+    };
+    let extra_env = vec![
+        ("TZ".into(), "America/New_York".into()),
+        ("HTTP_PROXY".into(), "socks5h://egress-proxy:7891".into()),
+        (
+            "CLAUDE_CONFIG_DIR".into(),
+            profile.to_string_lossy().into_owned(),
+        ),
+    ];
+    let mut worker = scope
+        .spawn_with_policy(
+            "/bin/sh".as_ref(),
+            vec![
+                "-ec".into(),
+                "test -z \"${MH_TEST_AMBIENT_SECRET+x}\" && test -n \"$PATH\" && test -n \"$HOME\" && test \"$LANG\" = \"C.UTF-8\" && printf '%s|%s|%s' \"$TZ\" \"$HTTP_PROXY\" \"$CLAUDE_CONFIG_DIR\"".into(),
+            ],
+            checkout,
+            &extra_env,
+            Some(&policy),
+        )
+        .await
+        .unwrap();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let (code, _, _) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(
+            worker.child.wait(),
+            worker.stdout.read_to_string(&mut stdout),
+            worker.stderr.read_to_string(&mut stderr),
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert_eq!(
+        stdout,
+        format!(
+            "America/New_York|socks5h://egress-proxy:7891|{}",
+            profile.display()
+        )
+    );
+}

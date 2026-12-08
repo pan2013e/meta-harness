@@ -84,8 +84,9 @@ FROM scratch AS agy-tools
 COPY --from=agy-install /harness/ /harness/
 
 FROM scratch AS deployment
-COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml compose.fuse.yaml /
+COPY compose.yaml compose.loopback.yaml compose.tailscale.yaml compose.fuse.yaml compose.egress.yaml compose.egress-mihomo.yaml /
 COPY deploy/packages.json /deploy/
+COPY deploy/egress/ /deploy/egress/
 COPY deploy/tailscale/serve.json /deploy/tailscale/
 COPY scripts/share-workspace.mjs scripts/update-container.mjs /scripts/
 COPY docs/REMOTE.md /docs/

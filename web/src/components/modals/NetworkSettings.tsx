@@ -155,7 +155,7 @@ export function NetworkSettings() {
       <div className="flex items-center gap-1">
         <h2 className="settings-heading">Outbound proxy</h2>
         {!desktop?.saveProxy && <HelpBubble topic="Outbound proxy">
-          Set an explicit server proxy with <code>meta-harness --proxy &lt;URL&gt;</code> to enable health checks.
+          Set an explicit server proxy with <code>meta-harness --proxy &lt;URL&gt;</code> or <code>MH_OUTBOUND_PROXY</code>. Remote Docker containers default to fail-closed when a proxy is set (<code>MH_OUTBOUND_PROXY_FAIL_CLOSED=0</code> to allow fallback), and <code>MH_PROMPT_TIME_ZONE</code> overrides or disables prompt timezone alignment.
         </HelpBubble>}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -164,10 +164,17 @@ export function NetworkSettings() {
             {loading ? "Reading proxy status…" : status ? `Meta-Harness is currently using ${route}.` : "Proxy status unavailable."}
             {status?.host && (status.proxy_not_used ? (
               <span className="rounded-md bg-warn-soft px-1.5 py-0.5 text-warn" title="The connectivity check failed. New connections use the direct route.">Proxy not used</span>
+            ) : status.fail_closed && status.proxy_unreachable ? (
+              <span className="rounded-md bg-warn-soft px-1.5 py-0.5 text-warn" title="The connectivity check failed. Direct connections stay disabled because fail-closed mode is enabled.">Proxy unreachable (fail-closed)</span>
+            ) : status.fail_closed ? (
+              <span className="rounded-md bg-pos-soft px-1.5 py-0.5 text-pos">Proxy active (fail-closed)</span>
             ) : <span className="rounded-md bg-pos-soft px-1.5 py-0.5 text-pos">Proxy active</span>)}
           </p>
           {status?.checked_at && (
             <p className="text-ink-muted">Last checked {new Date(status.checked_at * 1000).toLocaleTimeString()}</p>
+          )}
+          {status?.detected_time_zone && !status.proxy_not_used && (
+            <p className="text-ink-muted">Egress timezone: {status.detected_time_zone} (used in prompts and workers)</p>
           )}
         </div>
         {status?.host && <button type="button" className="settings-button" disabled={checking || saving} onClick={() => void check()}>

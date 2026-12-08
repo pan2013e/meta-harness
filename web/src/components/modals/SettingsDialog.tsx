@@ -384,7 +384,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
         {/* Top Title Strip */}
         <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
           <div>
-            <h1 id="settings-title" className="text-sm font-semibold tracking-tight text-ink">
+            <h1 id="settings-title" className="text-lg font-semibold leading-tight tracking-tight text-ink">
               Settings
             </h1>
           </div>
@@ -437,7 +437,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
               <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-4 border-b border-line pb-3">
               <div className="flex items-center gap-1">
-                <h2 className="text-base font-semibold tracking-tight text-ink">
+                <h2 className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
                   {allSections.find(([id]) => id === section)?.[1]}
                 </h2>
               </div>
@@ -919,6 +919,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       && /(?:^|[\\/])(?:agy|antigravity)(?:\.(?:exe|cmd|bat|ps1))?$/i.test(probe.resolved_command ?? "");
                     const catalog = adapterCatalogs[probe.adapter_id];
                     const pref = adapterDefaults[probe.adapter_id];
+                    const identityDetails = [
+                      adapter?.outbound_proxy ? `Proxy ${adapter.outbound_proxy}` : null,
+                      adapter?.timezone ? `TZ ${adapter.timezone}` : null,
+                      adapter?.locale ? `Locale ${adapter.locale}` : null,
+                    ].filter((part): part is string => Boolean(part));
                     const modelDetails =
                       catalog?.model_details && catalog.model_details.length > 0
                         ? catalog.model_details
@@ -964,6 +969,14 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             {adapters[probe.adapter_id]?.profile_dir && (
                               <p className="mt-1 truncate text-[11px] text-ink-muted" title={adapters[probe.adapter_id].profile_dir ?? undefined}>
                                 Separate profile · {adapters[probe.adapter_id].profile_dir}
+                              </p>
+                            )}
+                            {identityDetails.length > 0 && (
+                              <p
+                                className="mt-1 truncate text-[11px] text-ink-muted"
+                                title={identityDetails.join(" · ")}
+                              >
+                                {identityDetails.join(" · ")}
                               </p>
                             )}
                             {probe.resolved_command && (

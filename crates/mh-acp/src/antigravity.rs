@@ -30,9 +30,12 @@ pub fn is_antigravity_model_error(text: &str) -> bool {
 pub(crate) async fn run_agy(
     command: &str,
     profile: Option<&Path>,
+    extra_env: &[(String, String)],
     args: &[&str],
 ) -> Option<String> {
-    run_agy_checked(command, profile, args).await.ok()
+    run_agy_checked(command, profile, extra_env, args)
+        .await
+        .ok()
 }
 
 /// Standalone agy commands resolve data under the OS home directory even when
@@ -51,11 +54,13 @@ fn cli_home(profile: &Path) -> Result<tempfile::TempDir, AcpError> {
 pub(crate) async fn run_agy_checked(
     command: &str,
     profile: Option<&Path>,
+    extra_env: &[(String, String)],
     args: &[&str],
 ) -> Result<String, AcpError> {
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_string()).collect();
     let (program, args) = resolve_command(command, &args)?;
     let mut process = Command::new(program);
+    crate::worker_process::strip_ambient_credentials(process.as_std_mut());
     process
         .args(args)
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
@@ -75,6 +80,7 @@ pub(crate) async fn run_agy_checked(
             .env("USERPROFILE", home.path());
     }
     prepare_isolated_command(&mut process);
+    process.envs(extra_env.iter().cloned());
     let mut child = process.spawn()?;
     let mut guard = ProcessTreeGuard::attach(&child);
     let mut stdout = child
@@ -205,6 +211,7 @@ pub(crate) fn model_catalog(text: &str, adapter_id: &str) -> Option<AdapterModel
 pub(crate) async fn delete_conversations(
     command: &str,
     profile: Option<&Path>,
+    extra_env: &[(String, String)],
     ids: &HashSet<String>,
 ) -> Result<(), AcpError> {
     // The CLI also accepts ambiguous prefixes and cleaning rules. Only hand it
@@ -218,8 +225,13 @@ pub(crate) async fn delete_conversations(
         ));
     }
     let listed = || async {
-        let output =
-            run_agy_checked(command, profile, &["conversations", "list", "--limit", "0"]).await?;
+        let output = run_agy_checked(
+            command,
+            profile,
+            extra_env,
+            &["conversations", "list", "--limit", "0"],
+        )
+        .await?;
         if output.trim() == "No saved conversations found." {
             return Ok(HashSet::new());
         }
@@ -254,7 +266,7 @@ pub(crate) async fn delete_conversations(
     for chunk in pending.chunks(32) {
         let mut args = vec!["conversations", "clean", "--yes"];
         args.extend_from_slice(chunk);
-        run_agy_checked(command, profile, &args).await?;
+        run_agy_checked(command, profile, extra_env, &args).await?;
     }
     if !ids.is_disjoint(&listed().await?) {
         return Err(AcpError::ProcessExited(
@@ -320,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn cleanup_rejects_prefixes_and_rules_before_launching_the_cli() {
         for id in ["12ab", "--older-than", ""] {
-            let error = delete_conversations("unused", None, &HashSet::from([id.to_owned()]))
+            let error = delete_conversations("unused", None, &[], &HashSet::from([id.to_owned()]))
                 .await
                 .unwrap_err();
             assert!(matches!(error, AcpError::InvalidProfile(_)));
@@ -337,7 +349,7 @@ mod tests {
         #[cfg(unix)]
         let (command, args) = ("sh", vec!["-c", "echo 'Authentication required.' >&2"]);
         assert!(matches!(
-            run_agy_checked(command, None, &args).await,
+            run_agy_checked(command, None, &[], &args).await,
             Err(AcpError::AuthenticationRequired)
         ));
     }

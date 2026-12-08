@@ -240,9 +240,9 @@ export function SkillsSettings() {
 
   return (
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
-      <header className="flex items-center justify-between gap-3 border-b border-line pb-4">
+      <header className="flex items-center justify-between gap-3 border-b border-line pb-3">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="text-base font-semibold leading-tight tracking-tight text-ink sm:text-lg">Skills</h2>
+          <h2 id={headingId} className="text-[15px] font-semibold leading-tight tracking-tight text-ink">Skills</h2>
           <HelpBubble topic="Skills">
             Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
           </HelpBubble>

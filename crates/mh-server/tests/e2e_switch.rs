@@ -3245,6 +3245,9 @@ fn mock_app_config() -> AppConfig {
                 quota_provider: "manual".into(),
                 exact_quota_probe_opt_in: false,
                 profile_dir: None,
+                outbound_proxy: None,
+                timezone: None,
+                locale: None,
                 characteristics: Default::default(),
             },
         );

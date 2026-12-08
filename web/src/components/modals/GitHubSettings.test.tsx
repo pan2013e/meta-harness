@@ -30,6 +30,8 @@ describe("GitHub settings", () => {
     await act(async () => { render(<GitHubSettings />); });
     expect(screen.getByText("Signed in as fixture")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect to GitHub" })).toBeNull();
+    expect(screen.queryByText("gh auth switch --hostname github.com")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Switch or sign out" }));
     expect(screen.getByText("gh auth switch --hostname github.com")).toBeTruthy();
     expect(screen.getByText("gh auth logout --hostname github.com")).toBeTruthy();
     expect(screen.getByText(/global HTTPS credential helper for GitHub and Gist/)).toBeTruthy();

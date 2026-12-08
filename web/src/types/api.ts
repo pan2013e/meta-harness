@@ -271,6 +271,9 @@ export interface AdapterConfig {
   quota_provider: string;
   exact_quota_probe_opt_in: boolean;
   profile_dir?: string | null;
+  outbound_proxy?: string | null;
+  timezone?: string | null;
+  locale?: string | null;
   config_file_editable?: boolean;
   characteristics: {
     strengths: string[];

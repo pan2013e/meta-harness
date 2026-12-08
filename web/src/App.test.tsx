@@ -3425,6 +3425,43 @@ describe("UI primitives", () => {
     expect(button.disabled).toBe(true);
   });
 
+  it("keeps the review open with a warning when the target moved but the session was not updated", async () => {
+    const report = {
+      integration_branch: "mh/s_review/integration",
+      base_commit_sha: "abc123",
+      project_checkout: { branch: "main", head_sha: "def456", blocked_reason: null },
+      base_branch: "main",
+      ahead_commits: 1,
+      diff_stat: { files_changed: 1, insertions: 1, deletions: 1 },
+      unified_diff: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n",
+      truncated: false,
+    };
+    useAppStore.setState({
+      activeSession: {
+        id: "s_review", project_id: "project", title: "Review", base_branch: "main", base_commit_sha: null,
+        integration_branch: report.integration_branch, integration_wt_path: null, isolation_mode: "worktree_per_member",
+        orchestrator_member: null, confirm_before_dispatch: false, max_hops: 6, permission_policy: "require_approval",
+        working_summary: "", created_at: 0, updated_at: 0,
+      },
+      sessionDiff: report,
+      sessionDiffStatus: "ready",
+    });
+    const warning = "Promoted changes to main, but could not update the session worktree: locked. Promote again to retry the update.";
+    const promote = vi.spyOn(api, "promoteSession").mockResolvedValueOnce({
+      result: { mode: "merge", target_branch: "main", summary: "Merged mh/s_review/integration into main" },
+      warning,
+    });
+    const refresh = vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: report });
+    const onClose = vi.fn();
+    render(<DiffReviewModal onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "Promote to main" }));
+    fireEvent.click(screen.getByRole("button", { name: /Fast-Forward \/ Merge/ }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("could not update the session worktree"));
+    expect(promote).toHaveBeenCalledExactlyOnceWith("s_review", "merge", "def456");
+    expect(refresh).toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("uses branch event totals in the header and refreshes a full diff only for open reviews", async () => {
     const store = useAppStore.getState();
     useAppStore.setState({ activeSession: { ...testSession, isolation_mode: "worktree_per_member" } });

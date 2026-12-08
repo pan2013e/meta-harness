@@ -1982,6 +1982,22 @@ pub(crate) async fn git_value(root: &Path, args: &[&str]) -> Result<String, AcpE
     }
 }
 
+/// Scoped worker checkouts keep the stored flat session branch as a symbolic
+/// alias of the checked-out backing ref (see `isolate_worker_git_branch`).
+async fn branch_alias_of(root: &Path, alias: &str, branch: &str) -> Result<bool, AcpError> {
+    let (symbolic, target, _) = run_git(
+        root,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--no-recurse",
+            &format!("refs/heads/{alias}"),
+        ],
+    )
+    .await?;
+    Ok(symbolic && target == format!("refs/heads/{branch}"))
+}
+
 async fn project_checkout(
     root: &Path,
     expected_branch: Option<&str>,
@@ -2021,9 +2037,15 @@ async fn project_checkout(
             break;
         }
     }
+    let on_expected_branch = match (expected_branch, branch.as_deref()) {
+        (Some(expected), Some(actual)) => {
+            expected == actual || branch_alias_of(root, expected, actual).await?
+        }
+        _ => false,
+    };
     let blocked_reason = if expected_branch.is_none() {
         Some("This session started on a detached HEAD and has no target branch.".into())
-    } else if branch.as_deref() != expected_branch {
+    } else if !on_expected_branch {
         Some(format!(
             "Check out the session base branch '{}' before promoting (currently on '{}').",
             expected_branch.unwrap_or_default(),
@@ -3855,6 +3877,91 @@ mod tests {
         assert_eq!(after.ahead_commits, 0);
         assert_eq!(after.diff_stat.files_changed, 0);
         assert!(after.unified_diff.trim().is_empty());
+    }
+
+    // Container workers check out `mh/<sid>/worktrees/integration/head` and keep
+    // the stored `mh/<sid>/integration` name as a symbolic alias (#45).
+    #[tokio::test]
+    async fn promotion_syncs_an_isolated_integration_branch_after_the_base_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::write(root.join("README.md"), "# Init\n").unwrap();
+        init_git_repo(&root).await.unwrap();
+
+        let int = ensure_session_integration_worktree(&root, "s_alias")
+            .await
+            .unwrap();
+        let base = int.base_branch.clone().unwrap_or_else(|| "main".into());
+        let backing = isolate_worker_git_branch(&int.path, "s_alias")
+            .await
+            .unwrap();
+        assert_eq!(
+            backing,
+            PathBuf::from("refs/heads/mh/s_alias/worktrees/integration/head")
+        );
+
+        std::fs::write(int.path.join("session.txt"), "session\n").unwrap();
+        commit_worktree_if_dirty(&int.path, "claude", "Session work")
+            .await
+            .unwrap()
+            .unwrap();
+
+        // The project checkout moves on after the session started.
+        std::fs::write(root.join("external.txt"), "external\n").unwrap();
+        git_change(&root, &["add", "external.txt"]).await.unwrap();
+        let (ok, _, error) = run_git_with_author(&root, &["commit", "-m", "External work"])
+            .await
+            .unwrap();
+        assert!(ok, "{error}");
+
+        for mode in [PromoteMode::Merge, PromoteMode::Squash] {
+            std::fs::write(int.path.join("session.txt"), format!("{mode:?}\n")).unwrap();
+            commit_worktree_if_dirty(&int.path, "claude", "More session work")
+                .await
+                .unwrap()
+                .unwrap();
+            let target = git_value(&root, &["rev-parse", "HEAD"]).await.unwrap();
+            let promoted = promote_session(&root, &base, &int.base_commit_sha, &int.branch, mode)
+                .await
+                .unwrap();
+            let new_sha = promoted.new_head_sha.unwrap();
+            assert_ne!(new_sha, target);
+
+            sync_promoted_integration(
+                &int.path,
+                &int.branch,
+                &promoted.integration_commit_sha,
+                &new_sha,
+            )
+            .await
+            .unwrap();
+
+            let head_tree = git_value(&int.path, &["rev-parse", "HEAD^{tree}"])
+                .await
+                .unwrap();
+            let new_tree = git_value(&root, &["rev-parse", &format!("{new_sha}^{{tree}}")])
+                .await
+                .unwrap();
+            assert_eq!(head_tree, new_tree, "{mode:?}");
+            assert_eq!(
+                git_value(&int.path, &["symbolic-ref", "HEAD"])
+                    .await
+                    .unwrap(),
+                backing.to_str().unwrap(),
+                "{mode:?}"
+            );
+            assert_eq!(
+                git_value(&int.path, &["rev-parse", &int.branch])
+                    .await
+                    .unwrap(),
+                git_value(&int.path, &["rev-parse", "HEAD"]).await.unwrap(),
+                "{mode:?}"
+            );
+            let diff = get_session_diff(&root, &int.path, Some(&base), Some(&new_sha), &int.branch)
+                .await
+                .unwrap();
+            assert_eq!(diff.diff_stat.files_changed, 0, "{mode:?}");
+        }
     }
 }
 #[tokio::test]

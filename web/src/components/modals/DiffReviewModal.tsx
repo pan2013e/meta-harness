@@ -74,8 +74,14 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
     setPromoting(true);
     try {
       const res = await api.promoteSession(activeSession.id, mode, head);
-      notifyInApp(res.result.summary, "success");
+      // The target branch moved even when the session could not be updated.
+      notifyInApp(res.warning ?? res.result.summary, res.warning ? "warning" : "success");
       if (useAppStore.getState().activeSession?.id !== activeSession.id) return;
+      if (res.warning) {
+        setPromotionError(res.warning);
+        await refreshSessionDiff();
+        return;
+      }
       onClose();
       void refreshSessionDiff(true);
     } catch (e) {

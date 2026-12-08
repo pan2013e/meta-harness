@@ -4404,13 +4404,24 @@ async fn promote_session_changes(
     .await
     .map_err(|e| err_resp(StatusCode::CONFLICT, e.to_string()))?;
 
+    // The target branch has already moved at this point. A failed session sync
+    // is reported as a warning so the client does not treat the promotion as
+    // undone; promoting again retries the sync without changing the target.
     if let Some(new_sha) = res.new_head_sha.as_deref() {
-        if let Some(wt) = sess.integration_wt_path.as_deref() {
-            mh_acp::worktree::sync_promoted_integration(Path::new(wt), int_br, &res.integration_commit_sha, new_sha).await.map_err(|error| {
-                err_resp(StatusCode::CONFLICT, format!(
-                    "Promoted changes to {base_br}, but could not update the session worktree: {error}",
-                ))
-            })?;
+        if let Some(wt) = sess.integration_wt_path.as_deref()
+            && let Err(error) = mh_acp::worktree::sync_promoted_integration(
+                Path::new(wt),
+                int_br,
+                &res.integration_commit_sha,
+                new_sha,
+            )
+            .await
+        {
+            tracing::warn!(%session_id, %error, "Could not update the session after promotion");
+            let warning = format!(
+                "Promoted changes to {base_br}, but could not update the session worktree: {error} Promote again to retry the update."
+            );
+            return Ok(Json(json!({ "result": res, "warning": warning })));
         }
         state
             .switch

@@ -887,6 +887,8 @@ export const api = {
   promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string) =>
     apiFetch<{
       result: { mode: PromoteMode; target_branch: string; summary: string };
+      /** Set when the target branch moved but the session could not be updated. */
+      warning?: string;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/promote`, {
       method: "POST",
       body: JSON.stringify({ mode, expected_target_sha: expectedTargetSha }),

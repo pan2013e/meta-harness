@@ -527,3 +527,58 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 - Each device chooses which of four events to receive: `needs_review`, `needs_approval`, `failed` (including timeouts), and `skipped`.
 - Payloads carry only the event type, project ID, session ID, job ID, and permission request ID. They never include code, commands, paths, or chat text. The app loads details after authenticating.
 - Tapping a notification opens the app on the session, or for `needs_approval`, on the permission card showing the exact request. The notification itself offers only low-risk actions (**Dismiss**, **Snooze 1h**). Approving or denying a request always happens in the authenticated app.
+
+---
+
+## 9. Sketchboard Plan Execution (Planned)
+
+> [!NOTE]
+> This section describes an agreed design that is not implemented yet. See [ADR 0003](adr/0003-sketchboard-plan-execution.md) for the reasoning and rejected alternatives.
+
+### 9.1 Plan model
+
+- **Tasks.** Each `note` or `checklist` card in the selected group or selection is one task. Its checklist items are sub-steps of that task. `mermaid` and `code_ref` cards are context only.
+- **Dependencies.** An arrow A → B means B runs after A succeeds. Group cards are optional phases.
+- **Assignees.** A card can name an optional assignee (`@handle` of a session member or persona). Unassigned cards go through the orchestrator's normal routing when they start.
+- **Authoring.** The owner can draw plans by hand. `/plan` and the orchestrator can write proposed plans as `draft` cards through `whiteboard_mutate`.
+- **Statuses.** Card statuses gain `running` and `failed`, alongside `draft`, `agreed`, `blocked` and `done`.
+
+### 9.2 Starting a run
+
+1. **Run plan** on a group card or selection opens a preview listing:
+   - the tasks in dependency order;
+   - the resolved assignees;
+   - an estimated quota cost per adapter;
+   - the plan's hop budget (number of tasks plus a small margin for consults and handoffs).
+2. The preview rejects plans whose arrows form a cycle, and arrows that point outside the selection.
+3. One confirmation approves the whole plan, including the hop budget. That confirmation also satisfies the session's `confirm_before_dispatch` for the plan's dispatches. Changing a card's status never starts a plan.
+4. Each session can have only one running plan.
+
+### 9.3 Running tasks
+
+- **Scheduling.** A task starts when all its upstream tasks are `done`. Independent tasks run in parallel in their own executor worktrees, like ordinary dispatches, within quota and member availability.
+- **Before a task starts,** its worktree syncs from the session integration branch, so it includes the merged results of its upstream tasks.
+- **Task prompt.** Each task's agent receives:
+  - the card's title, body and checklist;
+  - short outcome summaries from its direct upstream tasks;
+  - a link to the board for further reading with `whiteboard_read`.
+
+  It does not receive the whole board or chat history.
+- **When a task succeeds,** the broker merges its worktree into the integration branch (clean merge first, then the executor resolves any conflict), and the card becomes `done` with a link to the task's trajectory.
+- **When a task or its merge fails,** the card becomes `failed` and the cards that depend on it become `blocked`. Independent branches continue. The owner can retry a failed card (optionally with a different assignee), skip it (which unblocks its dependents), or stop the plan.
+- **Hop budget.** Reaching the plan's hop budget pauses the plan with the usual continuation banner.
+
+### 9.4 Editing, cancellation and recovery
+
+- During a run, `running`, `done` and `failed` cards are locked except for Cancel and Retry. Pending cards stay editable, and edits take effect when the task starts. Deleting a pending card blocks its dependents. Cards and arrows added during a run are not part of it.
+- Stop All, or **Cancel plan** on the group card, cancels the plan's active tasks. Their cards go back to `agreed`, and `done` cards stay done.
+- Plan runs and task states are stored in SQLite. After a restart, a running plan is paused: interrupted tasks go back to `agreed`, and a banner offers **Resume plan**, which needs explicit confirmation.
+
+### 9.5 Completion
+
+When every task is `done` or skipped:
+- the group card becomes `done`;
+- the orchestrator posts one chat summary listing each task, its outcome and its trajectory link;
+- a project-memory job record is stored.
+
+The combined changes are promoted only through Review & Promote.

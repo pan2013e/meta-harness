@@ -10,11 +10,11 @@ use std::{
 };
 
 use mh_acp::{AgentGitHubGrant, FsIsolationPolicy};
-use mh_core::scoped_file;
+use mh_core::{EffectiveAccessScope, scoped_file};
 use serde::Serialize;
 use tokio::sync::Mutex;
 
-use crate::{SwitchEngine, SwitchError};
+use crate::{SwitchEngine, SwitchError, TurnPurpose};
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct AgentGitHubAccessState {
@@ -129,15 +129,27 @@ impl SwitchEngine {
 
     pub(crate) async fn configure_agent_development(
         &self,
-        policy: &mut FsIsolationPolicy,
+        policy: Option<&mut FsIsolationPolicy>,
         session: &str,
         member: &str,
-        github_allowed: bool,
+        purpose: &TurnPurpose,
+        access: &EffectiveAccessScope,
     ) -> Result<(), SwitchError> {
+        let Some(policy) = policy.filter(|policy| {
+            !policy.read_only_workspace && !mh_acp::ssh_worktrees::is_remote(&policy.workspace_root)
+        }) else {
+            return Ok(());
+        };
+        if !matches!(
+            purpose,
+            TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage
+        ) {
+            return Ok(());
+        }
         let data = self.app_paths.data_dir.clone();
         let namespace = self.agent_github.cache_epoch;
         let lease = Arc::clone(&self.agent_github.cache_lease);
-        let generation = github_allowed
+        let generation = (!access.has_restrictions())
             .then(|| self.supervisor.agent_github_generation())
             .flatten();
         let session = session.to_owned();
@@ -361,6 +373,7 @@ fn read_enabled(path: &Path) -> io::Result<bool> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use mh_core::{AccessScopeSpec, AppConfig, AppPaths};
 
     #[tokio::test]
     async fn cancelling_cache_cleanup_wait_keeps_the_mutation_lock() {
@@ -382,7 +395,129 @@ mod tests {
             .await
             .unwrap();
     }
-    use mh_core::{AppConfig, AppPaths};
+
+    #[tokio::test]
+    async fn orchestrator_triage_gets_development_access_for_writable_local_turns() {
+        const FIXTURE_HOME: &str = "MH_TEST_ORCHESTRATOR_DEVELOPMENT_HOME";
+        let Some(home) = std::env::var_os(FIXTURE_HOME).map(PathBuf::from) else {
+            // Keep the fake GitHub CLI configuration in a separate process environment.
+            let home = tempfile::tempdir().unwrap();
+            let gh_config = home.path().join("gh");
+            fs::create_dir(&gh_config).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "agent_github::tests::orchestrator_triage_gets_development_access_for_writable_local_turns",
+                ])
+                .env(FIXTURE_HOME, home.path())
+                .env("HOME", home.path())
+                .env("GH_CONFIG_DIR", &gh_config)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+
+        let fixture = tempfile::tempdir().unwrap();
+        let workspace = fixture.path().join("workspace");
+        let paths = AppPaths {
+            config_dir: fixture.path().join("config"),
+            data_dir: fixture.path().join("data"),
+            workspaces_dir: workspace.clone(),
+        };
+        let engine = SwitchEngine::new_with_workspace_root(
+            AppConfig::default(),
+            mh_store::Store::open_in_memory().unwrap(),
+            mh_acp::AcpSupervisor::new(300),
+            Arc::new(mh_acp::QuotaTracker::new()),
+            PathBuf::from("fixture"),
+            String::new(),
+            String::new(),
+            paths.clone(),
+            Some(workspace.clone()),
+        );
+        let triage = TurnPurpose::OrchestratorTriage;
+        let consult = TurnPurpose::PeerConsult {
+            caller: "reviewer".into(),
+            deadline: tokio::time::Instant::now(),
+        };
+        let unrestricted = AccessScopeSpec::default();
+        let read_only = AccessScopeSpec {
+            read_only: true,
+            ..Default::default()
+        };
+        let restricted = AccessScopeSpec {
+            writable_paths: vec!["src/**".into()],
+            ..Default::default()
+        };
+        for (purpose, scope, enabled, github, caches) in [
+            (&triage, &unrestricted, false, false, true),
+            (&triage, &unrestricted, true, true, true),
+            (&triage, &read_only, true, false, false),
+            (&triage, &restricted, true, false, true),
+            (
+                &TurnPurpose::MemoryCuration,
+                &unrestricted,
+                true,
+                false,
+                false,
+            ),
+            (&consult, &unrestricted, true, false, false),
+        ] {
+            assert_eq!(
+                engine
+                    .set_agent_github_access(enabled)
+                    .await
+                    .unwrap()
+                    .enabled,
+                enabled
+            );
+            let access = EffectiveAccessScope::resolve(scope, &unrestricted).unwrap();
+            let mut policy = FsIsolationPolicy {
+                read_only_workspace: access.read_only,
+                workspace_root: workspace.clone(),
+                workspace_boundaries: vec![workspace.clone()],
+                writable_worktree: (!access.read_only).then(|| workspace.clone()),
+                git_common_dir: None,
+                allowed_profile_dir: None,
+                ssh_config_dir: None,
+                data_dir: paths.data_dir.clone(),
+                worktree_git_dir: None,
+                worker_git: None,
+                github: None,
+                tool_cache: None,
+            };
+            engine
+                .configure_agent_development(
+                    Some(&mut policy),
+                    "session",
+                    "codex",
+                    purpose,
+                    &access,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                policy.github.map(|grant| grant.config),
+                github.then(|| mh_core::normalize_path(&home.join("gh")).unwrap()),
+                "{purpose:?}, {scope:?}, GitHub enabled: {enabled}"
+            );
+            assert_eq!(
+                policy.tool_cache.is_some(),
+                caches,
+                "{purpose:?}, {scope:?}"
+            );
+            if let Some(cache) = policy.tool_cache {
+                assert!(cache.join("cargo").is_dir());
+                assert!(cache.join("npm").is_dir());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn github_opt_in_defaults_off_and_persists_for_the_deployment() {

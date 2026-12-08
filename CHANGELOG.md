@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- In Docker, unmentioned messages routed to the orchestrator now get isolated Cargo and npm caches for writable local turns. Eligible turns also get GitHub CLI access and the private Git view's GitHub HTTPS `origin` when agent GitHub access is enabled.
+
 ## 1.5.0
 
 Meta-Harness 1.5.0 shortens harness startup work and improves file browsing, previews, and chat navigation.

@@ -391,7 +391,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 {copied ? <Check size={13} className="text-pos" /> : <Copy size={13} />}
               </button>
               {onReply && <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" aria-label="Re-run message"
-                title="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content)}>
+                title="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content, false, message.session_id)}>
                 <RotateCcw size={13} />
               </button>}
             </div>}

@@ -230,7 +230,7 @@ export const Composer = memo(function Composer({
     setMemoryModalOpen,
     toggleWhiteboardWorkspace,
     openSideChatTab,
-    composerInsertRequest,
+    composerFocusKey,
     setError,
   } = useChatStore(useShallow((state) => ({
     activeSession: state.activeSession,
@@ -263,7 +263,7 @@ export const Composer = memo(function Composer({
     setMemoryModalOpen: state.setMemoryModalOpen,
     toggleWhiteboardWorkspace: state.toggleWhiteboardWorkspace,
     openSideChatTab: state.openSideChatTab,
-    composerInsertRequest: state.composerInsertRequest,
+    composerFocusKey: state.composerFocusKey,
     setError: state.setError,
   })));
 
@@ -309,7 +309,6 @@ export const Composer = memo(function Composer({
   const [draftEstimate, setDraftEstimate] = useState<{ text: string; model: string | null; tokens: number } | null>(null);
   const [contextMemberHandle, setContextMemberHandle] = useState<string | null>(null);
   const editorRef = useRef<MentionEditorHandle | null>(null);
-  const lastInsertSeqRef = useRef(0);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const modelMenuId = useId();
   const options = useContextMenu("Composer options");
@@ -353,17 +352,10 @@ export const Composer = memo(function Composer({
   }, [draftKey, draftPreset, onConsumePreset, setText, updateComposerDraft]);
 
   useEffect(() => {
-    if (!composerInsertRequest || composerInsertRequest.seq <= lastInsertSeqRef.current) return;
-    lastInsertSeqRef.current = composerInsertRequest.seq;
-    if (composerInsertRequest.prepend) {
-      const prefix = composerInsertRequest.text.trim();
-      if (text.trim().split(/\s+/, 1)[0] !== prefix) setText(`${prefix} ${text.trimStart()}`);
-    } else {
-      const prefix = text.trim().length > 0 ? `${text.trimEnd()}\n` : "";
-      setText(`${prefix}${composerInsertRequest.text}`);
-    }
-    editorRef.current?.focus();
-  }, [composerInsertRequest, setText, text]);
+    if (!composerFocusKey || chatStore.getState().composerFocusKey !== composerFocusKey) return;
+    chatStore.setState({ composerFocusKey: null });
+    if (composerFocusKey === draftKey) editorRef.current?.focus();
+  }, [chatStore, composerFocusKey, draftKey]);
 
   const readyProbes = useMemo(
     () => probes.filter((p) => chatAdapterAvailable(p, remoteAccess)),

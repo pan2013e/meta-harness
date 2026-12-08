@@ -383,7 +383,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           if (!selection) return;
           const fence = "`".repeat(Math.max(3, ...Array.from(selection.matchAll(/`+/g), ([run]) => run.length + 1)));
           void useAppStore.getState().openSessionTab(sessionId).then(() => {
-            useAppStore.getState().insertComposerText(`${fence}text\n${selection}\n${fence}`);
+            useAppStore.getState().insertComposerText(`${fence}text\n${selection}\n${fence}`, false, sessionId);
           });
         }}>Send selection to chat</button>
         {!touchKeyboard && <button type="button" aria-label={terminalKeyLabel(interruptKey)} title={terminalKeyLabel(interruptKey)}

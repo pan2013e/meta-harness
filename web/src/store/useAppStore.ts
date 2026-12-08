@@ -311,7 +311,7 @@ interface AppState {
   whiteboardSplitWidthPct: number;
   whiteboardHighlightedNodeIds: string[];
   whiteboardFocusRequest: { boardId: string; nodeIds: string[]; seq: number } | null;
-  composerInsertRequest: { text: string; seq: number; prepend?: boolean } | null;
+  composerFocusKey: string | null;
 
   storageSummary: StorageSummary | null;
   storageLoading: boolean;
@@ -353,7 +353,7 @@ interface AppState {
   restoreWhiteboardRevision: (boardId: string, revision: number) => Promise<void>;
   promoteWhiteboardCardToFact: (boardId: string, nodeId: string, category?: string, summary?: string) => Promise<ProjectFact | null>;
   setSessionActiveWhiteboard: (boardId: string | null) => Promise<void>;
-  insertComposerText: (text: string, prepend?: boolean) => void;
+  insertComposerText: (text: string, prepend?: boolean, sessionId?: string) => void;
   clearWhiteboardHighlight: () => void;
   openSessionTab: (sessionId: string) => Promise<void>;
   sessionActivity: Record<string, SessionActivity>;
@@ -932,7 +932,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     whiteboardSplitWidthPct: 46,
     whiteboardHighlightedNodeIds: [],
     whiteboardFocusRequest: null,
-    composerInsertRequest: null,
+    composerFocusKey: null,
     storageSummary: null,
     storageLoading: false,
     skills: [],
@@ -1256,10 +1256,19 @@ export const createAppStore = () => create<AppState>((set, get) => {
       }));
       notifyInApp(boardId ? "Focused board for this session." : "Cleared session board focus.", "success");
     },
-    insertComposerText: (text, prepend) => {
-      set((s) => ({
-        composerInsertRequest: { text, prepend, seq: (s.composerInsertRequest?.seq ?? 0) + 1 },
-      }));
+    insertComposerText: (text, prepend, sessionId) => {
+      const state = get();
+      const activeKey = composerDraftKey(state.activeSession?.id, state.activeProjectId);
+      const key = sessionId ?? activeKey;
+      state.updateComposerDraft(key, ({ text: draft }) => {
+        if (prepend) {
+          const prefix = text.trim();
+          return draft.trim().split(/\s+/, 1)[0] === prefix ? {} : { text: `${prefix} ${draft.trimStart()}` };
+        }
+        const existing = draft.trimEnd();
+        return { text: existing ? `${existing}\n${text}` : text };
+      });
+      if (key === activeKey) set({ composerFocusKey: key });
     },
     clearWhiteboardHighlight: () => set({ whiteboardHighlightedNodeIds: [] }),
     openSessionTab: async (sessionId) => {
@@ -1482,7 +1491,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
               whiteboardLoading: false, whiteboardSplitOpen: false,
               whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
               memoryJobs: [], memoryFacts: [], skills: [], skillsDir: "", skillsLoading: false,
-              composerDrafts: {}, questionDrafts: {}, composerInsertRequest: null,
+              composerDrafts: {}, questionDrafts: {}, composerFocusKey: null,
               folderModalOpen: false, pickingFolder: false, settingsOpen: false,
               memoryModalOpen: false, diffModalOpen: false, storageSummary: null,
               adapterCatalogs: {}, adapterDefaults: {}, globalPersonas: [], savedProfiles: [],

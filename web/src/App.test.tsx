@@ -1106,6 +1106,46 @@ it("keeps a new session draft across tab switches without creating a sidebar ent
   expect(useAppStore.getState().sessions).toEqual([session]);
 });
 
+it("inserts a re-run message once and keeps other workspace drafts separate", async () => {
+  const message: ChatMessage = { ...cachedChatMessage, session_id: testSession.id, content: "Recheck this change" };
+  useAppStore.setState({ activeSession: testSession, sessions: [testSession] });
+  vi.spyOn(api, "getSession").mockResolvedValue({
+    session: testSession, members: [], statuses: {}, permission_rules: [], pending_permissions: [],
+  });
+  vi.spyOn(api, "listMessages").mockResolvedValue({ messages: [] });
+  vi.spyOn(api, "listTrajectories").mockResolvedValue({ trajectories: [] });
+  vi.spyOn(api, "getSessionDiffSummary").mockResolvedValue({ diff: null });
+  vi.spyOn(api, "listSkills").mockResolvedValue({ skills: [], skills_dir: "" });
+  vi.spyOn(api, "getMemory").mockResolvedValue({ jobs: [], facts: [] });
+  vi.spyOn(api, "listProjectWhiteboards").mockResolvedValue({ whiteboards: [] });
+  const store = useAppStore.getState();
+  render(<><MessageRow message={message} consultReplies={[]} onReply={vi.fn()} /><ChatPane /></>);
+  const editor = () => screen.getByRole("textbox", { name: "Message group chat" });
+  fireEvent.click(screen.getByRole("button", { name: "Re-run message" }));
+  expect(serializeMentionDom(editor())).toBe(message.content);
+  expect(document.activeElement).toBe(editor());
+
+  const emptyWorkspace = { sessions: [], chat: null };
+  const originalWorkspace = { sessions: [testSession], chat: null };
+  await act(() => store.selectProject("other-project", undefined, emptyWorkspace));
+  expect(serializeMentionDom(editor())).toBe("");
+  editor().textContent = "Independent project draft";
+  fireEvent.input(editor());
+
+  await act(() => store.selectProject(null, undefined, emptyWorkspace));
+  expect(serializeMentionDom(editor())).toBe("");
+  await act(() => store.selectProject("other-project", undefined, emptyWorkspace));
+  expect(serializeMentionDom(editor())).toBe("Independent project draft");
+
+  await act(() => store.selectProject(null, testSession.id, originalWorkspace));
+  expect(serializeMentionDom(editor())).toBe(message.content);
+  editor().textContent = "";
+  fireEvent.input(editor());
+  await act(() => store.selectProject(null, undefined, emptyWorkspace));
+  await act(() => store.selectProject(null, testSession.id, originalWorkspace));
+  expect(serializeMentionDom(editor())).toBe("");
+});
+
 it("keeps text typed during the first send in the newly created chat", async () => {
   const welcomeKey = composerDraftKey(undefined, null);
   const store = useAppStore.getState();
@@ -2556,7 +2596,7 @@ describe("UI primitives", () => {
     await screen.findByRole("button", { name: "Message copied" });
     expect(copyText).toHaveBeenCalledWith("Check the workspace");
     fireEvent.click(screen.getByRole("button", { name: "Re-run message" }));
-    expect(useAppStore.getState().composerInsertRequest?.text).toBe("Check the workspace");
+    expect(useAppStore.getState().composerDrafts.session?.text).toBe("Check the workspace");
 
     const complete: ChatMessage = {
       id: "agent_msg",

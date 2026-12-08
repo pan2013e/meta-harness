@@ -1,7 +1,7 @@
 {
   "name": "meta-harness-web",
   "private": true,
-  "version": "1.7.0",
+  "version": "1.7.1",
   "type": "module",
   "allowScripts": {
     "esbuild@0.28.2": true,

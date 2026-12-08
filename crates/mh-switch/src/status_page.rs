@@ -103,6 +103,12 @@ pub fn status_mime(path: &str) -> Option<&'static str> {
 }
 
 impl SwitchEngine {
+    fn status_pages_root(&self) -> Result<PathBuf, SwitchError> {
+        // The configured data directory can use an OS alias such as macOS /var.
+        // Resolve that directory before opening any status-page paths without following links.
+        Ok(mh_core::normalize_for_create(&self.app_paths.data_dir)?.join("status-pages"))
+    }
+
     pub fn status_directory(&self, id: &str) -> Result<PathBuf, SwitchError> {
         if !id.strip_prefix("s_").is_some_and(|suffix| {
             !suffix.is_empty()
@@ -112,7 +118,7 @@ impl SwitchEngine {
         }) {
             return Err(validation("Invalid status-page session identifier."));
         }
-        Ok(self.app_paths.data_dir.join("status-pages").join(id))
+        Ok(self.status_pages_root()?.join(id))
     }
 
     pub fn status_file(
@@ -220,7 +226,7 @@ impl SwitchEngine {
                 }
             }
         }
-        let directory = self.app_paths.data_dir.join("status-pages");
+        let directory = self.status_pages_root()?;
         scoped_file::create_dir_all(&directory)?;
         let draft = tempfile::Builder::new()
             .prefix(".draft-")
@@ -331,7 +337,9 @@ impl SwitchEngine {
         }) {
             return;
         }
-        let base = self.app_paths.data_dir.join("status-pages");
+        let Ok(base) = self.status_pages_root() else {
+            return;
+        };
         let Ok(names) = scoped_file::read_dir_names(&base) else {
             return;
         };

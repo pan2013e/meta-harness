@@ -205,7 +205,23 @@ async fn native_import_links_only_the_fork_and_preserves_searchable_history() {
 
 #[tokio::test]
 async fn progress_monitor_publishes_silently_and_cancel_revokes_the_run() {
-    let (base, switch, server, _temp, paths) = start_test_server_with_paths().await;
+    let temp = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(temp.path()).unwrap();
+    let data_dir = root.join("data");
+    #[cfg(unix)]
+    let data_dir = {
+        std::fs::create_dir(&data_dir).unwrap();
+        let alias = root.join("data-alias");
+        std::os::unix::fs::symlink(&data_dir, &alias).unwrap();
+        alias
+    };
+    let paths = AppPaths {
+        config_dir: root.join("config"),
+        data_dir,
+        workspaces_dir: root.join("workspaces"),
+    };
+    let store = Store::open(&paths.db_path()).unwrap();
+    let (base, switch, server) = serve_test_store(paths.clone(), store).await;
     let http = reqwest::Client::new();
     let created = successful_ssh_json(
         http.post(format!("{base}/api/sessions"))

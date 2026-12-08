@@ -102,3 +102,80 @@ async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {
     scheduler.abort();
     server.abort();
 }
+
+#[tokio::test]
+async fn expired_job_approval_stops_the_turn_and_keeps_its_workspace() {
+    let (_, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("approval-fixture");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Approval fixture", root.to_str().unwrap(), true)
+        .unwrap();
+    let job = engine
+        .store
+        .save_scheduled_job(
+            &project.id,
+            None,
+            ScheduledJobSettings {
+                title: "Approval deadline".into(),
+                instruction: "[MOCK:WRITE path=partial.txt content=partial] [MOCK:ASK_PERMISSION]"
+                    .into(),
+                schedule: JobSchedule {
+                    cron: "* * * * *".into(),
+                    time_zone: "UTC".into(),
+                    catch_up_minutes: 360,
+                },
+                enabled: true,
+                target: ScheduledJobTarget::Adapter {
+                    adapter_id: "codex".into(),
+                },
+                approval_timeout_minutes: 0,
+                quota_reserve_percent: Default::default(),
+                fetch_and_fast_forward: false,
+                draft_pull_request: false,
+            },
+            chrono::Utc::now() - chrono::TimeDelta::minutes(2),
+        )
+        .unwrap();
+    let scheduler = mh_server::start_scheduled_jobs(AppState {
+        switch: Arc::clone(&engine),
+        auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
+        harness_jobs: Default::default(),
+        github: Default::default(),
+        terminals: Default::default(),
+    });
+    let run = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let runs = engine
+                .store
+                .scheduled_job_runs(&project.id, &job.id)
+                .unwrap();
+            if let Some(run) = runs.iter().find(|run| run.status == JobRunStatus::TimedOut) {
+                break run.clone();
+            }
+            assert!(
+                !runs.iter().any(|run| run.status == JobRunStatus::Failed
+                    || run.status == JobRunStatus::NeedsReview),
+                "{runs:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let sid = run.session_id.as_deref().unwrap();
+    let member = engine.store.get_member(sid, "codex").unwrap();
+    assert!(
+        std::path::Path::new(member.worktree_path.as_deref().unwrap())
+            .join("partial.txt")
+            .is_file()
+    );
+    assert!(!root.join("partial.txt").exists());
+    assert!(engine.list_pending_permissions(sid).await.is_empty());
+    scheduler.abort();
+    server.abort();
+}

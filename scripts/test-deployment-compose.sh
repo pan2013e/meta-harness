@@ -5,6 +5,7 @@ cd -- "${1:?deployment bundle directory required}"
 export MH_REMOTE_PORT=4411
 
 for asset in deploy/packages.json deploy/tailscale/serve.json \
+  deploy/egress/squid.conf deploy/egress/mihomo.example.yaml \
   scripts/share-workspace.mjs scripts/update-container.mjs docs/REMOTE.md; do
   test -s "$asset" || { printf 'Missing deployment asset %s\n' "$asset" >&2; exit 1; }
 done
@@ -61,3 +62,34 @@ services:
       - apparmor=meta-harness-fuse-test
 YAML
 check_stack tailnet true true -f compose.tailscale.yaml -f compose.fuse.yaml -f "$apparmor_override"
+
+check_egress_stack() {
+  local override=$1 expected_proxy=$2 expect_readonly=$3 fuse=$4
+  shift 4
+  printf 'Checking egress stack %s with FUSE %s\n' "$override" "$fuse"
+  docker compose --profile share -f compose.yaml -f compose.loopback.yaml -f "$override" "$@" config --format json |
+    jq -e --arg proxy "$expected_proxy" --argjson readonly "$expect_readonly" --argjson fuse "$fuse" '
+      def require($condition; $message): if $condition then . else error($message) end;
+      .services as $services
+      | $services.app as $app
+      | $services["egress-proxy"] as $egress
+      | require(($app.ports // []) | length == 0; "isolated app must not expose host ports")
+      | require(($app.networks | keys) == ["egress"]; "app must attach only to egress network")
+      | require(.networks.egress.internal == true; "egress network must be internal")
+      | require($app.environment.MH_OUTBOUND_PROXY_FAIL_CLOSED == "1"; "app must enforce fail-closed proxy")
+      | require($app.environment.MH_OUTBOUND_PROXY == $proxy; "app has unexpected default egress proxy")
+      | require($egress.cap_drop == ["ALL"] and $egress.security_opt == ["no-new-privileges:true"];
+          "egress-proxy lost hardening options")
+      | require(($egress.read_only // false) == $readonly; "egress-proxy has unexpected read_only setting")
+      | require(($egress.networks | keys | sort) == ["egress", "egress_upstream"];
+          "egress-proxy must bridge egress and egress_upstream")
+      | require(($app.cap_add // []) == (if $fuse then ["SYS_ADMIN"] else [] end);
+          "egress stack lost FUSE capability expectation")
+      | true
+    ' >/dev/null
+}
+
+check_egress_stack compose.egress.yaml "http://egress-proxy:3128" false false
+check_egress_stack compose.egress.yaml "http://egress-proxy:3128" false true -f compose.fuse.yaml
+check_egress_stack compose.egress-mihomo.yaml "http://egress-proxy:7890" true false
+check_egress_stack compose.egress-mihomo.yaml "http://egress-proxy:7890" true true -f compose.fuse.yaml

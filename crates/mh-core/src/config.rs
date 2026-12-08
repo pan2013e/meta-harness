@@ -66,6 +66,9 @@ pub struct AdapterConfig {
     pub quota_provider: String,
     pub exact_quota_probe_opt_in: bool,
     pub profile_dir: Option<std::path::PathBuf>,
+    pub outbound_proxy: Option<String>,
+    pub timezone: Option<String>,
+    pub locale: Option<String>,
     pub extra_env: BTreeMap<String, String>,
     pub characteristics: AdapterCharacteristics,
 }
@@ -140,6 +143,9 @@ impl Default for AdapterConfig {
             quota_provider: "manual".to_string(),
             exact_quota_probe_opt_in: false,
             profile_dir: None,
+            outbound_proxy: None,
+            timezone: None,
+            locale: None,
             characteristics: AdapterCharacteristics::default(),
         }
     }
@@ -162,6 +168,9 @@ impl Default for AppConfig {
                 quota_provider: "codex_local".to_string(),
                 exact_quota_probe_opt_in: true,
                 profile_dir: None,
+                outbound_proxy: None,
+                timezone: None,
+                locale: None,
                 characteristics: AdapterCharacteristics {
                     strengths: vec![
                         "backend-systems".into(),
@@ -190,6 +199,9 @@ impl Default for AppConfig {
                 quota_provider: "claude_local".to_string(),
                 exact_quota_probe_opt_in: true,
                 profile_dir: None,
+                outbound_proxy: None,
+                timezone: None,
+                locale: None,
                 characteristics: AdapterCharacteristics {
                     strengths: vec![
                         "architecture".into(),
@@ -220,6 +232,9 @@ impl Default for AppConfig {
                 quota_provider: "google_local".to_string(),
                 exact_quota_probe_opt_in: true,
                 profile_dir: None,
+                outbound_proxy: None,
+                timezone: None,
+                locale: None,
                 characteristics: AdapterCharacteristics {
                     strengths: vec![
                         "broad-codebase-research".into(),
@@ -279,9 +294,36 @@ impl AppConfig {
         }
         let mut merged = toml::Value::try_from(defaults).map_err(|e| e.to_string())?;
         overlay(&mut merged, configured);
-        merged
+        let mut cfg: Self = merged
             .try_into()
-            .map_err(|e: toml::de::Error| e.to_string())
+            .map_err(|e: toml::de::Error| e.to_string())?;
+        for (name, adapter) in &mut cfg.adapters {
+            if let Some(raw_proxy) = adapter.outbound_proxy.take() {
+                let trimmed = raw_proxy.trim();
+                if !trimmed.is_empty() {
+                    let normalized =
+                        crate::outbound_proxy::proxy_url(trimmed).ok_or_else(|| {
+                            format!(
+                                "adapters.{name}.outbound_proxy must be an HTTP, HTTPS, or SOCKS5 proxy URL"
+                            )
+                        })?;
+                    adapter.outbound_proxy = Some(normalized);
+                }
+            }
+            if let Some(raw_tz) = adapter.timezone.take() {
+                let trimmed = raw_tz.trim();
+                if !trimmed.is_empty() {
+                    if !crate::outbound_proxy::is_valid_time_zone(trimmed) {
+                        return Err(format!(
+                            "adapters.{name}.timezone must be a valid IANA timezone such as 'UTC' or 'America/New_York'"
+                        ));
+                    }
+                    adapter.timezone = Some(trimmed.to_string());
+                }
+            }
+            adapter.locale = normalize_env_token(name, "locale", adapter.locale.take())?;
+        }
+        Ok(cfg)
     }
 
     pub fn load_or_default(
@@ -320,6 +362,30 @@ impl AppConfig {
 
         Ok(Self::default())
     }
+}
+
+fn normalize_env_token(
+    adapter_name: &str,
+    field: &str,
+    value: Option<String>,
+) -> Result<Option<String>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.len() > 128
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err(format!(
+            "adapters.{adapter_name}.{field} must be a non-empty token up to 128 characters without spaces"
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 #[cfg(test)]
@@ -361,5 +427,61 @@ mod tests {
         assert!(config.adapters["antigravity"].args.is_empty());
         assert!(config.adapters["claude"].args.is_empty());
         assert_eq!(config.adapters["local"].quota_provider, "manual");
+    }
+
+    #[test]
+    fn adapter_proxy_and_identity_fields_normalize_and_validate() {
+        let config = AppConfig::from_toml(
+            r#"
+            [adapters.claude]
+            outbound_proxy = "  socks5h://egress-proxy:7891  "
+            timezone = "  America/New_York "
+            locale = " en_US.UTF-8 "
+            [adapters.codex]
+            outbound_proxy = "   "
+            timezone = ""
+            locale = "  "
+        "#,
+        )
+        .unwrap();
+        let claude = &config.adapters["claude"];
+        assert_eq!(
+            claude.outbound_proxy.as_deref(),
+            Some("socks5h://egress-proxy:7891")
+        );
+        assert_eq!(claude.timezone.as_deref(), Some("America/New_York"));
+        assert_eq!(claude.locale.as_deref(), Some("en_US.UTF-8"));
+
+        let codex = &config.adapters["codex"];
+        assert_eq!(codex.outbound_proxy, None);
+        assert_eq!(codex.timezone, None);
+        assert_eq!(codex.locale, None);
+
+        let bad_proxy = AppConfig::from_toml(
+            r#"
+            [adapters.claude]
+            outbound_proxy = "ftp://proxy.example:21"
+        "#,
+        )
+        .unwrap_err();
+        assert!(bad_proxy.contains("adapters.claude.outbound_proxy"));
+
+        let bad_tz = AppConfig::from_toml(
+            r#"
+            [adapters.claude]
+            timezone = "America/New York"
+        "#,
+        )
+        .unwrap_err();
+        assert!(bad_tz.contains("adapters.claude.timezone"));
+
+        let bad_locale = AppConfig::from_toml(
+            r#"
+            [adapters.claude]
+            locale = "en_US UTF-8"
+        "#,
+        )
+        .unwrap_err();
+        assert!(bad_locale.contains("adapters.claude.locale"));
     }
 }

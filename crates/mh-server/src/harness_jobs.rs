@@ -266,6 +266,7 @@ pub async fn start(
         .cloned()
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Unknown harness"))?;
     let mut activated = None;
+    let adapter_env = mh_acp::adapter_network_and_identity_env(&adapter);
     let command = match request.kind {
         Operation::SignIn => {
             if adapter.profile_dir.is_none() {
@@ -309,7 +310,10 @@ pub async fn start(
     tokio::spawn(run_operation(
         state,
         id,
-        command,
+        OperationCommand {
+            command,
+            env: adapter_env,
+        },
         request.kind,
         activated,
         signal,
@@ -461,15 +465,21 @@ fn agy_authorization_code(value: &str, authorization: &str) -> Result<String, &'
         .map(|(_, value)| value.into_owned()).ok_or("Google did not return an authorization code. Open the current sign-in link and try again.")
 }
 
+struct OperationCommand {
+    command: Command,
+    env: Vec<(String, String)>,
+}
+
 async fn run_operation(
     state: AppState,
     id: String,
-    mut command: Command,
+    launch: OperationCommand,
     kind: Operation,
     profile: Option<PathBuf>,
     mut cancel: watch::Receiver<bool>,
     _activity: OwnedRwLockWriteGuard<()>,
 ) {
+    let OperationCommand { mut command, env } = launch;
     let result: Result<(), String> = async {
         if kind == Operation::Upgrade {
             state.switch.supervisor.retire_adapter(&id).await;
@@ -483,6 +493,7 @@ async fn run_operation(
             .kill_on_drop(true);
         command.current_dir(&state.switch.app_paths.data_dir);
         prepare_isolated_command(&mut command);
+        command.envs(env);
         let mut child = command
             .spawn()
             .map_err(|cause| format!("Could not start the CLI: {cause}"))?;
@@ -715,7 +726,10 @@ mod tests {
         let task = tokio::spawn(run_operation(
             state.clone(),
             id.clone(),
-            command,
+            OperationCommand {
+                command,
+                env: Vec::new(),
+            },
             Operation::SignIn,
             Some(profile.clone()),
             signal,

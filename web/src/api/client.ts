@@ -241,6 +241,9 @@ export interface OutboundProxyStatus {
   host: string | null;
   checked_at: number | null;
   proxy_not_used: boolean;
+  fail_closed?: boolean;
+  proxy_unreachable?: boolean;
+  detected_time_zone?: string | null;
   desktop_override: boolean;
   generation: number;
 }

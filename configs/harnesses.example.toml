@@ -44,6 +44,9 @@ curation_mode = "orchestrator_llm" # "orchestrator_llm" | "deterministic_only"
 
 [adapters.codex]
 # profile_dir = "profiles/codex" # Optional, relative to the Meta-Harness data directory
+# outbound_proxy = "socks5h://egress-proxy:7892" # Optional per-adapter proxy overriding global proxy settings
+# timezone = "America/Los_Angeles" # Optional IANA TZ applied to turns, terminals, quota probes, and sign-in
+# locale = "en_US.UTF-8" # Optional LANG/LC_ALL applied alongside timezone
 display_name = "Codex"
 accent_color = "#10a37f"
 enabled = true
@@ -60,6 +63,9 @@ context_window_tier = "large"
 
 [adapters.claude]
 # profile_dir = "profiles/claude"
+# outbound_proxy = "socks5h://egress-proxy:7891"
+# timezone = "America/New_York"
+# locale = "en_US.UTF-8"
 display_name = "Claude Code"
 accent_color = "#d97757"
 enabled = true

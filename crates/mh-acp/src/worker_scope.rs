@@ -378,7 +378,11 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
         }
     };
     let mut command = std::process::Command::new(request.program);
-    crate::worker_process::strip_ambient_credentials(&mut command);
+    if request.fs_isolation.is_some() {
+        crate::worker_process::apply_scoped_env_allowlist(&mut command);
+    } else {
+        crate::worker_process::strip_ambient_credentials(&mut command);
+    }
     command
         .args(request.args)
         .current_dir(request.cwd)

@@ -937,6 +937,34 @@ it("shows direct fallback and recovery from a manual proxy check", async () => {
   expect(check).toHaveBeenCalledTimes(1);
 });
 
+it("keeps direct connections disabled when fail-closed proxy checks fail", async () => {
+  const unreachable = {
+    host: "egress-proxy:3128",
+    checked_at: 1,
+    proxy_not_used: false,
+    fail_closed: true,
+    proxy_unreachable: true,
+    desktop_override: false,
+    generation: 1,
+  };
+  vi.spyOn(api, "proxyStatus").mockResolvedValue(unreachable);
+  vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [] });
+  const check = vi.spyOn(api, "checkProxy").mockResolvedValue({
+    ...unreachable,
+    checked_at: 2,
+    proxy_unreachable: false,
+    detected_time_zone: "Asia/Tokyo",
+    generation: 2,
+  });
+  render(<NetworkSettings />);
+  await screen.findByText("Proxy unreachable (fail-closed)");
+  expect(screen.getByText("Meta-Harness is currently using the proxy at egress-proxy:3128.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+  await screen.findByText("Proxy active (fail-closed)");
+  await screen.findByText(/Egress timezone: Asia\/Tokyo/);
+  expect(check).toHaveBeenCalledTimes(1);
+});
+
 it("requires confirmation before saving an unreachable desktop proxy", async () => {
   const automatic = { host: null, checked_at: null, proxy_not_used: false, desktop_override: false, generation: 1 };
   const direct = { host: "proxy.example:8080", checked_at: 2, proxy_not_used: true, desktop_override: true, generation: 2 };

@@ -16,7 +16,10 @@ pub use read_only_command::read_only_command_hint;
 pub mod signal_scope;
 #[cfg(target_os = "linux")]
 pub mod worker_scope;
-pub use profile::{profile_config_file, resume_profile_session, store_profile_session};
+pub use profile::{
+    adapter_network_and_identity_env, apply_adapter_command_env, profile_config_file,
+    resume_profile_session, store_profile_session,
+};
 pub mod protocol;
 pub mod quota;
 pub mod ssh_worktrees;
@@ -34,8 +37,8 @@ pub use error::AcpError;
 pub use fs_isolation::{AgentGitHubGrant, FsIsolationPolicy, github_config_directory};
 pub use platform::{
     ProcessTreeGuard, default_shell, find_cli_binary, open_terminal_in_dir, open_url_in_browser,
-    outbound_http_builder, pick_folder_native, prepare_isolated_command, probe_executable,
-    resolve_command,
+    outbound_http_builder, outbound_http_builder_for, pick_folder_native, prepare_isolated_command,
+    probe_executable, resolve_command,
 };
 pub use post_merge::run_post_merge_check;
 pub use protocol::{McpEnvVar, McpServerSpec};

@@ -1,0 +1,96 @@
+# Meta-Harness multi-port egress proxy example (Mihomo / Clash Meta)
+# Copy this file to ./deploy/egress/mihomo.yaml and replace the placeholder proxies below.
+#
+# Each port isolates outbound IP and remote DNS resolution per harness account:
+#   7890 -> Global default (MH_OUTBOUND_PROXY=http://egress-proxy:7890)
+#   7891 -> Claude Code    (adapters.claude.outbound_proxy = "socks5h://egress-proxy:7891")
+#   7892 -> Codex          (adapters.codex.outbound_proxy  = "socks5h://egress-proxy:7892")
+#   7893 -> Antigravity    (adapters.antigravity.outbound_proxy = "socks5h://egress-proxy:7893")
+#
+# Using socks5h:// ensures domains are resolved remotely through the selected proxy
+# with zero host or container DNS leakage.
+
+mode: rule
+log-level: warning
+allow-lan: true
+bind-address: "*"
+ipv6: false
+
+# Avoid local/ISP DNS leaks if any non-SOCKS5h client sends raw HTTP requests.
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  nameserver:
+    - https://dns.cloudflare.com/dns-query
+    - https://dns.google/dns-query
+
+listeners:
+  - name: default-mixed
+    type: mixed
+    port: 7890
+    listen: 0.0.0.0
+  - name: claude-mixed
+    type: mixed
+    port: 7891
+    listen: 0.0.0.0
+  - name: codex-mixed
+    type: mixed
+    port: 7892
+    listen: 0.0.0.0
+  - name: antigravity-mixed
+    type: mixed
+    port: 7893
+    listen: 0.0.0.0
+
+proxies:
+  - name: PROXY_DEFAULT
+    type: socks5
+    server: proxy-default.example.invalid
+    port: 1080
+    username: replace-me
+    password: replace-me
+    udp: false
+
+  - name: PROXY_CLAUDE
+    type: socks5
+    server: proxy-claude.example.invalid
+    port: 1080
+    username: replace-me
+    password: replace-me
+    udp: false
+
+  - name: PROXY_CODEX
+    type: socks5
+    server: proxy-codex.example.invalid
+    port: 1080
+    username: replace-me
+    password: replace-me
+    udp: false
+
+  - name: PROXY_ANTIGRAVITY
+    type: socks5
+    server: proxy-antigravity.example.invalid
+    port: 1080
+    username: replace-me
+    password: replace-me
+    udp: false
+
+rules:
+  # Prevent SSRF to loopback, RFC 1918, CGNAT, or cloud metadata addresses.
+  - IP-CIDR,127.0.0.0/8,REJECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,REJECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,REJECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,REJECT,no-resolve
+  - IP-CIDR,169.254.0.0/16,REJECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,REJECT,no-resolve
+
+  # Pin each harness port to its dedicated upstream identity.
+  - IN-PORT,7891,PROXY_CLAUDE
+  - IN-PORT,7892,PROXY_CODEX
+  - IN-PORT,7893,PROXY_ANTIGRAVITY
+  - IN-PORT,7890,PROXY_DEFAULT
+
+  # Fail closed: never fall back to DIRECT.
+  - MATCH,REJECT

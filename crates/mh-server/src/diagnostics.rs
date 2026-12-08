@@ -252,6 +252,7 @@ enum Proxy {
     Checking,
     Active,
     FallbackDirect,
+    FailClosedUnreachable,
 }
 
 impl From<OutboundProxyStatus> for Proxy {
@@ -265,6 +266,9 @@ impl From<OutboundProxyStatus> for Proxy {
             (false, _, false) => Self::Automatic,
             (true, false, _) => Self::Checking,
             (true, true, true) => Self::FallbackDirect,
+            (true, true, false) if status.fail_closed && status.proxy_unreachable => {
+                Self::FailClosedUnreachable
+            }
             (true, true, false) => Self::Active,
         }
     }
@@ -525,10 +529,27 @@ mod tests {
             host: Some("https://secret-user:secret-password@proxy.example".into()),
             checked_at: Some(123),
             proxy_not_used: true,
+            fail_closed: false,
+            proxy_unreachable: true,
+            detected_time_zone: None,
             desktop_override: true,
             generation: 33,
         });
         assert_eq!(serde_json::to_value(proxy).unwrap(), "fallback_direct");
+        let fail_closed_proxy = Proxy::from(OutboundProxyStatus {
+            host: Some("egress-proxy:3128".into()),
+            checked_at: Some(123),
+            proxy_not_used: false,
+            fail_closed: true,
+            proxy_unreachable: true,
+            detected_time_zone: None,
+            desktop_override: false,
+            generation: 34,
+        });
+        assert_eq!(
+            serde_json::to_value(fail_closed_proxy).unwrap(),
+            "fail_closed_unreachable"
+        );
         assert_eq!(git_version_components("2.55.0.windows.3"), Some([2, 55, 0]));
         assert_eq!(git_version_components("2.55.Bearer-secret"), None);
     }

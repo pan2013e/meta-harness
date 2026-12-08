@@ -420,6 +420,12 @@ pub async fn list_adapters(
     };
     let mut adapters = json!(cfg.adapters);
     for (id, adapter) in &cfg.adapters {
+        adapters[id]["outbound_proxy"] = json!(
+            adapter
+                .outbound_proxy
+                .as_deref()
+                .and_then(mh_core::outbound_proxy::host_label)
+        );
         if mh_acp::profile_config_file(adapter).is_some() {
             adapters[id]["config_file_editable"] = json!(true);
         }

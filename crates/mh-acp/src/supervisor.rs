@@ -67,6 +67,10 @@ pub struct ManagedMemberClient {
     fs_isolation: Option<crate::FsIsolationPolicy>,
     adapter_id: String,
     profile_dir: Option<PathBuf>,
+    outbound_proxy: Option<String>,
+    timezone: Option<String>,
+    effective_timezone: Option<String>,
+    locale: Option<String>,
     proxy_generation: u64,
 }
 
@@ -259,6 +263,11 @@ impl AcpSupervisor {
         }
         let key = (spec.session_id.clone(), spec.member_handle.clone());
         let proxy_generation = mh_core::outbound_proxy::generation();
+        let effective_timezone = mh_core::outbound_proxy::effective_worker_time_zone(
+            spec.adapter.timezone.as_deref(),
+            spec.adapter.outbound_proxy.as_deref(),
+            &mh_core::outbound_proxy::prompt_time_zone_policy(),
+        );
         let retired = {
             let mut clients = self.clients.lock().await;
             if let Some(existing) = clients.get(&key)
@@ -271,6 +280,10 @@ impl AcpSupervisor {
                 && existing.fs_isolation == spec.fs_isolation
                 && existing.adapter_id == spec.adapter_id
                 && existing.profile_dir == spec.adapter.profile_dir
+                && existing.outbound_proxy == spec.adapter.outbound_proxy
+                && existing.timezone == spec.adapter.timezone
+                && existing.effective_timezone == effective_timezone
+                && existing.locale == spec.adapter.locale
                 && existing.proxy_generation == proxy_generation
                 && existing.client.is_alive().await
             {
@@ -312,6 +325,9 @@ impl AcpSupervisor {
             extra_env.push(("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), "true".into()));
         }
         crate::profile::apply_profile(&spec.adapter, &command, &mut args, &mut extra_env).await?;
+        extra_env.extend(crate::profile::adapter_network_and_identity_env(
+            &spec.adapter,
+        ));
         if spec.effective_scope.read_only
             || spec
                 .fs_isolation
@@ -336,6 +352,8 @@ impl AcpSupervisor {
                     crate::profile::worker_profile_dir(&spec.adapter, &command, &extra_env);
                 policy
             }),
+            adapter_outbound_proxy: spec.adapter.outbound_proxy.clone(),
+            adapter_identity_env: crate::profile::adapter_identity_env(&spec.adapter),
         };
 
         #[cfg(target_os = "linux")]
@@ -458,6 +476,10 @@ impl AcpSupervisor {
             fs_isolation: spec.fs_isolation,
             adapter_id: spec.adapter_id,
             profile_dir: spec.adapter.profile_dir,
+            outbound_proxy: spec.adapter.outbound_proxy,
+            timezone: spec.adapter.timezone,
+            effective_timezone,
+            locale: spec.adapter.locale,
             proxy_generation,
         });
 
@@ -740,6 +762,7 @@ impl AcpSupervisor {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         crate::profile::apply_profile(adapter, &command, &mut args, &mut extra_env).await?;
+        extra_env.extend(crate::profile::adapter_network_and_identity_env(adapter));
         if let Some(policy) = &mut fs_isolation {
             policy.read_only_workspace |= read_only;
             policy.allowed_profile_dir =
@@ -765,6 +788,8 @@ impl AcpSupervisor {
             permission_policy: PermissionPolicy::RequireApproval,
             active_turn_id,
             rules: Arc::new(RwLock::new(Vec::new())),
+            adapter_outbound_proxy: adapter.outbound_proxy.clone(),
+            adapter_identity_env: crate::profile::adapter_identity_env(adapter),
         };
         let callbacks = Arc::new(EphemeralCallbacks);
         #[cfg(target_os = "linux")]
@@ -1045,7 +1070,8 @@ impl AcpSupervisor {
                     }
                 }
             } else {
-                crate::antigravity::run_agy(&command, None, &["models"])
+                let agy_env = crate::profile::adapter_network_and_identity_env(adapter);
+                crate::antigravity::run_agy(&command, None, &agy_env, &["models"])
                     .await
                     .and_then(|output| crate::antigravity::model_catalog(&output, adapter_id))
             };
@@ -1160,6 +1186,7 @@ async fn probe_agy_profile_catalog(
         ("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), "true".into()),
     ];
     crate::profile::apply_profile(adapter, command, &mut args, &mut env).await?;
+    env.extend(crate::profile::adapter_network_and_identity_env(adapter));
     let cwd = temp.path();
     let context = MemberBrokerContext {
         effective_scope: Default::default(),
@@ -1172,6 +1199,8 @@ async fn probe_agy_profile_catalog(
         permission_policy: PermissionPolicy::RequireApproval,
         active_turn_id: Arc::new(RwLock::new(None)),
         rules: Arc::new(RwLock::new(Vec::new())),
+        adapter_outbound_proxy: adapter.outbound_proxy.clone(),
+        adapter_identity_env: crate::profile::adapter_identity_env(adapter),
     };
     let client = AcpClient::spawn(
         command,
@@ -1292,6 +1321,7 @@ async fn read_rpc_result(
 
 fn codex_app_server_command(adapter: &AdapterConfig, profile: Option<&Path>) -> Option<Command> {
     let mut cmd = codex_model_command(adapter)?;
+    crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
     if let Some(profile) = profile {
         cmd.env("CODEX_HOME", dunce::simplified(profile));
     }
@@ -1301,6 +1331,7 @@ fn codex_app_server_command(adapter: &AdapterConfig, profile: Option<&Path>) -> 
         .stderr(Stdio::null())
         .kill_on_drop(true);
     prepare_isolated_command(&mut cmd);
+    crate::profile::apply_adapter_command_env(&mut cmd, adapter);
     Some(cmd)
 }
 
@@ -1354,7 +1385,14 @@ async fn change_profile_conversations(
                 )
             })
         {
-            return crate::antigravity::delete_conversations(&command, profile, &thread_ids).await;
+            let extra_env = crate::profile::adapter_network_and_identity_env(adapter);
+            return crate::antigravity::delete_conversations(
+                &command,
+                profile,
+                &extra_env,
+                &thread_ids,
+            )
+            .await;
         }
         return Err(AcpError::InvalidProfile(
             "The configured Google harness does not support this conversation operation.".into(),
@@ -1368,6 +1406,7 @@ async fn change_profile_conversations(
         let (command, args) = resolve_adapter_command(adapter)?;
         let (executable, args) = resolve_command(&command, &args)?;
         let mut cmd = Command::new(executable);
+        crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1377,6 +1416,7 @@ async fn change_profile_conversations(
             cmd.env("CLAUDE_CONFIG_DIR", dunce::simplified(profile));
         }
         prepare_isolated_command(&mut cmd);
+        crate::profile::apply_adapter_command_env(&mut cmd, adapter);
         cmd
     };
     let mut child = cmd.spawn()?;

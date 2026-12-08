@@ -6,7 +6,7 @@ The remote service requires a Linux kernel with Landlock signal scoping (ABI 6, 
 
 ## Security model and responsibilities
 
-Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Worker launches strip ambient provider and service credentials. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`. The owner's interactive Web Shell uses the container account's filesystem permissions and also runs under Landlock signal restrictions.
+Landlock filesystem rules restrict ACP workers and their brokered terminals. A worker can read its workspace and selected profile, with write access limited by its turn role and assigned checkout. The backend keeps its pairing token and state database outside the worker’s accessible paths. Filesystem-scoped container workers clear unknown server environment variables and inherit only a curated non-secret allowlist (`PATH`, `HOME`, `LANG`, `TZ`, CA bundle paths, and Cargo/Node/Python toolchain variables) plus explicit turn, profile, proxy, and adapter settings. An operator can explicitly supply necessary provider credentials in an adapter's `extra_env`. Repository `.git` directories and hooks stay isolated behind private `worker-git` metadata; working-tree config files such as `.envrc` or `flake.nix` remain writable for daily development unless restricted via persona or task read-only path globs. The owner's interactive Web Shell uses the container account's filesystem permissions and also runs under Landlock signal restrictions.
 
 For a writable linked checkout, Git needs to create and rename lock files beside its branch ref. Container worktrees use a separate ref directory for each checkout. The familiar `mh/<session>/integration` and `mh/<session>/exec-<handle>` names resolve to the corresponding commits. Git can report the longer backing branch name inside the checkout. The server converts existing refs when preparing the writable checkout. Custom container images need Git with [symbolic ref transactions](https://git-scm.com/docs/git-update-ref/2.46.0). This isolation requires Git's `files` ref backend. The server rejects writable linked checkouts using `reftable`, which stores multiple refs together.
 
@@ -27,8 +27,22 @@ The server checks brokered file requests against the container policy even in Fu
 - Use [tailnet-only access](#tailnet-only-access) or an authenticating reverse proxy when only known users need network access to the sign-in page. Use HTTPS on the browser-facing hostname, including when the backend listens on a private loopback route.
 - The operator manages DNS, TLS certificates and keys, host and Docker updates, Landlock availability, and backups. Set `MH_TRUSTED_PROXIES` to narrow CIDRs for controlled proxy hops so the app can apply failed sign-in cooldowns to the forwarded client address.
 - Protect pairing URLs, `--auth-token` values, `pairing-token`, and the `runtime` Docker volume. Keep the host’s SSH identities, cloud credentials, and application data outside the container. Pass additional private paths to `scripts/share-workspace.mjs` as exclusions.
-- Use **Require approval** when working with untrusted repositories or external inputs. The image also includes Debian, Python and uv, Node.js and npm, and vendor harnesses. Review the per-release `image-audit-*` artifacts and keep the image current. [Security audit](https://github.com/pan2013e/meta-harness/blob/main/docs/SECURITY-AUDIT.md)
-- The embedded MCP bridge stays on loopback and authenticates each session member separately. Its tool catalog follows the member's current turn role, workspace isolation, and access to project memory.
+- **Auth and safety:** Keep the pairing URL private, protect the `runtime` volume, and use **Require approval** for untrusted repositories. Review the per-release `image-audit-*` artifacts and keep the image current. [Security audit](https://github.com/pan2013e/meta-harness/blob/main/docs/SECURITY-AUDIT.md)
+- **Embedded switch isolation:** The embedded MCP bridge stays on loopback and authenticates each session member separately. Its tool catalog follows the member's current turn role, workspace isolation, and access to project memory.
+
+### Deployment modes and security hardening
+
+Not every deployment mode enforces the same boundaries. Use the matrix below to choose the right stack for your threat model:
+
+| Deployment mode | Landlock FS & signal scope | Strict worker env allowlist & `MH_*` stripping | Fail-closed proxy default (when proxy set) | Network-enforced egress & DNS (no direct bypass) | Proxy-matched prompt `<client_time_zone>` / `TZ` |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Native Desktop / CLI** | No (uses host OS user & process tree guards) | No (strips credential list & ambient `MH_*`, inherits user env) | No (opt in via `MH_OUTBOUND_PROXY_FAIL_CLOSED=1`) | No (uses host network / OS VPN) | Yes (when explicit proxy active & `MH_PROMPT_TIME_ZONE=auto`) |
+| **Docker base** (`compose.yaml`) | Yes (read-only rootfs, `cap_drop: [ALL]`, `no-new-privileges`, Landlock ABI 6+) | Yes (`SCOPED_ENV_ALLOWLIST` + `MH_*` stripped) | Yes (automatic when `MH_OUTBOUND_PROXY` set; `=0` to opt out) | No (env proxy only; container has default bridge route) | Yes |
+| **Docker + Tailscale** (`compose.tailscale.yaml`) | Yes | Yes | Yes | No (shares Tailscale netns; incompatible with `networks: [egress]`) | Yes |
+| **Docker + Loopback + Squid** (`compose.loopback.yaml` + `compose.egress.yaml`) | Yes | Yes | Yes (pinned `1` to `egress-proxy:3128`) | Yes (`internal: true` `egress` network; blocks private/metadata SSRF & optional domain allowlist) | Yes |
+| **Docker + Loopback + Mihomo** (`compose.loopback.yaml` + `compose.egress-mihomo.yaml`) | Yes | Yes | Yes (pinned `1` to `egress-proxy:7890`) | Yes (`internal: true` `egress` network, remote DNS via `socks5h://`, `MATCH,REJECT`, multi-port per-account IPs) | Yes |
+
+- **Virtual worktrees / SSH (`compose.fuse.yaml`):** Gives `app` access to `/dev/fuse`, adds `SYS_ADMIN`, and resets `no-new-privileges` (attach a confined AppArmor profile in a trailing override file if your host supports it). Landlock worker isolation, strict worker env allowlisting, fail-closed proxy defaults, and `internal: true` egress isolation (when combined with `compose.egress*.yaml`) remain enforced, though the container runtime itself holds broader capabilities than the non-FUSE base stack.
 
 ## Download a release
 
@@ -141,7 +155,85 @@ Follow the Tailscale login URL from the sidecar log and enable HTTPS for the tai
 
 Harness sign-in and inference use different provider endpoints. If Codex sign-in succeeds but a turn or quota check times out, test `https://chatgpt.com` and `https://api.openai.com` from inside the `app` container. Compare the results with **Settings → Network**.
 
-If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the deployment’s `.env` to a proxy URL reachable from the container, such as `http://host.docker.internal:7890` on Docker Desktop when that host already serves a proxy on port 7890. Recreate `app` using the same Compose files you used to deploy it. Meta-Harness applies the proxy to provider checks and harness subprocesses. Confirm the proxy status in **Settings → Network**, then send a test turn to Codex.
+If your Docker network needs an outbound proxy, set `MH_OUTBOUND_PROXY` in the deployment’s `.env` to a proxy URL reachable from the container, such as `http://host.docker.internal:7890` on Docker Desktop when that host already serves a proxy on port 7890. Recreate `app` using the same Compose files you used to deploy it. Meta-Harness applies `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY=localhost,127.0.0.1,::1` to provider checks and harness subprocesses while keeping loopback traffic (the embedded MCP bridge, local tests, and port previews) direct. Confirm the proxy status in **Settings → Network**, then send a test turn to Codex.
+
+### Fail-closed proxy mode
+
+In remote Docker containers (`MH_REMOTE_ROOT` set), fail-closed mode is **enabled automatically** whenever `MH_OUTBOUND_PROXY` is configured—so transient connectivity-check failures (`https://www.gstatic.com/generate_204`) never silently drop back to direct host egress. Set `MH_OUTBOUND_PROXY_FAIL_CLOSED=0` only if you intentionally want direct fallback on proxy outages, or set `MH_OUTBOUND_PROXY_FAIL_CLOSED=1` to require an explicit proxy URL at startup (including on native CLI/desktop deployments). In fail-closed mode, **Settings → Network** reports **Proxy active (fail-closed)** or **Proxy unreachable (fail-closed)** and never clears proxy environment variables.
+
+### Proxy-matched prompt and worker timezones
+
+Every user turn can inject `<client_time_zone>...</client_time_zone>` into prompts, and workers inherit `TZ`. When an explicit outbound proxy (global or per-adapter) is active, Meta-Harness prevents browser-vs-proxy region mismatches by **never falling back to the browser's local timezone**:
+
+1. **Per-adapter `timezone`** in `harnesses.toml` takes highest precedence when set.
+2. **`MH_PROMPT_TIME_ZONE`** overrides the policy globally: `auto` (default, aligns with the active proxy's detected egress region or the browser timezone when unproxied), `none` / `off` (omits `<client_time_zone>` unless an adapter sets `timezone`), or an explicit IANA timezone such as `UTC` or `America/New_York`.
+3. **Automatic proxy egress detection:** Unless `MH_PROXY_TIMEZONE_PROBE=0` is set, Meta-Harness probes the egress IP's IANA timezone strictly through the active proxy (`ipinfo.io`, `api.ip.sb`, `ipwho.is`) at startup and every 30 minutes, caches it per proxy URL, displays **Egress timezone** in **Settings → Network**, and applies it to `<client_time_zone>` and worker `TZ`. If detection fails or is disabled while proxied, `<client_time_zone>` is omitted rather than leaking the browser's timezone.
+
+### Isolate container egress with a proxy sidecar
+
+Environment variables alone cannot stop a subprocess that ignores `HTTP_PROXY` or resolves DNS directly. For kernel-enforced network and DNS isolation while keeping `127.0.0.1` unrestricted for unit tests, dev servers, and port previews, attach `app` to an `internal: true` Docker network using one of the bundled egress overrides:
+
+- **Daily-driver SSRF & domain filtering (`compose.egress.yaml`):** Runs a Squid sidecar (`egress-proxy`) bridging the internal `egress` network and `egress_upstream`. The default [squid.conf](../deploy/egress/squid.conf) allows outbound HTTP/HTTPS while blocking loopback, RFC 1918 private subnets, CGNAT, and cloud metadata (`169.254.169.254`). Edit a local copy (or point `MH_EGRESS_PROXY_CONFIG` to it) to enable strict provider/registry domain allowlisting or `cache_peer` upstream chaining.
+- **Multi-port real-IP & DNS isolation (`compose.egress-mihomo.yaml`):** Runs a read-only Mihomo sidecar (`egress-proxy`) bridging `egress` and `egress_upstream`, with `MATCH,REJECT` so traffic never falls back to `DIRECT`. Copy [mihomo.example.yaml](../deploy/egress/mihomo.example.yaml) to `./deploy/egress/mihomo.yaml` (or set `MH_MIHOMO_CONFIG`), fill in your upstream SOCKS5/HTTP proxies for ports `7890`–`7893`, and start the stack.
+
+Both egress overrides work with `compose.loopback.yaml` (Mutagen) and `compose.fuse.yaml` (put `compose.fuse.yaml` and any AppArmor override last):
+
+```sh
+# Squid egress isolation with Mac Mutagen loopback forwarding
+export COMPOSE_FILE=compose.yaml:compose.loopback.yaml:compose.egress.yaml
+docker compose --profile share up --no-build -d app share egress-proxy
+
+# Or Mihomo multi-port identity isolation (after creating ./deploy/egress/mihomo.yaml)
+export COMPOSE_FILE=compose.yaml:compose.loopback.yaml:compose.egress-mihomo.yaml
+docker compose --profile share up --no-build -d app share egress-proxy
+```
+
+> [!NOTE]
+> Docker Compose cannot combine `networks: [egress]` with `network_mode: service:tailscale` from `compose.tailscale.yaml` on `app`. For remote browser access with egress isolation, use `compose.loopback.yaml` with host-side `tailscale serve` (see [Forward a Mac loopback port](#forward-a-mac-loopback-port)) or attach your HTTPS reverse proxy container to the `egress` network.
+
+### Per-account proxy, timezone, and locale
+
+When managing separate provider accounts on one container (for example with Mihomo listeners on ports `7891`–`7893`), configure each adapter in `/home/node/.config/meta-harness/harnesses.toml` (or `--config`):
+
+```toml
+[adapters.claude]
+profile_dir = "profiles/claude"
+outbound_proxy = "socks5h://egress-proxy:7891"
+timezone = "America/New_York"
+locale = "en_US.UTF-8"
+
+[adapters.codex]
+profile_dir = "profiles/codex"
+outbound_proxy = "socks5h://egress-proxy:7892"
+timezone = "America/Los_Angeles"
+locale = "en_US.UTF-8"
+
+[adapters.antigravity]
+profile_dir = "profiles/antigravity"
+outbound_proxy = "socks5h://egress-proxy:7893"
+timezone = "UTC"
+locale = "C.UTF-8"
+```
+
+Use `socks5h://` so DNS lookups happen remotely through the proxy rather than inside the container. When `timezone` is omitted for an adapter with `outbound_proxy`, Meta-Harness automatically probes that proxy's egress timezone (unless `MH_PROXY_TIMEZONE_PROBE=0`) and applies it to both `<client_time_zone>` and worker `TZ` without leaking the browser's timezone. Meta-Harness applies each adapter's `outbound_proxy`, resolved `timezone` (`TZ`), and `locale` (`LANG`, `LC_ALL`) consistently across ACP turns, brokered terminals (blocking agent-supplied `HTTP_PROXY`/`NO_PROXY` overrides), live quota probes, model probes, conversation archive/delete helpers, and Web UI sign-in commands. Proxy URLs containing credentials are redacted to `host:port` in `/api/adapters` and the Settings UI.
+
+### Verify egress isolation without breaking local tools
+
+From inside the `app` container (`docker compose exec app sh`), confirm that unproxied external traffic fails while proxied provider checks and local loopback servers still work:
+
+```sh
+# 1. Direct external egress and DNS must fail on the internal Docker network:
+curl --noproxy '*' --max-time 5 -I https://example.com && echo "UNEXPECTED DIRECT EGRESS" || echo "Direct egress blocked"
+
+# 2. Proxied egress through the sidecar succeeds (use :7890 for Mihomo or :3128 for Squid):
+curl --proxy http://egress-proxy:3128 --max-time 10 -s -o /dev/null -w '%{http_code}\n' https://api.anthropic.com/
+
+# 3. Local loopback tests and dev servers remain unaffected:
+python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 &
+pid=$!
+curl --noproxy '*' -fsS http://127.0.0.1:18080/ >/dev/null && echo "Loopback OK"
+kill "$pid"
+```
 
 ## Backend RAM guard
 
@@ -267,7 +359,7 @@ docker compose pull
 docker compose up --no-build -d
 ```
 
-For Mac loopback forwarding, keep `compose.loopback.yaml` in `COMPOSE_FILE` and include `--profile share`. For the Docker Tailscale sidecar, keep `compose.tailscale.yaml`. Preserve the [FUSE and AppArmor override order](#enable-virtual-worktrees-in-docker) if you use either override. Verify the active URL and pairing after the containers are recreated.
+For Mac loopback forwarding, keep `compose.loopback.yaml` in `COMPOSE_FILE` and include `--profile share`. For the Docker Tailscale sidecar, keep `compose.tailscale.yaml`. For egress proxy isolation, keep `compose.egress.yaml` or `compose.egress-mihomo.yaml`. Preserve the [FUSE and AppArmor override order](#enable-virtual-worktrees-in-docker) if you use either override. Verify the active URL and pairing after the containers are recreated.
 
 If you are upgrading from a pre-0.18.2 Debian 12 image, recreate project virtual environments that reference its system Python. The current image uses Debian 13. The host update continues to reuse the workspace and runtime volumes.
 

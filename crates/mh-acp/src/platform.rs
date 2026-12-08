@@ -368,8 +368,27 @@ pub(crate) fn background_command(program: &str) -> Command {
 }
 
 pub fn outbound_http_builder() -> reqwest::ClientBuilder {
-    let variables = mh_core::outbound_proxy::environment();
+    outbound_http_builder_for(None)
+}
+
+/// Builds a `reqwest` HTTP client configured either with an explicit per-adapter proxy
+/// or with the server's active global outbound proxy environment.
+pub fn outbound_http_builder_for(explicit_proxy: Option<&str>) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder().no_proxy();
+    if let Some(url) = explicit_proxy {
+        match reqwest::Proxy::all(url) {
+            Ok(proxy) => {
+                builder = builder.proxy(
+                    proxy.no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1")),
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Ignoring invalid adapter outbound proxy");
+            }
+        }
+        return builder;
+    }
+    let variables = mh_core::outbound_proxy::environment();
     let value = |name| {
         variables
             .iter()

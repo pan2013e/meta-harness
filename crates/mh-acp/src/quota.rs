@@ -56,6 +56,9 @@ struct AdapterQuotaPrefs {
     manual_weekly_pct: Option<f32>,
     rate_limited_until: Option<i64>,
     profile_dir: Option<PathBuf>,
+    outbound_proxy: Option<String>,
+    configured_timezone: Option<String>,
+    locale: Option<String>,
     google_cli: Option<String>,
 }
 
@@ -68,6 +71,9 @@ impl Default for AdapterQuotaPrefs {
             manual_weekly_pct: None,
             rate_limited_until: None,
             profile_dir: None,
+            outbound_proxy: None,
+            configured_timezone: None,
+            locale: None,
             google_cli: None,
         }
     }
@@ -104,8 +110,8 @@ pub struct QuotaTracker {
     live_cache: RwLock<HashMap<String, CachedLiveQuota>>,
 }
 
-fn quota_http() -> reqwest::Client {
-    crate::platform::outbound_http_builder()
+fn quota_http(proxy: Option<&str>) -> reqwest::Client {
+    crate::platform::outbound_http_builder_for(proxy)
         .timeout(Duration::from_secs(6))
         .build()
         .unwrap_or_default()
@@ -141,10 +147,11 @@ impl QuotaTracker {
             ));
         }
         let (outcome, _) = probe_google_live(
-            &quota_http(),
+            &quota_http(None),
             chrono::Utc::now().timestamp_millis(),
             None,
             Some(&command),
+            &[],
         )
         .await;
         if outcome.source == Some(QuotaSource::LiveProbe) && !outcome.windows.is_empty() {
@@ -163,6 +170,9 @@ impl QuotaTracker {
         let mut prefs = self.prefs.write().await;
         let entry = prefs.entry(adapter_id.to_string()).or_default();
         entry.profile_dir = cfg.profile_dir.clone();
+        entry.outbound_proxy = cfg.outbound_proxy.clone();
+        entry.configured_timezone = cfg.timezone.clone();
+        entry.locale = cfg.locale.clone();
         entry.google_cli = if cfg.quota_provider == "google_local" {
             resolve_adapter_command(cfg)
                 .ok()
@@ -391,9 +401,30 @@ impl QuotaTracker {
         } else if lookup == QuotaLookup::Cached {
             LiveProbeOutcome::default()
         } else {
-            let http = quota_http();
+            let http = quota_http(pref.outbound_proxy.as_deref());
+            let mut adapter_env = Vec::new();
+            if let Some(tz) = mh_core::outbound_proxy::effective_worker_time_zone(
+                pref.configured_timezone.as_deref(),
+                pref.outbound_proxy.as_deref(),
+                &mh_core::outbound_proxy::prompt_time_zone_policy(),
+            ) {
+                adapter_env.push(("TZ".into(), tz));
+            }
+            if let Some(loc) = &pref.locale {
+                adapter_env.push(("LANG".into(), loc.clone()));
+                adapter_env.push(("LC_ALL".into(), loc.clone()));
+            }
+            if let Some(proxy_env) = pref
+                .outbound_proxy
+                .as_deref()
+                .and_then(mh_core::outbound_proxy::variables_for_explicit_proxy)
+            {
+                adapter_env.extend(proxy_env);
+            }
             let (fresh, ttl_ms) = match quota_provider {
-                "codex_local" => probe_codex_live(&http, now, pref.profile_dir.as_deref()).await,
+                "codex_local" => {
+                    probe_codex_live(&http, now, pref.profile_dir.as_deref(), &adapter_env).await
+                }
                 "claude_local" => probe_claude_live(&http, now, pref.profile_dir.as_deref()).await,
                 "google_local" => {
                     probe_google_live(
@@ -401,6 +432,7 @@ impl QuotaTracker {
                         now,
                         pref.profile_dir.as_deref(),
                         pref.google_cli.as_deref(),
+                        &adapter_env,
                     )
                     .await
                 }
@@ -580,11 +612,12 @@ async fn probe_codex_live(
     http: &reqwest::Client,
     now: i64,
     profile: Option<&Path>,
+    extra_env: &[(String, String)],
 ) -> (LiveProbeOutcome, i64) {
     let codex_bin = find_cli_binary("codex");
     // 1. Native `codex app-server --stdio` RPC (`account/rateLimits/read`)
     if let Some(codex_bin) = codex_bin.as_deref()
-        && let Some(outcome) = probe_codex_app_server(codex_bin, now, profile).await
+        && let Some(outcome) = probe_codex_app_server(codex_bin, now, profile, extra_env).await
     {
         return (outcome, LIVE_QUOTA_CACHE_TTL_MS);
     }
@@ -651,8 +684,10 @@ async fn probe_codex_app_server(
     codex_bin: &Path,
     now: i64,
     profile: Option<&Path>,
+    extra_env: &[(String, String)],
 ) -> Option<LiveProbeOutcome> {
     let mut cmd = cli_process(codex_bin);
+    crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
     if let Some(path) = profile {
         cmd.env("CODEX_HOME", dunce::simplified(path));
     }
@@ -662,6 +697,7 @@ async fn probe_codex_app_server(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     prepare_isolated_command(&mut cmd);
+    cmd.envs(extra_env.iter().cloned());
 
     let mut child = cmd.spawn().ok()?;
     let mut guard = ProcessTreeGuard::attach(&child);
@@ -1090,6 +1126,7 @@ async fn probe_google_live(
     now: i64,
     profile: Option<&Path>,
     configured_cli: Option<&str>,
+    extra_env: &[(String, String)],
 ) -> (LiveProbeOutcome, i64) {
     let executable = configured_cli.map(str::to_string).or_else(|| {
         find_cli_binary("agy")
@@ -1100,6 +1137,7 @@ async fn probe_google_live(
         let usage = crate::antigravity::run_agy_checked(
             command,
             profile,
+            extra_env,
             &["-p", "/usage", "--print-timeout", "12s"],
         )
         .await

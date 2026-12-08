@@ -85,9 +85,9 @@ export function GlobalPersonas() {
 
   return (
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
-      <header className="flex items-center justify-between gap-2 border-b border-line pb-4 sm:gap-3">
+      <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink sm:text-lg">
+          <h2 id={headingId} className="whitespace-nowrap text-[15px] font-semibold leading-tight tracking-tight text-ink">
             Global Personas
           </h2>
           <HelpBubble topic="Global personas">

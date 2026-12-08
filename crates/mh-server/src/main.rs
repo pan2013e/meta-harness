@@ -394,6 +394,7 @@ async fn run(
     let supervisor = AcpSupervisor::new(cfg.switch.idle_process_ttl_secs);
     let self_exe = std::env::current_exe()?;
     let bridge_token = generate_random_hex_token();
+    mh_server::proxy_health::register_adapter_proxies(&cfg);
 
     let switch = SwitchEngine::new_with_workspace_root(
         cfg,

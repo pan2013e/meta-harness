@@ -468,3 +468,50 @@ Remote releases reuse a system runtime image by OCI digest and package each harn
 To refresh harnesses for a published version built with this layout, run **Release build** from its existing tag with **tools_only** and **publish** enabled. CI preserves the released application and system layers, reuses unchanged harness layers, and updates the existing version tag after testing both architectures. An unchanged set of harness packages leaves the published digest in place.
 
 Submit the matching Windows AppX version to Partner Center. Once the Store listing is public, set the repository Actions variable `MH_STORE_PRODUCT_ID` to the 12-character public listing ID and make the listing available in the US market for catalog discovery. The [Store package workflow](https://github.com/pan2013e/meta-harness/actions/workflows/store-release-asset.yml) checks every six hours and can run manually. Its download job uses the public catalog client from the [Store package upload action](https://github.com/JasonWei512/Upload-Microsoft-Store-MSIX-Package-to-GitHub-Release). A separate Windows job checks the package identity, architecture, version, and signature before attaching it to the matching GitHub release.
+
+---
+
+## 8. Scheduled Background Jobs and Push Approvals (Planned)
+
+> [!NOTE]
+> This section describes an agreed design that is not implemented yet. See [ADR 0002](adr/0002-scheduled-jobs-and-web-push.md) for the reasoning and rejected alternatives.
+
+### 8.1 Job definitions
+
+- The owner creates a job in a project's **Jobs** panel or with the `/schedule` composer command (for example `/schedule weekly mon 03:00 @codex bump dependencies and run tests`). Jobs are stored in SQLite with the other project settings and can be changed through the authenticated API.
+- A job records:
+  - a cron-style schedule and an explicit IANA time zone (the browser's zone at creation by default);
+  - a target, either a pinned session member or persona, or the orchestrator, which routes as usual;
+  - the instruction;
+  - an approval timeout (8 hours by default);
+  - an optional `git fetch` with fast-forward of the base branch;
+  - an optional draft PR.
+- Only schedules can trigger a job in this version. There are no GitHub or webhook triggers.
+- The job's time zone affects only when it runs. It is separate from the proxy-matched prompt `<client_time_zone>` and worker `TZ` ([Proxy-matched prompt and worker timezones](REMOTE.md#proxy-matched-prompt-and-worker-timezones)).
+
+### 8.2 Run lifecycle
+
+1. **Due check.** If the previous run of the same job is still active or awaiting review, the new run is skipped, the skip is recorded, and the `skipped` event is sent.
+2. **Quota reserve.** The run starts only while every adapter it needs has remaining quota above the owner's per-adapter reserve, using the live probes and shared pools from §5.1. Otherwise it waits until the next quota window resets, then checks again.
+3. **Fresh session.** The run creates a new Git-backed session from the base branch's current HEAD. With the fetch option on, it first runs `git fetch` and a fast-forward-only update of the base branch. It never merges or rebases. If the fast-forward isn't possible, it uses the local base and records a warning.
+4. **Execution.** The run executes under the `unattended` permission policy (§8.3). The hop limit, Wait-For Graph, dispatch confirmation, and post-merge checks all apply as in interactive sessions.
+5. **Completion.** A successful run marks its session **Needs review** for the normal Review & Promote flow and sends the `needs_review` event. If the job opts in, it then pushes the session branch and opens a draft PR through the configured `gh` CLI. It never promotes into the project checkout automatically.
+6. **Failure or timeout.** The run cancels its turn cleanly, keeps the worktree and any partial diff for inspection, marks the run `failed` or `timed_out`, and sends the `failed` event.
+
+After downtime, the scheduler runs each missed job once at startup if the missed time is still within the catch-up window (6 hours by default). Runs missed beyond the window are recorded as skipped. Jobs on the desktop app and native CLI run only while the app is running, and the Jobs panel says so.
+
+### 8.3 Unattended permission policy
+
+- `unattended` is a broker permission mode used only by job runs.
+- Brokered reads, and writes inside the run's own worktree, are allowed. External file access and any command that would need approval under **Require approval** create the usual permission card. The turn pauses, and the `needs_approval` event is sent.
+- A pending approval that isn't answered before the job's timeout ends the run as `timed_out`. Stop All and session cancellation also cancel pending job approvals.
+
+### 8.4 Notifications
+
+- **Docker (HTTPS):** standard Web Push through a service worker. The server generates its VAPID key pair once and keeps the private key with the other private runtime state. iOS delivers Web Push only to the app installed on the Home Screen.
+- **Desktop app:** the existing native notifier.
+- **Native CLI (loopback HTTP):** notifications in an open tab.
+- Each push subscription belongs to one device login. It is deleted when that device logs out or is revoked, or when the push service reports it expired.
+- Each device chooses which of four events to receive: `needs_review`, `needs_approval`, `failed` (including timeouts), and `skipped`.
+- Payloads carry only the event type, project ID, session ID, job ID, and permission request ID. They never include code, commands, paths, or chat text. The app loads details after authenticating.
+- Tapping a notification opens the app on the session, or for `needs_approval`, on the permission card showing the exact request. The notification itself offers only low-risk actions (**Dismiss**, **Snooze 1h**). Approving or denying a request always happens in the authenticated app.

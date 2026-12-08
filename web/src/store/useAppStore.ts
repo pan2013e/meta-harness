@@ -65,7 +65,7 @@ function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly Tra
   return [...events.values()].sort((a, b) => a.id - b.id);
 }
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
+export type SettingsSection = "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
 export interface ComposerDraft {
   text: string;
@@ -1566,8 +1566,16 @@ export const createAppStore = () => create<AppState>((set, get) => {
           });
         }).catch(() => undefined).finally(() => finish("models"));
 
-        if (workspace) await get().selectProject(workspace.project_id, workspace.chat?.session.id, workspace);
-        else await get().selectProject(projRes.projects.find(p => p.in_recents !== false)?.id ?? null);
+        const jobProject = urlParams.get("job_project");
+        const jobSession = urlParams.get("job_session");
+        if (jobProject && projRes.projects.some(project => project.id === jobProject)) {
+          await get().selectProject(jobProject, jobSession || undefined);
+          if (!jobSession) set({ settingsOpen: true, settingsSection: "jobs" });
+        } else if (workspace) {
+          await get().selectProject(workspace.project_id, workspace.chat?.session.id, workspace);
+        } else {
+          await get().selectProject(projRes.projects.find(p => p.in_recents !== false)?.id ?? null);
+        }
         finish("workspace");
       } catch (e) {
         const auth = await api.authStatus().catch(() => null);
@@ -2279,6 +2287,22 @@ export const createAppStore = () => create<AppState>((set, get) => {
         const open = () => void get().openNotificationSession(ev.session_id).catch(reportError);
         notifyInApp(text, ev.severity, { label: "Open chat", run: open });
         void showNotification(text.slice(0, 200), ev.id, { sessionId: ev.session_id, open }).catch(() => undefined);
+        return;
+      }
+      if (ev.type === "scheduled_job.notification") {
+        const state = get();
+        if (state.remoteAccess) return;
+        const prefs = state.notificationPreferences;
+        const enabled = ev.kind === "needs_approval" ? prefs.approval_requests : prefs.turn_completions;
+        if (enabled) {
+          const status = { needs_review: "is ready for review", needs_approval: "needs approval",
+            failed: "failed or timed out", skipped: "was skipped" };
+          const text = "Scheduled job " + status[ev.kind] + ".";
+          const sessionId = ev.session_id;
+          void showNotification(text, ev.id, sessionId ? {
+            sessionId, open: () => void get().openNotificationSession(sessionId).catch(reportError),
+          } : undefined).catch(() => undefined);
+        }
         return;
       }
       if (ev.type === "activity.notification") {

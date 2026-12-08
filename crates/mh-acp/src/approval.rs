@@ -34,7 +34,7 @@ pub(crate) fn acp_mode_candidates(
     policy: PermissionPolicy,
     read_only: bool,
 ) -> &'static [&'static str] {
-    use PermissionPolicy::{ApproveForMe, FullAccess, RequireApproval};
+    use PermissionPolicy::{ApproveForMe, FullAccess, RequireApproval, Unattended};
 
     if read_only {
         return match provider {
@@ -47,10 +47,10 @@ pub(crate) fn acp_mode_candidates(
     match (provider, policy) {
         ("codex_local", ApproveForMe) => &["agent", "auto"],
         ("codex_local", FullAccess) => &["agent-full-access", "full-access"],
-        ("codex_local", RequireApproval) => &["workspace-write", "read-only"],
+        ("codex_local", RequireApproval | Unattended) => &["workspace-write", "read-only"],
         ("claude_local", ApproveForMe) => &["auto", "acceptEdits", "default"],
         ("claude_local", FullAccess) => &["bypassPermissions"],
-        ("claude_local", RequireApproval) => &["acceptEdits", "default", "manual"],
+        ("claude_local", RequireApproval | Unattended) => &["acceptEdits", "default", "manual"],
         _ => &[],
     }
 }
@@ -93,7 +93,7 @@ pub(crate) fn apply_launch_mode(
             } else {
                 policy
             } {
-                PermissionPolicy::RequireApproval => "default",
+                PermissionPolicy::RequireApproval | PermissionPolicy::Unattended => "default",
                 PermissionPolicy::ApproveForMe => "auto_edit",
                 PermissionPolicy::FullAccess => "yolo",
             }

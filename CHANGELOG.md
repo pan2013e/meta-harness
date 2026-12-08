@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Schedule Git-backed jobs with approval timeouts, review history, and optional mobile push on HTTPS Docker deployments.
 - Preview and run dependent tasks from Sketchboard cards. Review the combined work through Review & Promote.
 - Check Docker’s Landlock support before deployment and updates.
 - Open a prefilled GitHub bug report from **Settings → About**.

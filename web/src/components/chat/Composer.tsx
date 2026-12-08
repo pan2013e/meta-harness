@@ -1,3 +1,4 @@
+import { parseScheduleCommand } from "../../scheduleCommand";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
 import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -19,7 +20,7 @@ import {
 import { useContextMenu } from "../common/ContextMenu";
 import { SideChatAgentContext } from "./sideChatContext";
 import { api } from "../../api/client";
-import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides } from "../../store/useAppStore";
+import { chatAdapterAvailable, composerDraftKey, EMPTY_COMPOSER_DRAFT, readComposerModelOverrides, useAppStore } from "../../store/useAppStore";
 import type {
   ChatImageInput,
   MemberContextBreakdown,
@@ -67,6 +68,7 @@ const SLASH_ITEMS: Array<{
   desc: string;
 }> = [
   { command: "plan", kind: "workflow", desc: "Plan approach before editing" },
+  { command: "schedule", kind: "action", desc: "Create a weekly scheduled job" },
   { command: "review", kind: "workflow", desc: "Review changes & edge cases" },
   { command: "test", kind: "workflow", desc: "Add & run tests" },
   { command: "fix", kind: "workflow", desc: "Fix build or test errors" },
@@ -547,10 +549,11 @@ export const Composer = memo(function Composer({
   const lowerRaw = raw.toLowerCase();
   const sideMatch = draft.match(/^\/(?:btw|side)(?:\s+(?:@([\w-]+)(?=\s|$)\s*)?([\s\S]*))?$/i);
   const sessionAction = compactMatch !== null || sideMatch !== null || ["/diff", "/shell", "/archive"].includes(lowerRaw);
-  const projectAction = sideMatch || ["/diff", "/shell", "/archive", "/new", "/memory", "/whiteboard", "/sketchboard"].includes(lowerRaw);
+  const scheduleAction = /^\/schedule(?:\s|$)/i.test(draft);
+  const projectAction = scheduleAction || sideMatch || ["/diff", "/shell", "/archive", "/new", "/memory", "/whiteboard", "/sketchboard"].includes(lowerRaw);
   const canSend = (!sideChat || !projectAction) && Boolean(raw || images.length) && !sending && !sessionLoading && !workspaceLoadError && (sessionAction
     ? activeSession !== null
-    : availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/whiteboard" || lowerRaw === "/sketchboard" || lowerRaw === "/new");
+    : scheduleAction || availableMembers.length > 0 || lowerRaw === "/memory" || lowerRaw === "/whiteboard" || lowerRaw === "/sketchboard" || lowerRaw === "/new");
   const routingText = compactMatch ? compactMatch[1]?.trim() ?? "" : raw;
   const roster = activeSession ? members : availableMembers;
   const routingHandles = useMemo(() => new Set(roster.map((member) => member.handle.toLowerCase())), [roster]);
@@ -788,6 +791,29 @@ export const Composer = memo(function Composer({
     const restoreDraft = () => {
       if (draft) updateComposerDraft(draftKey, ({ text }) => ({ text: text ? `${draft}\n${text}` : draft }));
     };
+
+    if (scheduleAction) {
+      const state = useAppStore.getState();
+      if (!state.activeProjectId || images.length || quotes.length) {
+        setError("Choose a Git project and enter the schedule and instruction as text.");
+        return;
+      }
+      setSending(true);
+      try {
+        checkSendTarget();
+        const settings = parseScheduleCommand(draft, Intl.DateTimeFormat().resolvedOptions().timeZone,
+          new Set(Object.keys(state.adapters)));
+        await api.saveScheduledJob(state.activeProjectId, settings);
+        updateComposerDraft(draftKey, current => current.text.trim() === draft ? { text: "" } : {});
+        state.setSettingsSection("jobs");
+        state.setSettingsOpen(true);
+      } catch (error) {
+        setError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
 
     if (sideMatch && activeSession) {
       if (images.length) {

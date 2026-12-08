@@ -395,6 +395,43 @@ fn valid_login(login: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
 }
 
+pub(crate) async fn open_scheduled_draft(
+    state: &AppState,
+    root: &std::path::Path,
+    session: &mh_core::Session,
+    run: &str,
+) -> Result<String, String> {
+    let cli = mh_acp::platform::find_cli_binary("gh")
+        .ok_or("Install GitHub CLI before opening scheduled drafts.")?;
+    let branch = session
+        .integration_branch
+        .as_deref()
+        .ok_or("The scheduled session has no integration branch.")?;
+    let base = session
+        .base_branch
+        .as_deref()
+        .ok_or("The scheduled session has no base branch.")?;
+    let destination = format!("meta-harness/job-{run}");
+    let repository = mh_acp::worktree::push_scheduled_job_branch(root, branch, &destination, &cli)
+        .await
+        .map_err(|error| error.to_string())?;
+    let url = run_gh(&cli, &["pr", "create", "--repo", &repository, "--draft", "--base", base,
+        "--head", &destination, "--title", &session.title,
+        "--body", "This draft contains changes from a scheduled Meta-Harness job. Review the session and the file changes before merging."],
+        SessionAccess::scheduled_job(), &state.github.0.shutdown)
+        .await.map_err(|_| "GitHub CLI could not create the scheduled draft. Check sign-in and repository access.")?;
+    let url = std::str::from_utf8(&url)
+        .map_err(|_| "GitHub returned an invalid draft pull request URL.")?
+        .trim();
+    let prefix = format!("https://github.com/{repository}/pull/");
+    if !url.strip_prefix(&prefix).is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    }) {
+        return Err("GitHub returned an unexpected draft pull request URL.".into());
+    }
+    Ok(url.to_owned())
+}
+
 pub(crate) fn github_clone_url(full_name: &str) -> Option<String> {
     let (owner, repo) = full_name.split_once('/')?;
     if !valid_login(owner)

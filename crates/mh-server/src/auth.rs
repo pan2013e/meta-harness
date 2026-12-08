@@ -45,6 +45,10 @@ struct BrowserAccess {
 }
 
 impl SessionAccess {
+    pub(crate) fn scheduled_job() -> Self {
+        Self(None)
+    }
+
     pub(crate) fn is_expired(&self) -> bool {
         self.0
             .as_ref()
@@ -567,10 +571,12 @@ pub async fn logout(State(state): State<AppState>, req: Request) -> Response {
     };
     for value in cookie_values(req.headers(), &state.auth.cookie_name) {
         let hash = devices::digest(value);
-        if sessions
+        if let Some(device) = sessions
             .get(&hash)
-            .is_some_and(|s| s.login.authority.eq_ignore_ascii_case(authority.as_str()))
-            && devices::revoke(&state.auth, &mut sessions, &hash).is_err()
+            .filter(|s| s.login.authority.eq_ignore_ascii_case(authority.as_str()))
+            .map(|s| s.login.id.clone())
+            && (state.switch.store.delete_job_push_device(&device).is_err()
+                || devices::revoke(&state.auth, &mut sessions, &hash).is_err())
         {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }

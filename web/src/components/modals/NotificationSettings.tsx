@@ -4,6 +4,7 @@ import { browserNotificationPermission, showNotification } from "../../notificat
 import { useAppStore } from "../../store/useAppStore";
 import { Switch } from "../common/FormControls";
 import { HelpBubble } from "../common/HelpBubble";
+import { MobileJobPushSettings } from "./MobileJobPushSettings";
 
 const options = [
   ["approval_requests", "Approval requests"],
@@ -61,6 +62,7 @@ export function NotificationSettings() {
           Send test notification
         </button>
       )}
+      <MobileJobPushSettings />
     </section>
   );
 }

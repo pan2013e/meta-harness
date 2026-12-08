@@ -94,6 +94,7 @@ pub enum PermissionPolicy {
     #[serde(alias = "autonomous_sandbox")]
     ApproveForMe,
     FullAccess,
+    Unattended,
 }
 
 impl PermissionPolicy {
@@ -102,6 +103,7 @@ impl PermissionPolicy {
             Self::RequireApproval => "require_approval",
             Self::ApproveForMe => "approve_for_me",
             Self::FullAccess => "full_access",
+            Self::Unattended => "unattended",
         }
     }
 
@@ -109,6 +111,7 @@ impl PermissionPolicy {
         match s {
             "approve_for_me" | "autonomous_sandbox" => Self::ApproveForMe,
             "full_access" => Self::FullAccess,
+            "unattended" => Self::Unattended,
             _ => Self::RequireApproval,
         }
     }
@@ -879,6 +882,14 @@ pub enum WsEvent {
         id: String,
         member_handle: String,
         kind: ActivityNotificationKind,
+    },
+    #[serde(rename = "scheduled_job.notification")]
+    ScheduledJobNotification {
+        id: String,
+        kind: crate::job_schedule::JobEventKind,
+        project_id: String,
+        job_id: String,
+        session_id: Option<String>,
     },
     #[serde(rename = "session.updated")]
     SessionUpdated { session: Session },

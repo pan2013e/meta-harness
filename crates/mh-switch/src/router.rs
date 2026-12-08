@@ -1229,6 +1229,22 @@ impl SwitchEngine {
         Ok(activity)
     }
 
+    pub async fn session_has_pending_work(&self, session_id: &str) -> bool {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return false;
+        };
+        if runtime
+            .chains
+            .lock()
+            .await
+            .values()
+            .any(ChainState::has_pending_turns)
+        {
+            return true;
+        }
+        runtime.git_check.lock().await.pending_chain().is_some()
+    }
+
     pub async fn publish_session_activity(&self, session_id: &str) {
         let store = self.store.clone();
         let id = session_id.to_owned();
@@ -2817,6 +2833,23 @@ impl SwitchEngine {
                 .await?;
         }
         Ok(())
+    }
+
+    pub async fn expire_scheduled_permission(&self, session_id: &str, request_id: &str) -> bool {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return false;
+        };
+        let Some(entry) = runtime.pending_permissions.lock().await.remove(request_id) else {
+            return false;
+        };
+        self.cancel_all_in_session(session_id).await;
+        let _ = entry.tx.send(PermissionResolution::Cancelled);
+        let _ = self.events_tx.send(WsEvent::PermissionResolved {
+            session_id: session_id.into(),
+            request_id: request_id.into(),
+            decision: "cancelled".into(),
+        });
+        true
     }
 
     pub async fn resolve_permission(
@@ -4824,6 +4857,7 @@ impl SwitchEngine {
                 }
             };
             let auto_merge = matches!(purpose, TurnPurpose::SketchboardPlan)
+                || session.permission_policy == mh_core::PermissionPolicy::Unattended
                 || self.config.read().await.git.auto_merge_clean_turns;
             let _checkout = if auto_merge {
                 let mut cancellation = turn.cancellation.clone();

@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 29;
+pub const LATEST_SCHEMA_VERSION: i64 = 31;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -693,6 +693,58 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 30 && latest_version >= 30 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE scheduled_jobs (
+                 id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 enabled INTEGER NOT NULL,
+                 next_at INTEGER NOT NULL,
+                 settings_json TEXT NOT NULL
+             );
+             CREATE INDEX idx_jobs_due ON scheduled_jobs(enabled, next_at);
+             CREATE INDEX idx_jobs_project ON scheduled_jobs(project_id);
+             CREATE TABLE scheduled_job_runs (
+                 id TEXT PRIMARY KEY,
+                 job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+                 session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                 scheduled_at INTEGER NOT NULL,
+                 started_at INTEGER,
+                 status TEXT NOT NULL,
+                 detail TEXT,
+                 UNIQUE(job_id, scheduled_at)
+             );
+             CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
+             INSERT INTO schema_migrations (version) VALUES (30);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 31 && latest_version >= 31 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE job_push_key (
+                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE job_push_devices (
+                 login_id TEXT PRIMARY KEY,
+                 authority TEXT NOT NULL,
+                 expires INTEGER NOT NULL,
+                 settings_json TEXT NOT NULL
+             );
+             CREATE INDEX idx_job_push_expiry ON job_push_devices(expires);
+             CREATE TABLE job_push_snoozes (
+                 login_id TEXT NOT NULL REFERENCES job_push_devices(login_id) ON DELETE CASCADE,
+                 due_at INTEGER NOT NULL,
+                 message_json TEXT NOT NULL,
+                 PRIMARY KEY(login_id, message_json)
+             );
+             CREATE INDEX idx_job_push_snooze_due ON job_push_snoozes(due_at);
+             INSERT INTO schema_migrations (version) VALUES (31);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -701,6 +753,38 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn scheduled_jobs_upgrade_preserves_existing_sketchboard_plans() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_migrations_through(&conn, 29).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Plan',1,2);
+             INSERT INTO whiteboards (id,session_id,title,created_at,updated_at) VALUES ('b','s','Board',1,2);
+             INSERT INTO sketchboard_plan_runs (id,session_id,board_id,active,state_json)
+             VALUES ('run','s','b',1,'{}');",
+        ).unwrap();
+        apply_migrations(&conn).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), LATEST_SCHEMA_VERSION);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM sketchboard_plan_runs", [], |row| row
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            1
+        );
+        for table in [
+            "scheduled_jobs",
+            "scheduled_job_runs",
+            "job_push_devices",
+            "job_push_snoozes",
+        ] {
+            let exists = conn.query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table], |row| row.get::<_, bool>(0)).unwrap();
+            assert!(exists, "{table}");
+        }
+    }
 
     #[test]
     fn v21_adds_whiteboards_and_active_whiteboard_column() {

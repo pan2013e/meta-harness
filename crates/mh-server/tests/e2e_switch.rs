@@ -1,3 +1,5 @@
+#[path = "e2e_switch/scheduled_jobs.rs"]
+mod scheduled_jobs;
 #[path = "e2e_switch/sketchboard_plan.rs"]
 mod sketchboard_plan;
 

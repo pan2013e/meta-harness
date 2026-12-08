@@ -24,7 +24,7 @@ export interface SkillDetail {
 }
 
 export type IsolationMode = "worktree_per_member" | "shared_cwd";
-export type PermissionPolicy = "require_approval" | "approve_for_me" | "full_access";
+export type PermissionPolicy = "require_approval" | "approve_for_me" | "full_access" | "unattended";
 export type MemberRole = "orchestrator" | "executor" | "both";
 export type MemberStatus =
   | "hibernated"
@@ -681,6 +681,7 @@ export type WsEvent =
   | { type: "quota.updated"; snapshot: QuotaSnapshot }
   | { type: "memory.job_curated"; job: EpisodicJob }
   | { type: "memory.fact_updated"; fact: ProjectFact }
+  | { type: "scheduled_job.notification"; id: string; job_id: string; project_id: string; session_id: string | null; kind: JobPushEvent }
   | { type: "activity.notification"; id: string; session_id: string; member_handle: string; kind: ActivityNotificationKind }
   | { type: "session.updated"; session: Session }
   | { type: "session.deleted"; session_id: string }
@@ -917,6 +918,40 @@ export interface StatusRevision {
   bytes: number;
 }
 
+export type ScheduledJobTarget = { kind: "orchestrator" }
+  | { kind: "adapter"; adapter_id: string }
+  | { kind: "persona"; handle: string };
+
+export interface ScheduledJobSettings {
+  title: string;
+  instruction: string;
+  schedule: { cron: string; time_zone: string; catch_up_minutes: number };
+  enabled: boolean;
+  target: ScheduledJobTarget;
+  approval_timeout_minutes: number;
+  quota_reserve_percent?: Record<string, number>;
+  fetch_and_fast_forward: boolean;
+  draft_pull_request?: boolean;
+}
+
+export interface ScheduledJob {
+  id: string;
+  project_id: string;
+  settings: ScheduledJobSettings;
+  next_at: string;
+}
+
+export interface ScheduledJobRun {
+  id: string;
+  job_id: string;
+  session_id: string | null;
+  scheduled_at: string;
+  started_at: string | null;
+  status: "queued" | "waiting_for_quota" | "running" | "needs_review" | "completed" | "failed" | "timed_out" | "skipped";
+  detail: string | null;
+}
+
+export type JobPushEvent = "needs_review" | "needs_approval" | "failed" | "skipped";
 export interface SketchboardPlanPreview {
   board_id: string;
   revision: number;

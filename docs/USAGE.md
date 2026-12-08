@@ -287,6 +287,8 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ### Sharing a diagnostics report
 
+Use **Settings → About → Report a problem** to open a GitHub bug report with the app version, platform, deployment mode, and available built-in CLI versions. Review the form before submitting it. For a vulnerability, use the repository’s [private reporting form](https://github.com/pan2013e/meta-harness/security/advisories/new).
+
 Choose **Workspace → Settings → About → Export diagnostics** to save `meta-harness-diagnostics.json`. The report includes platform and version details, Git and harness availability, driver and proxy status, memory and storage counts, and recent operational events. The backend keeps up to 500 of these events in memory. Restarting clears that history.
 
 Review the file before attaching it to an issue. The app does not upload it. The report excludes conversation text, raw logs, paths, hostnames, and credentials. A settings export or a database backup can contain sensitive records. Keep those files private.

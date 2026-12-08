@@ -9,7 +9,7 @@ const image = "ghcr.io/pan2013e/meta-harness:1.4.0";
 const previousId = "sha256:" + "1".repeat(64);
 const candidateId = "sha256:" + "2".repeat(64);
 
-function fixture(path, { next = candidateId, fail = false } = {}) {
+function fixture(path, { next = candidateId, fail = false, abiTooOld = false } = {}) {
   const env = join(path, ".env");
   const settings = "MH_IMAGE=" + image + "\nMH_REMOTE_PORT=4411\n";
   writeFileSync(join(path, "compose.yaml"), "name: fixture\n");
@@ -33,6 +33,10 @@ function fixture(path, { next = candidateId, fail = false } = {}) {
     if (args[0] === "pull") { tagId = next; return ""; }
     if (args[0] === "run") {
       assert.equal(args[args.length - 2], next);
+      if (args.at(-1) === "container-preflight") {
+        if (abiTooOld) throw new Error("Landlock ABI 6 is required");
+        return "";
+      }
       return "meta-harness 1.4.0";
     }
     if (args[0] === "image" && args[1] === "inspect") return tagId;
@@ -83,5 +87,15 @@ test("rollback restores the exact previous image while the version tag stays on 
   assert.equal(run.pinned.get(run.recreated[1]), previousId);
   assert.equal(run.running(), previousId);
   assert.equal(run.tagId(), candidateId);
+  run.assertSettings();
+});
+
+test("an unsupported Landlock ABI stops the update before replacement", async () => {
+  using folder = mkdtempDisposableSync(join(tmpdir(), "mh-update-test-"));
+  const run = fixture(folder.path, { abiTooOld: true });
+  await assert.rejects(updateContainer(folder.path, "1.4.0", run.docker), /Landlock ABI 6 is required/);
+  assert.deepEqual(run.recreated, []);
+  assert.equal(run.pinned.size, 0);
+  assert.equal(run.running(), previousId);
   run.assertSettings();
 });

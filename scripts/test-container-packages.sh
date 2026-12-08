@@ -2,6 +2,8 @@
 # Run on a disposable Docker builder before publishing each native architecture.
 set -euo pipefail
 image=${1:?image required}
+docker run --rm --network none --read-only --cap-drop=ALL \
+  --security-opt=no-new-privileges --entrypoint meta-harness "$image" container-preflight
 volume=$(docker volume create)
 container=""
 deployment=$(mktemp -d)

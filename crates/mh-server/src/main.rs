@@ -82,6 +82,8 @@ enum Commands {
         #[arg(last = true, required = true)]
         arguments: Vec<std::ffi::OsString>,
     },
+    /// Check the Docker kernel and test Landlock signal scoping.
+    ContainerPreflight,
     /// Start the workspace server (the default when no subcommand is given).
     Serve,
     McpBridge {
@@ -180,6 +182,9 @@ fn main() -> anyhow::Result<()> {
             mh_acp::signal_scope::guard_current_process()?;
         }
         return mh_server::pty::exec_pty_shell(*parent_pid, arguments).map_err(Into::into);
+    }
+    if matches!(cli.command, Some(Commands::ContainerPreflight)) {
+        return container_preflight();
     }
     let mut desktop_network_settings = None;
     if cli.desktop_child {
@@ -537,6 +542,38 @@ async fn run(
     bridge_task.abort();
     proxy_health_task.abort();
     result
+}
+
+fn container_preflight() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease")?;
+        let requirement = "Use a Docker host or VM running Linux 6.12 or newer with Landlock enabled, and allow the Landlock syscalls in the container profile.";
+        let abi = mh_acp::signal_scope::kernel_abi().with_context(|| {
+            format!(
+                "Linux {}: could not query Landlock ABI. {requirement}",
+                kernel.trim()
+            )
+        })?;
+        anyhow::ensure!(
+            abi >= 6,
+            "Linux {}: Landlock ABI {abi} detected. ABI 6 is required. {requirement}",
+            kernel.trim()
+        );
+        mh_acp::signal_scope::enable_for_workers().with_context(|| {
+            format!(
+                "Linux {}: Landlock ABI {abi} cannot enforce signal isolation. {requirement}",
+                kernel.trim()
+            )
+        })?;
+        println!(
+            "Linux {}: Landlock ABI {abi}, signal isolation verified.",
+            kernel.trim()
+        );
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    anyhow::bail!("Run the preflight inside the deployment's Linux Docker image.");
 }
 
 fn backend_memory_limit(cli: Option<NonZeroU32>) -> anyhow::Result<Option<NonZeroU32>> {

@@ -130,6 +130,8 @@ web/src/
 
 The Electron launcher lives in `desktop/`. Build and version scripts live in `scripts/`.
 
+When changing an area in an oversized module, first extract the affected area in a behavior-preserving commit if it has a clear boundary. Keep route handlers, routing concerns, store slices, and their tests together where possible. Use [issue #43](https://github.com/pan2013e/meta-harness/issues/43) to track the remaining work.
+
 ---
 
 ## 5. Coding Standards & Quality Gates

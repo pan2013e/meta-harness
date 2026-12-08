@@ -40,6 +40,7 @@ import { MemberAccessEditor } from "../common/AccessScopeFields";
 import { SettingsBackup } from "./SettingsBackup";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
+import { ProblemReport } from "./ProblemReport";
 import { NotificationSettings } from "./NotificationSettings";
 import { AuthenticationSettings } from "./AuthenticationSettings";
 import { PackagesSettings } from "./PackagesSettings";
@@ -487,10 +488,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Diagnostics</h3>
                   <p className="text-xs text-ink-muted">Download system and app status to include in a support report.</p>
-                  <button type="button" className="settings-button" disabled={exportingDiagnostics}
-                    onClick={() => void exportDiagnostics()}>
-                    {exportingDiagnostics ? "Preparing diagnostics…" : "Export diagnostics"}
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <ProblemReport build={buildInfo} fallbackVersion={version} />
+                    <button type="button" className="settings-button" disabled={exportingDiagnostics}
+                      onClick={() => void exportDiagnostics()}>
+                      {exportingDiagnostics ? "Preparing diagnostics…" : "Export diagnostics"}
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Licenses</h3>

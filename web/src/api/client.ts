@@ -400,7 +400,7 @@ export const api = {
   checkProxy: () =>
     apiFetch<OutboundProxyStatus>("/api/settings/proxy", { method: "POST" }),
   buildInfo: (signal?: AbortSignal) =>
-    apiFetch<{ version: string; commit: string | null; release_build: boolean; deployment?: "native_cli" | "desktop" | "container" }>("/api/health", { signal }),
+    apiFetch<{ version: string; commit: string | null; release_build: boolean; deployment?: "native_cli" | "desktop" | "container"; os?: string; arch?: string }>("/api/health", { signal }),
   refreshGitStatus: () => apiFetch<GitStatus>("/api/health?refresh_git=true", { cache: "no-store" }),
   exportDiagnostics: async () => (await apiRequest("/api/diagnostics", { cache: "no-store" })).blob(),
   checkForUpdate: (kind: "cli" | "desktop" | "container") =>
@@ -580,6 +580,10 @@ export const api = {
     apiFetch<{ profile_dir: string | null }>(`/api/adapters/${encodeURIComponent(id)}/profile`, {
       method: "PATCH", body: JSON.stringify({ profile }),
     }),
+  installedHarnessVersion: (id: string, signal: AbortSignal) =>
+    apiFetch<{ version: Pick<HarnessCliVersion, "installed"> }>(
+      `/api/adapters/${encodeURIComponent(id)}/version?installed_only=true`, { signal },
+    ),
   checkHarnessVersion: (id: string) =>
     apiFetch<{ version: HarnessCliVersion }>(`/api/adapters/${encodeURIComponent(id)}/version`),
   harnessOperation: (id: string) =>

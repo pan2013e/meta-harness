@@ -71,6 +71,16 @@ awk '$2 == "meta-harness-deploy.tar.gz"' SHA256SUMS | shasum -a 256 -c - &&
   docker compose pull app
 ```
 
+## Check the Docker host before setup
+
+After selecting the Compose files and image for the deployment, run the preflight from the deployment directory before starting the services.
+
+```sh
+node scripts/update-container.mjs preflight
+```
+
+The probe reports the Linux kernel and Landlock ABI used by Docker. It also verifies that the container can enter the required signal scope. If it fails, update the host kernel or the VM used by Docker Desktop or OrbStack and make sure Landlock is enabled and permitted by the container's security profile. Run the probe again before deploying.
+
 ## Forward a Mac loopback port
 
 Use this setup for local HTTP access on the Mac, or as the upstream for either of the Tailscale examples below. The app listens on port `4410` inside the container. Mutagen listens on the Mac's loopback interface and reaches the app through the `share` helper's Docker connection. Docker publishes zero ports. The helper can forward traffic before you configure any file synchronization.
@@ -330,7 +340,7 @@ Use **Settings → About → Export diagnostics** before restarting to preserve 
 
 If you use the Mutagen helper and are upgrading from v0.18.2, use the manual procedure below to refresh `compose.yaml` from the new image. The updated Compose file gives the helper its own home directory.
 
-Finish active work, back up your deployment settings, and run the following on the host from the deployment directory. Substitute the version reported in Settings. The helper requires Node.js, pulls and verifies the selected image, reuses the running project's Compose files and named volumes, recreates the app and any active share helper, and checks startup before updating `MH_IMAGE` in `.env`. If startup fails, it attempts to restore the previously running image. Existing PTY connections end during replacement.
+Finish active work, back up your deployment settings, and run the following on the host from the deployment directory. Substitute the version reported in Settings. The helper requires Node.js, pulls the selected image and verifies its version and Landlock support before replacement, reuses the running project's Compose files and named volumes, recreates the app and any active share helper, and checks startup before updating `MH_IMAGE` in `.env`. If startup fails, it attempts to restore the previously running image. Existing PTY connections end during replacement.
 
 ```sh
 node scripts/update-container.mjs X.Y.Z
@@ -338,7 +348,7 @@ node scripts/update-container.mjs X.Y.Z
 
 Docker automatically reuses cached image layers. Starting with releases that ship the updated helper, run the same command with your current version after a tools-only refresh. The helper compares image IDs and replaces the container when the ID changes. If the replacement fails, it restores the exact previous local image.
 
-App-only releases can reuse the runtime and harness layers. A tools-only refresh preserves the application and system layers and the harness layers that have not changed.
+App-only releases can reuse the runtime and harness layers. A tools-only refresh preserves the application and system layers and the harness layers that have not changed. Each stable release lists the exact CLI and ACP launcher versions verified on Linux AMD64 and ARM64. The release job sends ACP `initialize` and `session/new` in an isolated profile with the network disabled. Codex and Antigravity use placeholder keys confined to the probe. Every launcher must open a session before release. Tools-only refreshes run the same checks and record their versions in the workflow summary. Provider sign-in and prompt testing follow the [manual checklist](https://github.com/pan2013e/meta-harness/blob/main/docs/RELEASE-CHECKLIST.md).
 
 For a deployment created before this helper shipped, or to apply custom Compose changes, use the manual procedure below.
 
@@ -348,6 +358,7 @@ Pull and recreate with the complete file list and profiles used at startup. If y
 
 ```sh
 docker compose -f compose.yaml -f compose.fuse.yaml pull
+docker compose -f compose.yaml -f compose.fuse.yaml run --rm --no-deps -T --entrypoint meta-harness app container-preflight &&
 docker compose -f compose.yaml -f compose.fuse.yaml up --no-build -d
 ```
 
@@ -356,6 +367,7 @@ If you saved the full list in `COMPOSE_FILE` in `.env`, clear any stale shell ov
 ```sh
 unset COMPOSE_FILE
 docker compose pull
+node scripts/update-container.mjs preflight &&
 docker compose up --no-build -d
 ```
 

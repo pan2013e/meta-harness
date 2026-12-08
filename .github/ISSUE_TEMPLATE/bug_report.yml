@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a problem in Meta-Harness.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: For vulnerabilities, use private security reporting from the repository's Security page. Review diagnostic attachments before posting publicly.
+  - type: input
+    id: version
+    attributes:
+      label: Meta-Harness version
+      placeholder: 1.8.0
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: Build commit
+  - type: input
+    id: deployment
+    attributes:
+      label: Deployment
+      description: Native CLI, Desktop, or Docker
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+  - type: input
+    id: harnesses
+    attributes:
+      label: Harnesses and CLI versions
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Include a reviewed excerpt or attach the JSON exported from Settings → About.

@@ -8,12 +8,14 @@ use std::{
 
 use axum::{
     Json,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::StatusCode,
 };
 use mh_acp::{
     ProcessTreeGuard,
-    maintenance::{CodexLoginMode, cli_login_command, cli_upgrade_command, cli_version},
+    maintenance::{
+        CodexLoginMode, cli_login_command, cli_upgrade_command, cli_version, installed_cli_version,
+    },
     platform::prepare_isolated_command,
 };
 use mh_core::AppConfig;
@@ -196,9 +198,16 @@ pub struct SignInInput {
     value: String,
 }
 
+#[derive(Deserialize)]
+pub struct VersionQuery {
+    #[serde(default)]
+    installed_only: bool,
+}
+
 pub async fn version(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<VersionQuery>,
 ) -> ApiResult<Value> {
     let adapter = state
         .switch
@@ -221,6 +230,11 @@ pub async fn version(
                 "This harness is undergoing maintenance.",
             )
         })?;
+    if query.installed_only {
+        return Ok(Json(
+            json!({ "version": { "installed": installed_cli_version(&adapter).await } }),
+        ));
+    }
     let mut version = cli_version(&adapter).await;
     if state.auth.workspace_root.is_some() {
         version.can_upgrade = false;

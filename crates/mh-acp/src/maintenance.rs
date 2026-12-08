@@ -245,19 +245,20 @@ async fn published_agy_version() -> Option<String> {
     parse_version(value.get("version")?.as_str()?)
 }
 
+pub async fn installed_cli_version(adapter: &AdapterConfig) -> Option<String> {
+    let mut command = kind(adapter).and_then(|kind| adapter_binary(adapter, kind))?;
+    command
+        .arg("--version")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    command_output(command)
+        .await
+        .as_deref()
+        .and_then(parse_version)
+}
+
 pub async fn cli_version(adapter: &AdapterConfig) -> CliVersion {
     let kind = kind(adapter);
-    let installed = if let Some(mut command) = kind.and_then(|kind| adapter_binary(adapter, kind)) {
-        command
-            .arg("--version")
-            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-        command_output(command)
-            .await
-            .as_deref()
-            .and_then(parse_version)
-    } else {
-        None
-    };
+    let installed = installed_cli_version(adapter).await;
     let published = match kind {
         Some(CliKind::Agy) => published_agy_version().await,
         Some(kind) => {

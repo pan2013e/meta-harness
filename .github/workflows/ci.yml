@@ -27,7 +27,7 @@ jobs:
       - run: rustup update stable
       - run: rustup component add rustfmt clippy
       - run: node scripts/version.mjs --check
-      - run: node --test desktop/main.test.cjs scripts/update-container.test.mjs scripts/check-container-layers.test.mjs
+      - run: node --test desktop/main.test.cjs scripts/update-container.test.mjs scripts/check-container-layers.test.mjs scripts/test-harness-handshake.test.mjs
       - name: Test the Microsoft Store submission script
         if: runner.os == 'Windows'
         shell: pwsh

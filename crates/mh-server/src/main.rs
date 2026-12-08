@@ -471,7 +471,8 @@ async fn run(
     });
     let internal_mcp_url = format!("http://{bridge_addr}/internal/mcp");
     switch.set_internal_mcp_url(internal_mcp_url).await;
-    let job_scheduler = mh_server::start_scheduled_jobs(state.clone());
+    let job_shutdown = tokio_util::sync::CancellationToken::new();
+    let mut job_scheduler = mh_server::start_scheduled_jobs(state.clone(), job_shutdown.clone());
 
     let scheme = if tls.is_some() { "https" } else { "http" };
     let authority = bind.rsplit_once(':').map_or_else(
@@ -538,7 +539,13 @@ async fn run(
         error = watch_backend_memory(memory_limit) => Err(error),
     };
 
-    job_scheduler.abort();
+    job_shutdown.cancel();
+    if tokio::time::timeout(std::time::Duration::from_secs(65), &mut job_scheduler)
+        .await
+        .is_err()
+    {
+        job_scheduler.abort();
+    }
     info!("shutting down ACP child processes...");
     github.shutdown().await;
     supervisor.shutdown_all().await;

@@ -575,8 +575,8 @@ pub async fn logout(State(state): State<AppState>, req: Request) -> Response {
             .get(&hash)
             .filter(|s| s.login.authority.eq_ignore_ascii_case(authority.as_str()))
             .map(|s| s.login.id.clone())
-            && (devices::revoke(&state.auth, &mut sessions, &hash).is_err()
-                || state.switch.store.delete_job_push_device(&device).is_err())
+            && (state.switch.store.delete_job_push_device(&device).is_err()
+                || devices::revoke(&state.auth, &mut sessions, &hash).is_err())
         {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }

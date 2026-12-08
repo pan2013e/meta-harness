@@ -167,7 +167,6 @@ pub fn build_router(state: AppState) -> Router {
                 .put(proxy_health::update),
         )
         .route("/api/auth/status", get(auth_status))
-        .route("/job-push-worker.js", get(job_push::worker))
         .route(
             "/api/job-push",
             get(job_push::status)
@@ -576,6 +575,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .merge(public_and_authed_api)
+        .route("/job-push-worker.js", get(job_push::worker))
         .route(
             "/port-preview/{port}/{grant}/",
             axum::routing::any(port_preview::forward),

@@ -17,7 +17,7 @@ import { reportInAppError } from "../../inAppNotifications";
 import type { ChatMessage, MemberStatus } from "../../types/api";
 import { Composer, type ComposerPreset } from "./Composer";
 import { DOCTOR_DISMISSAL_KEY, FirstRunDoctor } from "./FirstRunDoctor";
-import { MessageRow } from "./MessageRow";
+import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
@@ -180,6 +180,8 @@ export function ChatPane() {
   const readyCount = probes.filter((p) => chatAdapterAvailable(p, remoteAccess)).length;
   const showDoctor = readyCount === 0 || (!doctorDismissed && projects.length === 0 && sessions.length === 0);
 
+  const [linkedPermissionId] = useState(() => new URLSearchParams(window.location.search).get("job_permission"));
+  const linkedPermission = pendingPermissions.find(permission => permission.request_id === linkedPermissionId);
   const { visibleMessages, repliesByParent, legacySkillsByTurn, replyByTurn, turnsWithQuestion } = useMemo(() => {
     const replies = new Map<string, ChatMessage[]>();
     const legacySkills = new Map<string, string[]>();
@@ -188,7 +190,8 @@ export function ChatPane() {
     const questions = new Set<string>();
     const visible: ChatMessage[] = [];
     for (const m of messages) {
-      if (m.kind === "permission_card" && !pendingIds.has(String(m.metadata.request_id))) continue;
+      if (m.kind === "permission_card" && (m.metadata.request_id === linkedPermission?.request_id ||
+          !pendingIds.has(String(m.metadata.request_id)))) continue;
       if (m.kind === "user_question" && m.metadata.question_state !== "pending") continue;
       // Older sessions stored a chat row for each trajectory page. Steps already show the calls.
       if (m.kind === "activity_pill" && typeof m.metadata.reader === "string" && typeof m.metadata.owner === "string") continue;
@@ -215,7 +218,7 @@ export function ChatPane() {
       }
     }
     return { visibleMessages: visible, repliesByParent: replies, legacySkillsByTurn: legacySkills, replyByTurn: repliesWithTurn, turnsWithQuestion: questions };
-  }, [messages, pendingPermissions]);
+  }, [messages, pendingPermissions, linkedPermission?.request_id]);
 
   const liveTurns = Object.entries(memberStatuses).flatMap(([handle, { status, turnId }]) => {
     const label = LIVE_ACTIVITY_LABELS[status];
@@ -629,6 +632,7 @@ export function ChatPane() {
           )}
 
           {pendingMessage && <PendingMessage message={pendingMessage} />}
+          {linkedPermission && <PermissionInlineCard sessionId={activeSession.id} prompt={linkedPermission} focusOnMount />}
           {activeSession.archived_at == null ? <Composer key={activeSession.id}
             draftPreset={draftPreset?.kind === "quote" && draftPreset.sessionId === activeSession.id ? draftPreset : null}
             onConsumePreset={clearDraftPreset} /> : (

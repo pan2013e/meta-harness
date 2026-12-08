@@ -39,13 +39,16 @@ async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {
             chrono::Utc::now() - chrono::TimeDelta::minutes(2),
         )
         .unwrap();
-    let scheduler = mh_server::start_scheduled_jobs(AppState {
-        switch: Arc::clone(&engine),
-        auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
-        harness_jobs: Default::default(),
-        github: Default::default(),
-        terminals: Default::default(),
-    });
+    let scheduler = mh_server::start_scheduled_jobs(
+        AppState {
+            switch: Arc::clone(&engine),
+            auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
+            harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+    );
     let run = tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             let runs = engine
@@ -141,13 +144,16 @@ async fn expired_job_approval_stops_the_turn_and_keeps_its_workspace() {
             chrono::Utc::now() - chrono::TimeDelta::minutes(2),
         )
         .unwrap();
-    let scheduler = mh_server::start_scheduled_jobs(AppState {
-        switch: Arc::clone(&engine),
-        auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
-        harness_jobs: Default::default(),
-        github: Default::default(),
-        terminals: Default::default(),
-    });
+    let scheduler = mh_server::start_scheduled_jobs(
+        AppState {
+            switch: Arc::clone(&engine),
+            auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
+            harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+    );
     let run = tokio::time::timeout(FIXTURE_TIMEOUT, async {
         loop {
             let runs = engine
@@ -177,5 +183,32 @@ async fn expired_job_approval_stops_the_turn_and_keeps_its_workspace() {
     assert!(!root.join("partial.txt").exists());
     assert!(engine.list_pending_permissions(sid).await.is_empty());
     scheduler.abort();
+    server.abort();
+}
+
+#[tokio::test]
+async fn push_worker_is_public_but_subscription_api_requires_login() {
+    let root = tempfile::tempdir().unwrap();
+    let (base, _, _, server) = start_server_with_root(true, Some(root.path().to_path_buf())).await;
+    let http = reqwest::Client::new();
+    let worker = http
+        .get(format!("{base}/job-push-worker.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(worker.status(), reqwest::StatusCode::OK);
+    assert!(
+        worker.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .contains("javascript")
+    );
+    assert!(worker.text().await.unwrap().contains("notificationclick"));
+    let api = http
+        .get(format!("{base}/api/job-push"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(api.status(), reqwest::StatusCode::UNAUTHORIZED);
     server.abort();
 }

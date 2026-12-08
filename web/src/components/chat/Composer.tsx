@@ -804,8 +804,7 @@ export const Composer = memo(function Composer({
         const settings = parseScheduleCommand(draft, Intl.DateTimeFormat().resolvedOptions().timeZone,
           new Set(Object.keys(state.adapters)));
         await api.saveScheduledJob(state.activeProjectId, settings);
-        clearSentQuotes();
-        setText("");
+        updateComposerDraft(draftKey, current => current.text.trim() === draft ? { text: "" } : {});
         state.setSettingsSection("jobs");
         state.setSettingsOpen(true);
       } catch (error) {

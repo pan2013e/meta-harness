@@ -68,7 +68,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
     <section className="space-y-4 text-xs">
       {!remote && <p className="text-ink-soft">Scheduled jobs run while Meta-Harness is open.</p>}
       <div className="flex flex-wrap items-center gap-2">
-        <Select ariaLabel="Scheduled job" value={selection ?? ""} options={[
+        <Select ariaLabel="Scheduled job" disabled={busy} value={selection ?? ""} options={[
           { value: "", label: "New job" }, ...jobs.map(job => ({ value: job.id, label: job.settings.title })),
         ]} onChange={id => {
           setSelection(id || undefined);
@@ -90,6 +90,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
           setSettings(saved.settings);
         });
       }}>
+        <fieldset disabled={busy} className="grid gap-3">
         <label className="grid gap-1">Title
           <input className="mh-input" required maxLength={120} value={settings.title} onChange={event => field("title", event.target.value)} />
         </label>
@@ -114,7 +115,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
               onChange={event => field("approval_timeout_minutes", event.target.valueAsNumber)} />
           </label>
         </div>
-        <Select ariaLabel="Run the job with" value={target} options={[
+        <Select ariaLabel="Run the job with" disabled={busy} value={target} options={[
           { value: "orchestrator", label: "Orchestrator decides" },
           ...Object.keys(adapters).map(id => ({ value: "adapter:" + id, label: id })),
           ...personas.map(persona => ({ value: "persona:" + persona.handle, label: "@" + persona.handle })),
@@ -141,6 +142,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
           <span>Enabled</span><Switch ariaLabel="Job enabled" checked={settings.enabled} onChange={value => field("enabled", value)} />
         </div>
         <button type="submit" disabled={busy} className="mh-btn-primary justify-self-end">{selection ? "Save job" : "Create job"}</button>
+        </fieldset>
       </form>
       {error && <p role="alert" className="text-neg">{error}</p>}
       {selection && <div>

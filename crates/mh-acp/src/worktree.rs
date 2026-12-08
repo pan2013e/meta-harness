@@ -320,7 +320,13 @@ pub async fn push_scheduled_job_branch(
     ] {
         command.env_remove(key);
     }
-    if !wait_for_git(command, false).await?.status.success() {
+    let pushed = tokio::time::timeout(
+        std::time::Duration::from_secs(45),
+        wait_for_git(command, false),
+    )
+    .await
+    .map_err(|_| AcpError::Timeout("pushing the scheduled job branch".into()))??;
+    if !pushed.status.success() {
         return Err(AcpError::Git(
             "GitHub rejected the scheduled job branch. Check GitHub sign-in and repository access."
                 .into(),

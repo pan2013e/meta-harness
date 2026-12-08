@@ -59,7 +59,8 @@ impl Store {
         let mut query = conn.prepare(
             "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail
              FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
-             WHERE j.project_id = ?1 AND j.id = ?2 ORDER BY r.scheduled_at DESC LIMIT 100",
+             WHERE j.project_id = ?1 AND j.id = ?2 ORDER BY CASE WHEN r.status IN ('queued', 'waiting_for_quota', 'running', 'needs_review')
+                           THEN 0 ELSE 1 END, r.scheduled_at DESC LIMIT 100",
         )?;
         Ok(query
             .query_map(params![project_id, job_id], read_run)?
@@ -70,7 +71,7 @@ impl Store {
         let conn = self.conn()?;
         let deleted = conn.execute(
             "DELETE FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2 AND NOT EXISTS (
-                SELECT 1 FROM scheduled_job_runs WHERE job_id = ?2 AND status IN ('queued', 'waiting_for_quota', 'running', 'needs_review')
+                SELECT 1 FROM scheduled_job_runs WHERE job_id = ?2 AND status IN ('running', 'needs_review')
             )", params![project_id, id])?;
         if deleted == 0 {
             return Err(StoreError::Conflict(
@@ -86,19 +87,24 @@ impl Store {
             "SELECT j.id, j.project_id, j.next_at, j.settings_json, r.id
              FROM scheduled_jobs j JOIN scheduled_job_runs r ON r.job_id = j.id
              WHERE j.enabled = 1 AND r.status IN ('queued', 'waiting_for_quota')
-             ORDER BY r.scheduled_at LIMIT 100",
+             ORDER BY r.scheduled_at",
         )?;
         Ok(query
             .query_map([], |row| Ok((read_job(row)?, row.get(4)?)))?
             .collect::<Result<Vec<_>, _>>()?)
     }
 
-    pub fn claim_scheduled_run(&self, id: &str, now: DateTime<Utc>) -> Result<bool, StoreError> {
+    pub fn claim_scheduled_run(
+        &self,
+        id: &str,
+        settings: &ScheduledJobSettings,
+        now: DateTime<Utc>,
+    ) -> Result<bool, StoreError> {
         Ok(self.conn()?.execute(
             "UPDATE scheduled_job_runs SET status = 'running', started_at = ?2, detail = NULL
              WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota')
-             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND enabled = 1)",
-            params![id, now.timestamp()],
+             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND enabled = 1 AND settings_json = ?3)",
+            params![id, now.timestamp(), serde_json::to_string(settings)?],
         )? == 1)
     }
 
@@ -294,7 +300,38 @@ mod tests {
             .unwrap();
         let runs = store.scheduled_job_runs(&project.id, &job.id).unwrap();
         assert_eq!(runs.len(), 2);
-        assert_eq!(runs[0].status, JobRunStatus::Skipped);
-        assert_eq!(runs[1].status, JobRunStatus::Queued);
+        assert_eq!(runs[0].status, JobRunStatus::Queued);
+        assert_eq!(runs[1].status, JobRunStatus::Skipped);
+        let mut changed = job.settings.clone();
+        changed.quota_reserve_percent.insert("codex".into(), 40);
+        store
+            .save_scheduled_job(&project.id, Some(&job.id), changed.clone(), now)
+            .unwrap();
+        assert!(
+            !store
+                .claim_scheduled_run(&runs[0].id, &job.settings, now)
+                .unwrap()
+        );
+        assert!(
+            store
+                .claim_scheduled_run(&runs[0].id, &changed, now)
+                .unwrap()
+        );
+        store
+            .update_scheduled_run(&runs[0].id, JobRunStatus::NeedsReview, None, None)
+            .unwrap();
+        {
+            let conn = store.conn().unwrap();
+            for index in 0..120 {
+                conn.execute(
+                    "INSERT INTO scheduled_job_runs(id,job_id,scheduled_at,status) VALUES (?1,?2,?3,'skipped')",
+                    params![format!("skip_{index}"), job.id, now.timestamp() + 100_000 + index],
+                ).unwrap();
+            }
+        }
+        assert_eq!(
+            store.scheduled_job_runs(&project.id, &job.id).unwrap()[0].id,
+            runs[0].id
+        );
     }
 }

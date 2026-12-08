@@ -2835,6 +2835,23 @@ impl SwitchEngine {
         Ok(())
     }
 
+    pub async fn expire_scheduled_permission(&self, session_id: &str, request_id: &str) -> bool {
+        let Some(runtime) = self.get_runtime(session_id).await else {
+            return false;
+        };
+        let Some(entry) = runtime.pending_permissions.lock().await.remove(request_id) else {
+            return false;
+        };
+        self.cancel_all_in_session(session_id).await;
+        let _ = entry.tx.send(PermissionResolution::Cancelled);
+        let _ = self.events_tx.send(WsEvent::PermissionResolved {
+            session_id: session_id.into(),
+            request_id: request_id.into(),
+            decision: "cancelled".into(),
+        });
+        true
+    }
+
     pub async fn resolve_permission(
         &self,
         session_id: &str,

@@ -1,8 +1,7 @@
-import { useEffect } from "react";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -502,12 +501,14 @@ function isPendingPermissionView(value: unknown): value is PendingPermissionView
   );
 }
 
-function PermissionInlineCard({
+export function PermissionInlineCard({
   sessionId,
   prompt,
+  focusOnMount = false,
 }: {
   sessionId: string;
   prompt: PendingPermissionView;
+  focusOnMount?: boolean;
 }) {
   const isPending = useChatStore((state) =>
     state.pendingPermissions.some((p) => p.request_id === prompt.request_id)
@@ -528,22 +529,19 @@ function PermissionInlineCard({
       });
   };
 
+  const card = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!isPending || !prompt?.request_id) return;
+    if (!focusOnMount || !isPending || !card.current) return;
+    card.current.focus({ preventScroll: true });
     const url = new URL(window.location.href);
-    if (url.searchParams.get("job_permission") !== prompt.request_id) return;
-    const container = document.getElementById("permission-" + prompt.request_id);
-    if (!container) return;
-    container.scrollIntoView?.({ block: "center" });
-    container.focus({ preventScroll: true });
     url.searchParams.delete("job_permission");
     window.history.replaceState({}, "", url);
-  }, [isPending, prompt?.request_id]);
+  }, [focusOnMount, isPending]);
 
   if (!prompt?.request_id || !isPending) return null;
 
   return (
-    <div id={"permission-" + prompt.request_id} tabIndex={-1} className="px-5 py-1.5">
+    <div ref={card} tabIndex={-1} className="px-5 py-1.5">
       <div className="mx-auto max-w-[50rem] rounded-[10px] border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">

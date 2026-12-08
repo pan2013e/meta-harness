@@ -178,12 +178,12 @@ pub(crate) async fn revoke_device(
         })
         .map(|(hash, _)| hash.clone())
         .ok_or(StatusCode::NOT_FOUND)?;
-    revoke(&state.auth, &mut sessions, &hash)?;
     state
         .switch
         .store
         .delete_job_push_device(&id)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    revoke(&state.auth, &mut sessions, &hash)?;
     Ok(Json(json!({ "revoked":true })))
 }
 

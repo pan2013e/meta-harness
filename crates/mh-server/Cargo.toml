@@ -17,6 +17,8 @@ bench = false
 doc = false
 
 [dependencies]
+base64 = "0.22"
+zip = { version = "9", default-features = false }
 mh-core = { workspace = true }
 mh-store = { workspace = true }
 mh-acp = { workspace = true }

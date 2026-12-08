@@ -411,6 +411,18 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 - The composer and dialogs fit the visible viewport as the mobile keyboard opens. Focused text fields scroll into view when the keyboard covers them.
 - The authenticated startup response includes the initial project and chat snapshot. Recent chats can display an in-memory transcript during revalidation. The composer shows a pending send immediately while workspace setup and routing finish.
 
+#### Native session import and progress monitoring
+
+`GET /api/import/sessions` discovers readable local transcripts in the built-in adapters' active profiles. It supports `adapter`, `profile=default|separate`, `q`, and `include_managed=true`. Codex uses rollout JSONL, Claude Code uses project JSONL, and Antigravity CLI uses readable trajectory logs and the workspace history index when present. Files over 64 MiB and sessions without a readable transcript are excluded. `GET /api/import/sessions/{adapter}/{native_id}/preview` returns recent messages and checks ACP's advertised fork capability without loading the source conversation.
+
+`POST /api/import/sessions` provisions the target with the normal workspace flow. The source reference in `native_session_imports` controls discovery and is never used for native lifecycle operations. The new session, message and trajectory rows, optional fork link, and source cursor are committed together. Forking uses ACP `session/fork` and rejects a returned source ID. Failures create a fresh context and add a chat notice. An imported Git-backed project chat always provisions a dedicated integration checkout.
+
+`GET/PUT /api/sessions/{id}/monitor` reads or saves opt-in monitor settings. `POST /api/sessions/{id}/monitor/refresh` queues a run immediately. The switch schedules a separate, read-only ACP client using the integration checkout, without a roster row, chat reply, routing chain, or worktree of its own. The default cooldown is 60 seconds and the default active-turn heartbeat is 300 seconds. Cancellation invalidates the monitor bridge caller before signalling ACP. Monitor preferences persist across server restarts and archives.
+
+The monitor's bridge allows session, trajectory, Sketchboard, memory and quota inspection plus `status_session_snapshot`, `status_page_read`, `status_page_publish`, and `status_alert_user`. Publish accepts portable relative paths with UTF-8 or base64 file contents, plus optional removals. It requires `index.html` and caps the full snapshot at 2 MiB. Revisions are staged privately, renamed into `<MH_DATA_DIR>/status-pages/<session_id>/rev_<n>/`, and then registered in SQLite. The switch retains the latest 50 revisions and reconciles unpublished or expired directories on startup. Accepted revisions and deduplicated alerts stream as `status_page.updated` and `status_page.alert`.
+
+`GET /api/sessions/{id}/status-page/revisions` returns the history. The `open` and `export` endpoints accept an optional `revision` query parameter. `open` issues a signed grant bound to the login, session, revision, and request authority. `/status-preview/{session_id}/{grant}/{*path}` serves only files in that revision with sandbox and content restrictions. The preview allows local styles, scripts, and relative assets. Its content policy blocks network connections, forms and nested frames. Export embeds text assets in HTML and uses ZIP for sites with binary assets. Status Page files count toward `GET /api/storage` and are removed when the session is deleted.
+
 ### 7.4 Build and versioning
 
 Capture full screenshots in `docs/media/` from the current UI at a minimum of 2880 × 1800 pixels. For offline fixtures and capture commands, see [documentation media](DEVELOPMENT.md#documentation-media).

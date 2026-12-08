@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 26;
+pub const LATEST_SCHEMA_VERSION: i64 = 28;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -635,6 +635,45 @@ pub(crate) fn apply_migrations_through(
                  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
              END;
              INSERT INTO schema_migrations (version) VALUES (26);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 27 && latest_version >= 27 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE native_session_imports (
+                 session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                 adapter_id TEXT NOT NULL,
+                 source_reference TEXT NOT NULL
+             );
+             CREATE INDEX idx_native_import_source
+                 ON native_session_imports(adapter_id, source_reference);
+             INSERT INTO schema_migrations (version) VALUES (27);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 28 && latest_version >= 28 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE session_monitors (
+                 session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+                 enabled INTEGER NOT NULL,
+                 config TEXT NOT NULL
+             );
+             CREATE TABLE status_page_revisions (
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 revision INTEGER NOT NULL CHECK (revision > 0),
+                 bytes INTEGER NOT NULL,
+                 manifest TEXT NOT NULL,
+                 PRIMARY KEY(session_id, revision)
+             );
+             CREATE TABLE status_page_alert_keys (
+                 session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                 dedupe_key TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 PRIMARY KEY(session_id, dedupe_key)
+             );
+             INSERT INTO schema_migrations (version) VALUES (28);
              COMMIT;",
         )?;
     }

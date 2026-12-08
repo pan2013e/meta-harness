@@ -378,10 +378,15 @@ pub async fn list_adapters(
     } else {
         let mut probes = tokio::task::JoinSet::new();
         for (id, adapter) in cfg.adapters.clone() {
-            let supervisor = std::sync::Arc::clone(&state.switch.supervisor);
+            let engine = std::sync::Arc::clone(&state.switch);
+            let workspace_root = state.auth.workspace_root.clone();
             probes.spawn(async move {
-                let catalog = supervisor
-                    .resolve_adapter_catalog(&id, &adapter, query.refresh)
+                let remote_paths = workspace_root
+                    .as_deref()
+                    .map(|root| (&engine.app_paths, root));
+                let catalog = engine
+                    .supervisor
+                    .resolve_adapter_catalog(&id, &adapter, query.refresh, remote_paths)
                     .await;
                 (id, catalog)
             });
@@ -623,7 +628,7 @@ pub async fn list_projects(
     ))
 }
 
-fn visible_projects(
+pub(crate) fn visible_projects(
     state: &AppState,
     include_hidden: bool,
 ) -> Result<Vec<mh_core::Project>, (StatusCode, Json<Value>)> {
@@ -1250,15 +1255,16 @@ async fn provision_session(
     body: CreateSessionRequest,
 ) -> ApiResult<Value> {
     // Finish provisioning or its rollback even if the requesting tab disconnects.
-    tokio::spawn(create_session_workspace(state, project_id, body))
+    tokio::spawn(create_session_workspace(state, project_id, body, None))
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
-async fn create_session_workspace(
+pub(crate) async fn create_session_workspace(
     state: AppState,
     project_id: Option<String>,
     body: CreateSessionRequest,
+    imported: Option<crate::native_import::ImportSource>,
 ) -> ApiResult<Value> {
     let _workspaces = state.switch.workspace_paths_lock.lock().await;
     let cfg = state.switch.config.read().await.clone();
@@ -1304,10 +1310,12 @@ async fn create_session_workspace(
 
     let ready = state.switch.chat_adapter_ids(&cfg).await;
     let mut member_inputs = if let Some(members) = body.members {
-        if let Some(member) = members
-            .iter()
-            .find(|member| !ready.contains(&member.adapter_id))
-        {
+        if let Some(member) = members.iter().find(|member| {
+            !ready.contains(&member.adapter_id)
+                && !imported.as_ref().is_some_and(|source| {
+                    member.handle == source.adapter_id && member.adapter_id == source.adapter_id
+                })
+        }) {
             return Err(unavailable_member_adapter(&member.adapter_id));
         }
         members
@@ -1436,6 +1444,7 @@ async fn create_session_workspace(
         ));
     }
     let want_worktree = ssh
+        || (imported.is_some() && git_workspace)
         || match body.isolation_mode {
             Some(IsolationMode::WorktreePerMember) => true,
             Some(IsolationMode::SharedCwd) => false,
@@ -1515,31 +1524,67 @@ async fn create_session_workspace(
         None
     };
 
-    let created = state.switch.store.create_session_with_members(
-        CreateSessionParams {
-            id: Some(sid.clone()),
-            project_id,
-            title: clean_title,
-            base_branch: integration.as_ref().and_then(|int| int.base_branch.clone()),
-            base_commit_sha: integration.as_ref().map(|int| int.base_commit_sha.clone()),
-            integration_branch: integration.as_ref().map(|int| int.branch.clone()),
-            integration_wt_path: integration
-                .as_ref()
-                .map(|int| dunce::simplified(&int.path).to_string_lossy().into_owned()),
-            isolation_mode: if want_worktree {
-                IsolationMode::WorktreePerMember
-            } else {
-                IsolationMode::SharedCwd
-            },
-            orchestrator_member: orch,
-            confirm_before_dispatch: body.confirm_before_dispatch.unwrap_or(false),
-            max_hops: cfg.switch.max_agent_hops_per_user_turn,
-            permission_policy: body
-                .permission_policy
-                .unwrap_or_else(|| PermissionPolicy::parse(&cfg.switch.default_permission_policy)),
+    let params = CreateSessionParams {
+        id: Some(sid.clone()),
+        project_id,
+        title: clean_title,
+        base_branch: integration.as_ref().and_then(|int| int.base_branch.clone()),
+        base_commit_sha: integration.as_ref().map(|int| int.base_commit_sha.clone()),
+        integration_branch: integration.as_ref().map(|int| int.branch.clone()),
+        integration_wt_path: integration
+            .as_ref()
+            .map(|int| dunce::simplified(&int.path).to_string_lossy().into_owned()),
+        isolation_mode: if want_worktree {
+            IsolationMode::WorktreePerMember
+        } else {
+            IsolationMode::SharedCwd
         },
-        initial_members,
-    );
+        orchestrator_member: orch,
+        confirm_before_dispatch: body.confirm_before_dispatch.unwrap_or(false),
+        max_hops: cfg.switch.max_agent_hops_per_user_turn,
+        permission_policy: body
+            .permission_policy
+            .unwrap_or_else(|| PermissionPolicy::parse(&cfg.switch.default_permission_policy)),
+    };
+    let mut cleanup_adapter = None;
+    let history = if let Some(source) = imported {
+        let native_id = &source.transcript.session.native_id;
+        let fork = state
+            .switch
+            .fork_native_conversation(
+                &params,
+                &root_path,
+                &source.adapter_id,
+                source.adapter.clone(),
+                native_id,
+            )
+            .await;
+        let source_reference =
+            mh_acp::store_profile_session(source.adapter.profile_dir.as_deref(), native_id);
+        let fork_reference = match fork {
+            Ok(reference) => {
+                cleanup_adapter = Some(source.adapter);
+                Some(reference)
+            }
+            Err(error) => {
+                tracing::debug!(adapter = %source.adapter_id, %error, "Native import will use fresh context");
+                None
+            }
+        };
+        Some(mh_store::native_import::ImportHistory {
+            adapter_id: source.adapter_id,
+            source_reference,
+            fork_reference,
+            transcript: source.transcript,
+        })
+    } else {
+        None
+    };
+    let created =
+        state
+            .switch
+            .store
+            .create_session_with_history(params, initial_members, history.as_ref());
     match created {
         Ok((session, members)) => {
             if let Some(workspace) = managed_workspace {
@@ -1551,6 +1596,17 @@ async fn create_session_workspace(
             Ok(Json(json!({ "session": session, "members": members })))
         }
         Err(error) => {
+            if let (Some(adapter), Some(fork)) = (
+                cleanup_adapter,
+                history.and_then(|history| history.fork_reference),
+            ) {
+                mh_acp::supervisor::update_harness_conversations(
+                    &adapter,
+                    mh_acp::supervisor::HarnessConversationAction::Delete,
+                    &[fork],
+                )
+                .await;
+            }
             if managed_workspace.is_none()
                 && let Some(int) = integration
                 && let Err(cleanup) = if ssh {
@@ -1871,6 +1927,7 @@ pub async fn get_session(
     });
     if query.view.as_deref() == Some("chat") {
         detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
+        detail["monitor"] = json!(state.switch.monitor_state(&session_id).await.ok());
     } else {
         detail["context"] = json!(state.switch.compute_session_context(&session_id).await.ok());
     }
@@ -4861,7 +4918,9 @@ fn scan_storage(
     let workspace_recovery_bytes = workspace_recovery_bundles
         .iter()
         .fold(0u64, |total, bundle| total.saturating_add(bundle.bytes));
+    let status_page_bytes = switch.store.status_page_bytes()?;
     let total_bytes = database_bytes
+        .saturating_add(status_page_bytes)
         .saturating_add(active_worktrees_bytes)
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
@@ -4884,6 +4943,7 @@ fn scan_storage(
     }
 
     let storage = StorageSummary {
+        status_page_bytes,
         total_bytes,
         database_bytes,
         active_worktrees_bytes,
@@ -5227,6 +5287,39 @@ pub async fn internal_mcp_handler(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
+    if mh_switch::mcp::is_monitor_caller(&payload.caller) {
+        let Ok(session) = state.switch.store.get_session(&payload.session_id) else {
+            return StatusCode::UNAUTHORIZED.into_response();
+        };
+        if !supplied.is_some_and(|token| crate::auth::tokens_equal(token, &expected))
+            || session.archived_at.is_some()
+            || !state
+                .switch
+                .monitor_caller_active(&payload.session_id, &payload.caller)
+                .await
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if payload.action == "list" {
+            return Json(json!({ "tools": mh_switch::mcp::list_monitor_tools(&session) }))
+                .into_response();
+        }
+        let name = payload.tool_name.as_deref().unwrap_or_default();
+        return match mh_switch::mcp::execute_monitor_tool(
+            &state.switch,
+            &payload.session_id,
+            &payload.caller,
+            name,
+            payload.arguments,
+        )
+        .await
+        {
+            Ok(result) => Json(result).into_response(),
+            Err(error) => {
+                Json(json!({ "isError": true, "error": error.to_string() })).into_response()
+            }
+        };
+    }
     if !supplied.is_some_and(|token| crate::auth::tokens_equal(token, &expected))
         || !state
             .switch

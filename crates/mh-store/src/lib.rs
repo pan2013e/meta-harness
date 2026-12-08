@@ -4,11 +4,13 @@ pub mod error;
 pub mod memory;
 pub mod messages;
 pub mod migrations;
+pub mod native_import;
 mod passkeys;
 pub mod projects;
 pub mod sessions;
 pub mod settings;
 pub mod skills;
+mod status_page;
 pub mod trajectories;
 pub mod whiteboards;
 
@@ -47,6 +49,10 @@ pub struct StartupReconciliation {
 }
 
 impl Store {
+    pub fn database_path(&self) -> Option<&Path> {
+        self.database_path.as_deref()
+    }
+
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()

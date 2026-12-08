@@ -154,6 +154,30 @@ impl SwitchEngine {
         ),
         SwitchError,
     > {
+        self.worker_fs_policy_for_checkout(
+            &session.id,
+            session.isolation_mode,
+            root,
+            cwd,
+            read_only,
+        )
+        .await
+    }
+
+    pub(crate) async fn worker_fs_policy_for_checkout(
+        &self,
+        session_id: &str,
+        isolation_mode: IsolationMode,
+        root: &Path,
+        cwd: &Path,
+        read_only: bool,
+    ) -> Result<
+        (
+            Option<mh_acp::FsIsolationPolicy>,
+            Option<mh_acp::worktree::VerifiedCheckout>,
+        ),
+        SwitchError,
+    > {
         let Some(boundary) = &self.remote_project_root else {
             return Ok((None, None));
         };
@@ -172,7 +196,7 @@ impl SwitchEngine {
             data_dir: self.app_paths.data_dir.clone(),
             worktree_git_dir: None,
         };
-        if session.isolation_mode == IsolationMode::WorktreePerMember
+        if isolation_mode == IsolationMode::WorktreePerMember
             && !mh_acp::ssh_worktrees::is_remote(root)
             && (!read_only || cwd.join(".git").exists())
         {
@@ -184,7 +208,7 @@ impl SwitchEngine {
                 if !read_only {
                     checkout.require_managed_head()?;
                     if !already_isolated {
-                        mh_acp::worktree::isolate_worker_git_branch(cwd, &session.id).await?;
+                        mh_acp::worktree::isolate_worker_git_branch(cwd, session_id).await?;
                     }
                 }
                 let directories = (

@@ -111,6 +111,44 @@ async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
 }
 
 #[tokio::test]
+async fn claude_catalog_uses_acp_model_choices_and_falls_back_when_unavailable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let supervisor = AcpSupervisor::new(300);
+    let profile = tmp.path().join("separate-claude");
+    let mut adapter = AdapterConfig {
+        quota_provider: "claude_local".into(),
+        profile_dir: Some(profile.clone()),
+        ..mock_adapter_config()
+    };
+    let catalog = supervisor
+        .resolve_adapter_catalog("claude", &adapter, false, None)
+        .await;
+    assert!(profile.is_dir());
+    assert_eq!(
+        catalog
+            .models
+            .iter()
+            .map(|m| m.value.as_str())
+            .collect::<Vec<_>>(),
+        ["mock-fast", "mock-pro"],
+    );
+    assert_eq!(catalog.model_details[0].label, "Mock Fast");
+    assert!(catalog.model_details[0].is_default);
+    assert!(catalog.efforts.iter().any(|choice| choice.value == "high"));
+
+    adapter
+        .extra_env
+        .insert("MH_TEST_OMIT_MODELS_FOR".into(), "session/new".into());
+    let refreshed = supervisor
+        .resolve_adapter_catalog("claude", &adapter, true, None)
+        .await;
+    assert_eq!(
+        refreshed.models[0].value,
+        mh_acp::supervisor::builtin_adapter_catalog("claude").models[0].value,
+    );
+}
+
+#[tokio::test]
 async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
     let tmp = tempfile::tempdir().unwrap();
     let command = tmp
@@ -134,7 +172,7 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
     assert!(before[0].installed);
     assert!(!before[0].auth_detected);
     supervisor
-        .resolve_adapter_catalog("antigravity", &adapter, true)
+        .resolve_adapter_catalog("antigravity", &adapter, true, None)
         .await;
     let verified = supervisor.adapter_probe_status(&config).await;
     assert!(verified[0].auth_detected, "{:?}", verified[0]);

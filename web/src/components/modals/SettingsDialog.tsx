@@ -552,6 +552,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       </div>
                       <div className="rounded-[10px] border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-[11px]">Status Page revisions</div>
+                        <div className="font-mono text-sm font-semibold text-ink mt-0.5">
+                          {formatBytes(storageSummary.status_page_bytes ?? 0)}
+                        </div>
+                      </div>
+                      <div className="rounded-[10px] border border-line bg-inset p-3">
                         <div className="text-ink-muted text-[11px]">
                           Active project sessions ({storageSummary.active_worktrees_count})
                         </div>

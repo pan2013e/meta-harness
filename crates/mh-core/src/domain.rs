@@ -648,6 +648,7 @@ pub struct AdapterModelCatalog {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StorageSummary {
+    pub status_page_bytes: u64,
     pub total_bytes: u64,
     pub database_bytes: u64,
     pub active_worktrees_bytes: u64,
@@ -748,6 +749,24 @@ pub struct SessionActivity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEvent {
+    #[serde(rename = "status_page.updated")]
+    StatusPageUpdated {
+        session_id: String,
+        revision: crate::status_page::StatusRevision,
+    },
+    #[serde(rename = "status_page.monitor")]
+    StatusPageMonitor {
+        session_id: String,
+        state: crate::status_page::MonitorState,
+    },
+    #[serde(rename = "status_page.alert")]
+    StatusPageAlert {
+        session_id: String,
+        id: String,
+        severity: crate::status_page::StatusAlertSeverity,
+        title: String,
+        text: String,
+    },
     #[serde(rename = "session.activity_updated")]
     SessionActivityUpdated {
         #[serde(flatten)]

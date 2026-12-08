@@ -57,3 +57,4 @@ pub use worktree::{
     member_worktree_path, promote_session, prune_session_worktree_checkouts,
     prune_session_worktrees, reset_worktree_to_sha, sanitize_ref_component, sync_member_worktree,
 };
+pub mod native_import;

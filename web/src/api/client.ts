@@ -1,4 +1,11 @@
 import type {
+  NativeImportPreview,
+  NativeImportTarget,
+  NativeProfile,
+  NativeSessionCandidate,
+  MonitorConfig,
+  MonitorState,
+  StatusRevision,
   WorkspaceBackend,
   VfsDriverStatus,
   AccessScope,
@@ -97,6 +104,7 @@ export interface MessageSearchResult {
 
 export interface ChatSnapshot {
   session: Session;
+  monitor?: MonitorState | null;
   members: SessionMember[];
   messages?: ChatMessage[];
   permission_rules: PermissionRule[];
@@ -307,6 +315,37 @@ export interface PackageStatus {
 }
 
 export const api = {
+  getMonitor: (id: string, signal?: AbortSignal) =>
+    apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { signal }),
+  setMonitor: (id: string, config: MonitorConfig) =>
+    apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { method: "PUT", body: JSON.stringify(config) }),
+  refreshMonitor: async (id: string) => {
+    await apiRequest(`/api/sessions/${encodeURIComponent(id)}/monitor/refresh`, { method: "POST" });
+  },
+  statusRevisions: (id: string, signal?: AbortSignal) =>
+    apiFetch<{ revisions: StatusRevision[] }>(`/api/sessions/${encodeURIComponent(id)}/status-page/revisions`, { signal }),
+  openStatusPage: (id: string, revision: number, signal?: AbortSignal) =>
+    apiFetch<{ src: string; expires_at: number; revision: number }>(
+      `/api/sessions/${encodeURIComponent(id)}/status-page/open?revision=${revision}`, { signal },
+    ),
+  exportStatusPage: async (id: string, revision: number) =>
+    (await apiRequest(`/api/sessions/${encodeURIComponent(id)}/status-page/export?revision=${revision}`)).blob(),
+  listNativeSessions: (query: URLSearchParams, signal?: AbortSignal) =>
+    apiFetch<{ sessions: NativeSessionCandidate[]; profiles: Record<string, NativeProfile[]>; projects: Project[]; errors: string[] }>(
+      `/api/import/sessions?${query}`, { signal },
+    ),
+  previewNativeSession: (session: NativeSessionCandidate, signal?: AbortSignal) =>
+    apiFetch<NativeImportPreview>(
+      `/api/import/sessions/${encodeURIComponent(session.adapter_id)}/${encodeURIComponent(session.native_id)}/preview?profile=${session.profile}`,
+      { signal },
+    ),
+  importNativeSession: (input: {
+    adapter_id: string; native_id: string; profile: NativeProfile; target: NativeImportTarget;
+    title: string; members: string[]; orchestrator_member: string;
+  }) =>
+    apiFetch<{ session: Session; members: SessionMember[] }>("/api/import/sessions", {
+      method: "POST", body: JSON.stringify(input),
+    }),
   exportSession: async (sessionId: string, format: "json" | "markdown") => {
     const response = await apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`);
     if (!response.ok) throw new ApiError(`Export failed (${response.status})`, response.status);

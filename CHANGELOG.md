@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 1.7.0
+
+Meta-Harness 1.7.0 adds native session import and a background progress monitor, and fixes Claude Code model discovery.
+
+### Install or upgrade
+
+- **Apple Silicon**. Use **Update and Quit** in the desktop app or download the unsigned DMG. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v1.7.0/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64**. Use `ghcr.io/pan2013e/meta-harness:1.7.0` or update your deployment with `node scripts/update-container.mjs 1.7.0`. [Docker deployment guide](https://github.com/pan2013e/meta-harness/blob/v1.7.0/docs/REMOTE.md#update-a-deployment)
+- **Windows x64**. The Microsoft Store update becomes available after certification. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
+
+### Changes
+
+- Discover Claude Code models from the selected profile so Settings and chat offer the choices returned by Claude Code.
+- Import local Codex, Claude Code, and Antigravity CLI sessions into new group chats with searchable history and Turn Steps.
+- Enable a background progress monitor to maintain a versioned Status Page alongside a group chat. Review past revisions, export a page, and receive alerts when the monitor needs your attention.
 - Keep text inserted by **Re-run message**, **Reply**, and **Send selection to chat** in the intended chat draft when switching workspaces.
 
 ## 1.6.0

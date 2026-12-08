@@ -15,6 +15,7 @@ import { trackWorkspaceViewport } from "./components/common/workspaceViewport";
 import { WorkspaceTabs } from "./components/common/WorkspaceTabs";
 
 const QuickOpen = lazy(() => import("./components/modals/QuickOpen").then(({ QuickOpen }) => ({ default: QuickOpen })));
+const ImportSessionModal = lazy(() => import("./components/modals/ImportSessionModal").then(({ ImportSessionModal }) => ({ default: ImportSessionModal })));
 const CommandPalette = lazy(() => import("./components/modals/CommandPalette").then(({ CommandPalette }) => ({ default: CommandPalette })));
 const KeyboardShortcutsModal = lazy(() => import("./components/modals/KeyboardShortcutsModal").then(({ KeyboardShortcutsModal }) => ({ default: KeyboardShortcutsModal })));
 const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
@@ -41,6 +42,7 @@ export function App() {
 }
 
 function AppContent() {
+  const importOpen = useAppStore((state) => state.importModalOpen);
   useEffect(trackWorkspaceViewport, []);
   useEffect(() => {
     if (!window.metaHarnessDesktop || window.metaHarnessDesktop.windowsStore) return;
@@ -289,6 +291,7 @@ function AppContent() {
       </div>
 
       <Suspense fallback={null}>
+        {importOpen && <ImportSessionModal onClose={() => useAppStore.getState().setImportModalOpen(false)} />}
         {quickOpenTarget && <QuickOpen target={quickOpenTarget} onClose={() => setQuickOpenTarget(null)} />}
         {paletteOpen && (
           <CommandPalette

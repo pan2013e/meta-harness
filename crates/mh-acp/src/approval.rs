@@ -40,6 +40,7 @@ pub(crate) fn acp_mode_candidates(
         return match provider {
             "codex_local" => &["read-only"],
             "claude_local" => &["plan", "read-only"],
+            "antigravity_native" => &["plan"],
             _ => &[],
         };
     }

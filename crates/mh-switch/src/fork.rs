@@ -15,6 +15,100 @@ use tracing::warn;
 use crate::{SwitchEngine, SwitchError};
 
 impl SwitchEngine {
+    pub async fn native_fork_available(&self, id: &str, adapter: &mh_core::AdapterConfig) -> bool {
+        let _activity = self
+            .supervisor
+            .adapter_activity(id)
+            .await
+            .read_owned()
+            .await;
+        let cwd = &self.app_paths.workspaces_dir;
+        if tokio::fs::create_dir_all(cwd).await.is_err() {
+            return false;
+        }
+        let Ok((policy, _)) = self
+            .worker_fs_policy_for_checkout("ephemeral", IsolationMode::SharedCwd, cwd, cwd, true)
+            .await
+        else {
+            return false;
+        };
+        self.supervisor
+            .native_fork_available(adapter, cwd, policy)
+            .await
+    }
+
+    pub async fn fork_native_conversation(
+        &self,
+        session: &mh_store::CreateSessionParams,
+        root: &Path,
+        adapter_id: &str,
+        adapter: mh_core::AdapterConfig,
+        native_id: &str,
+    ) -> Result<String, SwitchError> {
+        let session_id = session.id.as_deref().ok_or_else(|| {
+            SwitchError::Validation("The new session must have a workspace identifier.".into())
+        })?;
+        let cwd = session
+            .integration_wt_path
+            .as_deref()
+            .map_or(root, Path::new);
+        let _activity = self
+            .supervisor
+            .adapter_activity(adapter_id)
+            .await
+            .read_owned()
+            .await;
+        let (fs_isolation, _) = self
+            .worker_fs_policy_for_checkout(session_id, session.isolation_mode, root, cwd, true)
+            .await?;
+        let scope = mh_core::AccessScopeSpec {
+            read_only: true,
+            ..Default::default()
+        };
+        let effective_scope = mh_core::EffectiveAccessScope::resolve(&scope, &Default::default())
+            .map_err(|error| SwitchError::Validation(error.to_string()))?;
+        let profile = adapter.profile_dir.clone();
+        let forked = self
+            .supervisor
+            .fork_member(
+                MemberSpawnSpec {
+                    effective_scope,
+                    fs_isolation,
+                    session_id: session_id.to_owned(),
+                    member_handle: adapter_id.to_owned(),
+                    adapter_id: adapter_id.to_owned(),
+                    adapter,
+                    project_root: root.to_owned(),
+                    member_worktree: cwd.to_owned(),
+                    skill_read_roots: Vec::new(),
+                    permission_policy: mh_core::PermissionPolicy::RequireApproval,
+                    existing_acp_session_id: None,
+                    startup_deadline: Some(
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(30),
+                    ),
+                    startup_cancel: None,
+                    extra_env: Vec::new(),
+                    mcp_bridge_spec: None,
+                    orchestrator_mcp_tools: false,
+                    rules: Arc::new(RwLock::new(Vec::new())),
+                },
+                native_id,
+            )
+            .await;
+        self.supervisor.remove_member(session_id, adapter_id).await;
+        let forked = forked?;
+        let reference = mh_acp::store_profile_session(profile.as_deref(), &forked);
+        if forked.eq_ignore_ascii_case(native_id)
+            || self
+                .store
+                .native_session_references(adapter_id)?
+                .contains(&reference)
+        {
+            return Err(mh_acp::AcpError::InvalidSessionFork.into());
+        }
+        Ok(reference)
+    }
+
     pub async fn fork_group_chat(&self, source_id: &str) -> Result<Session, SwitchError> {
         self.fork_group_chat_at(source_id, None).await
     }

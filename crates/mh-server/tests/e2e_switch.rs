@@ -16,6 +16,391 @@ use mh_switch::{SwitchEngine, SwitchError, TurnPurpose, execute_mcp_tool};
 // watchdog latency set their own deadlines.
 const FIXTURE_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[tokio::test]
+async fn native_import_links_only_the_fork_and_preserves_searchable_history() {
+    let (base, switch, server, temp, _) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("source-repo");
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::write(root.join("nested/tracked.txt"), "source remains intact").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let head = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+    let id = "a63f0ac8-5eef-4901-95fd-e5e93b6a53e8";
+    let profile = temp.path().join("codex-profile");
+    let history = profile.join("sessions/2026/12/08");
+    std::fs::create_dir_all(&history).unwrap();
+    let file = history.join(format!("rollout-2026-12-08T10-11-12-{id}.jsonl"));
+    let timestamp = "2026-12-08T10:11:12Z";
+    let records = [
+        json!({"timestamp":timestamp, "type":"session_meta", "payload":{"id":id,"cwd":root.join("nested")}}),
+        json!({"timestamp":timestamp, "type":"event_msg", "payload":{"type":"user_message","message":"Check the import fixture"}}),
+        json!({"timestamp":timestamp, "type":"response_item", "payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Reviewed the fixture"}]}}),
+        json!({"timestamp":timestamp, "type":"response_item", "payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"NativeImportFixtureAnswer"}]}}),
+    ].iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+    std::fs::write(&file, &records).unwrap();
+    switch
+        .config
+        .write()
+        .await
+        .adapters
+        .get_mut("codex")
+        .unwrap()
+        .extra_env
+        .insert("CODEX_HOME".into(), profile.to_string_lossy().into_owned());
+
+    let listing = successful_ssh_json(
+        http.get(format!(
+            "{base}/api/import/sessions?adapter=codex&q=fixtureanswer"
+        ))
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(listing["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(listing["sessions"][0]["new_project_root"], json!(root));
+    let preview = successful_ssh_json(
+        http.get(format!("{base}/api/import/sessions/codex/{id}/preview"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(preview["messages"][0]["created_at"], 1796724672000_i64);
+    assert_eq!(
+        preview["messages"][1]["content"],
+        "NativeImportFixtureAnswer"
+    );
+    assert_eq!(preview["native_fork_available"], true);
+
+    let imported = successful_ssh_json(http.post(format!("{base}/api/import/sessions"))
+        .json(&json!({"adapter_id":"codex","native_id":id,"target":{"kind":"auto"},"members":["codex","claude"]}))
+        .send().await.unwrap()).await;
+    let session = imported["session"]["id"].as_str().unwrap();
+    let linked = switch.store.list_harness_conversations(session).unwrap();
+    assert_eq!(linked.len(), 1);
+    assert_ne!(linked[0].1, id);
+    assert!(
+        switch
+            .store
+            .get_member(session, "codex")
+            .unwrap()
+            .last_seen_msg_seq
+            > 0
+    );
+    assert_eq!(
+        switch
+            .store
+            .get_member(session, "claude")
+            .unwrap()
+            .last_seen_msg_seq,
+        0
+    );
+    assert_ne!(imported["session"]["integration_wt_path"], json!(root));
+    assert_eq!(
+        recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await,
+        head
+    );
+    let messages = switch.store.list_messages(session, None, 10).unwrap();
+    let turn = messages
+        .iter()
+        .find_map(|message| message.turn_id.as_deref())
+        .unwrap();
+    assert_eq!(
+        switch.store.get_trajectory(turn).unwrap().member_handle,
+        "codex"
+    );
+    let results = successful_ssh_json(
+        http.get(format!("{base}/api/search?q=NativeImportFixtureAnswer"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(results["results"][0]["session_id"], session);
+    let hidden = successful_ssh_json(
+        http.get(format!("{base}/api/import/sessions?adapter=codex"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(hidden["sessions"], json!([]));
+    let visible = successful_ssh_json(
+        http.get(format!(
+            "{base}/api/import/sessions?adapter=codex&include_managed=true"
+        ))
+        .send()
+        .await
+        .unwrap(),
+    )
+    .await;
+    assert_eq!(visible["sessions"][0]["already_managed"], true);
+    assert_eq!(
+        visible["sessions"][0]["matched_project"]["id"],
+        imported["session"]["project_id"]
+    );
+
+    switch
+        .config
+        .write()
+        .await
+        .adapters
+        .get_mut("codex")
+        .unwrap()
+        .args
+        .push("--no-fork".into());
+    let copied = successful_ssh_json(
+        http.post(format!("{base}/api/import/sessions"))
+            .json(&json!({"adapter_id":"codex","native_id":id,"target":{"kind":"quick"}}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let quick = copied["session"]["id"].as_str().unwrap();
+    assert!(
+        switch
+            .store
+            .list_harness_conversations(quick)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        switch
+            .store
+            .get_member(quick, "codex")
+            .unwrap()
+            .last_seen_msg_seq,
+        0
+    );
+    assert!(
+        switch
+            .store
+            .list_messages(quick, None, 10)
+            .unwrap()
+            .iter()
+            .any(|message| message.kind == MessageKind::SystemNotice
+                && message.content.contains("fresh conversation"))
+    );
+    for session in [session, quick] {
+        assert!(
+            http.delete(format!("{base}/api/sessions/{session}"))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap(), records);
+    assert_eq!(
+        recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await,
+        head
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn progress_monitor_publishes_silently_and_cancel_revokes_the_run() {
+    let (base, switch, server, _temp, paths) = start_test_server_with_paths().await;
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(
+        http.post(format!("{base}/api/sessions"))
+            .json(&json!({"title":"Monitored chat", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let id = created["session"]["id"].as_str().unwrap();
+    let monitor_url = format!("{base}/api/sessions/{id}/monitor");
+    let status_url = format!("{base}/api/sessions/{id}/status-page");
+    let publish = json!({"summary":"Initial workstream", "files":[
+        {"path":"index.html","content":"<!doctype html><head><link rel=\"stylesheet\" href=\"style.css\"></head><h1>Fixture status</h1><script src=\"main.js\"></script>"},
+        {"path":"style.css","content":"h1 { font-weight: normal }"},
+        {"path":"main.js","content":"document.title = 'Fixture status';"}
+    ]});
+    let prefs = |focus: String| {
+        json!({
+            "enabled":true,"adapter_id":"codex","cooldown_secs":86400,
+            "custom_instructions":focus,
+        })
+    };
+    let directive = format!("[MOCK:MCP tool=status_page_publish args={publish}]");
+    assert!(
+        http.put(&monitor_url)
+            .json(&prefs(directive.clone()))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let monitor: Value = http
+                .get(&monitor_url)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_ne!(monitor["phase"], "error", "{monitor}");
+            if switch.store.status_revision(id, None).unwrap().is_some()
+                && monitor["phase"] == "idle"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(switch.store.list_messages(id, None, 10).unwrap().is_empty());
+    assert!(
+        switch
+            .store
+            .list_harness_conversations(id)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        switch.store.list_members(id).unwrap().len(),
+        created["members"].as_array().unwrap().len()
+    );
+    let opened = successful_ssh_json(
+        http.get(format!("{status_url}/open?revision=1"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let src = opened["src"].as_str().unwrap();
+    let response = http.get(format!("{base}{src}")).send().await.unwrap();
+    assert!(response.status().is_success());
+    let policy = response.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("sandbox allow-scripts") && policy.contains("connect-src 'none'"));
+    assert!(response.text().await.unwrap().contains("Fixture status"));
+    let css = src.replace("index.html", "style.css");
+    assert_eq!(
+        http.get(format!("{base}{css}"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "h1 { font-weight: normal }"
+    );
+    assert_eq!(
+        http.get(format!("{base}{}", src.replace("index.html", "missing.js")))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
+
+    let export = http
+        .get(format!("{status_url}/export?revision=1"))
+        .send()
+        .await
+        .unwrap();
+    let export = export.error_for_status().unwrap().text().await.unwrap();
+    assert!(export.contains("data:text/css") && export.contains("data:application/javascript"));
+    let storage = successful_ssh_json(
+        http.get(format!("{base}/api/storage"))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(storage["storage"]["status_page_bytes"].as_u64().unwrap() > 0);
+
+    assert_eq!(
+        http.post(format!("{monitor_url}/refresh"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::ACCEPTED
+    );
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while switch.store.status_revision(id, Some(2)).unwrap().is_none() {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let before = switch.store.status_revisions(id).unwrap().len();
+    let sleepy = format!("[MOCK:SLEEP ms=60000] {directive}");
+    assert!(
+        http.put(&monitor_url)
+            .json(&prefs(sleepy))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let monitor: Value = http
+                .get(&monitor_url)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if monitor["phase"] == "updating" && switch.supervisor.session_has_acp_clients(id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        http.post(format!("{base}/api/sessions/{id}/cancel"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        while switch.supervisor.session_has_acp_clients(id) {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(switch.store.status_revisions(id).unwrap().len(), before);
+    assert_eq!(
+        switch.monitor_state(id).await.unwrap().phase,
+        mh_core::status_page::MonitorPhase::Paused
+    );
+    assert!(
+        http.delete(format!("{base}/api/sessions/{id}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(!paths.data_dir.join("status-pages").join(id).exists());
+    assert_eq!(switch.store.status_page_bytes().unwrap(), 0);
+    server.abort();
+}
+
 async fn successful_ssh_json(response: reqwest::Response) -> Value {
     let status = response.status();
     let body: Value = response.json().await.unwrap();

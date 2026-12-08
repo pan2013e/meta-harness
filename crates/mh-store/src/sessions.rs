@@ -74,6 +74,15 @@ impl Store {
         params_in: CreateSessionParams,
         initial_members: Vec<CreateSessionMember>,
     ) -> Result<(Session, Vec<SessionMember>), StoreError> {
+        self.create_session_with_history(params_in, initial_members, None)
+    }
+
+    pub fn create_session_with_history(
+        &self,
+        params_in: CreateSessionParams,
+        initial_members: Vec<CreateSessionMember>,
+        import: Option<&crate::native_import::ImportHistory>,
+    ) -> Result<(Session, Vec<SessionMember>), StoreError> {
         let now = now_millis();
         let id = params_in
             .id
@@ -134,6 +143,15 @@ impl Store {
                 )?;
             }
             members.push(Self::read_member(&tx, &id, &row.handle)?);
+        }
+        if let Some(import) = import {
+            import.write(&tx, &id)?;
+            if let Some(source) = members
+                .iter_mut()
+                .find(|member| member.handle == import.adapter_id)
+            {
+                *source = Self::read_member(&tx, &id, &source.handle)?;
+            }
         }
         let session = read_session(&tx, &id)?;
         tx.commit()?;
@@ -760,6 +778,7 @@ impl Store {
              WHERE id = ?1 AND forked_from IS NULL AND NOT EXISTS (
                  SELECT 1 FROM removed_session_members WHERE session_id = ?1 AND handle = ?2
              )
+             AND NOT EXISTS (SELECT 1 FROM native_session_imports WHERE session_id = ?1)
              ON CONFLICT(session_id, handle) DO NOTHING
              RETURNING session_id, handle, adapter_id, display_name, role, persona_prompt,
                        worktree_branch, worktree_path, acp_session_id, active_model, active_effort,

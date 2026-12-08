@@ -444,6 +444,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             <MessageSquarePlus className="h-3.5 w-3.5 text-brand-ink" />
             <span>New</span>
           </button>
+          <button type="button" title="Import harness session" aria-label="Import harness session"
+            className="mh-btn-ghost h-7 shrink-0 px-2"
+            onClick={() => { useAppStore.getState().setImportModalOpen(true); onNavigate?.(); }}>
+            <Download className="h-3.5 w-3.5" />
+          </button>
         </div>
         <div className="space-y-0.5">
           {activeSessions.map((s) => {

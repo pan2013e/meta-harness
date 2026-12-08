@@ -62,7 +62,7 @@ fn error(status: StatusCode, message: impl Into<String>) -> (StatusCode, Json<Va
     (status, Json(json!({ "error": message.into() })))
 }
 
-fn managed_profile(data_dir: &Path, id: &str) -> Option<PathBuf> {
+pub(crate) fn managed_profile(data_dir: &Path, id: &str) -> Option<PathBuf> {
     (!id.is_empty()
         && id
             .bytes()

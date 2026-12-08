@@ -60,6 +60,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
       .map((session) => [session.id, session]));
     const actions: Command[] = [
       { id: "new", label: "New chat", run: state.startSessionDraft },
+      { id: "import", label: "Import native harness session…", run: () => state.setImportModalOpen(true) },
       { id: "open", label: "Open project", run: state.openProjectWithNativeOrModal },
       { id: "memory", label: "Project Memory", run: () => state.setMemoryModalOpen(true) },
       ...(onOpenShortcuts ? [{ id: "shortcuts", label: "Keyboard shortcuts", kbd: "?", run: onOpenShortcuts }] : []),

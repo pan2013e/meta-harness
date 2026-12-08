@@ -17,7 +17,9 @@ use tokio::sync::{Mutex, RwLock, watch};
 use tracing::{debug, info};
 
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, PermissionResolution};
-use crate::client::{AcpClient, PromptTextOutput, TurnStreamListener};
+use crate::client::{
+    AcpClient, PromptTextOutput, TurnStreamListener, find_option_by_category_or_id,
+};
 use crate::platform::{
     ProcessTreeGuard, cli_process, find_cli_binary, prepare_isolated_command, resolve_command,
 };
@@ -134,11 +136,12 @@ struct CachedCatalog {
     profile_dir: Option<PathBuf>,
     catalog: AdapterModelCatalog,
     agy_auth: Option<AgyProfileAuth>,
+    retry_soon: bool,
 }
 
 impl CachedCatalog {
     fn is_current(&self, adapter: &AdapterConfig) -> bool {
-        let ttl = if self.agy_auth == Some(AgyProfileAuth::Unavailable) {
+        let ttl = if self.retry_soon || self.agy_auth == Some(AgyProfileAuth::Unavailable) {
             Duration::from_secs(30)
         } else {
             Duration::from_secs(600)
@@ -216,7 +219,12 @@ impl AcpSupervisor {
         let session_id = spec.session_id.clone();
         let member_handle = spec.member_handle.clone();
         let managed = self
-            .setup_member(spec, Arc::new(EphemeralCallbacks), Some(source), false)
+            .setup_member(
+                spec,
+                Arc::new(EphemeralCallbacks::default()),
+                Some(source),
+                false,
+            )
             .await?;
         let forked = managed
             .client
@@ -227,6 +235,67 @@ impl AcpSupervisor {
             .ok_or(AcpError::InvalidSessionFork);
         self.retire_member(&session_id, &member_handle).await;
         forked
+    }
+
+    pub async fn run_monitor_prompt(
+        &self,
+        mut spec: MemberSpawnSpec,
+        mut cancel: watch::Receiver<u64>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        prompt: &str,
+        allows_tool: fn(&str) -> bool,
+    ) -> Result<(), AcpError> {
+        let session = spec.session_id.clone();
+        let caller = spec.member_handle.clone();
+        spec.startup_cancel = Some(cancel.clone());
+        let result = async {
+            let managed = self
+                .get_or_spawn(
+                    spec,
+                    Arc::new(EphemeralCallbacks {
+                        allows_tool: Some(allows_tool),
+                    }),
+                )
+                .await?;
+            let client = &managed.client;
+            *managed.active_turn_id.write().await = Some(caller.clone());
+            let execution = async {
+                client.apply_monitor_read_only_mode().await?;
+                let (applied_model, applied_effort) =
+                    client.apply_model_and_effort(model, effort, None).await;
+                if (model.is_some() && applied_model.is_none())
+                    || (effort.is_some() && applied_effort.is_none())
+                {
+                    return Err(AcpError::ProcessExited(
+                        "The monitor model or reasoning effort is unavailable.".into(),
+                    ));
+                }
+                managed
+                    .prompt(
+                        &caller,
+                        prompt,
+                        &[],
+                        Arc::new(NoopStreamListener),
+                        Arc::new(TurnActivity::default()),
+                    )
+                    .await?;
+                Ok(())
+            };
+            tokio::select! {
+                biased;
+                _ = cancel.changed() => {
+                    let _ = tokio::time::timeout(Duration::from_millis(200), client.cancel()).await;
+                    Err(AcpError::Cancelled)
+                }
+                result = tokio::time::timeout(Duration::from_secs(180), execution) => {
+                    result.map_err(|_| AcpError::Timeout("Progress monitor".into()))?
+                }
+            }
+        }
+        .await;
+        self.remove_member(&session, &caller).await;
+        result
     }
 
     pub async fn resume_forked_member(
@@ -741,6 +810,39 @@ impl AcpSupervisor {
         adapter: &AdapterConfig,
         prompt: EphemeralPrompt<'_>,
     ) -> Result<String, AcpError> {
+        self.run_ephemeral(adapter, prompt, false)
+            .await
+            .map(|result| result.0)
+    }
+
+    pub async fn native_fork_available(
+        &self,
+        adapter: &AdapterConfig,
+        cwd: &Path,
+        fs_isolation: Option<crate::FsIsolationPolicy>,
+    ) -> bool {
+        self.run_ephemeral(
+            adapter,
+            EphemeralPrompt {
+                cwd,
+                effort: None,
+                prompt_text: "",
+                timeout: Duration::from_secs(8),
+                read_only: true,
+                fs_isolation,
+            },
+            true,
+        )
+        .await
+        .is_ok_and(|(_, fork)| fork)
+    }
+
+    async fn run_ephemeral(
+        &self,
+        adapter: &AdapterConfig,
+        prompt: EphemeralPrompt<'_>,
+        initialize_only: bool,
+    ) -> Result<(String, bool), AcpError> {
         let EphemeralPrompt {
             cwd,
             effort,
@@ -791,7 +893,7 @@ impl AcpSupervisor {
             adapter_outbound_proxy: adapter.outbound_proxy.clone(),
             adapter_identity_env: crate::profile::adapter_identity_env(adapter),
         };
-        let callbacks = Arc::new(EphemeralCallbacks);
+        let callbacks = Arc::new(EphemeralCallbacks::default());
         #[cfg(target_os = "linux")]
         let scope = crate::signal_scope::workers_scoped()
             .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
@@ -810,7 +912,13 @@ impl AcpSupervisor {
         .await?;
         let listener = Arc::new(NoopStreamListener);
         let res = tokio::time::timeout(timeout, async {
-            client.initialize().await?;
+            let init = client.initialize().await?;
+            let fork = &init.agent_capabilities.session_capabilities["fork"];
+            let fork = init.agent_capabilities.load_session
+                && (fork.is_object() || fork.as_bool() == Some(true));
+            if initialize_only {
+                return Ok((String::new(), fork));
+            }
             client.new_session(cwd, Vec::new()).await?;
             if read_only
                 && let Some(provider) =
@@ -826,7 +934,7 @@ impl AcpSupervisor {
             let (_, out) = client
                 .prompt("ephemeral_title", prompt_text, listener)
                 .await?;
-            Ok::<String, AcpError>(out.final_text)
+            Ok::<_, AcpError>((out.final_text, fork))
         })
         .await;
         client.shutdown().await;
@@ -995,14 +1103,13 @@ impl AcpSupervisor {
         }
     }
 
-    /// Resolves live model + reasoning effort metadata for an adapter (querying
-    /// `codex app-server --stdio` `model/list` on Codex and caching for 10 minutes),
-    /// falling back cleanly to `builtin_adapter_catalog`.
+    /// Resolves and caches model choices for the selected harness profile.
     pub async fn resolve_adapter_catalog(
         &self,
         adapter_id: &str,
         adapter: &AdapterConfig,
         refresh: bool,
+        remote_paths: Option<(&mh_core::AppPaths, &Path)>,
     ) -> AdapterModelCatalog {
         {
             let cache = self.catalog_cache.lock().await;
@@ -1016,6 +1123,7 @@ impl AcpSupervisor {
 
         let mut catalog = builtin_adapter_catalog(adapter_id);
         let mut agy_auth = None;
+        let mut retry_soon = false;
         let Ok(_activity) = self.adapter_activity(adapter_id).await.try_read_owned() else {
             return catalog;
         };
@@ -1048,6 +1156,21 @@ impl AcpSupervisor {
                         supported_efforts: catalog.efforts.clone(),
                     },
                 );
+            }
+        }
+        if adapter.quota_provider == "claude_local" && adapter.enabled {
+            if let Ok(Some(live)) = probe_claude_catalog(
+                adapter,
+                adapter_id,
+                catalog.default_context_window,
+                remote_paths,
+            )
+            .await
+            {
+                catalog = live;
+            } else {
+                debug!(adapter_id, "Claude model catalog unavailable");
+                retry_soon = true;
             }
         }
         if adapter.quota_provider == "google_local"
@@ -1087,6 +1210,7 @@ impl AcpSupervisor {
                 profile_dir: adapter.profile_dir.clone(),
                 catalog: catalog.clone(),
                 agy_auth,
+                retry_soon,
             },
         );
         catalog
@@ -1173,6 +1297,117 @@ impl AcpSupervisor {
     }
 }
 
+async fn probe_claude_catalog(
+    adapter: &AdapterConfig,
+    adapter_id: &str,
+    default_context_window: u64,
+    remote_paths: Option<(&mh_core::AppPaths, &Path)>,
+) -> Result<Option<AdapterModelCatalog>, AcpError> {
+    let (command, mut args) = resolve_adapter_command(adapter)?;
+    let temp = tempfile::tempdir()?;
+    let cwd = dunce::canonicalize(temp.path())?;
+    let mut env: Vec<_> = adapter
+        .extra_env
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    crate::profile::apply_profile(adapter, &command, &mut args, &mut env).await?;
+    env.extend(crate::profile::adapter_network_and_identity_env(adapter));
+    let fs_isolation = remote_paths.map(|(paths, root)| crate::FsIsolationPolicy {
+        read_only_workspace: true,
+        workspace_root: cwd.clone(),
+        workspace_boundaries: vec![root.to_path_buf(), paths.workspaces_dir.clone()],
+        writable_worktree: None,
+        git_common_dir: None,
+        allowed_profile_dir: crate::profile::worker_profile_dir(adapter, &command, &env),
+        ssh_config_dir: None,
+        data_dir: paths.data_dir.clone(),
+        worktree_git_dir: None,
+        worker_git: None,
+        github: None,
+        tool_cache: None,
+    });
+    #[cfg(target_os = "linux")]
+    let scope = fs_isolation
+        .is_some()
+        .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
+        .transpose()?
+        .map(Arc::new);
+    let client = AcpClient::spawn_in_scope(
+        &command,
+        &args,
+        &cwd,
+        &env,
+        catalog_probe_context(adapter, adapter_id, &cwd, fs_isolation),
+        Arc::new(EphemeralCallbacks::default()),
+        #[cfg(target_os = "linux")]
+        scope.as_ref(),
+    )
+    .await?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        client.initialize().await?;
+        client.new_session(&cwd, Vec::new()).await?;
+        let options = client.config_options.read().await;
+        Ok::<_, AcpError>(claude_catalog(&options, adapter_id, default_context_window))
+    })
+    .await;
+    client.shutdown().await;
+    result.map_err(|_| AcpError::Timeout("Claude model discovery".into()))?
+}
+
+fn claude_catalog(
+    options: &[DiscoveredConfigOption],
+    adapter_id: &str,
+    default_context_window: u64,
+) -> Option<AdapterModelCatalog> {
+    let model = find_option_by_category_or_id(options, &["model"], &["model"])?;
+    if model.choices.is_empty() {
+        return None;
+    }
+    let efforts: Vec<_> = find_option_by_category_or_id(
+        options,
+        &["thought_level", "reasoning_effort"],
+        &["reasoning_effort", "thought_level", "effort"],
+    )
+    .into_iter()
+    .flat_map(|option| &option.choices)
+    .filter(|choice| choice.value != "default")
+    .cloned()
+    .collect();
+    // The picker already exposes the harness default as an unset model preference.
+    let models: Vec<_> = model
+        .choices
+        .iter()
+        .filter(|choice| choice.value != "default")
+        .cloned()
+        .collect();
+    let model_details = models
+        .iter()
+        .map(|choice| {
+            let is_default = model.current_value.as_deref() == Some(choice.value.as_str());
+            ModelChoiceDetail {
+                value: choice.value.clone(),
+                label: choice.label.clone(),
+                description: String::new(),
+                is_default,
+                default_effort: None,
+                supported_efforts: if is_default {
+                    efforts.clone()
+                } else {
+                    Vec::new()
+                },
+            }
+        })
+        .collect();
+    Some(AdapterModelCatalog {
+        adapter_id: adapter_id.to_string(),
+        models,
+        model_details,
+        efforts,
+        default_context_window,
+    })
+}
+
 async fn probe_agy_profile_catalog(
     adapter: &AdapterConfig,
     adapter_id: &str,
@@ -1188,27 +1423,13 @@ async fn probe_agy_profile_catalog(
     crate::profile::apply_profile(adapter, command, &mut args, &mut env).await?;
     env.extend(crate::profile::adapter_network_and_identity_env(adapter));
     let cwd = temp.path();
-    let context = MemberBrokerContext {
-        effective_scope: Default::default(),
-        fs_isolation: None,
-        session_id: "catalog".into(),
-        member_handle: adapter_id.into(),
-        project_root: cwd.to_path_buf(),
-        member_worktree: cwd.to_path_buf(),
-        skill_read_roots: Arc::new(RwLock::new(Vec::new())),
-        permission_policy: PermissionPolicy::RequireApproval,
-        active_turn_id: Arc::new(RwLock::new(None)),
-        rules: Arc::new(RwLock::new(Vec::new())),
-        adapter_outbound_proxy: adapter.outbound_proxy.clone(),
-        adapter_identity_env: crate::profile::adapter_identity_env(adapter),
-    };
     let client = AcpClient::spawn(
         command,
         &args,
         cwd,
         &env,
-        context,
-        Arc::new(EphemeralCallbacks),
+        catalog_probe_context(adapter, adapter_id, cwd, None),
+        Arc::new(EphemeralCallbacks::default()),
     )
     .await?;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
@@ -1236,6 +1457,28 @@ async fn probe_agy_profile_catalog(
         crate::antigravity::model_catalog(&rows, adapter_id)
     });
     Ok(catalog)
+}
+
+fn catalog_probe_context(
+    adapter: &AdapterConfig,
+    adapter_id: &str,
+    cwd: &Path,
+    fs_isolation: Option<crate::FsIsolationPolicy>,
+) -> MemberBrokerContext {
+    MemberBrokerContext {
+        effective_scope: Default::default(),
+        fs_isolation,
+        session_id: "catalog".into(),
+        member_handle: adapter_id.into(),
+        project_root: cwd.to_path_buf(),
+        member_worktree: cwd.to_path_buf(),
+        skill_read_roots: Arc::new(RwLock::new(Vec::new())),
+        permission_policy: PermissionPolicy::RequireApproval,
+        active_turn_id: Arc::new(RwLock::new(None)),
+        rules: Arc::new(RwLock::new(Vec::new())),
+        adapter_outbound_proxy: adapter.outbound_proxy.clone(),
+        adapter_identity_env: crate::profile::adapter_identity_env(adapter),
+    }
 }
 
 fn format_effort_label(val: &str) -> String {
@@ -1780,10 +2023,16 @@ fn read_codex_configured_model(profile: Option<&Path>) -> Option<String> {
         .map(str::to_string)
 }
 
-struct EphemeralCallbacks;
+#[derive(Default)]
+struct EphemeralCallbacks {
+    allows_tool: Option<fn(&str) -> bool>,
+}
 
 #[async_trait]
 impl BrokerCallbacks for EphemeralCallbacks {
+    fn may_auto_approve_switch_tool(&self, tool: &str) -> bool {
+        self.allows_tool.is_some_and(|allows| allows(tool))
+    }
     async fn request_user_permission(
         &self,
         prompt: PendingPermissionView,
@@ -1952,6 +2201,53 @@ pub fn build_mcp_bridge_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_catalog_preserves_acp_model_ids_and_handles_harness_defaults() {
+        let response = serde_json::from_value(json!({
+            "sessionId": "test",
+            "configOptions": [{
+                "id": "model",
+                "category": "model",
+                "currentValue": "default",
+                "options": [
+                    {"value": "default", "name": "Default"},
+                    {"value": "opus", "name": "Opus"},
+                    {"value": "sonnet[1m]", "name": "Sonnet (1M context)"}
+                ]
+            }, {
+                "id": "effort",
+                "currentValue": "default",
+                "options": ["default", "high", "max"]
+            }]
+        }))
+        .unwrap();
+        let options = crate::protocol::parse_new_session_options(&response);
+        let catalog = claude_catalog(&options, "claude", 200_000).unwrap();
+
+        assert_eq!(catalog.models.len(), 2);
+        assert_eq!(catalog.models[0].value, "opus");
+        assert_eq!(catalog.models[1].value, "sonnet[1m]");
+        assert!(catalog.model_details.iter().all(|model| !model.is_default));
+        assert_eq!(catalog.efforts.len(), 2);
+        assert_eq!(catalog.efforts[1].value, "max");
+    }
+
+    #[test]
+    fn claude_catalog_accepts_legacy_acp_model_state() {
+        let response = serde_json::from_value(json!({
+            "sessionId": "test",
+            "models": {
+                "currentModelId": "sonnet",
+                "availableModels": [{"modelId": "sonnet", "name": "Sonnet"}]
+            }
+        }))
+        .unwrap();
+        let options = crate::protocol::parse_new_session_options(&response);
+        let catalog = claude_catalog(&options, "claude", 200_000).unwrap();
+        assert_eq!(catalog.models[0].value, "sonnet");
+        assert!(catalog.model_details[0].is_default);
+    }
 
     #[tokio::test]
     async fn forgetting_a_deleted_session_releases_its_closed_entry() {

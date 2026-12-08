@@ -23,6 +23,19 @@ pub(super) async fn serve() -> FixtureResult {
         "<!doctype html><title>Preview</title><h1>Browser test preview</h1>",
     )?;
     mh_acp::worktree::init_git_repo(&project).await?;
+    let history = root.join("codex-profile/sessions");
+    std::fs::create_dir_all(&history)?;
+    let native_id = "c584a897-4c09-481b-b6ba-087532bd4501";
+    let native_time = "2026-12-08T10:00:00Z";
+    std::fs::write(
+        history.join(format!("rollout-{native_id}.jsonl")),
+        [
+            json!({"type":"session_meta","timestamp":native_time,"payload":{"id":native_id,"cwd":project}}),
+            json!({"type":"event_msg","timestamp":native_time,"payload":{"type":"user_message","message":"Review the native fixture"}}),
+            json!({"type":"response_item","timestamp":native_time,"payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Read the fixture"}]}}),
+            json!({"type":"response_item","timestamp":native_time,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Native fixture history is ready."}]}}),
+        ].iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n"),
+    )?;
 
     let paths = AppPaths {
         config_dir: root.join("config"),
@@ -41,6 +54,17 @@ pub(super) async fn serve() -> FixtureResult {
                         command: executable.to_string_lossy().into_owned(),
                         args: vec!["mock-agent".into()],
                         quota_provider: "manual".into(),
+                        extra_env: BTreeMap::from([if id == "codex" {
+                            (
+                                "CODEX_HOME".into(),
+                                root.join("codex-profile").to_string_lossy().into_owned(),
+                            )
+                        } else {
+                            (
+                                "CLAUDE_CONFIG_DIR".into(),
+                                root.join("claude-profile").to_string_lossy().into_owned(),
+                            )
+                        }]),
                         ..Default::default()
                     },
                 )

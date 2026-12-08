@@ -3,10 +3,13 @@ pub mod error;
 mod fork;
 mod git_checks;
 pub mod mcp;
+mod monitor;
 pub mod orchestrator;
 pub mod router;
 pub mod skills;
+mod status_page;
 mod workspace;
+pub use status_page::{status_mime, status_path};
 
 pub use agent_github::AgentGitHubAccessState;
 pub use error::SwitchError;

@@ -81,6 +81,22 @@ Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F`
 
 **New** and `/new` open a draft tab. Meta-Harness keeps the draft input when you switch tabs. Closing the draft tab clears its input. The chat appears in the sidebar after the first message is sent.
 
+### Import a native harness session
+
+Choose **Import harness session** beside **New**, or run **Import native harness session…** in the command palette. Search by title, message, or folder. The picker starts with the active Codex, Claude Code, and Antigravity CLI profiles. Select a harness to choose another saved profile. Use **Show already imported** to include history already associated with a Meta-Harness chat.
+
+Select a transcript to inspect recent messages and Turn Steps. Choose the matched project, register the recorded folder or Git root, choose another existing project, or create a Quick Session. In a container, the recorded folder must be under the shared workspace to register or match it automatically. Choose the roster and orchestrator, then select **Import Session**.
+
+The import creates a separate chat with searchable messages and their recorded timestamps. The source harness uses a separate native fork when its ACP driver can create one. If the chat reports that it copied the transcript, the source member will receive that history in its first turn. Select the profile used for import to resume a native fork. Archive and delete only manage native conversations created for the imported chat. Antigravity import uses its readable CLI history logs. Conversations without readable transcripts are unavailable in the picker.
+
+### Generate a Status Page
+
+Open **Status Page** from a group chat and choose **Enable Monitor**. The selected harness reads chat progress and the integration checkout and consumes that harness's normal subscription quota. It keeps its work outside the chat timeline and stores published pages in the app data directory.
+
+The monitor reacts to new messages, finished turns, integration changes, and check results. **Monitor settings** controls the model, reasoning effort, focus instructions, cooldown, and heartbeat during active turns. **Refresh** runs the monitor immediately when enabled. **Stop All** pauses it until a new user message or a manual refresh. Disabling or archiving stops it. Restoring an archived chat resumes an enabled monitor.
+
+Use the revision menu to browse up to 50 saved snapshots. **Open in new tab** opens a short-lived preview. **Export HTML** downloads a standalone page or a ZIP when it includes binary assets. Deleting the chat removes its status history. Status pages count toward **Settings → Storage & Data**.
+
 ---
 
 ## 2. Multi-Agent Group Chat & Routing

@@ -806,6 +806,7 @@ pub struct SwitchEngine {
     pub(crate) open_shells: OnceLock<crate::workspace::OpenShellCheck>,
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
+    pub(crate) monitor: crate::monitor::MonitorManager,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
     runtime_generation: AtomicU64,
 }
@@ -887,6 +888,7 @@ impl SwitchEngine {
             open_shells: OnceLock::new(),
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
+            monitor: Default::default(),
             runtimes: Mutex::new(HashMap::new()),
             runtime_generation: AtomicU64::new(0),
         });
@@ -989,8 +991,9 @@ impl SwitchEngine {
         Ok(())
     }
 
-    pub async fn set_internal_mcp_url(&self, url: String) {
+    pub async fn set_internal_mcp_url(self: &Arc<Self>, url: String) {
         *self.internal_mcp_url.write().await = url;
+        self.start_monitors();
     }
 
     pub fn member_bridge_token(&self, session_id: &str, member: &str) -> String {
@@ -1096,6 +1099,11 @@ impl SwitchEngine {
                 engine.runtime_generation.fetch_add(1, Ordering::Release);
             }
             engine.supervisor.forget_session(&id).await;
+            if result.is_ok()
+                && let Err(error) = engine.cleanup_status_pages(&id)
+            {
+                warn!(session_id = id, %error, "Could not clean up status-page files");
+            }
             result
         })
         .await
@@ -3165,6 +3173,7 @@ impl SwitchEngine {
     }
 
     pub async fn cancel_all_in_session(&self, session_id: &str) {
+        self.stop_monitor(session_id).await;
         let rt = {
             let runtimes = self.runtimes.lock().await;
             let Some(rt) = runtimes.get(session_id) else {

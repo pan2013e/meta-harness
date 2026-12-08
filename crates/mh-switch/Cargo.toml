@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64 = "0.22"
+tempfile = { workspace = true }
 mh-core = { workspace = true }
 mh-store = { workspace = true }
 mh-acp = { workspace = true }
@@ -19,6 +21,3 @@ async-trait = { workspace = true }
 dunce = { workspace = true }
 hex = { workspace = true }
 ring = "0.17"
-
-[dev-dependencies]
-tempfile = { workspace = true }

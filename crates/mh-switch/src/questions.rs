@@ -32,6 +32,24 @@ struct PendingQuestion {
 }
 
 impl SwitchEngine {
+    pub(crate) async fn monitor_questions(&self, id: &str) -> Vec<serde_json::Value> {
+        let Some(runtime) = self.get_runtime(id).await else {
+            return Vec::new();
+        };
+        runtime
+            .user_questions
+            .lock()
+            .await
+            .pending
+            .iter()
+            .map(|(id, entry)| {
+                json!({
+                    "id": id, "turn_id": entry.turn_id, "question": entry.question,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) async fn ask_user(
         &self,
         session_id: &str,

@@ -623,6 +623,18 @@ impl AcpClient {
         Ok(())
     }
 
+    pub(crate) async fn apply_monitor_read_only_mode(&self) -> Result<(), AcpError> {
+        if self.is_agy {
+            self.apply_approval_mode(
+                "antigravity_native",
+                PermissionPolicy::RequireApproval,
+                true,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     pub async fn current_model_and_effort(&self) -> (Option<String>, Option<String>) {
         let options = self.config_options.read().await;
         let model = find_option_by_category_or_id(&options, &["model"], &["model"]);
@@ -1382,7 +1394,7 @@ async fn wait_for_network_recovery(mut signal: watch::Receiver<Option<tokio::tim
     }
 }
 
-fn find_option_by_category_or_id<'a>(
+pub(crate) fn find_option_by_category_or_id<'a>(
     opts: &'a [DiscoveredConfigOption],
     categories: &[&str],
     ids: &[&str],

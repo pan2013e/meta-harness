@@ -328,6 +328,7 @@ export interface AdapterModelCatalog {
 }
 
 export interface StorageSummary {
+  status_page_bytes?: number;
   total_bytes: number;
   database_bytes: number;
   active_worktrees_bytes: number;
@@ -597,6 +598,9 @@ export interface SessionActivity {
 }
 
 export type WsEvent =
+  | { type: "status_page.monitor"; session_id: string; state: MonitorState }
+  | { type: "status_page.updated"; session_id: string; revision: StatusRevision }
+  | { type: "status_page.alert"; session_id: string; id: string; title: string; text: string; severity: "info" | "warning" | "error" }
   | ({ type: "session.activity_updated" } & SessionActivity)
   | { type: "chat.message_created"; message: ChatMessage }
   | {
@@ -865,4 +869,50 @@ export interface AppUpdateCheck {
   status: "unsupported" | "no_release" | "current" | "missing_asset" | "available";
   latest_version: string | null;
   release_url: string;
+}
+export type NativeProfile = "default" | "separate";
+
+export interface NativeSessionCandidate {
+  native_id: string;
+  adapter_id: string;
+  profile: NativeProfile;
+  title: string;
+  cwd: string | null;
+  updated_at: number;
+  message_count: number;
+  step_count: number;
+  already_managed: boolean;
+  matched_project: Project | null;
+  new_project_root: string | null;
+}
+
+export interface NativeImportPreview {
+  native_fork_available: boolean;
+  messages: { sender: "user" | "member"; content: string; created_at: number }[];
+}
+
+export type NativeImportTarget = { kind: "auto" | "quick" } | { kind: "project"; project_id: string };
+
+export interface MonitorConfig {
+  enabled: boolean;
+  adapter_id: string;
+  model: string | null;
+  reasoning_effort: string | null;
+  custom_instructions: string | null;
+  cooldown_secs: number;
+  heartbeat_secs: number;
+}
+
+export interface MonitorState {
+  config: MonitorConfig;
+  phase: "idle" | "updating" | "paused" | "error";
+  error: string | null;
+}
+
+export interface StatusRevision {
+  revision: number;
+  summary: string;
+  created_at: number;
+  files: { path: string; bytes: number; binary: boolean }[];
+  bytes: number;
 }

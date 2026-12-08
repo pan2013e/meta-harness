@@ -1,3 +1,6 @@
+mod workspace_file_save;
+pub use workspace_file_save::save_workspace_file;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -3940,131 +3943,6 @@ async fn editable_workspace_file(
         .into_response())
 }
 
-#[derive(Deserialize)]
-pub struct SaveWorkspaceFileRequest {
-    content: String,
-    expected_etag: Option<String>,
-}
-
-pub async fn save_workspace_file(
-    State(state): State<AppState>,
-    AxumPath((id, path)): AxumPath<(String, String)>,
-    Json(body): Json<SaveWorkspaceFileRequest>,
-) -> ApiResult<Value> {
-    if body.content.len() > INLINE_EDIT_LIMIT {
-        return Err(err_resp(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "This file exceeds the inline editor limit.",
-        ));
-    }
-    if body.content.as_bytes().contains(&0) {
-        return Err(err_resp(
-            StatusCode::BAD_REQUEST,
-            "Save UTF-8 text in the inline editor.",
-        ));
-    }
-    tokio::spawn(async move {
-        let runtime = state.switch.runtime(&id).await.map_err(map_switch_err)?;
-        let _lifecycle = runtime.lifecycle_lock.lock().await;
-        let busy = || err_resp(StatusCode::CONFLICT, "Wait for this workspace’s active turns to finish.");
-        let _shared = runtime.try_lock_shared_workspace().map_err(|_| busy())?;
-        let _checkout = runtime.integration_checkout.try_write().map_err(|_| busy())?;
-        let _git = runtime.git_merge_lock.lock().await;
-        let (session, root) = browser_workspace(&state, &id).await?;
-        if session.side_chat_parent_id.is_some() {
-            return Err(err_resp(
-                StatusCode::FORBIDDEN,
-                "Side chats use a read-only workspace.",
-            ));
-        }
-        let previous = editable_file_text(&root, &path).await?;
-        let current_etag = file_etag(previous.as_bytes());
-        if body
-            .expected_etag
-            .is_some_and(|expected| expected != current_etag)
-        {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "This file changed since you opened it.", "current_etag": current_etag
-                })),
-            ));
-        }
-        if previous == body.content {
-            return Ok(Json(json!({"etag": current_etag})));
-        }
-        let repo = state
-            .switch
-            .resolve_session_repo_root(&session)
-            .map_err(map_switch_err)?;
-        let etag = file_etag(body.content.as_bytes());
-        let commit = if mh_acp::ssh_worktrees::is_remote(&repo) {
-            Some(mh_acp::ssh_worktrees::commit_remote_file_edit(&root, &path, previous.as_bytes(), body.content.as_bytes())
-                .await.map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?)
-        } else {
-        let verified = mh_acp::worktree::prepare_file_edit(&repo, &root, &path)
-            .await
-            .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
-        let current = editable_file_text(&root, &path).await?;
-        if current != previous {
-            return Err((StatusCode::CONFLICT, Json(json!({
-                "error": "This file changed since you opened it.", "current_etag": file_etag(current.as_bytes())
-            }))));
-        }
-        mh_acp::worktree::replace_workspace_file(&root, &path, body.content.as_bytes().to_vec())
-            .await.map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
-        if let Some(verified) = verified {
-            let head = match mh_acp::worktree::commit_file_edit(&verified, &path).await {
-                Ok(head) => head,
-                Err(error) => {
-                    if editable_file_text(&root, &path)
-                        .await
-                        .is_ok_and(|text| text == body.content)
-                    {
-                        mh_acp::worktree::replace_workspace_file(&root, &path, previous.into_bytes())
-                            .await.map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-                    }
-                    return Err(err_resp(StatusCode::CONFLICT, error.to_string()));
-                }
-            };
-            Some(head)
-        } else { None }
-        };
-        if let (Some(head), Some(branch)) = (commit.as_ref(), session.integration_branch.as_deref()) {
-                if let Ok(report) = mh_acp::get_session_diff_summary(
-                    &repo,
-                    &root,
-                    session.base_branch.as_deref(),
-                    session.base_commit_sha.as_deref(),
-                    branch,
-                )
-                .await
-                {
-                    let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
-                        session_id: id.clone(),
-                        integration_branch: branch.to_owned(),
-                        ahead_commits: report.ahead_commits,
-                        diff_stat: report.diff_stat,
-                    });
-                }
-                state
-                    .switch
-                    .after_integration_commit(
-                        &session,
-                        "user-edit",
-                        &root,
-                        branch,
-                        head.clone(),
-                        "user",
-                    )
-                    .await;
-            }
-        Ok(Json(json!({"etag": etag, "commit": commit})))
-    })
-    .await
-    .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-}
-
 pub(crate) async fn active_session_workspace(
     state: &AppState,
     sess: &Session,
@@ -4377,7 +4255,7 @@ async fn promote_session_changes(
     })?;
     let base_sha = sess.base_commit_sha.as_deref().unwrap_or(base_br);
 
-    state
+    let integration = state
         .switch
         .session_workspace(&sess)
         .await
@@ -4407,6 +4285,7 @@ async fn promote_session_changes(
     // The target branch has already moved at this point. A failed session sync
     // is reported as a warning so the client does not treat the promotion as
     // undone; promoting again retries the sync without changing the target.
+    let mut warning = None;
     if let Some(new_sha) = res.new_head_sha.as_deref() {
         if let Some(wt) = sess.integration_wt_path.as_deref()
             && let Err(error) = mh_acp::worktree::sync_promoted_integration(
@@ -4418,10 +4297,9 @@ async fn promote_session_changes(
             .await
         {
             tracing::warn!(%session_id, %error, "Could not update the session after promotion");
-            let warning = format!(
+            warning = Some(format!(
                 "Promoted changes to {base_br}, but could not update the session worktree: {error} Promote again to retry the update."
-            );
-            return Ok(Json(json!({ "result": res, "warning": warning })));
+            ));
         }
         state
             .switch
@@ -4435,7 +4313,9 @@ async fn promote_session_changes(
                 sess.isolation_mode,
             )
             .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-        if let Ok(members) = state.switch.store.list_members(&session_id) {
+        if warning.is_none()
+            && let Ok(members) = state.switch.store.list_members(&session_id)
+        {
             for m in members {
                 if let Some(p_wt) = m.worktree_path.as_deref()
                     && Some(p_wt) != sess.integration_wt_path.as_deref()
@@ -4453,15 +4333,40 @@ async fn promote_session_changes(
                 }
             }
         }
+        let session = state
+            .switch
+            .store
+            .get_session(&session_id)
+            .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        let _ = state
+            .switch
+            .events_tx
+            .send(WsEvent::SessionUpdated { session });
+        let report = if warning.is_some() {
+            mh_acp::get_session_diff_summary(
+                &repo_root,
+                &integration,
+                Some(base_br),
+                Some(new_sha),
+                int_br,
+            )
+            .await
+            .ok()
+        } else {
+            None
+        };
         let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
             session_id,
             integration_branch: int_br.to_string(),
-            ahead_commits: 0,
-            diff_stat: DiffStat::default(),
+            ahead_commits: report.as_ref().map_or(0, |report| report.ahead_commits),
+            diff_stat: report.map_or_else(DiffStat::default, |report| report.diff_stat),
         });
     }
 
-    Ok(Json(json!({ "result": res })))
+    Ok(Json(match warning {
+        Some(warning) => json!({ "result": res, "warning": warning }),
+        None => json!({ "result": res }),
+    }))
 }
 
 #[derive(Debug, Deserialize)]

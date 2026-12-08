@@ -83,7 +83,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
         return;
       }
       onClose();
-      void refreshSessionDiff(true);
+      void refreshSessionDiff();
     } catch (e) {
       if (useAppStore.getState().activeSession?.id === activeSession.id) {
         setPromotionError(e instanceof Error ? e.message : String(e));

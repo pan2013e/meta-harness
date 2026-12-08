@@ -109,10 +109,14 @@ pub(crate) fn permits_file(entry: &FilePath, file: &FilePath, mime: &str) -> boo
     {
         return false;
     }
+    if !entry
+        .parent()
+        .is_some_and(|directory| file.starts_with(directory))
+    {
+        return false;
+    }
     if mime.starts_with("text/html") {
-        return entry
-            .parent()
-            .is_some_and(|directory| file.starts_with(directory));
+        return true;
     }
     [
         "text/css",
@@ -210,7 +214,8 @@ mod tests {
         for (path, mime, allowed) in [
             ("site/index.html", "text/html", true),
             ("site/about.html", "text/html", true),
-            ("styles/site.css", "text/css", true),
+            ("site/styles/site.css", "text/css", true),
+            ("styles/site.css", "text/css", false),
             ("private/notes.html", "text/html", false),
             (".private/config.js", "application/javascript", false),
             (".env", "application/octet-stream", false),

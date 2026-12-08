@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require authentication for native CLI owner APIs and use a single-use link to sign in through the browser.
+- Preserve the hop budget when a consult is rejected, require the file ETag for inline edits, and restrict Mermaid and HTML previews to their intended content.
+- Refresh the review after promotion and record the new base when the target branch moved and the session checkout still needs to sync.
+
 ## 1.7.2
 
 Meta-Harness 1.7.2 adds native session import and a background progress monitor, and fixes Claude Code model discovery.

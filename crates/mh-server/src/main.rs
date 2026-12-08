@@ -219,10 +219,38 @@ fn main() -> anyhow::Result<()> {
     runtime.block_on(run(cli, None, None))
 }
 
+#[derive(Clone)]
+struct BrowserLaunch {
+    origin: reqwest::Url,
+    auth: AuthConfig,
+    one_time: bool,
+}
+
+impl BrowserLaunch {
+    fn url(&self) -> anyhow::Result<String> {
+        let mut url = self.origin.clone();
+        let code;
+        let token = if self.one_time {
+            code = self
+                .auth
+                .issue_launch_code()
+                .context("Could not create a browser launch code")?;
+            &code
+        } else {
+            &self.auth.token
+        };
+        url.query_pairs_mut().append_pair("token", token);
+        let fragment = url.query().map(str::to_owned);
+        url.set_query(None);
+        url.set_fragment(fragment.as_deref());
+        Ok(url.to_string())
+    }
+}
+
 async fn run(
     cli: Cli,
     tray_shutdown: Option<oneshot::Receiver<()>>,
-    tray_ready: Option<oneshot::Sender<String>>,
+    tray_ready: Option<oneshot::Sender<BrowserLaunch>>,
 ) -> anyhow::Result<()> {
     if !matches!(
         cli.command,
@@ -337,6 +365,7 @@ async fn run(
     let mut auth = AuthConfig::for_listener(local_addr, cli.tls_cert.is_some(), cli.auth_token)
         .map_err(anyhow::Error::msg)?;
     auth.desktop_child = cli.desktop_child;
+    auth.required = true;
     if let Some(root) = remote_root {
         if use_saved_token
             && std::env::var("MH_PERSIST_PAIRING_TOKEN").is_ok_and(|value| value == "1")
@@ -441,37 +470,35 @@ async fn run(
         || local_addr.to_string(),
         |(host, _)| format!("{host}:{}", local_addr.port()),
     );
-    let mut display_url = reqwest::Url::parse(&format!("{scheme}://{authority}/"))?;
-    if auth.required {
-        display_url
-            .query_pairs_mut()
-            .append_pair("token", &auth.token);
-        let fragment = display_url.query().map(str::to_string);
-        display_url.set_query(None);
-        display_url.set_fragment(fragment.as_deref());
-    }
-    let display_url = display_url.as_str().to_string();
+    let launch = BrowserLaunch {
+        origin: reqwest::Url::parse(&format!("{scheme}://{authority}/"))?,
+        one_time: auth.deployment() == mh_server::auth::Deployment::NativeCli && use_saved_token,
+        auth,
+    };
 
     check_backend_memory(memory_limit)?;
     diagnostics::record(diagnostics::EventCode::ServerStarted);
     info!("Meta-Harness listening on {scheme}://{local_addr}");
     if cli.desktop_child {
         use std::io::Write;
-        println!("MH_READY {display_url}");
+        println!("MH_READY {}", launch.url()?);
         std::io::stdout().flush()?;
     } else if let Some(ready) = tray_ready {
-        let _ = ready.send(display_url.clone());
-    } else if auth.required {
-        println!("\n  Meta-Harness Remote Pairing URL:\n    {display_url}\n");
+        let _ = ready.send(launch.clone());
+        if open_browser && let Err(error) = open_url_in_browser(&launch.url()?) {
+            warn!("could not open browser automatically: {error}");
+        }
     } else {
-        println!("\n  Meta-Harness UI:\n    {display_url}\n");
-    }
-
-    if open_browser
-        && local_addr.ip().is_loopback()
-        && let Err(e) = open_url_in_browser(&display_url)
-    {
-        warn!("could not open browser automatically: {e}");
+        let display_url = launch.url()?;
+        let label = if launch.auth.deployment() == mh_server::auth::Deployment::Container {
+            "Remote Pairing URL"
+        } else {
+            "Local Sign-in URL"
+        };
+        println!("\n  Meta-Harness {label}:\n    {display_url}\n");
+        if open_browser && let Err(error) = open_url_in_browser(&display_url) {
+            warn!("could not open browser automatically: {error}");
+        }
     }
 
     let app = build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>();

@@ -101,6 +101,11 @@ pub enum Deployment {
     Container,
 }
 
+struct BrowserLaunchCode {
+    token: String,
+    expires: std::time::Instant,
+}
+
 #[derive(Clone)]
 pub struct AuthConfig {
     pub desktop_child: bool,
@@ -109,6 +114,7 @@ pub struct AuthConfig {
     tls: bool,
     cookie_name: String,
     sessions: Arc<Mutex<HashMap<String, BrowserSession>>>,
+    launch_code: Arc<Mutex<Option<BrowserLaunchCode>>>,
     remembered: Option<(mh_store::Store, String)>,
     throttle: throttle::LoginThrottle,
     pub(crate) ceremonies: crate::passkeys::Ceremonies,
@@ -143,12 +149,46 @@ impl AuthConfig {
             tls,
             cookie_name: format!("mh_session_{}", address.port()),
             sessions: Default::default(),
+            launch_code: Default::default(),
             remembered: None,
             throttle: Default::default(),
             ceremonies: Default::default(),
             workspace_root: None,
             port_preview: None,
         })
+    }
+
+    /// Create a short-lived browser pairing code that cannot authorize API requests.
+    pub fn issue_launch_code(&self) -> Option<String> {
+        if !self.required || self.deployment() != Deployment::NativeCli {
+            return None;
+        }
+        let token = generate_random_hex_token();
+        *self.launch_code.lock().ok()? = Some(BrowserLaunchCode {
+            token: token.clone(),
+            expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        });
+        Some(token)
+    }
+
+    fn redeem_launch_code(&self, submitted: &str) -> bool {
+        let Ok(mut pending) = self.launch_code.lock() else {
+            return false;
+        };
+        if pending
+            .as_ref()
+            .is_some_and(|code| code.expires <= std::time::Instant::now())
+        {
+            *pending = None;
+        }
+        if pending
+            .as_ref()
+            .is_some_and(|code| tokens_equal(submitted, &code.token))
+        {
+            pending.take();
+            return true;
+        }
+        false
     }
 
     pub fn deployment(&self) -> Deployment {
@@ -461,16 +501,17 @@ pub async fn create_auth_session(
     if !state.auth.required {
         return Json(json!({ "authenticated": true })).into_response();
     }
-    if !tokens_equal(&body.token, &state.auth.token) {
+    let Some(authority) = authority_from(&uri, &request_headers) else {
+        return forbidden_origin();
+    };
+    if !tokens_equal(&body.token, &state.auth.token) && !state.auth.redeem_launch_code(&body.token)
+    {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "invalid access token" })),
         )
             .into_response();
     }
-    let Some(authority) = authority_from(&uri, &request_headers) else {
-        return forbidden_origin();
-    };
     issue_session(&state.auth, &authority, &request_headers, body.device)
 }
 
@@ -744,6 +785,27 @@ pub(crate) async fn browser_response_headers(req: Request, next: Next) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_launch_code_only_pairs_once_and_cannot_authorize_requests() {
+        let mut auth =
+            AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap();
+        auth.required = true;
+        let superseded = auth.issue_launch_code().unwrap();
+        let code = auth.issue_launch_code().unwrap();
+        let req = Request::builder()
+            .header(header::AUTHORIZATION, format!("Bearer {code}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert!(!auth.authenticated(&req));
+        assert!(!auth.redeem_launch_code(&superseded));
+        assert!(auth.clone().redeem_launch_code(&code));
+        assert!(!auth.redeem_launch_code(&code));
+
+        let expired = auth.issue_launch_code().unwrap();
+        auth.launch_code.lock().unwrap().as_mut().unwrap().expires = std::time::Instant::now();
+        assert!(!auth.redeem_launch_code(&expired));
+    }
 
     #[test]
     fn remote_pairing_token_survives_restart_and_can_be_rotated() {

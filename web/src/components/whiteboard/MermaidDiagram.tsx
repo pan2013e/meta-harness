@@ -12,12 +12,10 @@ export function MermaidDiagram({
   code,
   className = "",
   onOpenSource,
-  safeImage = false,
 }: {
   code: string;
   className?: string;
   onOpenSource?: () => void;
-  safeImage?: boolean;
 }) {
   const reactId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [svg, setSvg] = useState<string>("");
@@ -83,11 +81,11 @@ export function MermaidDiagram({
 
   const [imageUrl, setImageUrl] = useState("");
   useEffect(() => {
-    if (!svg || !safeImage) { setImageUrl(""); return; }
+    if (!svg) { setImageUrl(""); return; }
     const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
     setImageUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [safeImage, svg]);
+  }, [svg]);
 
   if (!code.trim()) {
     return (
@@ -127,14 +125,9 @@ export function MermaidDiagram({
     );
   }
 
-  if (safeImage) {
-    return imageUrl ? <img src={imageUrl} alt="Mermaid diagram" className={`mx-auto max-w-full p-2 ${className}`} /> : null;
-  }
-
-  return (
-    <div
-      className={`mh-mermaid-svg overflow-auto rounded-lg bg-inset/60 p-2 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full ${className}`}
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
-  );
+  return imageUrl ? (
+    <div className={`overflow-auto rounded-lg bg-inset/60 p-2 ${className}`}>
+      <img src={imageUrl} alt="Mermaid diagram" className="mx-auto max-h-[inherit] max-w-full" />
+    </div>
+  ) : null;
 }

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoopBuilder},
@@ -9,10 +11,10 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use super::Cli;
+use super::{BrowserLaunch, Cli};
 
 enum TrayEvent {
-    Ready(String),
+    Ready(Arc<BrowserLaunch>),
     Menu(MenuEvent),
     Exit,
 }
@@ -27,7 +29,7 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
     }
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = menu_proxy.send_event(TrayEvent::Menu(event));
     })));
 
@@ -48,11 +50,11 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
     });
     runtime.spawn(async move {
         if let Ok(url) = ready_rx.await {
-            let _ = proxy.send_event(TrayEvent::Ready(url));
+            let _ = proxy.send_event(TrayEvent::Ready(Arc::new(url)));
         }
     });
 
-    let mut url = None;
+    let mut launch = None;
     let mut tray = None;
     let mut setup_error = None;
     event_loop.run_return(|event, _, flow| {
@@ -74,16 +76,21 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
                 }
             }
             Event::UserEvent(TrayEvent::Ready(ready)) => {
-                url = Some(ready);
+                launch = Some(ready);
                 open.set_enabled(true);
             }
             Event::UserEvent(TrayEvent::Menu(event)) if event.id == *quit.id() => {
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(TrayEvent::Menu(event)) if event.id == *open.id() => {
-                if let Some(url) = url.clone() {
+                if let Some(launch) = launch.clone() {
                     runtime.spawn_blocking(move || {
-                        let _ = mh_acp::open_url_in_browser(&url);
+                        let result = launch.url().and_then(|url| {
+                            mh_acp::open_url_in_browser(&url).map_err(anyhow::Error::from)
+                        });
+                        if let Err(error) = result {
+                            tracing::warn!("could not open browser from the tray: {error}");
+                        }
                     });
                 }
             }

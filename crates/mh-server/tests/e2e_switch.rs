@@ -4875,9 +4875,22 @@ async fn shared_workspace_file_save_waits_for_a_running_agent() {
         .json(&json!({"isolation_mode":"shared_cwd","members":[{"handle":"codex","adapter_id":"codex"}]}))
         .send().await.unwrap()).await;
     let sid = created["session"]["id"].as_str().unwrap();
+    let file = format!("{base}/api/sessions/{sid}/files/notes.txt");
+    let previous =
+        successful_ssh_json(http.get(format!("{file}?edit=true")).send().await.unwrap()).await;
+    let missing_etag = http
+        .put(&file)
+        .json(&json!({"content": "after"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        missing_etag.status(),
+        reqwest::StatusCode::PRECONDITION_REQUIRED
+    );
     let save = || {
-        http.put(format!("{base}/api/sessions/{sid}/files/notes.txt"))
-            .json(&json!({"content":"after"}))
+        http.put(&file)
+            .json(&json!({"content":"after", "expected_etag": previous["etag"]}))
             .send()
     };
     let runtime = engine.runtime(sid).await.unwrap();

@@ -68,6 +68,12 @@ tool_key() {
   } | sha256sum | cut -c1-32
 }
 
+check_harnesses() {
+  docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 -i \
+    --cap-drop=ALL --security-opt=no-new-privileges --entrypoint node "$1" \
+    --input-type=module - < scripts/test-harness-handshake.mjs | tee "$RUNNER_TEMP/acp-$ARCH.json"
+}
+
 declare -A keys sources
 old_labels='{}'
 old_digest=""
@@ -102,6 +108,8 @@ for tool in "${tools[@]}"; do
   fi
 done
 if [[ "${#unchanged[@]}" == 3 ]]; then
+  docker pull "$repo@$old_digest"
+  check_harnesses "$repo@$old_digest"
   echo "The released image already has the resolved harness tools."
   echo "changed=false" >> "$GITHUB_OUTPUT"
   if [[ "$PUBLISH" == true ]]; then
@@ -171,6 +179,7 @@ else
   docker buildx build "${build_flags[@]}" --target app --load "${args[@]}" -t "$image" .
 fi
 test "$(docker image inspect -f '{{.Architecture}}' "$image")" = "$ARCH"
+check_harnesses "$image"
 bash scripts/test-container-packages.sh "$image"
 bash scripts/test-container-development.sh "$image" "$ARCH" "$GITHUB_SHA"
 if [[ "$PUBLISH" == true ]]; then

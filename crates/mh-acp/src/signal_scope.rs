@@ -18,7 +18,7 @@ use linux_raw_sys::landlock::{
     LANDLOCK_ACCESS_FS_MAKE_SOCK, LANDLOCK_ACCESS_FS_MAKE_SYM, LANDLOCK_ACCESS_FS_READ_DIR,
     LANDLOCK_ACCESS_FS_READ_FILE, LANDLOCK_ACCESS_FS_REFER, LANDLOCK_ACCESS_FS_REMOVE_DIR,
     LANDLOCK_ACCESS_FS_REMOVE_FILE, LANDLOCK_ACCESS_FS_TRUNCATE, LANDLOCK_ACCESS_FS_WRITE_FILE,
-    LANDLOCK_SCOPE_SIGNAL, landlock_path_beneath_attr,
+    LANDLOCK_CREATE_RULESET_VERSION, LANDLOCK_SCOPE_SIGNAL, landlock_path_beneath_attr,
     landlock_rule_type::LANDLOCK_RULE_PATH_BENEATH, landlock_ruleset_attr,
 };
 use tokio::process::Command;
@@ -380,6 +380,20 @@ fn add_path_rule(ruleset: &OwnedFd, anchor: &fs::File, rights: u32) -> io::Resul
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Returns the Landlock ABI implemented by the running kernel.
+pub fn kernel_abi() -> io::Result<u32> {
+    // SAFETY: LANDLOCK_CREATE_RULESET_VERSION requires a null pointer and size zero.
+    let abi = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0_usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    u32::try_from(abi).map_err(|_| io::Error::last_os_error())
 }
 
 /// Enable enforcement before the remote listener starts accepting work.

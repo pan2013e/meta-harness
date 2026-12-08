@@ -15,6 +15,11 @@ function runDocker(dir, args, { tag, capture = false } = {}) {
   })?.trim() ?? "";
 }
 
+function preflight(docker, image) {
+  docker(["run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL",
+    "--security-opt", "no-new-privileges", "--entrypoint", "meta-harness", image, "container-preflight"]);
+}
+
 export async function updateContainer(dir, version, docker = (args, options) => runDocker(dir, args, options)) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? "")) {
     throw new Error("Usage: node scripts/update-container.mjs X.Y.Z (on the Docker host)");
@@ -57,6 +62,7 @@ export async function updateContainer(dir, version, docker = (args, options) => 
     if (docker(["run", "--rm", "--network", "none", "--entrypoint", "meta-harness", nextId, "--version"], { capture: true }) !== "meta-harness " + version) {
       throw new Error("Image version check failed before replacement.");
     }
+    preflight(docker, nextId);
     // Pulling a mutable tag moves it away from the previous image. Keep one
     // local rollback reference per deployment instead of relying on that tag.
     const project = createHash("sha256").update(dir).digest("hex").slice(0, 24);
@@ -109,6 +115,15 @@ export async function updateContainer(dir, version, docker = (args, options) => 
 }
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
-  if (process.argv.length !== 3) throw new Error("Usage: node scripts/update-container.mjs X.Y.Z (on the Docker host)");
-  await updateContainer(fileURLToPath(new URL("../", import.meta.url)), process.argv[2]);
+  if (process.argv.length !== 3) throw new Error("Usage: node scripts/update-container.mjs preflight|X.Y.Z (on the Docker host)");
+  const dir = fileURLToPath(new URL("../", import.meta.url));
+  if (process.argv[2] === "preflight") {
+    const docker = (args, options) => runDocker(dir, args, options);
+    const config = JSON.parse(docker(["compose", "config", "--format", "json"], { capture: true }));
+    const image = config.services?.app?.image;
+    if (!image) throw new Error("Compose does not specify an image for the app service.");
+    preflight(docker, image);
+  } else {
+    await updateContainer(dir, process.argv[2]);
+  }
 }

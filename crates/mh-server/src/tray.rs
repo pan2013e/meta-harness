@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoopBuilder},
@@ -12,7 +14,7 @@ use tray_icon::{
 use super::{BrowserLaunch, Cli};
 
 enum TrayEvent {
-    Ready(BrowserLaunch),
+    Ready(Arc<BrowserLaunch>),
     Menu(MenuEvent),
     Exit,
 }
@@ -27,7 +29,7 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
     }
     let proxy = event_loop.create_proxy();
     let menu_proxy = proxy.clone();
-    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |event| {
         let _ = menu_proxy.send_event(TrayEvent::Menu(event));
     })));
 
@@ -48,7 +50,7 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
     });
     runtime.spawn(async move {
         if let Ok(url) = ready_rx.await {
-            let _ = proxy.send_event(TrayEvent::Ready(url));
+            let _ = proxy.send_event(TrayEvent::Ready(Arc::new(url)));
         }
     });
 

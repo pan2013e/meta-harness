@@ -25,6 +25,9 @@ pub(crate) fn plan_locked_cards(
     let mut locked = std::collections::HashSet::new();
     for row in rows {
         let run: PlanRun = serde_json::from_str(&row?)?;
+        if let Some(group) = run.group_id {
+            locked.insert(group);
+        }
         locked.extend(
             run.tasks
                 .into_iter()
@@ -124,5 +127,66 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mh_core::{
+        WhiteboardAuthorKind,
+        sketchboard_plan::{PlanPreview, PlanTaskSpec},
+    };
+
+    #[test]
+    fn an_interrupted_plan_waits_for_confirmation_and_keeps_completed_tasks() {
+        let store = Store::open_in_memory().unwrap();
+        let session = store
+            .create_session(crate::CreateSessionParams {
+                id: None,
+                project_id: None,
+                title: "Plan".into(),
+                base_branch: None,
+                base_commit_sha: None,
+                integration_branch: None,
+                integration_wt_path: None,
+                isolation_mode: mh_core::IsolationMode::WorktreePerMember,
+                orchestrator_member: None,
+                confirm_before_dispatch: false,
+                max_hops: 6,
+                permission_policy: mh_core::PermissionPolicy::ApproveForMe,
+            })
+            .unwrap();
+        let board = store
+            .ensure_default_whiteboard(None, Some(&session.id), WhiteboardAuthorKind::User, "test")
+            .unwrap()
+            .unwrap();
+        let spec = |id: &str| PlanTaskSpec {
+            card_id: id.into(),
+            title: id.into(),
+            dependencies: Vec::new(),
+            estimated_input_tokens: 3,
+        };
+        let preview = PlanPreview {
+            board_id: board.summary.id,
+            group_id: None,
+            revision: board.summary.revision,
+            hop_budget: 8,
+            tasks: vec![spec("first"), spec("second")],
+        };
+        let revision = preview.revision;
+        let mut run = PlanRun::new(session.id.clone(), preview, &Default::default());
+        run.tasks[0].status = PlanTaskStatus::Done;
+        run.tasks[1].status = PlanTaskStatus::Running;
+        store.start_plan(&run, revision).unwrap();
+        assert!(matches!(
+            store.start_plan(&run, revision),
+            Err(StoreError::Conflict(_))
+        ));
+        store.pause_interrupted_plans().unwrap();
+        let restored = store.latest_plan(&session.id).unwrap().unwrap();
+        assert_eq!(restored.status, PlanRunStatus::Paused);
+        assert_eq!(restored.tasks[0].status, PlanTaskStatus::Done);
+        assert_eq!(restored.tasks[1].status, PlanTaskStatus::Pending);
     }
 }

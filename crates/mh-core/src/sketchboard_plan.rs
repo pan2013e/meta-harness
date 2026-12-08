@@ -29,6 +29,7 @@ pub struct PlanTaskSpec {
     pub card_id: String,
     pub title: String,
     pub dependencies: Vec<String>,
+    pub estimated_input_tokens: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -279,9 +280,18 @@ pub fn preview(
             return Err(PlanError::Cycle);
         };
         emitted.insert(id);
+        let node = nodes[id];
+        let estimated_input_tokens = crate::tokens::estimate_tokens(&node.title)
+            + crate::tokens::estimate_tokens(&node.body)
+            + node
+                .checklist
+                .iter()
+                .map(|item| crate::tokens::estimate_tokens(&item.text))
+                .sum::<u64>();
         tasks.push(PlanTaskSpec {
             card_id: id.to_owned(),
-            title: nodes[id].title.clone(),
+            title: node.title.clone(),
+            estimated_input_tokens,
             dependencies: dependencies.iter().map(|id| (*id).to_owned()).collect(),
         });
     }

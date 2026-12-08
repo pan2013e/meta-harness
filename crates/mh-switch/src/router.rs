@@ -5747,7 +5747,7 @@ fn build_slash_directive_prefix(cmds: &[String]) -> String {
     let mut parts = Vec::new();
     for cmd in cmds {
         match cmd.as_str() {
-            "plan" => parts.push("Slash command `/plan`: Analyze the codebase carefully and present an explicit step-by-step plan before modifying files. When helpful for shared understanding, inspect (`whiteboard_read`) and sketch architecture, task checklists, or diagrams on the active whiteboard (`whiteboard_mutate`, or `whiteboard_create_board` if orchestrator)."),
+            "plan" => parts.push("Slash command `/plan`: Analyze the codebase carefully and present an explicit step-by-step plan before modifying files. When helpful for shared understanding, inspect (`whiteboard_read`) and write draft note or checklist cards and directed prerequisite arrows on the active whiteboard (`whiteboard_mutate`, or `whiteboard_create_board` if orchestrator). Keep runnable cards in a group so the owner can preview and confirm the plan before dispatch."),
             "review" => parts.push("Slash command `/review`: Review recent changes critically for bugs, race conditions, security flaws, and test coverage."),
             "test" => parts.push("Slash command `/test`: Write or run tests covering the requested functionality and verify all cases pass."),
             "fix" => parts.push("Slash command `/fix`: Identify the root cause cleanly and apply a targeted, verified fix."),

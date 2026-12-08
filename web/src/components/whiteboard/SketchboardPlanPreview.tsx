@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import type { SessionMember, SketchboardPlanControl, SketchboardPlanPreview as Preview, SketchboardPlanRun, SketchboardPlanSelection, WhiteboardDetail } from "../../types/api";
 import { Checkbox, Select } from "../common/FormControls";
 import { ModalDialog } from "../modals/ModalDialog";
+import { TurnActivityTimeline } from "../chat/TurnActivityTimeline";
 
 export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange }: { sessionId: string; board: WhiteboardDetail; members: SessionMember[]; onPlanChange: (plan: SketchboardPlanRun | null) => void }) {
   const [plan, setPlan] = useState<SketchboardPlanRun | null>(null);
@@ -67,6 +68,11 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
   const active = plan?.status === "running" || plan?.status === "paused";
   const memberOptions = [{ value: "", label: "Automatic" }, ...members.filter(member => !member.read_only)
     .map(member => ({ value: member.handle, label: `@${member.handle}` }))];
+  const estimatedByAdapter = new Map<string, number>();
+  for (const task of preview?.tasks ?? []) {
+    const adapter = members.find(member => member.handle === assignments[task.card_id])?.adapter_id ?? "Automatic";
+    estimatedByAdapter.set(adapter, (estimatedByAdapter.get(adapter) ?? 0) + task.estimated_input_tokens);
+  }
   return (
     <div className="border-b border-line px-3 py-1">
       <button type="button" className="settings-button" disabled={active} onClick={() => setOpen(true)}>Preview plan</button>
@@ -83,9 +89,15 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
             {plan.tasks.map(task => <li className="flex flex-wrap items-center gap-2" key={task.card_id}>
               <span>{task.title}</span><span className="capitalize text-ink-muted">{task.status}</span>
               {task.assignee && <span className="text-ink-muted">@{task.assignee}</span>}
+              {task.turn_id && <div className="w-full">
+                <TurnActivityTimeline turnId={task.turn_id} sessionId={sessionId} streaming={false}
+                  waitingForApproval={false} intermediateNotes={[]} actor={task.assignee ?? "Plan"} compact />
+              </div>}
               {active && (task.status === "blocked" || task.status === "failed") && <>
                 <button type="button" className="settings-button" disabled={busy}
-                  onClick={() => void control({ action: "retry", card_id: task.card_id })}>Retry</button>
+                  onClick={() => void control({ action: "retry", card_id: task.card_id, assignee: assignments[task.card_id] || undefined })}>Retry</button>
+                <Select ariaLabel={`Retry assignee for ${task.title}`} size="sm" value={assignments[task.card_id] ?? (task.assignee ?? "")}
+                  options={memberOptions} onChange={assignee => setAssignments(previous => ({ ...previous, [task.card_id]: assignee }))} />
                 <button type="button" className="settings-button" disabled={busy}
                   onClick={() => void control({ action: "skip", card_id: task.card_id })}>Skip</button>
               </>}
@@ -117,9 +129,19 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
         ) : (
           <>
             <p className="text-xs text-ink-soft">{preview.hop_budget} hops available for this plan</p>
+            <p className="text-xs text-ink-soft">
+              About {preview.tasks.reduce((total, task) => total + task.estimated_input_tokens, 0).toLocaleString()} input tokens from cards.
+              Agent output and tools can use additional quota.
+            </p>
+            {estimatedByAdapter.size > 0 && <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-muted">
+              {Array.from(estimatedByAdapter, ([adapter, estimate]) => (
+                <li key={adapter}>{adapter} · {estimate.toLocaleString()} input tokens</li>
+              ))}
+            </ul>}
             <ol className="max-h-72 list-decimal space-y-2 overflow-y-auto ps-5 text-xs">
               {preview.tasks.map(task => <li key={task.card_id}>
                 <span className="text-ink">{task.title}</span>
+                <span className="ml-2 text-ink-muted">~{task.estimated_input_tokens} input tokens</span>
                 <Select ariaLabel={`Assignee for ${task.title}`} size="sm"
                   value={assignments[task.card_id] ?? ""} options={memberOptions}
                   onChange={assignee => setAssignments(previous => ({ ...previous, [task.card_id]: assignee }))} />

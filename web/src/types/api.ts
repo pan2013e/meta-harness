@@ -922,7 +922,7 @@ export interface SketchboardPlanPreview {
   revision: number;
   group_id: string | null;
   hop_budget: number;
-  tasks: { card_id: string; title: string; dependencies: string[] }[];
+  tasks: { card_id: string; title: string; dependencies: string[]; estimated_input_tokens: number }[];
 }
 
 export type SketchboardPlanSelection =
@@ -938,6 +938,7 @@ export interface SketchboardPlanTask {
   card_id: string;
   title: string;
   dependencies: string[];
+  estimated_input_tokens: number;
   status: "pending" | "running" | "done" | "failed" | "blocked" | "skipped";
   assignee: string | null;
   turn_id: string | null;

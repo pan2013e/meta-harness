@@ -101,5 +101,70 @@ async fn confirmed_plan_merges_prerequisites_before_dispatching_dependents() {
         "two"
     );
     assert!(!root.join("first.txt").exists() && !root.join("second.txt").exists());
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let board = engine.store.get_whiteboard(bid).unwrap();
+            let group = board
+                .document
+                .nodes
+                .iter()
+                .find(|node| node.id == "phase")
+                .unwrap();
+            if group.status == Some(mh_core::WhiteboardCardStatus::Done) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let updated = http.post(format!("{base}/api/whiteboards/{bid}/mutate"))
+        .json(&json!({"ops":[{"op":"update_node","id":"first","body":"[MOCK:SLEEP ms=60000] [MOCK:WRITE path=must-not-write.txt content=late]"}]}))
+        .send().await.unwrap();
+    assert!(updated.status().is_success());
+    let board = engine.store.get_whiteboard(bid).unwrap();
+    let second = successful_ssh_json(
+        http.post(&url)
+            .json(&json!({
+                "board_id": bid, "selection": selected, "expected_revision": board.summary.revision,
+                "assignments":{"first":"codex","second":"claude"}
+            }))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if engine
+                .get_member_statuses(sid)
+                .await
+                .get("codex")
+                .is_some_and(|(_, turn)| turn.is_some())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        http.post(format!("{base}/api/sessions/{sid}/cancel"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    let cancelled = successful_ssh_json(http.get(&url).send().await.unwrap()).await;
+    assert_eq!(cancelled["id"], second["id"]);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["tasks"][0]["status"], "pending");
+    assert!(
+        !std::path::Path::new(&integration)
+            .join("must-not-write.txt")
+            .exists()
+    );
     server.abort();
 }

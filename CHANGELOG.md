@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preview and run dependent tasks from Sketchboard cards. Review the combined work through Review & Promote.
 - Check Docker’s Landlock support before deployment and updates.
 - Open a prefilled GitHub bug report from **Settings → About**.
 - Record the CLI and ACP launcher versions checked on both Linux release architectures.

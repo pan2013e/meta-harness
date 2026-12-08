@@ -301,9 +301,11 @@ impl Store {
                 operation,
                 WhiteboardMutationOp::UpdateNode { id, .. } | WhiteboardMutationOp::DeleteNode { id }
                     if plan_locked.contains(id)
-            ) {
+            ) || (matches!(operation, WhiteboardMutationOp::AutoArrange { .. })
+                && !plan_locked.is_empty())
+            {
                 return Err(StoreError::Conflict(
-                    "This card is locked by a running plan.".into(),
+                    "This change would edit cards locked by a running plan.".into(),
                 ));
             }
         }

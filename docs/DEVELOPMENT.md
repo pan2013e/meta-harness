@@ -16,7 +16,7 @@ npm --prefix web run build
 cargo run --locked --bin meta-harness -- --no-open --no-tray
 ```
 
-Open `http://127.0.0.1:4410` for the embedded UI. For hot reload, leave the backend running and start `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite, usually `http://localhost:5173`.
+Open the local sign-in URL printed by the CLI for the embedded UI. The link expires after ten minutes and pairs one browser. For hot reload, start the backend with `--auth-token <TOKEN>` and run `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite and enter the same token on the sign-in screen.
 
 To keep a development instance separate from an existing app, set `MH_DATA_DIR`, `MH_CONFIG_DIR`, and `MH_WORKSPACE_DIR` to temporary directories and choose another loopback port with `--bind`. When using Vite with that instance, point the proxy targets in [the Vite configuration](../web/vite.config.ts) at the same test port.
 

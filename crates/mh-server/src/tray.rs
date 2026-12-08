@@ -9,10 +9,10 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
-use super::Cli;
+use super::{BrowserLaunch, Cli};
 
 enum TrayEvent {
-    Ready(String),
+    Ready(BrowserLaunch),
     Menu(MenuEvent),
     Exit,
 }
@@ -52,7 +52,7 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
         }
     });
 
-    let mut url = None;
+    let mut launch = None;
     let mut tray = None;
     let mut setup_error = None;
     event_loop.run_return(|event, _, flow| {
@@ -74,16 +74,21 @@ pub(super) fn run(cli: Cli, runtime: Runtime) -> std::io::Result<()> {
                 }
             }
             Event::UserEvent(TrayEvent::Ready(ready)) => {
-                url = Some(ready);
+                launch = Some(ready);
                 open.set_enabled(true);
             }
             Event::UserEvent(TrayEvent::Menu(event)) if event.id == *quit.id() => {
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(TrayEvent::Menu(event)) if event.id == *open.id() => {
-                if let Some(url) = url.clone() {
+                if let Some(launch) = launch.clone() {
                     runtime.spawn_blocking(move || {
-                        let _ = mh_acp::open_url_in_browser(&url);
+                        let result = launch.url().and_then(|url| {
+                            mh_acp::open_url_in_browser(&url).map_err(anyhow::Error::from)
+                        });
+                        if let Err(error) = result {
+                            tracing::warn!("could not open browser from the tray: {error}");
+                        }
                     });
                 }
             }

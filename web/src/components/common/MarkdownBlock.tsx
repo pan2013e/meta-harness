@@ -320,7 +320,7 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
         </button>
       </div>
       {isMermaid && !showSource ? <Suspense fallback={<p className="p-3">Rendering diagram…</p>}>
-        <MermaidDiagram code={code} safeImage className="max-h-[28rem] min-h-20" />
+        <MermaidDiagram code={code} className="max-h-[28rem] min-h-20" />
       </Suspense> : <pre className="p-3 text-xs font-mono text-ink overflow-x-auto leading-5">
         {isDiff ? (
           <code>

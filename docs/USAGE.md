@@ -332,7 +332,7 @@ meta-harness serve [OPTIONS]
 | :--- | :--- | :--- |
 | `--bind <ADDR:PORT>` | Listen on this address for web and terminal traffic (non-loopback binds require the isolated Linux remote container with TLS) | `127.0.0.1:4410` |
 | `--tls-cert <PATH>`, `--tls-key <PATH>` | PEM certificate chain and private key for HTTPS | Required for a non-loopback bind inside the remote container |
-| `--auth-token <TOKEN>` | Require pairing with a supplied token (24–256 printable ASCII characters without spaces) | Random generated token in the remote container or when binding outside loopback |
+| `--auth-token <TOKEN>` | Require pairing with a supplied token (24–256 printable ASCII characters without spaces) | Generated access token. The native CLI issues a single-use browser sign-in link |
 | `--no-open` | Do not automatically launch a browser tab | Opens on loopback |
 | `--no-tray` | Run in the foreground without system tray / menu bar icon | Tray enabled on Windows/macOS releases |
 | `--config <PATH>` | Path to `harnesses.toml` configuration | Auto-discovered |

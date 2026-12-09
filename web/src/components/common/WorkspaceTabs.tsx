@@ -605,6 +605,7 @@ export function WorkspaceTabs({ children, navigation }: {
           {tab.kind === "shell" && (
             <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading Web Shell…</p>}>
               <WebShellPane sessionId={tab.sessionId} visible={visible} shared={tab.shared}
+                hasProject={tab.projectId !== null}
                 defaultCwd={tab.defaultCwd} members={activeSession?.id === tab.sessionId ? members : tab.members}
                 onEmpty={() => closeTab(tab.id)} />
             </Suspense>

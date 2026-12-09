@@ -2,14 +2,33 @@
 
 ## Unreleased
 
+## 2.0.0
+
+Meta-Harness 2.0.0 adds scheduled jobs with mobile approvals, executable Sketchboard plans, and an explicit push action after promotion. The native CLI now authenticates owner API requests.
+
+### Changes that affect existing clients
+
+- **Native CLI access.** Open the single-use sign-in link issued by the CLI or tray. Scripts that call owner APIs need a configured `--auth-token` and an `Authorization: Bearer` header.
+- **Workspace file saves.** Read the editable file with `?edit=true` and include its returned `etag` as `expected_etag` in the save request. A save without that field returns HTTP 428.
+- **HTML previews.** Keep styles, scripts, and other supported assets in the entry page’s directory tree. Relative links to assets outside that tree return an error.
+
+### Install or upgrade
+
+- **Apple Silicon.** Use **Update and Quit** in the desktop app or download the unsigned DMG. [Installation instructions](https://github.com/pan2013e/meta-harness/blob/v2.0.0/README.md#install-on-apple-silicon)
+- **Linux AMD64 and ARM64.** Use `ghcr.io/pan2013e/meta-harness:2.0.0`. Back up your workspace and runtime volumes, then use the host update helper to check Landlock before replacing the container. [Docker upgrade instructions](https://github.com/pan2013e/meta-harness/blob/v2.0.0/docs/REMOTE.md#update-a-deployment)
+- **Windows x64.** The Microsoft Store update becomes available after certification. [Microsoft Store listing](https://apps.microsoft.com/detail/9NJWR5NG65RC)
+
+### Changes
+
 - Schedule Git-backed jobs with approval timeouts, review history, and optional mobile push on HTTPS Docker deployments.
-- Preview and run dependent tasks from Sketchboard cards. Review the combined work through Review & Promote.
+- Preview and run dependent tasks from Sketchboard cards. Review the combined work through **Review & Promote**.
+- Push the resulting commit from the promotion notification or push the project branch from the **Files** toolbar.
+- Open a Web Shell tab in the project's primary checkout alongside session and member worktrees.
 - Check Docker’s Landlock support before deployment and updates.
-- Open a prefilled GitHub bug report from **Settings → About**.
-- Record the CLI and ACP launcher versions checked on both Linux release architectures.
-- Require authentication for native CLI owner APIs and use a single-use link to sign in through the browser.
-- Preserve the hop budget when a consult is rejected, require the file ETag for inline edits, and restrict Mermaid and HTML previews to their intended content.
-- Refresh the review after promotion and record the new base when the target branch moved and the session checkout still needs to sync.
+- Open a prefilled GitHub bug report from **Settings → About**. Use GitHub private vulnerability reporting for security reports.
+- Record the CLI and ACP launcher versions checked on Linux AMD64 and ARM64.
+- Preserve the hop budget when a consult is rejected, and display Mermaid diagrams as images in the Sketchboard.
+- Refresh the full diff after promotion and record the new project base if the session checkout still needs to sync.
 
 ## 1.7.2
 

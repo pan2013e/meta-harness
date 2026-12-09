@@ -215,11 +215,13 @@ export function loadPortPreview(sessionId: string, port: number, path: string, s
   return apiFetch<PortPreviewOpenResult>(`${portPreviewOpenUrl(sessionId, port, path)}&embedded=true`, { signal });
 }
 
+export type TerminalTarget = { projectCheckout: true } | { member: string };
+
 export function ptyWsUrl(
   sessionId: string,
   cols: number,
   rows: number,
-  target?: string | null,
+  target?: TerminalTarget | null,
   resume?: { terminal: string; after: number },
 ): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -228,8 +230,10 @@ export function ptyWsUrl(
     rows: String(rows),
     resumable: "true",
   });
-  if (target && target !== "integration") {
-    params.set("target", target);
+  if (target && "member" in target) {
+    params.set("target", target.member);
+  } else if (target) {
+    params.set("project_checkout", "true");
   }
   if (resume) {
     params.set("terminal", resume.terminal);
@@ -709,6 +713,11 @@ export const api = {
       `/api/projects/${encodeURIComponent(projectId)}/git-pull`,
       { method: "POST" }
     ),
+  gitPushProject: (projectId: string, target: { expected_branch?: string; expected_head_sha?: string } = {}) =>
+    apiFetch<{ message: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/git-push`,
+      { method: "POST", body: JSON.stringify(target) },
+    ),
   deleteProject: (projectId: string) =>
     apiFetch<{ deleted: boolean; harness_warnings?: string[] }>(
       `/api/projects/${encodeURIComponent(projectId)}`,
@@ -936,7 +945,7 @@ export const api = {
     apiFetch<{ diff: SessionDiffSummary | null }>(`/api/sessions/${encodeURIComponent(sessionId)}/diff?summary=true`),
   promoteSession: (sessionId: string, mode: PromoteMode, expectedTargetSha: string) =>
     apiFetch<{
-      result: { mode: PromoteMode; target_branch: string; summary: string };
+      result: { mode: PromoteMode; target_branch: string; summary: string; new_head_sha?: string | null };
       /** Set when the target branch moved but the session could not be updated. */
       warning?: string;
     }>(`/api/sessions/${encodeURIComponent(sessionId)}/promote`, {

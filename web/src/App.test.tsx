@@ -664,6 +664,20 @@ describe("Opening project folders", () => {
     ));
   });
 
+  it("pushes from the selected project's Files toolbar and reports the result", async () => {
+    const project = { id: "demo", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
+    useAppStore.setState({ activeProjectId: project.id, projects: [project] });
+    const push = vi.spyOn(api, "gitPushProject").mockResolvedValue({ message: "Pushed main to origin/main." });
+    vi.spyOn(api, "projectDirectory").mockResolvedValue({ entries: [] });
+    render(<Sidebar />);
+    fireEvent.click(screen.getByRole("button", { name: "Files" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Push to upstream" }));
+    await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
+      expect.objectContaining({ message: "Pushed main to origin/main.", severity: "success" }),
+    ));
+    expect(push).toHaveBeenCalledExactlyOnceWith(project.id, undefined);
+  });
+
   it("searches beyond the first repository page and keeps the selected clone destination", async () => {
     vi.spyOn(api, "listFs").mockResolvedValue({ root: "/workspace", current: "/workspace", parent: null, entries: [] });
     vi.spyOn(api, "githubSettings").mockResolvedValue({ status: "connected", login: "fixture", agents: {
@@ -3449,9 +3463,10 @@ describe("UI primitives", () => {
     });
     const warning = "Promoted changes to main, but could not update the session worktree: locked. Promote again to retry the update.";
     const promote = vi.spyOn(api, "promoteSession").mockResolvedValueOnce({
-      result: { mode: "merge", target_branch: "main", summary: "Merged mh/s_review/integration into main" },
+      result: { mode: "merge", target_branch: "main", summary: "Merged mh/s_review/integration into main", new_head_sha: "abc123fe" },
       warning,
     });
+    const push = vi.spyOn(api, "gitPushProject").mockResolvedValue({ message: "Pushed main to origin/main." });
     const refresh = vi.spyOn(api, "getSessionDiff").mockResolvedValue({ diff: report });
     const onClose = vi.fn();
     render(<DiffReviewModal onClose={onClose} />);
@@ -3461,6 +3476,11 @@ describe("UI primitives", () => {
     expect(promote).toHaveBeenCalledExactlyOnceWith("s_review", "merge", "def456");
     expect(refresh).toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    const notice = useInAppNotifications.getState().items.find((item) => item.message === warning);
+    expect(notice?.action?.label).toBe("Push main");
+    await act(async () => { notice?.action?.run(); });
+    expect(push).toHaveBeenCalledExactlyOnceWith("project", { expected_branch: "main", expected_head_sha: "abc123fe" });
   });
 
   it("uses branch event totals in the header and refreshes a full diff only for open reviews", async () => {

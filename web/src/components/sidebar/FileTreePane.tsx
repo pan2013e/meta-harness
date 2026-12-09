@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent, type RefObject } from "react";
-import { ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api, projectFileUrl, sessionFileUrl, type WorkspaceFileEntry, type WorkspaceTreeOperation } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { SearchInput } from "../common/FormControls";
@@ -20,12 +20,13 @@ export type FileTreeTarget = { kind: "session"; id: string } | { kind: "project"
 
 type FileAction = { operation: WorkspaceTreeOperation["operation"]; path: string; directory: boolean };
 
-export function FileTreePane({ target, onNavigate, filterRef, pull, writable }: {
+export function FileTreePane({ target, onNavigate, filterRef, pull, push, writable }: {
   target: FileTreeTarget;
   onNavigate?: () => void;
   filterRef?: RefObject<HTMLInputElement | null>;
   writable?: boolean;
   pull?: { pending: boolean; run: () => Promise<boolean> };
+  push?: { pending: boolean; run: () => Promise<void> };
 }) {
   const [revision, setRevision] = useState(0);
   const [filter, setFilter] = useState("");
@@ -156,6 +157,12 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, writable }: 
           aria-busy={pull.pending || undefined}
           onClick={() => void pull.run().then((changed) => { if (changed) setRevision((value) => value + 1); })}>
           {pull.pending ? <Loader2 size={13} className="motion-safe:animate-spin" /> : <Download size={13} />}
+        </button>}
+        {push && <button type="button" className="settings-button h-7 w-7 shrink-0 px-0"
+          title="Push to upstream" aria-label="Push to upstream" disabled={push.pending}
+          aria-busy={push.pending || undefined}
+          onClick={() => void push.run()}>
+          {push.pending ? <Loader2 size={13} className="motion-safe:animate-spin" /> : <Upload size={13} />}
         </button>}
         <button
           type="button"

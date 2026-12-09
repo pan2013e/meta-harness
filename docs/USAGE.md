@@ -174,6 +174,8 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
 
 ### Review & Promote Changes
 
+After a merge or squash promotion, choose **Push** in the promotion notification, or use **Push to upstream** in the **Files** toolbar later. Set a remote upstream for the project branch first. The notification pushes the commit created by the promotion. If the checkout has moved, review it and push from **Files**.
+
 When the session integration branch has changes, the header shows the net diff and **Review & Promote**. On narrow screens, look under **Workspace actions**.
 
 ![Diff Review and Promote](media/diff-review.png)
@@ -219,7 +221,7 @@ Open a **Shell** tab from the chat header or enter `/shell` in the composer. Pre
 
 - **Interactive shell.** Native Windows shells prefer PowerShell and fall back to Command Prompt. On macOS and Linux, the app uses `$SHELL` when it resolves to an executable and `/bin/sh` otherwise. SSH workspaces open the shell on the SSH host. The shell and its scrollback stay live when you switch tabs. Closing the shell tab ends its terminals.
 - **Reconnection & Clipboard:** Web shells send heartbeats and can reconnect to the same live session for up to two minutes after a brief network interruption, replaying up to 512 KiB of missed output (use **Reconnect** to start a new shell after expiry or exit). Copy and Paste controls sit alongside standard terminal keyboard shortcuts.
-- **Per-Worktree Tabs:** Click `+` in the terminal toolbar to open shells directly inside **`Integration`** or any individual **`@member`** worktree.
+- **Terminal locations.** Click `+` in the terminal toolbar and choose **Integration**, an individual **@member** worktree, or **Project checkout** to work in the project's primary folder. For SSH projects, **Project checkout** opens the primary repository on the SSH host. In shared-folder chats, **Workspace** already opens the project folder.
 - **Closing a workspace.** Archive and delete end its shells, including shells still open in another browser or waiting to reconnect. Removing a member ends that member's shells. Save interactive work first. If a shell cannot finish shutting down, retry cleanup after it exits.
 - **Terminal keys:** The keyboard button shares the unified toolbar with tabs, Copy, and Paste. On desktop, it opens shortcuts for the OS running the shell. On touch devices, it toggles the in-app keyboard, with special keys and shortcuts in its top strip. Tap the terminal to open the keyboard while a shell is connected.
 

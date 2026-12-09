@@ -574,6 +574,17 @@ impl Store {
                             doc.nodes[idx].title, doc.nodes[idx].id
                         )));
                     }
+                    if doc.nodes[idx].kind == WhiteboardNodeKind::Group
+                        && doc.nodes.iter().any(|child| {
+                            child.group_id.as_deref() == Some(&id)
+                                && (plan_locked.contains(&child.id)
+                                    || (child.locked && actor_kind == WhiteboardAuthorKind::Agent))
+                        })
+                    {
+                        return Err(StoreError::Validation(
+                            "This group contains a locked card.".into(),
+                        ));
+                    }
                     let removed = doc.nodes.remove(idx);
                     if removed.kind == WhiteboardNodeKind::Group {
                         for child in &mut doc.nodes {

@@ -16,7 +16,7 @@ const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[
       ["session", "Session", Sliders],
       ["jobs", "Jobs", CalendarClock],
       ["harnesses", "Harnesses & Models", Terminal],
-      ["personas", "Global Personas", UserPlus],
+      ["personas", "Personas", UserPlus],
       ["skills", "Skills", Sparkles],
     ],
   },
@@ -35,8 +35,8 @@ const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[
       ["appearance", "Appearance", Palette],
       ["notifications", "Notifications", Bell],
       ["storage", "Storage & Data", HardDrive],
-      ["experimental", "Experimental", FlaskConical],
       ["about", "About", Info],
+      ["experimental", "Experimental", FlaskConical],
     ],
   },
 ];

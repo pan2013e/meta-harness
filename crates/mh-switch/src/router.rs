@@ -106,7 +106,7 @@ impl TurnPurpose {
 
 enum TurnContext {
     FollowUp,
-    PlanTask(watch::Sender<u64>),
+    PlanTask(watch::Sender<u64>, String),
     PeerHandoff(Arc<ChatMessage>),
     UserMessage(String),
     Resume {
@@ -2617,6 +2617,21 @@ impl SwitchEngine {
         cards: &[PendingDispatch],
         conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
     ) -> Result<(), SwitchError> {
+        self.try_consume_hop_after(session_id, chain_id, pending_specs, cards, conflict, || {
+            Ok(())
+        })
+        .await
+    }
+
+    async fn try_consume_hop_after(
+        &self,
+        session_id: &str,
+        chain_id: &str,
+        pending_specs: Vec<QueuedDispatch>,
+        cards: &[PendingDispatch],
+        conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
+        commit: impl FnOnce() -> Result<(), mh_store::StoreError>,
+    ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await?;
         let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
         let mut chains = rt.chains.lock().await;
@@ -2654,6 +2669,7 @@ impl SwitchEngine {
             });
         }
 
+        commit()?;
         for dispatch in pending_specs {
             if let Some(message) = dispatch.peer_message {
                 chain
@@ -3121,7 +3137,7 @@ impl SwitchEngine {
                     cancellation,
                     checkout,
                 } => (Some(cancellation), checkout.as_ref()),
-                TurnContext::PlanTask(signal) => (Some(signal), None),
+                TurnContext::PlanTask(signal, _) => (Some(signal), None),
                 _ => (None, None),
             };
             let mut cancellation = consult_cancellation
@@ -3480,7 +3496,10 @@ impl SwitchEngine {
                     "The previous turn's private checkout is unavailable.",
                 ));
             }
-            let turn_id = format!("turn_{}", uuid::Uuid::new_v4().simple());
+            let turn_id = match &context {
+                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
+                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
+            };
             let scratch = self.app_paths.data_dir.join("tmp");
             let mut recovery_material = None;
             #[cfg(target_os = "linux")]
@@ -3837,8 +3856,15 @@ impl SwitchEngine {
                         .as_ref()
                         .and_then(|p| p.default_model.as_deref())
                 });
+            let wanted_model = if matches!(purpose, TurnPurpose::MemoryCuration)
+                && task.model.as_deref() == Some("harness_default")
+            {
+                None
+            } else {
+                wanted_model
+            };
             let wanted_effort = match &purpose {
-                TurnPurpose::MemoryCuration => Some("low"),
+                TurnPurpose::MemoryCuration => task.effort.as_deref(),
                 _ => task
                     .effort
                     .as_deref()
@@ -3871,6 +3897,18 @@ impl SwitchEngine {
                 result = tokio::time::timeout_at(deadline.map_or(configure_limit, |end| end.min(configure_limit)), configure)
                     => result.map_err(|_| AcpError::Timeout("Configuring the harness".into())),
             };
+            let configured = configured.and_then(|configured| {
+                if matches!(purpose, TurnPurpose::MemoryCuration)
+                    && wanted_model.is_some()
+                    && configured.0.is_none()
+                {
+                    Err(AcpError::ModelUnavailable(
+                        "The harness did not accept the memory curation model.".into(),
+                    ))
+                } else {
+                    Ok(configured)
+                }
+            });
             let (applied_model, applied_effort) = match configured {
                 Ok(configured) => configured,
                 Err(error) => {

@@ -33,6 +33,7 @@ async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {
                     adapter_id: "codex".into(),
                 },
                 approval_timeout_minutes: 480,
+                max_run_minutes: 120,
                 quota_reserve_percent: Default::default(),
                 fetch_and_fast_forward: false,
                 draft_pull_request: false,
@@ -139,6 +140,7 @@ async fn expired_job_approval_stops_the_turn_and_keeps_its_workspace() {
                     adapter_id: "codex".into(),
                 },
                 approval_timeout_minutes: 0,
+                max_run_minutes: 120,
                 quota_reserve_percent: Default::default(),
                 fetch_and_fast_forward: false,
                 draft_pull_request: false,
@@ -184,6 +186,81 @@ async fn expired_job_approval_stops_the_turn_and_keeps_its_workspace() {
     );
     assert!(!root.join("partial.txt").exists());
     assert!(engine.list_pending_permissions(sid).await.is_empty());
+    scheduler.abort();
+    server.abort();
+}
+
+#[tokio::test]
+async fn overall_job_deadline_stops_a_hung_turn() {
+    let (_, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("deadline-fixture");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Deadline fixture", root.to_str().unwrap(), true)
+        .unwrap();
+    let job = engine
+        .store
+        .save_scheduled_job(
+            &project.id,
+            None,
+            ScheduledJobSettings {
+                title: "Overall deadline".into(),
+                instruction: "[MOCK:SLEEP ms=120000]".into(),
+                schedule: JobSchedule {
+                    descriptor: None,
+                    cron: "* * * * *".into(),
+                    time_zone: "UTC".into(),
+                    catch_up_minutes: 360,
+                },
+                enabled: true,
+                target: ScheduledJobTarget::Adapter {
+                    adapter_id: "codex".into(),
+                },
+                approval_timeout_minutes: 480,
+                max_run_minutes: 0,
+                quota_reserve_percent: Default::default(),
+                fetch_and_fast_forward: false,
+                draft_pull_request: false,
+            },
+            chrono::Utc::now() - chrono::TimeDelta::minutes(2),
+        )
+        .unwrap();
+    let scheduler = mh_server::start_scheduled_jobs(
+        AppState {
+            switch: Arc::clone(&engine),
+            auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
+            harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
+        },
+        tokio_util::sync::CancellationToken::new(),
+    );
+    let run = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let runs = engine
+                .store
+                .scheduled_job_runs(&project.id, &job.id)
+                .unwrap();
+            if let Some(run) = runs
+                .into_iter()
+                .find(|run| run.status == JobRunStatus::TimedOut)
+            {
+                break run;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(run.session_id.is_some());
+    assert_eq!(
+        run.detail.as_deref(),
+        Some("The run exceeded its maximum duration.")
+    );
     scheduler.abort();
     server.abort();
 }
@@ -252,6 +329,7 @@ async fn owner_can_run_a_paused_job_and_cancel_its_active_turn() {
                     adapter_id: "codex".into(),
                 },
                 approval_timeout_minutes: 480,
+                max_run_minutes: 120,
                 quota_reserve_percent: Default::default(),
                 fetch_and_fast_forward: false,
                 draft_pull_request: false,

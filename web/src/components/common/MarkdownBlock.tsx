@@ -10,6 +10,8 @@ import { SessionReference } from "./SessionReference";
 import type { PreviewPortRange } from "../../types/api";
 import { portPreviewOpenUrl, projectFileUrl, sessionFileUrl } from "../../api/client";
 import { parseSketchboardHref } from "../../sketchboardLinks";
+import { useLinkContextMenu } from "./LinkContextMenu";
+import { InlineImage } from "./InlineImage";
 
 const HighlightedCode = lazy(() => import("./HighlightedCode"));
 const MermaidDiagram = lazy(() => import("../whiteboard/MermaidDiagram").then(({ MermaidDiagram }) => ({ default: MermaidDiagram })));
@@ -117,12 +119,14 @@ export function MarkdownBlock({
     sid, activeProjectRoot, new Set(skillSlugsKey.split(",")), previewPorts, file,
   ), [sid, activeProjectRoot, skillSlugsKey, previewPorts, file]);
   const sections = useMemo(() => splitDetails(content), [content]);
+  const { handlers, contextMenu } = useLinkContextMenu();
   const renderMarkdown = (source: string) => (
     <Markdown remarkPlugins={markdownPlugins} components={components} urlTransform={linkDestination}>{source}</Markdown>
   );
 
   return (
-    <div className="chat-prose space-y-2.5 text-sm leading-relaxed text-ink break-words">
+    <div className="chat-prose space-y-2.5 text-sm leading-relaxed text-ink break-words" {...handlers}>
+      {contextMenu}
       {sections.map((section, idx) =>
         section.kind === "details" ? (
           <details
@@ -400,7 +404,7 @@ function markdownComponents(
     const preview = previewTarget(value, previewPorts);
     if (!preview) return null;
     return (
-      <a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer"
+      <a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer" data-link-kind="preview"
         className="text-brand-ink underline decoration-brand/40 hover:decoration-brand" title="Open demo in a workspace tab"
         onClick={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -421,7 +425,7 @@ function markdownComponents(
     const relative = file && relativeDocumentPath(href, file.path);
     const url = relative && fileUrl(relative);
     if (relative && url) {
-      return <a href={url} className="text-brand-ink underline" onClick={(event) => {
+      return <a href={url} className="text-brand-ink underline" data-link-kind="file" data-link-path={relative} onClick={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         event.preventDefault();
         const store = useAppStore.getState();
@@ -431,7 +435,7 @@ function markdownComponents(
     }
     const sketchboard = parseSketchboardHref(href);
     if (sketchboard) {
-      return <a href={href} className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline"
+      return <a href={href} data-link-kind="sketchboard" className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline"
         onClick={(event) => {
           event.preventDefault();
           void useAppStore.getState().openWhiteboard(sketchboard);
@@ -483,11 +487,11 @@ function markdownComponents(
     hr: () => <hr className="my-2 border-line" />,
     a: ({ href, children }) => renderLink(href, children),
     img: ({ src, alt }) => {
-      const path = file && src && relativeDocumentPath(src, file.path);
+      const path = src && (file ? relativeDocumentPath(src, file.path) : extractWorktreeRelativePath(src, projectRoot)?.path);
       const url = path && fileUrl(path);
       return url
-        ? <img src={url + "?preview=true"} alt={alt ?? ""} loading="lazy"
-          referrerPolicy="no-referrer" className="max-w-full rounded-md" />
+        ? <InlineImage images={[{ src: url, preview: url + "?preview=true", name: alt || path }]} loading="lazy"
+          className="max-h-72 max-w-full rounded-md object-contain" />
         : renderLink(src, alt || "Image");
     },
     code: ({ children }) => {

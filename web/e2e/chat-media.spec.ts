@@ -1,0 +1,41 @@
+import { expect } from "@playwright/test";
+import { openWorkspace, sendChatMessage, test } from "./fixtures";
+
+const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+XlXcAAAAASUVORK5CYII=", "base64");
+
+test("opens Markdown link actions and previews attached images", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, "[Example link](https://example.test/page?term=x#heading)", hasTouch);
+  const link = page.getByRole("link", { name: "Example link" });
+  if (hasTouch) {
+    await link.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 100, clientY: 300 });
+  } else await link.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "Link actions" });
+  await expect(menu.getByRole("menuitem", { name: "Copy link address" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Open link" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+
+  await page.locator('input[type="file"]').first().setInputFiles([
+    { name: "first.png", mimeType: "image/png", buffer: png },
+    { name: "second.png", mimeType: "image/png", buffer: png },
+  ]);
+  const opener = page.getByRole("button", { name: "View image: first.png" });
+  await opener.click();
+  const viewer = page.getByRole("dialog", { name: "Image viewer" });
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByText("1 / 2", { exact: true })).toBeVisible();
+  await viewer.getByRole("button", { name: "Zoom in" }).click();
+  await expect(viewer.getByRole("button", { name: "Actual size" })).not.toHaveText("100%");
+  await viewer.getByRole("button", { name: "Next image" }).click();
+  await expect(viewer.getByText("2 / 2", { exact: true })).toBeVisible();
+  await expect(viewer.getByRole("link", { name: "Download image" })).toHaveAttribute("download", "second.png");
+  await page.keyboard.press("ArrowLeft");
+  await expect(viewer.getByText("1 / 2", { exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(viewer).toBeHidden();
+  await expect(opener).toBeFocused();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByRole("button", { name: "View image: Attached image 1" }).click();
+  await expect(viewer.getByText("1 / 2", { exact: true })).toBeVisible();
+});

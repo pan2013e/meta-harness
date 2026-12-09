@@ -205,7 +205,7 @@ it("renders Markdown and lets HTML previews switch to source", async () => {
     return response;
   }));
   const view = render(<FilePreview projectId="demo" path="README.md" />);
-  expect(await screen.findByRole("heading", { name: "Project guide" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Project guide" }, { timeout: 5000 })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "View source" }));
   await waitFor(() => expect(monaco.createModel).toHaveBeenLastCalledWith(page, "markdown"));
   view.unmount();

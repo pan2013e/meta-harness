@@ -148,16 +148,19 @@ impl JobSchedule {
             .find_next_occurrence(&now_zoned, false)
             .map(|time| time.to_utc())
             .map_err(|_| JobScheduleError::NoOccurrence)?;
-        let grace = TimeDelta::minutes(i64::from(self.catch_up_minutes)).max(TimeDelta::minutes(1));
         Ok(Some(DueOccurrence {
             scheduled_at: latest,
             next_at,
-            too_late: now - latest >= grace,
+            too_late: self.catch_up_expired(latest, now),
         }))
+    }
+
+    pub fn catch_up_expired(&self, scheduled_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+        now - scheduled_at >= TimeDelta::minutes(i64::from(self.catch_up_minutes.max(1)))
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ScheduledJobSettings {
     pub title: String,
@@ -167,6 +170,8 @@ pub struct ScheduledJobSettings {
     pub target: ScheduledJobTarget,
     #[serde(default = "default_approval_timeout")]
     pub approval_timeout_minutes: u32,
+    #[serde(default = "default_max_run_minutes")]
+    pub max_run_minutes: u32,
     #[serde(default)]
     pub quota_reserve_percent: std::collections::BTreeMap<String, u8>,
     #[serde(default)]
@@ -179,7 +184,11 @@ fn default_approval_timeout() -> u32 {
     8 * 60
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_max_run_minutes() -> u32 {
+    120
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduledJobTarget {
     Orchestrator,

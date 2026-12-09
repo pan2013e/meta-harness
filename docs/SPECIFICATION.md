@@ -210,7 +210,9 @@ Disposable utility runs and catalog probes use stable harness scratch directorie
 
 Owners can list and manage conversations through `/api/adapters/{id}/conversations`, `/conversations/actions`, and `/conversations/retention`. The inventory uses the harness’s list method and can fall back to scanning a separate profile created by Meta-Harness. Actions require a linked conversation or a durable cleanup record. Outside conversations can be viewed on the default profile and remain protected from mutations.
 
-Popup dialogs and confirmations center within the visible viewport and keep their edges inside the mobile safe area. The Conversations manager and scheduled job editor declare a bottom sheet presentation on mobile. Confirmations opened over a sheet remain centered. Dialog and sheet action buttons use their container’s corner radius.
+Popup dialogs and confirmations center within the visible viewport and keep their edges inside the mobile safe area. The Conversations manager and scheduled job editor declare a bottom sheet presentation on mobile. Confirmations opened over a sheet remain centered. Centered dialog actions use the dialog radius. Buttons and selectors in side panels and mobile sheets use the platform control radius.
+
+Advanced settings remember their open state per section in the browser and mount their controls when expanded. Chat link actions reuse the workspace navigation of the underlying link. Inline workspace and attached images open in a full-window viewer, using the original image URL when a smaller preview was displayed.
 
 ## 4. Network Switch, Parallel Routing & Inter-Harness Tools (`mh-switch`)
 
@@ -515,6 +517,10 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
 ## 8. Scheduled Background Jobs and Push Approvals
 
 The Notifications settings group browser and desktop alerts separately from scheduled-job mobile push. The browser master preference preserves saved event choices. Mobile push status returns the enrollment time for the current signed-in device. `POST /api/job-push/test` sends only to that device and is independent of event subscriptions.
+
+Queued and quota-waiting runs expire at the catch-up deadline. Disabling a job cancels pending runs, and a malformed schedule is disabled independently of other jobs. Runs default to a 120-minute limit, with a separate approval timeout. A plan paused by an interruption preserves task and turn IDs and requires explicit retry or skip for an interrupted card. Snoozed approval and review reminders are checked against current state before delivery.
+
+Background tasks choose the newest advertised model in the configured small-model family, with built-in and harness-default fallbacks. Owner overrides are stored in SQLite, included in Settings backups, and take effect on the next background task. App config values provide defaults for installations with no saved override.
 
 [ADR 0002](adr/0002-scheduled-jobs-and-web-push.md) records the design decisions.
 

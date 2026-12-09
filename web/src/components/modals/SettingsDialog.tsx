@@ -24,6 +24,7 @@ import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { Disclosure, Select, Switch } from "../common/FormControls";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
+import { BackgroundTaskSettings } from "./BackgroundTaskSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
@@ -454,15 +455,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "storage" && (
               <div className="space-y-4 text-xs">
                 <SettingsBackup />
-                <AdvancedSettings>
-                  <section aria-label="Harness conversations" className="settings-card space-y-2">
-                    <h3 className="settings-heading">Harness conversations</h3>
-                    <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
-                      {Object.entries(adapters).filter(([, adapter]) => adapter.enabled).map(([id, adapter]) =>
-                        <HarnessConversations key={id} adapter={id} name={adapter.display_name} showName />)}
-                    </Suspense>
-                  </section>
-                </AdvancedSettings>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="settings-heading">
                     Disk Usage &amp; Cleanup
@@ -505,6 +497,28 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     {storageSummary.accounting_incomplete && (
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
+                      <button
+                        type="button"
+                        disabled={storageLoading}
+                        onClick={async () => {
+                          if (await confirm({ title: "Clean up caches and orphan directories?", body: "Eligible temporary files will be removed. Active workspaces, chats, and recovery bundles are kept.", confirmLabel: "Clean up", tone: "default" })) void handleCleanup("clear_caches");
+                        }}
+                        className="settings-button"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
+                        <span>Clean up</span>
+                      </button>
+
+                    </div>
+                    <AdvancedSettings section="storage" count={4}>
+                  <section aria-label="Harness conversations" className="settings-card space-y-2">
+                    <h3 className="settings-heading">Harness conversations</h3>
+                    <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                      {Object.entries(adapters).filter(([, adapter]) => adapter.enabled).map(([id, adapter]) =>
+                        <HarnessConversations key={id} adapter={id} name={adapter.display_name} showName />)}
+                    </Suspense>
+                  </section>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="rounded-lg border border-line bg-inset p-3">
                         <div className="text-ink-muted text-xs">SQLite Database &amp; WAL</div>
@@ -606,17 +620,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
-                      <button
-                        type="button"
-                        disabled={storageLoading}
-                        onClick={() => void handleCleanup("clear_caches")}
-                        className="settings-button"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
-                        <span>Clear Caches &amp; Orphans</span>
-                      </button>
-
                       <button
                         type="button"
                         disabled={
@@ -630,7 +633,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           Delete Archived Sessions ({storageSummary.archived_sessions_count})
                         </span>
                       </button>
-                    </div>
                     {confirmArchivedDelete && (
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neg/30 bg-neg-soft p-3">
                         <p>Permanently delete the archived sessions and their linked conversations in supported harnesses?</p>
@@ -650,6 +652,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       </div>
                     )}
+                    </AdvancedSettings>
                   </>
                 ) : (
                   <div className="rounded-lg border border-line bg-inset p-6 text-center text-ink-muted">
@@ -883,6 +886,31 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <p className="mt-0.5 text-xs text-ink-muted">
                               {probe.auth_hint}
                             </p>
+                          </div>
+                          <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
+                            {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
+                          </Badge>
+                        </div>
+                        <HarnessMaintenance
+                          adapterId={probe.adapter_id}
+                          profile={adapter?.profile_dir}
+                          hasSavedProfile={savedProfiles.includes(probe.adapter_id)}
+                          offersDeviceCode={adapter?.quota_provider === "codex_local"}
+                          offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
+                        />
+
+                        {quota && <QuotaSnapshotSummary quota={quota} />}
+                        <HarnessModelDefaults
+                          name={probe.display_name}
+                          catalog={catalog}
+                          preferences={pref}
+                          saving={saving !== null}
+                          loading={loadingModels}
+                          retrying={quotasRefreshing}
+                          onRetry={() => void retryAdapterCatalogs()}
+                          onChange={(values) => void handleDefaultChange(probe.adapter_id, values)}
+                        />
+                        <AdvancedSettings section={`harness.${probe.adapter_id}`} count={4} changed={Number(!!adapter?.profile_dir)}>
                             {adapter?.profile_dir && <ProfilePath path={adapter.profile_dir} />}
                             {identityDetails.length > 0 && (
                               <p
@@ -900,44 +928,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 {probe.resolved_command}
                               </p>
                             )}
-                          </div>
-                          <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
-                            {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
-                          </Badge>
-                        </div>
-                        <HarnessMaintenance
-                          adapterId={probe.adapter_id}
-                          profile={adapter?.profile_dir}
-                          hasSavedProfile={savedProfiles.includes(probe.adapter_id)}
-                          offersDeviceCode={adapter?.quota_provider === "codex_local"}
-                          offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
-                        />
-
-                        {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
-                        {adapter?.enabled && <AdvancedSettings>
-                          <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                          {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
+                          {adapter?.enabled && <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
                             <HarnessConversations adapter={probe.adapter_id} name={adapter.display_name} />
-                          </Suspense>
-                        </AdvancedSettings>}
-
-                        {quota && (
-                          <div className="border-t border-line pt-3">
-                            <QuotaSnapshotSummary quota={quota} />
-                            <QuotaControls key={probe.adapter_id} quota={quota} />
-                          </div>
-                        )}
-                        {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
-
-                        <HarnessModelDefaults
-                          name={probe.display_name}
-                          catalog={catalog}
-                          preferences={pref}
-                          saving={saving !== null}
-                          loading={loadingModels}
-                          retrying={quotasRefreshing}
-                          onRetry={() => void retryAdapterCatalogs()}
-                          onChange={(values) => void handleDefaultChange(probe.adapter_id, values)}
-                        />
+                          </Suspense>}
+                          {quota && <QuotaControls key={probe.adapter_id} quota={quota} />}
+                          {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
+                        </AdvancedSettings>
                       </section>
                     );
                   })
@@ -991,6 +988,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     )}
                   </div>
                 )}
+                <BackgroundTaskSettings catalogs={adapterCatalogs} />
               </div>
             )}
 
@@ -1070,9 +1068,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               <PersonaModelFields label={"@" + m.handle} catalog={adapterCatalogs[m.adapter_id]}
                                 model={m.active_model} effort={m.active_effort} disabled={saving !== null}
                                 onChange={(values) => void changePersona(m.handle, values)} />
+                              <AdvancedSettings label="More" section={`member.${activeSession.id}.${m.handle}`} count={2}>
                               <MemberIdentityEditor sessionId={activeSession.id} member={m} />
                               <MemberAccessEditor access={m} disabled={saving !== null}
                                 onSave={(access) => updateMemberConfig(m.handle, access)} />
+                              </AdvancedSettings>
                             </div>
                           );
                         })}
@@ -1149,9 +1149,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       )}
                     </section>}
 
+                    <SessionBehaviorSettings advanced key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
+                      onHopsChange={(value) => {
+                        const draft = { id: activeSession.id, value };
+                        setHopDraft(draft);
+                        window.clearTimeout(hopTimer.current);
+                        hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
+                      }} />
                       {permissionRules.length > 0 && (
-                        <section className="space-y-2">
-                          <h3 className="settings-heading">Approved commands</h3>
+                        <AdvancedSettings section="approved-commands" label="Approved commands" count={permissionRules.length}>
                           {permissionRules.map((r) => (
                             <div
                               key={r.id}
@@ -1170,7 +1176,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               </button>
                             </div>
                           ))}
-                        </section>
+                        </AdvancedSettings>
                       )}
                   </>
                 )}

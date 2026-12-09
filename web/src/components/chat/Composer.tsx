@@ -1,3 +1,4 @@
+import { InlineImage } from "../common/InlineImage";
 import { parseScheduleCommand } from "../../scheduleCommand";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
@@ -1165,7 +1166,10 @@ export const Composer = memo(function Composer({
             <div className="flex flex-wrap gap-2" aria-label="Attachments">
               {images.map(({ file, url }, index) => (
                 <div key={url} className="relative rounded-md border border-line bg-inset">
-                  {IMAGE_TYPES.includes(file.type) ? <img src={url} alt={file.name || `Image ${index + 1}`} className="h-16 w-20 rounded-md object-contain" />
+                  {IMAGE_TYPES.includes(file.type) ? <InlineImage index={images.slice(0, index).filter(item => IMAGE_TYPES.includes(item.file.type)).length}
+                    images={images.filter(item => IMAGE_TYPES.includes(item.file.type)).map((item, position) => ({
+                      src: item.url, name: item.file.name || `Image ${position + 1}`, bytes: item.file.size,
+                    }))} className="h-16 w-20 rounded-md object-contain" />
                     : <span className="block max-w-52 truncate px-2 py-2 pr-7 text-xs" title={file.name}>{file.name}</span>}
                   <button type="button" aria-label={IMAGE_TYPES.includes(file.type) ? `Remove image ${index + 1}` : `Remove ${file.name}`} disabled={sending}
                     className="absolute right-0.5 top-0.5 rounded bg-app/90 p-1 text-ink hover:bg-hover"

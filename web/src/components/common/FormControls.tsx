@@ -482,6 +482,7 @@ export function SearchInput({
 
 export interface DisclosureProps {
   label: ReactNode;
+  ariaLabel?: string;
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -493,6 +494,7 @@ export interface DisclosureProps {
 
 export function Disclosure({
   label,
+  ariaLabel,
   defaultOpen = false,
   open: controlledOpen,
   onOpenChange,
@@ -514,6 +516,7 @@ export function Disclosure({
     <div className={className}>
       <button
         type="button"
+        aria-label={ariaLabel}
         aria-expanded={isOpen}
         aria-controls={isOpen ? contentId : undefined}
         onClick={toggle}

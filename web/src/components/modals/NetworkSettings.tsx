@@ -3,6 +3,7 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
 import { api, type OutboundProxyStatus, type ServiceLatencyReport } from "../../api/client";
 import { HelpBubble } from "../common/HelpBubble";
+import { AdvancedSettings } from "../common/AdvancedSettings";
 
 const SERVICES = { chatgpt: "ChatGPT", gemini: "Gemini", claude: "Claude" } as const;
 
@@ -145,24 +146,28 @@ export function NetworkSettings() {
     }
   };
 
-  const route = status?.proxy_not_used
-    ? "a direct connection"
-    : status?.host ? `the proxy at ${status.host}` : "automatic proxy settings";
+  const route = status?.proxy_unreachable ? "Proxy unreachable"
+    : status?.host && !status.proxy_not_used ? "Using proxy · healthy" : "Direct connection";
 
   return (
     <div className="space-y-4">
-    {!desktop && <ClientLatency />}
     <form className="settings-card space-y-4 text-sm" onSubmit={(event) => { event.preventDefault(); if (value.trim()) void save(value.trim()); }}>
       <div className="flex items-center gap-1">
         <h2 className="settings-heading">Outbound proxy</h2>
+      </div>
+      {loading && !status ? <LoadingRows label="Reading proxy status" rows={1} />
+        : <p role="status" className="text-ink-soft">{status ? route : "Proxy status unavailable."}</p>}
+      <AdvancedSettings section="network" count={desktop?.saveProxy ? 5 : 3}
+        changed={Number(!!status?.desktop_override)} reveal={unreachable}
+        reset={status?.desktop_override ? () => void save(null) : undefined}>
+      <div className="space-y-3">
         {!desktop?.saveProxy && <HelpBubble topic="Outbound proxy">
           Set an explicit server proxy with <code>meta-harness --proxy &lt;URL&gt;</code> or <code>MH_OUTBOUND_PROXY</code>. Remote Docker containers default to fail-closed when a proxy is set (<code>MH_OUTBOUND_PROXY_FAIL_CLOSED=0</code> to allow fallback), and <code>MH_PROMPT_TIME_ZONE</code> overrides or disables prompt timezone alignment.
         </HelpBubble>}
-      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-36 flex-1 space-y-1 text-xs text-ink-soft">
           {loading && !status ? <LoadingRows label="Reading proxy status" rows={2} /> : <p role="status" className="flex flex-wrap items-center gap-2">
-            {status ? `Meta-Harness is currently using ${route}.` : "Proxy status unavailable."}
+            {status?.host && <span>{status.host}</span>}
             {status?.host && (status.proxy_not_used ? (
               <span className="rounded-md bg-warn-soft px-1.5 py-0.5 text-warn" title="The connectivity check failed. New connections use the direct route.">Proxy not used</span>
             ) : status.fail_closed && status.proxy_unreachable ? (
@@ -201,8 +206,11 @@ export function NetworkSettings() {
         <button type="button" className="settings-button" disabled={saving || checking}
           onClick={() => void save(value.trim(), true)}>Save anyway</button>
       </div>}
+      {!desktop && <ClientLatency />}
+      <ServiceLatency generation={status?.generation} />
+      </div>
+      </AdvancedSettings>
     </form>
-    <ServiceLatency generation={status?.generation} />
     </div>
   );
 }

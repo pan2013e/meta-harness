@@ -7,7 +7,7 @@ interface Press {
   timer: number;
 }
 
-export function useLongPress(open: (location: MenuLocation) => void) {
+export function useLongPress(open: (location: MenuLocation) => void, findAnchor?: (target: Element) => HTMLElement | null) {
   const press = useRef<Press | null>(null);
   const suppressClick = useRef(0);
   const cancel = useCallback(() => {
@@ -29,18 +29,20 @@ export function useLongPress(open: (location: MenuLocation) => void) {
       const { currentTarget, clientX, clientY, pointerId } = event;
       const nestedControl = event.target instanceof Element
         ? event.target.closest("a, button, input, select, textarea, [role=button]") : null;
-      if (nestedControl && nestedControl !== currentTarget &&
+      if (!findAnchor && nestedControl && nestedControl !== currentTarget &&
         nestedControl.matches("a, input, select, textarea, [aria-label], [aria-haspopup]")) return;
+      const anchor = findAnchor ? event.target instanceof Element && findAnchor(event.target) : currentTarget;
+      if (!anchor || !currentTarget.contains(anchor)) return;
       const doc = currentTarget.ownerDocument;
       const view = doc.defaultView;
       if (!view) return;
-      const location = { anchor: currentTarget, x: clientX, y: clientY };
+      const location = { anchor, x: clientX, y: clientY };
       press.current = {
         pointerId,
         location,
         timer: view.setTimeout(() => {
           cancel();
-          if (!currentTarget.isConnected) return;
+          if (!anchor.isConnected || (findAnchor && doc.getSelection()?.isCollapsed === false)) return;
           suppressClick.current = performance.now() + 750;
           view.navigator.vibrate?.(10);
           open(location);
@@ -51,7 +53,7 @@ export function useLongPress(open: (location: MenuLocation) => void) {
     onPointerMove(event: PointerEvent<HTMLElement>) {
       const current = press.current;
       if (current?.pointerId === event.pointerId &&
-        Math.hypot(event.clientX - current.location.x, event.clientY - current.location.y) > 10) cancel();
+        Math.hypot(event.clientX - current.location.x, event.clientY - current.location.y) > 8) cancel();
     },
     onPointerUp: cancel,
     onPointerCancel: cancel,

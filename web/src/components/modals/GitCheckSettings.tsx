@@ -226,6 +226,9 @@ export function ProjectGitSettings({ project }: { project: Project }) {
       <h3 id={heading} className="settings-heading">Project defaults</h3>
       <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <fieldset className={fieldsClass} disabled={saving}>
+          <AdvancedSettings section="project-defaults" count={ssh ? 2 : 4} reveal={feedback?.failed}
+            changed={Number(!!saved.command) + Number(!!saved.directories) + Number(!ssh && saved.backend !== "native") + Number(saved.keepUpdated)}
+            reset={() => edit({ command: "", directories: "", backend: "native", keepUpdated: false })}>
           <div className="space-y-1">
             <div className="flex items-center gap-1">
               <label htmlFor={`${heading}-cmd`} className="text-xs font-medium text-ink-soft">Project check command</label>
@@ -274,7 +277,6 @@ export function ProjectGitSettings({ project }: { project: Project }) {
               </div>
             </>
           )}
-          <AdvancedSettings>
             <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-panel p-3">
               <div>
                 <label htmlFor={`${heading}-keep-updated`} className="text-sm font-medium">Keep idle sessions up to date</label>

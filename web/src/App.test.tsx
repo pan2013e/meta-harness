@@ -948,6 +948,7 @@ it("shows direct fallback and recovery from a manual proxy check", async () => {
   vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [] });
   const check = vi.spyOn(api, "checkProxy").mockResolvedValue({ ...fallback, checked_at: 2, proxy_not_used: false, generation: 2 });
   render(<NetworkSettings />);
+  fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
   await screen.findByText("Proxy not used");
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
@@ -975,8 +976,10 @@ it("keeps direct connections disabled when fail-closed proxy checks fail", async
     generation: 2,
   });
   render(<NetworkSettings />);
+  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   await screen.findByText("Proxy unreachable (fail-closed)");
-  expect(screen.getByText("Meta-Harness is currently using the proxy at egress-proxy:3128.")).toBeTruthy();
+  expect(screen.getByText("egress-proxy:3128")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
   await screen.findByText("Proxy active (fail-closed)");
   await screen.findByText(/Egress timezone: Asia\/Tokyo/);
@@ -992,11 +995,13 @@ it("requires confirmation before saving an unreachable desktop proxy", async () 
     .mockResolvedValueOnce({ saved: true, status: direct });
   vi.stubGlobal("metaHarnessDesktop", { saveProxy });
   render(<NetworkSettings />);
-  await screen.findByText("Meta-Harness is currently using automatic proxy settings.");
+  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
+  await screen.findByText("Direct connection");
   fireEvent.change(screen.getByRole("textbox", { name: "Proxy URL" }), { target: { value: "proxy.example:8080" } });
   fireEvent.click(screen.getByRole("button", { name: "Save proxy" }));
   await screen.findByText(/failed the internet check/);
-  expect(screen.getByText("Meta-Harness is currently using automatic proxy settings.")).toBeTruthy();
+  expect(screen.getByText("Direct connection")).toBeTruthy();
   expect(saveProxy).toHaveBeenCalledExactlyOnceWith("proxy.example:8080", false);
   fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
   await screen.findByText("Proxy not used");
@@ -1036,6 +1041,8 @@ it("shows measured response times, HTTP status, and timeouts in Network settings
     { service: "claude", ttfb_ms: null, http_status: null, timed_out: true },
   ] });
   render(<NetworkSettings />);
+  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
   await screen.findByText("48 ms");
   expect(browser).toHaveBeenCalledTimes(1);
@@ -3518,6 +3525,7 @@ describe("UI primitives", () => {
     expect(radio.checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: "Approve for me" }));
     await waitFor(() => expect(radio.checked).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
     const guidance = screen.getByRole("combobox", { name: "Direct guidance" });
     fireEvent.click(guidance);
     fireEvent.click(screen.getByRole("option", { name: "Interrupt the addressed agent" }));
@@ -3541,9 +3549,9 @@ describe("UI primitives", () => {
     });
     const save = vi.spyOn(api, "saveGlobalPersona").mockImplementation(async (persona) => ({ persona }));
     render(<SettingsDialog onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Global Personas" }));
-    const section = within(screen.getByRole("region", { name: "Global Personas" }));
-    const header = section.getByRole("heading", { name: "Global Personas", level: 2 }).closest("header");
+    fireEvent.click(screen.getByRole("button", { name: "Personas" }));
+    const section = within(screen.getByRole("region", { name: "Personas" }));
+    const header = section.getByRole("heading", { name: "Personas", level: 2 }).closest("header");
     expect(header).not.toBeNull();
     if (!header) throw new Error("Global Personas heading is outside its header");
     expect(within(header).getByRole("button", { name: "Help for Global personas" })).toBeTruthy();
@@ -3608,6 +3616,7 @@ describe("UI primitives", () => {
 
     render(<><SettingsDialog onClose={() => {}} /><NotificationViewport /></>);
     fireEvent.click(screen.getByRole("button", { name: "Storage & Data" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Advanced ·/ }));
 
     await waitFor(() => {
       expect(screen.getByText("5.06 MB")).toBeTruthy();
@@ -3641,6 +3650,7 @@ describe("UI primitives", () => {
     const header = within(section).getByRole("heading", { name: "Skills" }).closest("header")!;
     expect(within(header).getByRole("button", { name: "Help for Skills" })).toBeTruthy();
     const refresh = within(header).getByRole("button", { name: "Refresh" });
+    fireEvent.click(within(section).getByRole("button", { name: "Install or create a skill" }));
     const directory = within(section).getByText(skillsDir);
     expect(header.contains(directory)).toBe(false);
     expect(directory.classList.contains("select-text")).toBe(true);
@@ -3849,6 +3859,7 @@ it("verifies an older browser login before enrolling another passkey", async () 
   useAppStore.setState({ remoteAccess: true, settingsSection: "authentication" });
   render(<SettingsDialog onClose={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Add passkey" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Use pairing token instead" }));
   fireEvent.change(await screen.findByLabelText("Pairing token for enrollment"), { target: { value: "fixture-proof" } });
   fireEvent.click(screen.getByRole("button", { name: "Verify with token" }));
   await waitFor(() => expect(verify).toHaveBeenCalledWith("fixture-proof"));
@@ -3898,6 +3909,9 @@ it("exposes keyboard shortcuts from CommandPalette and Settings About, and tucks
   expect(openShortcuts).toHaveBeenCalledOnce();
 
   fireEvent.click(screen.getByRole("button", { name: "Harnesses & Models" }));
+  const harness = screen.getByRole("heading", { name: /^Codex$/ }).closest("section")!;
+  const advanced = within(harness).getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   expect(screen.queryByRole("button", { name: "Save calibration" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Manual calibration" }));
   expect(screen.getByRole("button", { name: "Save calibration" })).toBeTruthy();

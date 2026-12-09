@@ -115,6 +115,7 @@ async fn one_off_prompt_records_and_deletes_its_native_conversation() {
         .run_ephemeral_prompt(
             &mock_adapter_config(),
             EphemeralPrompt {
+                model: None,
                 adapter_id: "mock",
                 cwd: tmp.path(),
                 effort: None,
@@ -143,6 +144,7 @@ async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
             .run_ephemeral_prompt(
                 &adapter,
                 EphemeralPrompt {
+                    model: None,
                     adapter_id: "mock",
                     cwd: tmp.path(),
                     effort: None,

@@ -34,7 +34,7 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
   await page.getByRole("button", { name: "Storage & Data", exact: true }).click();
-  await page.getByRole("button", { name: "Advanced options", exact: true }).click();
+  await page.getByRole("button", { name: /^Advanced ·/ }).click();
   await page.getByRole("button", { name: "Manage Claude conversations" }).click();
   const list = page.getByRole("dialog", { name: "Claude conversations and storage" });
   await expectConversationPosition(page, list, hasTouch);
@@ -52,8 +52,9 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
   const cleanup = footer.getByRole("button", { name: /Clean up orphaned and one-off/ });
   await expect(cleanup).toBeVisible();
   if (mobileRadii) {
-    await expect(cleanup).toHaveCSS("border-top-left-radius", mobileRadii.sheet);
-    await expect(list.getByRole("button", { name: "Close", exact: true })).toHaveCSS("border-top-left-radius", mobileRadii.sheet);
+    const controlRadius = await list.evaluate(element => getComputedStyle(element).getPropertyValue("--corner-control").trim());
+    await expect(cleanup).toHaveCSS("border-top-left-radius", controlRadius);
+    await expect(list.getByRole("button", { name: "Close", exact: true })).toHaveCSS("border-top-left-radius", controlRadius);
   }
   const footerBounds = (await footer.boundingBox())!;
   const buttonBounds = (await cleanup.boundingBox())!;

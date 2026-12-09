@@ -92,9 +92,13 @@ test("opts in to a Sketchboard plan, previews the group, and runs it", async ({
     expect(Math.abs(viewport.width - x - width - 16)).toBeLessThan(3);
   }
   await expect(dialog.getByRole("combobox", { name: "Group" })).toHaveText("Review phase");
-  await dialog.getByRole("combobox", { name: "Assignee for Write the review" }).click();
+  const assignee = dialog.getByRole("combobox", { name: "Assignee for Write the review" });
+  const run = dialog.getByRole("button", { name: "Run 1 task" });
+  const controlRadius = await assignee.evaluate(element => getComputedStyle(element).borderTopLeftRadius);
+  await expect(run).toHaveCSS("border-top-left-radius", controlRadius);
+  await assignee.click();
   await page.getByRole("option", { name: "@codex", exact: true }).click();
-  await dialog.getByRole("button", { name: "Run 1 task" }).click();
+  await run.click();
   await expect(dialog).toBeHidden();
   await expect(page.getByText("Plan completed", { exact: true })).toBeVisible({ timeout: 30_000 });
   await page.getByRole("button", { name: "View", exact: true }).click();

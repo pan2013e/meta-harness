@@ -48,10 +48,12 @@ pub struct MemberSpawnSpec {
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
 }
 
+#[derive(Clone)]
 pub struct EphemeralPrompt<'a> {
     pub adapter_id: &'a str,
     pub cwd: &'a Path,
     pub effort: Option<&'a str>,
+    pub model: Option<&'a str>,
     pub prompt_text: &'a str,
     pub timeout: Duration,
     pub read_only: bool,
@@ -782,9 +784,29 @@ impl AcpSupervisor {
         adapter: &AdapterConfig,
         prompt: EphemeralPrompt<'_>,
     ) -> Result<String, AcpError> {
-        self.run_ephemeral(adapter, prompt, false)
-            .await
-            .map(|result| result.0)
+        let result = self.run_ephemeral(adapter, prompt.clone(), false).await;
+        if prompt.model.is_some()
+            && matches!(
+                &result,
+                Err(AcpError::RateLimited(_)
+                    | AcpError::ModelUnavailable(_)
+                    | AcpError::ModelCatalogUnavailable
+                    | AcpError::Rpc { code: 429, .. })
+            )
+        {
+            return self
+                .run_ephemeral(
+                    adapter,
+                    EphemeralPrompt {
+                        model: None,
+                        ..prompt
+                    },
+                    false,
+                )
+                .await
+                .map(|result| result.0);
+        }
+        result.map(|result| result.0)
     }
 
     pub async fn native_fork_available(
@@ -800,6 +822,7 @@ impl AcpSupervisor {
                 adapter_id,
                 cwd,
                 effort: None,
+                model: None,
                 prompt_text: "",
                 timeout: Duration::from_secs(8),
                 read_only: true,
@@ -821,6 +844,7 @@ impl AcpSupervisor {
             adapter_id,
             cwd,
             effort,
+            model,
             prompt_text,
             timeout,
             read_only,
@@ -909,8 +933,13 @@ impl AcpSupervisor {
                     .apply_approval_mode(provider, PermissionPolicy::RequireApproval, true)
                     .await?;
             }
-            if effort.is_some() {
-                let _ = client.apply_model_and_effort(None, effort, None).await;
+            if model.is_some() || effort.is_some() {
+                let (selected, _) = client.apply_model_and_effort(model, effort, None).await;
+                if model.is_some() && selected.is_none() {
+                    return Err(AcpError::ModelUnavailable(
+                        "The harness did not accept the utility model.".into(),
+                    ));
+                }
             }
             let (_, out) = client
                 .prompt("ephemeral_title", prompt_text, listener)

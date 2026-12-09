@@ -102,9 +102,43 @@ pub(crate) async fn send_snoozed(state: &AppState) {
     if let Ok(reminders) = state.switch.store.due_job_push(now()) {
         for (login, message) in reminders {
             if let Ok(input) = serde_json::from_str::<NotificationRequest>(&message) {
+                if !is_current_reminder(state, &input).await {
+                    continue;
+                }
                 send_to(state, &input.notice(), Some(&login)).await;
             }
         }
+    }
+}
+
+async fn is_current_reminder(state: &AppState, input: &NotificationRequest) -> bool {
+    match input.kind {
+        JobEventKind::NeedsApproval => {
+            let (Some(session), Some(request)) = (&input.session_id, &input.permission_request_id)
+            else {
+                return false;
+            };
+            state
+                .switch
+                .list_pending_permissions(session)
+                .await
+                .iter()
+                .any(|permission| &permission.request_id == request)
+        }
+        JobEventKind::NeedsReview => {
+            let Ok(runs) = state
+                .switch
+                .store
+                .scheduled_job_runs(&input.project_id, &input.job_id)
+            else {
+                return false;
+            };
+            runs.iter().any(|run| {
+                run.status == mh_core::job_schedule::JobRunStatus::NeedsReview
+                    && run.session_id == input.session_id
+            })
+        }
+        _ => true,
     }
 }
 

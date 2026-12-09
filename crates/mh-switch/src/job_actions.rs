@@ -202,6 +202,7 @@ impl SwitchEngine {
             || settings.instruction.is_empty()
             || settings.instruction.len() > 32_768
             || !(1..=1440).contains(&settings.approval_timeout_minutes)
+            || !(1..=1440).contains(&settings.max_run_minutes)
             || settings
                 .quota_reserve_percent
                 .values()

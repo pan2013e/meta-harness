@@ -18,6 +18,9 @@ test("saves and restores workspace settings with readable, labeled controls", as
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Session", exact: true }).click();
+  const advanced = settings.getByRole("button", { name: /^Advanced ·/ });
+  await advanced.nth(0).click();
+  await advanced.nth(1).click();
   const session = settings.getByRole("form", { name: "This session" });
   const project = settings.getByRole("form", { name: "Project defaults" });
   await expect(session).toContainText("Inherited command npm test");

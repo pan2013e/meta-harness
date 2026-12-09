@@ -19,7 +19,7 @@ export function initialJobSettings(): ScheduledJobSettings {
     title: "", instruction: "", enabled: true, target: { kind: "orchestrator" },
     schedule: { cron: "", time_zone: zone, catch_up_minutes: 360,
       descriptor: { frequency: "daily", time: "09:00", time_zone: zone } },
-    approval_timeout_minutes: 480, fetch_and_fast_forward: false,
+    approval_timeout_minutes: 480, max_run_minutes: 120, fetch_and_fast_forward: false,
   };
 }
 
@@ -53,7 +53,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
 }) {
   const [settings, setSettings] = useState(initial);
   const [titleEdited, setTitleEdited] = useState(!!initial.title.trim());
-  const [advanced, setAdvanced] = useState(!initial.schedule.descriptor);
+  const [advanced, setAdvanced] = useState(() => !initial.schedule.descriptor || localStorage.getItem("mh.settings.advanced.jobs") === "true");
   const [custom, setCustom] = useState(!initial.schedule.descriptor);
   const [rawCron, setRawCron] = useState(initial.schedule.descriptor ? "" : initial.schedule.cron);
   const [zoneQuery, setZoneQuery] = useState("");
@@ -166,7 +166,18 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
           <div className="flex items-center justify-between gap-2"><label htmlFor={enabledId}>Enable this job</label>
             <Switch id={enabledId} checked={settings.enabled} onChange={value => field("enabled", value)} /></div>
         </section>
-        <AdvancedSettings open={advanced} onOpenChange={setAdvanced}>
+        <AdvancedSettings section="jobs" count={8} open={advanced} onOpenChange={setAdvanced}
+          changed={Number(custom) + Number(settings.schedule.catch_up_minutes !== 360) + Number(settings.approval_timeout_minutes !== 480)
+            + Number(settings.max_run_minutes !== 120) + Number(settings.fetch_and_fast_forward) + Number(!!settings.draft_pull_request)
+            + Number(Object.values(settings.quota_reserve_percent ?? {}).some(value => value > 0))}
+          reveal={!!previewError && custom} reset={() => {
+            const defaults = initialJobSettings();
+            setCustom(false); setRawCron("");
+            setSettings(previous => ({ ...previous, approval_timeout_minutes: defaults.approval_timeout_minutes,
+              max_run_minutes: defaults.max_run_minutes, quota_reserve_percent: {}, fetch_and_fast_forward: false,
+              draft_pull_request: false, schedule: { ...previous.schedule, catch_up_minutes: defaults.schedule.catch_up_minutes } }));
+            setDescriptor(previous => ({ ...previous, time_zone: defaults.schedule.time_zone }));
+          }}>
           <div className="space-y-4">
             <label className="grid gap-2"><span>Cron <HelpBubble topic="Cron">Use five fields for minute, hour, day, month, and weekday. For example, <code>0 9 * * MON-FRI</code> runs every weekday at 9 AM.</HelpBubble></span>
               <input className="mh-input font-mono pointer-coarse:min-h-10" value={custom ? rawCron : preview?.cron ?? ""} placeholder="e.g. 0 9 * * MON-FRI"
@@ -182,6 +193,11 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
             <label className="grid gap-2"><span>Approval timeout <HelpBubble topic="Approval timeout">How many minutes a run waits for your approval before timing out.</HelpBubble></span>
               <input type="number" required className="mh-input" min={1} max={1440} value={settings.approval_timeout_minutes}
                 onChange={event => field("approval_timeout_minutes", Number(event.target.value))} /></label>
+            <label className="space-y-1">Max run time (minutes)
+              <input type="number" required className="mh-input" min={1} max={1440} value={settings.max_run_minutes}
+                onChange={event => field("max_run_minutes", Number(event.target.value))} />
+              <span className="block text-xs text-ink-muted">Stop agent work when a run exceeds this limit.</span>
+            </label>
             <div className="flex items-center justify-between gap-2"><span>Fetch and fast-forward <HelpBubble topic="Fetch and fast-forward">Fetch changes and update the base branch when Git can fast-forward it before the run.</HelpBubble></span>
               <Switch ariaLabel="Fetch and fast-forward" checked={settings.fetch_and_fast_forward} onChange={value => field("fetch_and_fast_forward", value)} /></div>
             <div className="flex items-center justify-between gap-2"><span>Open draft PR <HelpBubble topic="Open draft PR">Open a draft GitHub pull request for completed work when the project and sign-in support it.</HelpBubble></span>

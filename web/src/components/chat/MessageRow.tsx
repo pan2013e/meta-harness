@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { reportInAppError } from "../../inAppNotifications";
 import { api, messageImageUrl } from "../../api/client";
+import { InlineImage } from "../common/InlineImage";
 import { copyPlainText, selectionRangeWithin } from "../../desktop";
 import type { ChatMessage, DispatchTaskSpec, PendingPermissionView } from "../../types/api";
 import { HarnessAvatar } from "../common/Badges";
@@ -418,8 +419,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             {images.length > 0 && (
               <div className="flex flex-wrap gap-2 py-1">
                 {images.map((_, index) => (
-                  <img key={index} loading="lazy" src={messageImageUrl(message.session_id, message.id, index)}
-                    alt={`Attached image ${index + 1}`} className="max-h-72 max-w-full rounded-md border border-brand/20 object-contain" />
+                  <InlineImage key={index} loading="lazy" index={index} images={images.map((_, position) => ({
+                    src: messageImageUrl(message.session_id, message.id, position), name: `Attached image ${position + 1}`,
+                  }))} className="max-h-72 max-w-full rounded-md border border-brand/20 object-contain" />
                 ))}
               </div>
             )}

@@ -404,6 +404,7 @@ export interface SettingsFile {
     global_personas: GlobalPersona[];
     adapter_defaults: AdapterModelPref[];
     notifications?: NotificationPreferences;
+    background_tasks?: BackgroundTaskSettings;
     quota_preferences: Array<{
       adapter_id: string;
       plan_label: string | null;
@@ -519,6 +520,12 @@ export interface NotificationPreferences {
   enabled?: boolean;
   approval_requests: boolean;
   turn_completions: boolean;
+}
+
+export interface UtilityModelRule { model: string; effort: string; overrides: Record<string, string> }
+export interface BackgroundTaskSettings {
+  automatic_memory: boolean;
+  utility_models: Record<"titles" | "memory_curation" | "routing", UtilityModelRule>;
 }
 
 export type ActivityNotificationKind = "approval_required" | "turn_completed" | "turn_failed";
@@ -970,6 +977,7 @@ export interface ScheduledJobSettings {
   enabled: boolean;
   target: ScheduledJobTarget;
   approval_timeout_minutes: number;
+  max_run_minutes: number;
   quota_reserve_percent?: Record<string, number>;
   fetch_and_fast_forward: boolean;
   draft_pull_request?: boolean;
@@ -1019,7 +1027,7 @@ export interface SketchboardPlanTask {
   title: string;
   dependencies: string[];
   estimated_input_tokens: number;
-  status: "pending" | "running" | "done" | "failed" | "blocked" | "skipped";
+  status: "pending" | "running" | "done" | "failed" | "interrupted" | "blocked" | "skipped";
   assignee: string | null;
   turn_id: string | null;
   outcome: string | null;

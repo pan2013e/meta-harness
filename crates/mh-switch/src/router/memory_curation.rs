@@ -74,7 +74,7 @@ impl SwitchEngine {
         let Some(ref project_id) = session.project_id else {
             return;
         };
-        let curation_mode = self.config.read().await.memory.curation_mode.clone();
+        let background = self.background_task_settings().await.ok();
         let Some(runtime) = self.get_runtime(&session.id).await else {
             return;
         };
@@ -111,7 +111,7 @@ impl SwitchEngine {
             return;
         }
 
-        if curation_mode == "orchestrator_llm"
+        if let Some(background) = background.filter(|settings| settings.automatic_memory)
             && let Some(orch) = session.orchestrator_member.clone()
         {
             let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
@@ -143,21 +143,41 @@ impl SwitchEngine {
                 if runtime.turn_cancelled(&turn).await {
                     return;
                 }
-                let res = engine
-                    .execute_member_turn(
-                        &sid,
-                        &cid,
-                        DispatchTaskSpec {
-                            access: Default::default(),
-                            target: orch,
-                            model: None,
-                            effort: Some("low".into()),
-                            task_brief: prompt,
-                            mode: "parallel".into(),
-                        },
-                        TurnPurpose::MemoryCuration,
-                    )
+                let (model, effort) = match engine.store.get_member(&sid, &orch) {
+                    Ok(member) => {
+                        engine
+                            .utility_model(&member, &background.utility_models.memory_curation)
+                            .await
+                    }
+                    Err(_) => (None, None),
+                };
+                let mut spec = DispatchTaskSpec {
+                    access: Default::default(),
+                    target: orch,
+                    model: model.clone().or_else(|| Some("harness_default".into())),
+                    effort,
+                    task_brief: prompt,
+                    mode: "parallel".into(),
+                };
+                let mut res = engine
+                    .execute_member_turn(&sid, &cid, spec.clone(), TurnPurpose::MemoryCuration)
                     .await;
+                if model.is_some()
+                    && matches!(
+                        &res,
+                        Err(SwitchError::Acp(
+                            AcpError::RateLimited(_)
+                                | AcpError::ModelUnavailable(_)
+                                | AcpError::ModelCatalogUnavailable
+                        ))
+                    )
+                    && !engine.store.has_job_for_turn(&tid).unwrap_or(false)
+                {
+                    spec.model = Some("harness_default".into());
+                    res = engine
+                        .execute_member_turn(&sid, &cid, spec, TurnPurpose::MemoryCuration)
+                        .await;
+                }
 
                 if matches!(
                     res,

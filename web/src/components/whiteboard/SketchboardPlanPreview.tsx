@@ -125,7 +125,8 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
                 <TurnActivityTimeline turnId={task.turn_id} sessionId={sessionId} streaming={false}
                   waitingForApproval={false} intermediateNotes={[]} actor={task.assignee ?? "Plan"} compact />
               </div>}
-              {active && (task.status === "blocked" || task.status === "failed") && <>
+              {task.status === "interrupted" && <p className="w-full text-warn">Review its work before retrying this task.</p>}
+              {active && (task.status === "blocked" || task.status === "failed" || task.status === "interrupted") && <>
                 <button type="button" className="settings-button" disabled={busy}
                   onClick={() => void control({ action: "retry", card_id: task.card_id, assignee: assignments[task.card_id] || undefined })}>Retry</button>
                 <Select ariaLabel={`Retry assignee for ${task.title}`} size="sm" value={assignments[task.card_id] ?? (task.assignee ?? "")}

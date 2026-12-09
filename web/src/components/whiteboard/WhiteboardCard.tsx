@@ -235,7 +235,7 @@ export function WhiteboardCard({
           { label: node.kind === "mermaid" ? "Edit diagram" : "Edit card", icon: Pencil, action: beginEdit },
           { label: "Focus card", icon: Maximize2, action: onFit },
           { label: "Fit to content", icon: Maximize2, disabled: isGroup, action: () => void onMutate([{ op: "fit_node", id: node.id }]) },
-          ...(planTask && onPlanTaskAction && (planTask.status === "blocked" || planTask.status === "failed") ? [
+          ...(planTask && onPlanTaskAction && (planTask.status === "blocked" || planTask.status === "failed" || planTask.status === "interrupted") ? [
             { label: "Retry plan task", icon: Pencil, action: () => onPlanTaskAction("retry", node.id) },
             { label: "Skip plan task", icon: Pencil, action: () => onPlanTaskAction("skip", node.id) },
             ...members.filter(member => !member.read_only && member.handle !== planTask.assignee).map(member => ({

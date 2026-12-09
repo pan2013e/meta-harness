@@ -1,4 +1,6 @@
-use mh_core::{AdapterModelPref, GlobalPersona, NotificationPreferences, SessionMember};
+use mh_core::{
+    AdapterModelPref, BackgroundTaskSettings, GlobalPersona, NotificationPreferences, SessionMember,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -11,9 +13,23 @@ pub struct AppPreferences {
     pub quota_preferences: Vec<AdapterQuotaPref>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<NotificationPreferences>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_tasks: Option<BackgroundTaskSettings>,
 }
 
 impl Store {
+    pub fn background_task_settings(&self) -> Result<Option<BackgroundTaskSettings>, StoreError> {
+        let conn = self.conn()?;
+        read_background_tasks(&conn)
+    }
+
+    pub fn set_background_task_settings(
+        &self,
+        settings: &BackgroundTaskSettings,
+    ) -> Result<(), StoreError> {
+        let conn = self.conn()?;
+        write_background_tasks(&conn, settings)
+    }
     pub fn notification_preferences(&self) -> Result<NotificationPreferences, StoreError> {
         let conn = self.conn()?;
         Ok(read_notifications(&conn)?.unwrap_or_default())
@@ -80,6 +96,7 @@ impl Store {
             adapter_defaults: memory::list_model_prefs(&tx)?,
             quota_preferences: memory::list_quota_prefs(&tx)?,
             notifications: read_notifications(&tx)?,
+            background_tasks: read_background_tasks(&tx)?,
         };
         tx.commit()?;
         Ok(prefs)
@@ -116,6 +133,9 @@ impl Store {
             if let Some(notifications) = prefs.notifications {
                 write_notifications(&tx, notifications)?;
             }
+            if let Some(settings) = &prefs.background_tasks {
+                write_background_tasks(&tx, settings)?;
+            }
         }
         for (id, path) in files {
             tx.execute(
@@ -126,6 +146,29 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn read_background_tasks(conn: &Connection) -> Result<Option<BackgroundTaskSettings>, StoreError> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT settings_json FROM background_task_settings WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(value.as_deref().map(serde_json::from_str).transpose()?)
+}
+
+fn write_background_tasks(
+    conn: &Connection,
+    settings: &BackgroundTaskSettings,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO background_task_settings VALUES (1, ?1)
+        ON CONFLICT(singleton) DO UPDATE SET settings_json = excluded.settings_json",
+        [serde_json::to_string(settings)?],
+    )?;
+    Ok(())
 }
 
 fn read_notifications(conn: &Connection) -> Result<Option<NotificationPreferences>, StoreError> {

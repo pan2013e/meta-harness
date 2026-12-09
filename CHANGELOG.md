@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.1.0
+
+- Keep Plan preview buttons and dropdowns on the same platform control radius, with larger corners reserved for the sheet.
+- Expire waiting jobs, isolate invalid schedules, cap run duration, discard stale reminders, and require explicit review or retry for interrupted plan tasks.
+- Use small-model families for background tasks and expose model, effort, and memory settings under Harnesses & Models.
+- Keep less common Settings controls under remembered Advanced disclosures.
+- Open chat link actions on right-click or hold and preview images in a full-window viewer.
+
 - Give browser alerts and scheduled-job mobile push separate controls, status, and test actions.
 - Apply the platform radius scale to the composer, chat bubbles, code blocks, menus, and modal actions.
 - Size and place new Sketchboard cards from their content and dependencies. Preview task order on the canvas and stream plan progress over WebSocket.

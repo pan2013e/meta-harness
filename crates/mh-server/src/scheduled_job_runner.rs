@@ -119,7 +119,7 @@ async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
             continue;
         }
         let Some(adapter) = adapters.get(id) else {
-            return false;
+            continue;
         };
         let quota = state
             .switch
@@ -131,9 +131,8 @@ async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
             .iter()
             .map(|window| window.remaining_pct)
             .chain(quota.window_5h_remaining_pct)
-            .chain(quota.weekly_remaining_pct)
-            .peekable();
-        if windows.peek().is_none() || windows.any(|remaining| remaining <= f32::from(reserve)) {
+            .chain(quota.weekly_remaining_pct);
+        if windows.any(|remaining| remaining <= f32::from(reserve)) {
             return false;
         }
     }
@@ -183,6 +182,8 @@ async fn run_job(
     id: &str,
     shutdown: &CancellationToken,
 ) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(u64::from(job.settings.max_run_minutes) * 60);
     let project = state
         .switch
         .store
@@ -320,12 +321,23 @@ async fn run_job(
         job.settings.approval_timeout_minutes,
         id,
         shutdown,
+        deadline,
     )
     .await?;
     if status == JobRunStatus::Cancelled {
         return Ok(());
     }
-    if status == JobRunStatus::NeedsReview {
+    if status == JobRunStatus::TimedOut {
+        state.switch.cancel_all_in_session(&session.id).await;
+        warning = Some(
+            if tokio::time::Instant::now() >= deadline {
+                "The run exceeded its maximum duration."
+            } else {
+                "The run timed out waiting for approval."
+            }
+            .into(),
+        );
+    } else if status == JobRunStatus::NeedsReview {
         verify_integration(state, &session).await?;
     }
     {
@@ -420,6 +432,7 @@ async fn wait_for_turns(
     approval_minutes: u32,
     run_id: &str,
     shutdown: &CancellationToken,
+    deadline: tokio::time::Instant,
 ) -> Result<JobRunStatus, String> {
     let mut deadlines = HashMap::new();
     let timeout = Duration::from_secs(u64::from(approval_minutes) * 60);
@@ -435,6 +448,7 @@ async fn wait_for_turns(
             return Ok(JobRunStatus::Cancelled);
         }
         tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return Ok(JobRunStatus::TimedOut),
             _ = shutdown.cancelled() => {
                 state.switch.cancel_all_in_session(&session.id).await;
                 return Err("The scheduler stopped this run.".into());
@@ -487,6 +501,11 @@ async fn wait_for_turns(
             .store
             .list_trajectories(&session.id, None, 200)
             .map_err(display)?;
+        let mut seen = std::collections::HashSet::new();
+        let turns: Vec<_> = turns
+            .iter()
+            .filter(|turn| seen.insert(&turn.member_handle))
+            .collect();
         if turns
             .iter()
             .any(|turn| matches!(turn.status, TurnStatus::Failed | TurnStatus::Cancelled))

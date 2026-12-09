@@ -90,7 +90,7 @@ export function GlobalPersonas() {
       <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
         <div className="flex min-w-0 items-center gap-1">
           <h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink">
-            Global Personas
+            Personas
           </h2>
           <HelpBubble topic="Global personas">
             New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
@@ -137,12 +137,15 @@ export function GlobalPersonas() {
           <PersonaModelFields label="Global persona" catalog={adapterCatalogs[editor.persona.adapter_id]}
             model={editor.persona.active_model} effort={editor.persona.active_effort}
             onChange={updateEditor} disabled={saving} />
+          <AdvancedSettings section="persona-editor" count={2} changed={Number(!!editor.persona.persona_prompt) + Number(!!editor.persona.read_only || !!editor.persona.read_only_paths?.length || !!editor.persona.writable_paths?.length)}
+            reset={() => updateEditor({ persona_prompt: "", read_only: false, read_only_paths: [], writable_paths: [] })}>
           <label className="block space-y-1">
             <span className="block text-xs font-medium text-ink-soft">Instructions</span>
             <textarea className="mh-textarea" rows={3} value={editor.persona.persona_prompt} maxLength={16000}
               disabled={saving} onChange={(event) => updateEditor({ persona_prompt: event.target.value })} />
           </label>
           <AccessScopeFields value={editor.persona} onChange={updateEditor} disabled={saving} />
+          </AdvancedSettings>
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" className={actionClass} onClick={() => setEditor(null)} disabled={saving}>Cancel</button>
             <button type="submit" className="mh-btn-primary"
@@ -200,3 +203,4 @@ export function GlobalPersonas() {
     </section>
   );
 }
+import { AdvancedSettings } from "../common/AdvancedSettings";

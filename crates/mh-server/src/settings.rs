@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use mh_core::{AppConfig, GlobalPersona, NotificationPreferences};
+use mh_core::{AppConfig, BackgroundTaskSettings, GlobalPersona, NotificationPreferences};
 use mh_store::{StoreError, settings::AppPreferences};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +61,45 @@ pub async fn save_notification_preferences(
         .set_notification_preferences(prefs)
         .map_err(store_error)?;
     Ok(Json(prefs))
+}
+
+pub async fn background_tasks(State(state): State<AppState>) -> ApiResult<BackgroundTaskSettings> {
+    state
+        .switch
+        .background_task_settings()
+        .await
+        .map(Json)
+        .map_err(store_error)
+}
+
+pub async fn save_background_tasks(
+    State(state): State<AppState>,
+    Json(settings): Json<BackgroundTaskSettings>,
+) -> ApiResult<BackgroundTaskSettings> {
+    validate_background_tasks(&settings).map_err(invalid)?;
+    state
+        .switch
+        .store
+        .set_background_task_settings(&settings)
+        .map_err(store_error)?;
+    Ok(Json(settings))
+}
+
+fn validate_background_tasks(settings: &BackgroundTaskSettings) -> Result<(), &'static str> {
+    let models = &settings.utility_models;
+    for rule in [&models.titles, &models.memory_curation, &models.routing] {
+        if !valid_text(&rule.model, 256)
+            || !valid_text(&rule.effort, 64)
+            || rule.overrides.len() > 64
+            || rule
+                .overrides
+                .iter()
+                .any(|(adapter, model)| !valid_text(adapter, 128) || !valid_text(model, 256))
+        {
+            return Err("The settings contain an invalid background model or effort.");
+        }
+    }
+    Ok(())
 }
 
 pub async fn import_settings(
@@ -233,6 +272,9 @@ impl SettingsFile {
     fn validate(&mut self, config: &AppConfig) -> Result<(), &'static str> {
         if self.version != 1 {
             return Err("This settings file version is unsupported.");
+        }
+        if let Some(settings) = &self.preferences.background_tasks {
+            validate_background_tasks(settings)?;
         }
         if self.theme.as_deref().is_some_and(|theme| {
             !matches!(

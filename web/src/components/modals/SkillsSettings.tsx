@@ -1,3 +1,4 @@
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { LoadingRows } from "../common/LoadingRows";
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
@@ -56,6 +57,7 @@ export function SkillsSettings() {
   const headingId = useId();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(() => localStorage.getItem("mh.settings.advanced.skills") === "true");
   const [installMode, setInstallMode] = useState<"none" | "git" | "custom">("none");
   const [gitUrl, setGitUrl] = useState("");
   const [gitSubpath, setGitSubpath] = useState("");
@@ -258,181 +260,7 @@ export function SkillsSettings() {
           <span>Refresh</span>
         </button>
       </header>
-      {skillsDir && (
-        <p className="min-w-0 text-ink-muted">
-          Global directory: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code>
-        </p>
-      )}
-
-      <div role="group" aria-label="Install or create a skill" className="grid grid-cols-1 gap-2 lg:grid-cols-3">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void openInstallFolder()}
-          className={installActionClass}
-        >
-          <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
-          <span>Install Folder…</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          aria-pressed={installMode === "git"}
-          onClick={() => setInstallMode((m) => (m === "git" ? "none" : "git"))}
-          className={installActionClass}
-        >
-          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-pos" />
-          <span>Install from Git URL</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          aria-pressed={installMode === "custom"}
-          onClick={() => setInstallMode((m) => (m === "custom" ? "none" : "custom"))}
-          className={installActionClass}
-        >
-          <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-skill" />
-          <span>New Custom Skill</span>
-        </button>
-      </div>
-
-
-      {/* Install from Git URL Form */}
-      {installMode === "git" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleInstallGit();
-          }}
-          className="settings-card space-y-2.5"
-        >
-          <div className="font-medium text-ink">Install from Git / GitHub Repository</div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <label className="sm:col-span-2 space-y-1">
-              <span className="text-xs text-ink-soft">Repository URL or owner/repo</span>
-              <input
-                type="text"
-                required
-                disabled={busy}
-                value={gitUrl}
-                onChange={(e) => setGitUrl(e.target.value)}
-                placeholder="owner/repo or https://github.com/owner/repo/tree/main/skills/name"
-                className={fieldClass}
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs text-ink-soft">Subpath (optional)</span>
-              <input
-                type="text"
-                disabled={busy}
-                value={gitSubpath}
-                onChange={(e) => setGitSubpath(e.target.value)}
-                placeholder="skills/my-skill"
-                className={fieldClass}
-              />
-            </label>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setInstallMode("none")}
-              className={actionClass}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy || !gitUrl.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-white disabled:opacity-50"
-            >
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Clone &amp; Install</span>
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* New Custom Skill Form */}
-      {installMode === "custom" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleCreateCustom();
-          }}
-          className="settings-card space-y-2.5"
-        >
-          <div className="font-medium text-ink">Create Custom Skill</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <label className="space-y-1">
-              <span className="text-xs text-ink-soft">Display Name</span>
-              <input
-                type="text"
-                required
-                disabled={busy}
-                value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
-                placeholder="Rust Security Reviewer"
-                className={fieldClass}
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs text-ink-soft">Slash Command Slug (optional)</span>
-              <input
-                type="text"
-                disabled={busy}
-                value={customId}
-                onChange={(e) => setCustomId(e.target.value)}
-                placeholder="rust-security"
-                className={`${fieldClass} font-mono`}
-              />
-            </label>
-          </div>
-          <label className="block space-y-1">
-            <span className="text-xs text-ink-soft">
-              Description (guides agents on when to activate)
-            </span>
-            <input
-              type="text"
-              required
-              disabled={busy}
-              value={customDesc}
-              onChange={(e) => setCustomDesc(e.target.value)}
-              placeholder="Audit async Rust code for path traversal, lock ordering, and panics."
-              className={fieldClass}
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs text-ink-soft">SKILL.md Instructions</span>
-            <textarea
-              rows={6}
-              disabled={busy}
-              value={customBody}
-              onChange={(e) => setCustomBody(e.target.value)}
-              className={`${fieldClass} font-mono text-xs`}
-            />
-          </label>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setInstallMode("none")}
-              className={actionClass}
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy || !customName.trim() || !customDesc.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-white disabled:opacity-50"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Create Skill</span>
-            </button>
-          </div>
-        </form>
-      )}
-
+      <button type="button" className={actionClass} onClick={() => setInstallOpen(true)}>Install or create a skill</button>
       {/* Skill List */}
       <div className="space-y-2.5">
         {skills.map((skill) => {
@@ -633,6 +461,183 @@ export function SkillsSettings() {
         )}
       </div>
 
+      <AdvancedSettings section="skills" count={3} open={installOpen} onOpenChange={setInstallOpen}>
+      {skillsDir && (
+        <p className="min-w-0 text-ink-muted">
+          Global directory: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code>
+        </p>
+      )}
+
+      <div role="group" aria-label="Install or create a skill" className="grid grid-cols-1 gap-2 lg:grid-cols-3">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void openInstallFolder()}
+          className={installActionClass}
+        >
+          <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
+          <span>Install Folder…</span>
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={installMode === "git"}
+          onClick={() => setInstallMode((m) => (m === "git" ? "none" : "git"))}
+          className={installActionClass}
+        >
+          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-pos" />
+          <span>Install from Git URL</span>
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          aria-pressed={installMode === "custom"}
+          onClick={() => setInstallMode((m) => (m === "custom" ? "none" : "custom"))}
+          className={installActionClass}
+        >
+          <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-skill" />
+          <span>New Custom Skill</span>
+        </button>
+      </div>
+
+
+      {/* Install from Git URL Form */}
+      {installMode === "git" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleInstallGit();
+          }}
+          className="settings-card space-y-2.5"
+        >
+          <div className="font-medium text-ink">Install from Git / GitHub Repository</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <label className="sm:col-span-2 space-y-1">
+              <span className="text-xs text-ink-soft">Repository URL or owner/repo</span>
+              <input
+                type="text"
+                required
+                disabled={busy}
+                value={gitUrl}
+                onChange={(e) => setGitUrl(e.target.value)}
+                placeholder="owner/repo or https://github.com/owner/repo/tree/main/skills/name"
+                className={fieldClass}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-ink-soft">Subpath (optional)</span>
+              <input
+                type="text"
+                disabled={busy}
+                value={gitSubpath}
+                onChange={(e) => setGitSubpath(e.target.value)}
+                placeholder="skills/my-skill"
+                className={fieldClass}
+              />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setInstallMode("none")}
+              className={actionClass}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !gitUrl.trim()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-white disabled:opacity-50"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Clone &amp; Install</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* New Custom Skill Form */}
+      {installMode === "custom" && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCreateCustom();
+          }}
+          className="settings-card space-y-2.5"
+        >
+          <div className="font-medium text-ink">Create Custom Skill</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label className="space-y-1">
+              <span className="text-xs text-ink-soft">Display Name</span>
+              <input
+                type="text"
+                required
+                disabled={busy}
+                value={customName}
+                onChange={(e) => setCustomName(e.target.value)}
+                placeholder="Rust Security Reviewer"
+                className={fieldClass}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-xs text-ink-soft">Slash Command Slug (optional)</span>
+              <input
+                type="text"
+                disabled={busy}
+                value={customId}
+                onChange={(e) => setCustomId(e.target.value)}
+                placeholder="rust-security"
+                className={`${fieldClass} font-mono`}
+              />
+            </label>
+          </div>
+          <label className="block space-y-1">
+            <span className="text-xs text-ink-soft">
+              Description (guides agents on when to activate)
+            </span>
+            <input
+              type="text"
+              required
+              disabled={busy}
+              value={customDesc}
+              onChange={(e) => setCustomDesc(e.target.value)}
+              placeholder="Audit async Rust code for path traversal, lock ordering, and panics."
+              className={fieldClass}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs text-ink-soft">SKILL.md Instructions</span>
+            <textarea
+              rows={6}
+              disabled={busy}
+              value={customBody}
+              onChange={(e) => setCustomBody(e.target.value)}
+              className={`${fieldClass} font-mono text-xs`}
+            />
+          </label>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setInstallMode("none")}
+              className={actionClass}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy || !customName.trim() || !customDesc.trim()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-white disabled:opacity-50"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Create Skill</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      </AdvancedSettings>
       {folderPickerOpen && (
         <FolderPickerModal
           purpose="skill"

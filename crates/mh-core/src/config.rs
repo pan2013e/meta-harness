@@ -12,6 +12,7 @@ pub struct AppConfig {
     pub switch: SwitchConfig,
     pub git: GitConfig,
     pub memory: MemoryConfig,
+    pub utility_models: UtilityModels,
     pub adapters: BTreeMap<String, AdapterConfig>,
 }
 
@@ -52,6 +53,52 @@ pub struct GitConfig {
 #[serde(default)]
 pub struct MemoryConfig {
     pub curation_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UtilityModel {
+    pub model: String,
+    pub effort: String,
+    pub overrides: BTreeMap<String, String>,
+}
+
+impl Default for UtilityModel {
+    fn default() -> Self {
+        Self {
+            model: "auto".into(),
+            effort: "low".into(),
+            overrides: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UtilityModels {
+    pub titles: UtilityModel,
+    pub memory_curation: UtilityModel,
+    pub routing: UtilityModel,
+}
+
+impl Default for UtilityModels {
+    fn default() -> Self {
+        Self {
+            titles: UtilityModel::default(),
+            memory_curation: UtilityModel::default(),
+            routing: UtilityModel {
+                effort: "high".into(),
+                ..Default::default()
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackgroundTaskSettings {
+    pub automatic_memory: bool,
+    pub utility_models: UtilityModels,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,6 +301,7 @@ impl Default for AppConfig {
             switch: SwitchConfig::default(),
             git: GitConfig::default(),
             memory: MemoryConfig::default(),
+            utility_models: UtilityModels::default(),
             adapters,
         }
     }

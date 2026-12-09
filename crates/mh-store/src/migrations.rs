@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 38;
+pub const LATEST_SCHEMA_VERSION: i64 = 39;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -840,6 +840,12 @@ pub(crate) fn apply_migrations_through(
              INSERT INTO schema_migrations(version) VALUES (38);
              COMMIT;",
         )?;
+    }
+    if current_ver < 39 && latest_version >= 39 {
+        conn.execute_batch("BEGIN;
+            CREATE TABLE background_task_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), settings_json TEXT NOT NULL);
+            INSERT INTO schema_migrations(version) VALUES (39);
+            COMMIT;")?;
     }
     Ok(())
 }

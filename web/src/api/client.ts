@@ -9,6 +9,7 @@ import type {
   AppUpdateCheck,
   AdapterConfig,
   AdapterModelCatalog,
+  BackgroundTaskSettings,
   AdapterModelPref,
   AdapterProbeStatus,
   ChatMessage,
@@ -571,6 +572,8 @@ export const api = {
     apiFetch<{ probes: AdapterProbeStatus[] }>("/api/adapters/probe"),
   exportSettings: () => apiFetch<SettingsFile>("/api/settings"),
   notificationPreferences: () => apiFetch<NotificationPreferences>("/api/settings/notifications"),
+  backgroundTasks: (signal?: AbortSignal) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { signal }),
+  saveBackgroundTasks: (settings: BackgroundTaskSettings) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { method: "PUT", body: JSON.stringify(settings) }),
   saveNotificationPreferences: (prefs: NotificationPreferences) =>
     apiFetch<NotificationPreferences>("/api/settings/notifications", { method: "PUT", body: JSON.stringify(prefs) }),
   importSettings: (document: unknown) =>

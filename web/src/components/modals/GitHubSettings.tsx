@@ -1,3 +1,4 @@
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Github, RefreshCw } from "lucide-react";
@@ -276,34 +277,6 @@ export function GitHubSettings() {
         <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex items-center gap-1">
-              <h3 className="settings-heading">Git HTTPS credential helpers</h3>
-              <HelpBubble topic="Git HTTPS credential helpers">
-                Configures GitHub CLI as the global HTTPS credential helper for GitHub and Gist for the backend OS user. Other Git commands run by that user are affected too.
-              </HelpBubble>
-            </div>
-            <p className="text-xs text-ink-muted">Use GitHub CLI as the global HTTPS credential helper for GitHub and Gist.</p>
-          </div>
-          {confirmation !== "setup" && (
-            <button type="button" className="settings-button shrink-0" disabled={!connected || locked} onClick={() => { setNotice(""); setConfirmation("setup"); }}>
-              {busy === "setup" ? "Configuring…" : "Configure Git HTTPS"}
-            </button>
-          )}
-        </div>
-        {confirmation === "setup" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-inset/65 px-3.5 py-2.5 text-xs">
-            <span className="text-ink-soft">Applies globally for the backend OS user and affects other Git commands.</span>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button type="button" className="settings-button" onClick={() => setConfirmation(null)}>Cancel</button>
-              <button type="button" className="mh-btn-primary" onClick={() => void apply()}>Apply Git HTTPS helpers</button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-1">
               <h3 className="settings-heading">Agent access</h3>
               <HelpBubble topic="Agent access">
                 {remote ? (
@@ -368,6 +341,36 @@ export function GitHubSettings() {
       </div>
     </section>
 
+    <AdvancedSettings section="github" count={1} reveal={confirmation === "setup"}>
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1">
+              <h3 className="settings-heading">Git HTTPS credential helpers</h3>
+              <HelpBubble topic="Git HTTPS credential helpers">
+                Configures GitHub CLI as the global HTTPS credential helper for GitHub and Gist for the backend OS user. Other Git commands run by that user are affected too.
+              </HelpBubble>
+            </div>
+            <p className="text-xs text-ink-muted">Use GitHub CLI as the global HTTPS credential helper for GitHub and Gist.</p>
+          </div>
+          {confirmation !== "setup" && (
+            <button type="button" className="settings-button shrink-0" disabled={!connected || locked} onClick={() => { setNotice(""); setConfirmation("setup"); }}>
+              {busy === "setup" ? "Configuring…" : "Configure Git HTTPS"}
+            </button>
+          )}
+        </div>
+        {confirmation === "setup" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-inset/65 px-3.5 py-2.5 text-xs">
+            <span className="text-ink-soft">Applies globally for the backend OS user and affects other Git commands.</span>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button type="button" className="settings-button" onClick={() => setConfirmation(null)}>Cancel</button>
+              <button type="button" className="mh-btn-primary" onClick={() => void apply()}>Apply Git HTTPS helpers</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+    </AdvancedSettings>
     {notice && (
       <p role="status" className="flex items-center gap-2 rounded-lg border border-pos/30 bg-pos-soft/60 px-3 py-2 text-xs text-pos">
         <Check className="h-4 w-4 shrink-0" aria-hidden="true" />

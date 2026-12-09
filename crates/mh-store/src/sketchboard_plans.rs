@@ -117,9 +117,14 @@ impl Store {
             run.status = PlanRunStatus::Paused;
             for task in &mut run.tasks {
                 if task.status == PlanTaskStatus::Running {
-                    task.status = PlanTaskStatus::Pending;
+                    task.status = PlanTaskStatus::Interrupted;
+                    task.outcome = Some(
+                        "The backend restarted during this task. Review its work before retrying."
+                            .into(),
+                    );
                 }
             }
+            run.update_dependencies();
             tx.execute(
                 "UPDATE sketchboard_plan_runs SET state_json = ?2 WHERE id = ?1",
                 params![run.id, serde_json::to_string(&run)?],
@@ -187,6 +192,6 @@ mod tests {
         let restored = store.latest_plan(&session.id).unwrap().unwrap();
         assert_eq!(restored.status, PlanRunStatus::Paused);
         assert_eq!(restored.tasks[0].status, PlanTaskStatus::Done);
-        assert_eq!(restored.tasks[1].status, PlanTaskStatus::Pending);
+        assert_eq!(restored.tasks[1].status, PlanTaskStatus::Interrupted);
     }
 }

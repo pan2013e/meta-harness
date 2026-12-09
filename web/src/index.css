@@ -566,6 +566,7 @@ body { margin: 0; }
 .composer-toolbar .composer-routing button[aria-haspopup] { border-radius: var(--corner-composer-action); }
 .mh-modal:modal {
   --dialog-radius: var(--corner-dialog);
+  --dialog-action-radius: var(--dialog-radius);
   --dialog-viewport-height: var(--workspace-height, 100dvh);
   --dialog-viewport-top: var(--workspace-top, 0px);
   --dialog-top: calc(var(--dialog-chrome-height, 0px) + env(safe-area-inset-top) + 1rem);
@@ -581,7 +582,24 @@ body { margin: 0; }
   border-radius: var(--dialog-radius);
 }
 .mh-modal .dialog-actions button {
-  border-radius: var(--dialog-radius, var(--corner-control));
+  border-radius: var(--dialog-action-radius, var(--corner-control));
+}
+.mh-modal.image-viewer:modal {
+  inset: var(--dialog-viewport-top) 0 auto;
+  width: 100%;
+  height: var(--dialog-viewport-height);
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+.mh-modal.image-viewer::backdrop { background: rgb(0 0 0 / 80%); }
+@keyframes mh-disclose {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.mh-modal[data-presentation="responsive-panel"]:modal {
+  --dialog-action-radius: var(--corner-control);
 }
 @media (min-width: 640px) {
   .mh-modal[data-presentation="responsive-panel"]:modal {
@@ -594,6 +612,7 @@ body { margin: 0; }
 @media (max-width: 639px) {
   .mh-modal:is([data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
     --dialog-radius: var(--corner-sheet);
+    --dialog-action-radius: var(--corner-control);
     --dialog-left: 0px;
     --dialog-right: 0px;
     --dialog-bottom: env(safe-area-inset-bottom);

@@ -49,6 +49,6 @@ export function parseScheduleCommand(source: string, timeZone: string, adapters:
     title: Array.from(instruction.split("\n", 1)[0]).slice(0, 120).join(""),
     instruction,
     schedule: { cron: "", time_zone: timeZone, descriptor, catch_up_minutes: 360 },
-    enabled: true, target, approval_timeout_minutes: 480, fetch_and_fast_forward: false,
+    enabled: true, target, approval_timeout_minutes: 480, max_run_minutes: 120, fetch_and_fast_forward: false,
   };
 }

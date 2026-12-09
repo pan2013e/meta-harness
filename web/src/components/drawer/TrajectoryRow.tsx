@@ -1,3 +1,4 @@
+import { InlineImage } from "../common/InlineImage";
 import { memo, useState } from "react";
 import { ChevronRight, FileCode, LayoutTemplate, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
 import { DiffViewer } from "../common/DiffViewer";
@@ -49,9 +50,8 @@ function TrajectoryImage({ src, name }: { src: string; name: string }) {
   return failed ? (
     <p className="text-ink-muted">Image unavailable at its original location.</p>
   ) : (
-    <img
-      alt={name}
-      src={src}
+    <InlineImage
+      images={[{ src, name }]}
       onError={() => setFailed(true)}
       className="max-h-96 max-w-full rounded-lg border border-line object-contain"
     />

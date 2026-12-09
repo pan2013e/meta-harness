@@ -54,6 +54,7 @@ pub enum PlanTaskStatus {
     Running,
     Done,
     Failed,
+    Interrupted,
     Blocked,
     Skipped,
 }
@@ -64,7 +65,10 @@ impl PlanTaskStatus {
     }
 
     pub fn locks_card(self) -> bool {
-        matches!(self, Self::Running | Self::Done | Self::Failed)
+        matches!(
+            self,
+            Self::Running | Self::Done | Self::Failed | Self::Interrupted
+        )
     }
 }
 
@@ -125,7 +129,12 @@ impl PlanRun {
             ) {
                 let blocked = task.spec.dependencies.iter().any(|id| {
                     statuses.get(id).is_none_or(|status| {
-                        matches!(status, PlanTaskStatus::Failed | PlanTaskStatus::Blocked)
+                        matches!(
+                            status,
+                            PlanTaskStatus::Failed
+                                | PlanTaskStatus::Interrupted
+                                | PlanTaskStatus::Blocked
+                        )
                     })
                 });
                 task.status = if blocked {

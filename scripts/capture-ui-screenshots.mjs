@@ -670,6 +670,23 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Workspace footprint metrics and cache/archive cleanup actions.",
     );
 
+    await settingsDialog.getByRole("button", { name: "Jobs", exact: true }).click();
+    const newJob = settingsDialog.getByRole("button", { name: "New job", exact: true });
+    await newJob.or(settingsDialog.getByRole("combobox", { name: "Scheduled job", exact: true })).waitFor();
+    if (await newJob.isVisible()) {
+      await newJob.click();
+      const editor = page.getByRole("dialog", { name: "New scheduled job" });
+      await editor.getByRole("textbox", { name: "What should happen?" }).fill("Review dependency updates");
+      await editor.getByRole("button", { name: "Weekdays", exact: true }).click();
+      await editor.getByText(/^Every weekday/).waitFor();
+      await take(page, "27-settings-job-editor.png", "Settings — Scheduled job editor", "Settings", "1440×900",
+        "A weekday job with the next three run times shown before saving.");
+      await editor.getByRole("button", { name: "Create job", exact: true }).click();
+      await settingsDialog.getByRole("heading", { name: "Review dependency updates" }).waitFor();
+    }
+    await take(page, "28-settings-jobs.png", "Settings — Scheduled jobs", "Settings", "1440×900",
+      "Controls for scheduling a project job and reviewing its runs.");
+
     // 22. Keyboard Shortcuts Cheatsheet
     await settingsDialog.getByRole("button", { name: "About", exact: true }).click();
     await settingsDialog.getByRole("button", { name: "View shortcuts" }).click();
@@ -767,6 +784,22 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "390×844",
         "Settings modal at mobile width with horizontal section strip and full-width controls.",
       );
+      await mobilePage.getByRole("button", { name: "Back to Settings sections" }).click();
+      const mobileSettings = mobilePage.getByRole("dialog", { name: "Settings", exact: true });
+      await mobileSettings.getByRole("button", { name: "Jobs", exact: true }).click();
+      const mobileNewJob = mobileSettings.getByRole("button", { name: "New job", exact: true });
+      await mobileNewJob.or(mobileSettings.getByRole("combobox", { name: "Scheduled job", exact: true })).waitFor();
+      await take(mobilePage, "29-mobile-settings-jobs.png", "Mobile Settings — Scheduled jobs", "Mobile", "390×844",
+        "Scheduled jobs in the mobile Settings detail view.");
+      if (await mobileNewJob.isVisible()) {
+        await mobileNewJob.click();
+        const editor = mobilePage.getByRole("dialog", { name: "New scheduled job" });
+        await editor.getByRole("textbox", { name: "What should happen?" }).fill("Review dependency updates");
+        await editor.getByRole("button", { name: "Weekdays", exact: true }).click();
+        await editor.getByText(/^Every weekday/).waitFor();
+        await take(mobilePage, "30-mobile-settings-job-editor.png", "Mobile Settings — Scheduled job editor",
+          "Mobile", "390×844", "The job editor sheet with a schedule preview and actions in the footer.");
+      }
     } finally {
       await mobileContext.close();
     }

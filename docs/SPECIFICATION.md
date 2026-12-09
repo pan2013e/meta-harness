@@ -239,6 +239,9 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | `models_list_catalog` | Orchestrator | Returns live ACP `configOptions` (`models`, `efforts`) + adapter capability metadata. |
 | `orchestrator_dispatch` | Orchestrator | Takes `rationale` and a `dispatches` array. Each task requires `target` and `task_brief` and accepts `model`, `effort`, `mode`, and optional access restrictions. The dispatch appears in chat. |
 | `memory_curate_job` | Orchestrator in a project session | Saves a curated `EpisodicJob` record and accepts an optional `project_fact` string. |
+| `job_list`, `job_get` | Project session | Lists upcoming scheduled jobs and reads their latest results and run history. |
+| `job_create`, `job_update`, `job_run_now` | Active turns in a project session | Proposes a job, changes its settings, or requests an immediate run. New jobs, substantive edits, and immediate runs require the owner to approve a chat card. |
+| `job_delete`, `job_cancel_run` | Active turns in a project session | Deletes a job without active or unreviewed work, or cancels a queued or active run in the current project. |
 | `whiteboard_list` | All | Lists non-archived whiteboards for the current project or Quick Session with revision and card counts. |
 | `whiteboard_read` | All | Reads a whiteboard (defaults to the active board at summary detail without layout coordinates) and advances the member's revision cursor. |
 | `whiteboard_mutate` | Active chat turns | Batch-creates, updates, connects, annotates, or arranges whiteboard cards with optimistic revision checks and human-card lock protection, recording a clickable update in the agent trajectory. |
@@ -501,13 +504,15 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
 
 - The owner creates a job in a project's **Jobs** panel or with the `/schedule` composer command (for example `/schedule weekly mon 03:00 @codex bump dependencies and run tests`). Jobs are stored in SQLite with the other project settings and can be changed through the authenticated API.
 - A job records:
-  - a cron-style schedule and an explicit IANA time zone (the browser's zone at creation by default);
+  - a five-field cron schedule, an explicit IANA time zone (the browser's zone by default), and a structured schedule descriptor when the cron can be represented as hourly, daily, weekdays, weekly, or monthly;
   - a target, either a pinned session member or persona, or the orchestrator, which routes as usual;
   - the instruction;
   - an approval timeout (8 hours by default);
   - an optional `git fetch` with fast-forward of the base branch;
   - an optional draft PR.
 - The authenticated owner can queue a manual run with `POST /api/projects/{id}/jobs/{job_id}/run`. Manual runs can run a paused job, respect quota and active-run limits, and leave the next scheduled occurrence intact.
+- `POST /api/jobs/schedule-preview` validates the schedule and returns its description and next three occurrences. Existing custom cron schedules open in Advanced options.
+- Project chats expose `job_list`, `job_get`, `job_create`, `job_update`, `job_delete`, `job_run_now`, and `job_cancel_run` according to the member's active tool scope. Creation and substantive edits are inactive proposals until an authenticated owner approves their chat card. Agent requests to run immediately also require approval. `POST /api/sessions/{id}/job-actions/{action_id}/decision` accepts one owner decision for the originating session, and edits and run requests check the job generation at approval time.
 - The job's time zone affects only when it runs. It is separate from the proxy-matched prompt `<client_time_zone>` and worker `TZ` ([Proxy-matched prompt and worker timezones](REMOTE.md#proxy-matched-prompt-and-worker-timezones)).
 
 ### 8.2 Run lifecycle

@@ -366,6 +366,10 @@ pub fn build_router(state: AppState) -> Router {
             get(scheduled_jobs::list).post(scheduled_jobs::create),
         )
         .route(
+            "/api/jobs/schedule-preview",
+            post(scheduled_jobs::preview_schedule),
+        )
+        .route(
             "/api/projects/{id}/jobs/{job_id}",
             axum::routing::put(scheduled_jobs::update).delete(scheduled_jobs::delete),
         )
@@ -504,6 +508,10 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::get_message_image),
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
+        .route(
+            "/api/sessions/{id}/job-actions/{action_id}/decision",
+            post(scheduled_jobs::decide_job_action),
+        )
         .route(
             "/api/sessions/{id}/questions/{question_id}",
             post(routes::answer_question),

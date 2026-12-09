@@ -23,6 +23,7 @@ async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {
                 title: "Daily check".into(),
                 instruction: "[MOCK:WRITE path=scheduled.txt content=job-work]".into(),
                 schedule: JobSchedule {
+                    descriptor: None,
                     cron: "* * * * *".into(),
                     time_zone: "UTC".into(),
                     catch_up_minutes: 360,
@@ -128,6 +129,7 @@ async fn expired_job_approval_stops_the_turn_and_keeps_its_workspace() {
                 instruction: "[MOCK:WRITE path=partial.txt content=partial] [MOCK:ASK_PERMISSION]"
                     .into(),
                 schedule: JobSchedule {
+                    descriptor: None,
                     cron: "* * * * *".into(),
                     time_zone: "UTC".into(),
                     catch_up_minutes: 360,
@@ -235,6 +237,7 @@ async fn owner_can_run_a_paused_job_and_cancel_its_active_turn() {
                     .into(),
                 enabled: false,
                 schedule: JobSchedule {
+                    descriptor: None,
                     cron: "0 9 * * *".into(),
                     time_zone: "UTC".into(),
                     catch_up_minutes: 360,
@@ -324,5 +327,111 @@ async fn owner_can_run_a_paused_job_and_cancel_its_active_turn() {
             .status,
         JobRunStatus::Cancelled
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn mock_agent_job_proposals_require_a_single_explicit_owner_decision() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let repo = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("job-proposal");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("README.md"), "Job proposal fixture").unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Job proposal", repo.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let new_chat = json!({
+        "title": "Job proposals",
+        "project_id": project.id,
+        "orchestrator_member": "codex"
+    });
+    let created: Value = http
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&new_chat)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let args = json!({"settings": {
+        "title": "Morning review",
+        "instruction": "Review the status",
+        "enabled": true,
+        "schedule": {"frequency":"weekdays", "time":"09:00", "time_zone":"UTC"}
+    }});
+    http.post(format!("{base}/api/sessions/{sid}/messages"))
+        .json(&json!({"content": format!(r#"@codex [MOCK:MCP tool="job_create" args={args}]"#)}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let proposal = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let Some(proposal) = engine
+                .store
+                .list_messages(sid, None, 12)
+                .unwrap()
+                .into_iter()
+                .find(|message| message.kind == MessageKind::AgentAction)
+            {
+                break proposal;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(engine.store.scheduled_jobs(&project.id).unwrap().is_empty());
+    assert_eq!(proposal.metadata["proposal"]["decision"], "pending");
+    assert_eq!(
+        proposal.metadata["proposal"]["work"]["settings"]["enabled"],
+        false
+    );
+    let wrong_chat = http
+        .post(format!(
+            "{base}/api/sessions/unknown/job-actions/{}/decision",
+            proposal.id
+        ))
+        .json(&json!({"approve": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_chat.status(), reqwest::StatusCode::NOT_FOUND);
+    let action_url = format!(
+        "{base}/api/sessions/{sid}/job-actions/{}/decision",
+        proposal.id
+    );
+    let decision: Value = http
+        .post(&action_url)
+        .json(&json!({"approve": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(decision["metadata"]["proposal"]["decision"], "approved");
+    let repeated = http
+        .post(&action_url)
+        .json(&json!({"approve": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repeated.status(), reqwest::StatusCode::CONFLICT);
+    let jobs = engine.store.scheduled_jobs(&project.id).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].settings.enabled);
+    assert_eq!(jobs[0].settings.schedule.cron, "0 9 * * MON-FRI");
     server.abort();
 }

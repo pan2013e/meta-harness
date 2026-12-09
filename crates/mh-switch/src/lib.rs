@@ -2,6 +2,7 @@ mod agent_github;
 pub mod error;
 mod fork;
 mod git_checks;
+mod job_actions;
 pub mod mcp;
 pub mod orchestrator;
 pub mod router;

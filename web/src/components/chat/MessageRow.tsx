@@ -6,7 +6,7 @@ import { ModelLabel } from "../common/ModelLabel";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
-import { memo, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -37,6 +37,9 @@ import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
 import { AccessScopeBadges } from "../common/AccessScopeFields";
+import type { AgentActionProposal } from "./AgentActionCard";
+
+const AgentActionCard = lazy(() => import("./AgentActionCard").then(module => ({ default: module.AgentActionCard })));
 
 interface Props {
   message: ChatMessage;
@@ -252,6 +255,22 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         </div>
       </div>
     );
+  }
+
+  if (message.kind === "agent_action") {
+    const proposal = message.metadata.proposal as AgentActionProposal | undefined;
+    if (!proposal) return null;
+    const inherited = message.metadata.forked_history === true && proposal.decision === "pending";
+    return <div className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">
+      {inherited ? <p className="text-xs text-ink-muted">{message.content} · Open the original chat to decide</p> : (
+        <Suspense fallback={null}>
+          <AgentActionCard proposal={proposal} onDecide={async (decision) => {
+            const updated = await api.decideJobAction(message.session_id, message.id, decision === "approve");
+            chatStore.getState().handleWsEvent({ type: "chat.message_completed", message: updated });
+          }} />
+        </Suspense>
+      )}
+    </div>;
   }
 
   if (message.kind === "dispatch_card") {

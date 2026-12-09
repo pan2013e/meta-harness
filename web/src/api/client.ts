@@ -321,6 +321,25 @@ export const api = {
     apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
 
+  decideJobAction: (session: string, action: string, approve: boolean) =>
+    apiFetch<ChatMessage>(
+      `/api/sessions/${encodeURIComponent(session)}/job-actions/${encodeURIComponent(action)}/decision`, {
+        method: "POST", body: JSON.stringify({ approve }),
+      },
+    ),
+  previewJobSchedule: (schedule: import("../types/api").JobSchedule, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").SchedulePreview>("/api/jobs/schedule-preview", {
+      method: "POST", body: JSON.stringify(schedule), signal,
+    }),
+  runScheduledJob: (project: string, job: string) =>
+    apiFetch<import("../types/api").ScheduledJobRun>(
+      `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/run`, { method: "POST" },
+    ),
+  cancelScheduledRun: (project: string, job: string, run: string) =>
+    apiFetch<import("../types/api").ScheduledJobRun>(
+      `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/runs/${encodeURIComponent(run)}/cancel`,
+      { method: "POST" },
+    ),
   scheduledJobs: (project: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").ScheduledJob[]>(`/api/projects/${encodeURIComponent(project)}/jobs`, { signal }),
   saveScheduledJob: (project: string, settings: import("../types/api").ScheduledJobSettings, job?: string) =>

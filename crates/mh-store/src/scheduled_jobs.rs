@@ -12,39 +12,94 @@ impl Store {
         settings: ScheduledJobSettings,
         now: DateTime<Utc>,
     ) -> Result<ScheduledJob, StoreError> {
-        let next_at = settings
+        self.save_scheduled_job_if_current(project_id, id, settings, now, None)
+    }
+
+    pub fn save_scheduled_job_if_current(
+        &self,
+        project_id: &str,
+        id: Option<&str>,
+        mut settings: ScheduledJobSettings,
+        now: DateTime<Utc>,
+        expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledJob, StoreError> {
+        settings
+            .schedule
+            .normalize()
+            .map_err(|error| StoreError::Validation(error.to_string()))?;
+        let mut next_at = settings
             .schedule
             .next_after(now)
             .map_err(|error| StoreError::Validation(error.to_string()))?;
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut updated_at = now.timestamp_millis();
         let id = if let Some(id) = id {
-            let rows = conn.execute(
-                "UPDATE scheduled_jobs SET enabled = ?3, next_at = ?4, settings_json = ?5 WHERE project_id = ?1 AND id = ?2",
-                params![project_id, id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?],
-            )?;
-            if rows == 0 {
-                return Err(StoreError::NotFound("Scheduled job not found.".into()));
+            let existing = tx
+                .query_row(
+                    "SELECT id, project_id, next_at, settings_json, updated_at
+                 FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id],
+                    read_job,
+                )
+                .optional()?
+                .ok_or_else(|| StoreError::NotFound("Scheduled job not found.".into()))?;
+            if expected_updated_at.is_some_and(|expected| expected != existing.updated_at) {
+                return Err(StoreError::Conflict(
+                    "The job changed. Open it again before saving.".into(),
+                ));
             }
+            if existing.settings.schedule.cron == settings.schedule.cron
+                && existing.settings.schedule.time_zone == settings.schedule.time_zone
+                && existing.settings.enabled == settings.enabled
+            {
+                next_at = existing.next_at;
+            }
+            updated_at = updated_at.max(existing.updated_at.saturating_add(1));
+            tx.execute(
+                "UPDATE scheduled_jobs SET enabled = ?3, next_at = ?4, settings_json = ?5, updated_at = ?6
+                 WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?, updated_at],
+            )?;
             id.to_owned()
         } else {
             let id = format!("scheduled_{}", uuid::Uuid::new_v4().simple());
-            conn.execute(
-                "INSERT INTO scheduled_jobs(id, project_id, enabled, next_at, settings_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, project_id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?],
+            tx.execute(
+                "INSERT INTO scheduled_jobs(id, project_id, enabled, next_at, settings_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, project_id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?, updated_at],
             )?;
             id
         };
+        tx.commit()?;
         Ok(ScheduledJob {
             id,
-            project_id: project_id.to_owned(),
+            project_id: project_id.into(),
             settings,
             next_at,
+            updated_at,
         })
+    }
+
+    pub fn get_scheduled_job(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<ScheduledJob, StoreError> {
+        self.conn()?
+            .query_row(
+                "SELECT id, project_id, next_at, settings_json, updated_at FROM scheduled_jobs
+             WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                read_job,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("Scheduled job not found.".into()))
     }
 
     pub fn scheduled_jobs(&self, project_id: &str) -> Result<Vec<ScheduledJob>, StoreError> {
         let conn = self.conn()?;
-        let mut query = conn.prepare("SELECT id, project_id, next_at, settings_json FROM scheduled_jobs WHERE project_id = ?1 ORDER BY rowid")?;
+        let mut query = conn.prepare("SELECT id, project_id, next_at, settings_json, updated_at FROM scheduled_jobs WHERE project_id = ?1 ORDER BY rowid")?;
         Ok(query
             .query_map([project_id], read_job)?
             .collect::<Result<Vec<_>, _>>()?)
@@ -57,7 +112,7 @@ impl Store {
     ) -> Result<Vec<ScheduledJobRun>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
-            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail
+            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail, r.finished_at
              FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
              WHERE j.project_id = ?1 AND j.id = ?2 ORDER BY CASE WHEN r.status IN ('queued', 'waiting_for_quota', 'running', 'needs_review')
                            THEN 0 ELSE 1 END, r.scheduled_at DESC LIMIT 100",
@@ -87,14 +142,26 @@ impl Store {
         job: &str,
         now: DateTime<Utc>,
     ) -> Result<ScheduledJobRun, StoreError> {
+        self.enqueue_manual_job_run_if_current(project, job, now, None)
+    }
+
+    pub fn enqueue_manual_job_run_if_current(
+        &self,
+        project: &str,
+        job: &str,
+        now: DateTime<Utc>,
+        expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledJobRun, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2)",
-            params![project, job],
-            |row| row.get(0),
-        )? {
-            return Err(StoreError::NotFound("No such scheduled job.".into()));
+        let (settings, updated_at): (String, i64) = tx.query_row(
+            "SELECT settings_json, updated_at FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2",
+            params![project, job], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or_else(|| StoreError::NotFound("No such scheduled job.".into()))?;
+        if expected_updated_at.is_some_and(|expected| expected != updated_at) {
+            return Err(StoreError::Conflict(
+                "The job changed after this run was requested.".into(),
+            ));
         }
         if tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_job_runs WHERE job_id = ?1
@@ -108,9 +175,9 @@ impl Store {
         }
         let id = format!("run_{}", uuid::Uuid::new_v4().simple());
         let inserted = tx.execute(
-            "INSERT OR IGNORE INTO scheduled_job_runs (id, job_id, scheduled_at, status, manual)
-             VALUES (?1, ?2, ?3, 'queued', 1)",
-            params![id, job, now.timestamp()],
+            "INSERT OR IGNORE INTO scheduled_job_runs (id, job_id, scheduled_at, status, manual, manual_settings_json)
+             VALUES (?1, ?2, ?3, 'queued', 1, ?4)",
+            params![id, job, now.timestamp(), settings],
         )?;
         if inserted == 0 {
             return Err(StoreError::Conflict(
@@ -119,7 +186,7 @@ impl Store {
             ));
         }
         let run = tx.query_row(
-            "SELECT id, job_id, session_id, scheduled_at, started_at, status, detail
+            "SELECT id, job_id, session_id, scheduled_at, started_at, status, detail, finished_at
              FROM scheduled_job_runs WHERE id = ?1",
             [&id],
             read_run,
@@ -137,7 +204,7 @@ impl Store {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let run = tx.query_row(
-            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail
+            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail, r.finished_at
              FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
              WHERE r.id = ?1 AND j.id = ?2 AND j.project_id = ?3",
             params![id, job, project], read_run,
@@ -149,12 +216,13 @@ impl Store {
         }
         let detail = "Cancelled by the owner.";
         tx.execute(
-            "UPDATE scheduled_job_runs SET status = 'cancelled', detail = ?2 WHERE id = ?1",
+            "UPDATE scheduled_job_runs SET status = 'cancelled', detail = ?2, finished_at = unixepoch() WHERE id = ?1",
             params![id, detail],
         )?;
         tx.commit()?;
         Ok(ScheduledJobRun {
             status: JobRunStatus::Cancelled,
+            finished_at: Some(Utc::now()),
             detail: Some(detail.into()),
             ..run
         })
@@ -186,13 +254,13 @@ impl Store {
     pub fn runnable_jobs(&self) -> Result<Vec<(ScheduledJob, String)>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
-            "SELECT j.id, j.project_id, j.next_at, j.settings_json, r.id
+            "SELECT j.id, j.project_id, j.next_at, COALESCE(r.manual_settings_json, j.settings_json), j.updated_at, r.id
              FROM scheduled_jobs j JOIN scheduled_job_runs r ON r.job_id = j.id
              WHERE (j.enabled = 1 OR r.manual = 1) AND r.status IN ('queued', 'waiting_for_quota')
              ORDER BY r.scheduled_at",
         )?;
         Ok(query
-            .query_map([], |row| Ok((read_job(row)?, row.get(4)?)))?
+            .query_map([], |row| Ok((read_job(row)?, row.get(5)?)))?
             .collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -205,7 +273,7 @@ impl Store {
         Ok(self.conn()?.execute(
             "UPDATE scheduled_job_runs SET status = 'running', started_at = ?2, detail = NULL
              WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota')
-             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND (enabled = 1 OR scheduled_job_runs.manual = 1) AND settings_json = ?3)",
+             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND (enabled = 1 OR scheduled_job_runs.manual = 1) AND COALESCE(scheduled_job_runs.manual_settings_json, settings_json) = ?3)",
             params![id, now.timestamp(), serde_json::to_string(settings)?],
         )? == 1)
     }
@@ -220,7 +288,8 @@ impl Store {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
-            "UPDATE scheduled_job_runs SET status = ?2, session_id = COALESCE(?3, session_id), detail = ?4
+            "UPDATE scheduled_job_runs SET status = ?2, session_id = COALESCE(?3, session_id), detail = ?4,
+                 finished_at = CASE WHEN ?2 IN ('queued', 'waiting_for_quota', 'running') THEN NULL ELSE unixepoch() END
              WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota', 'running')",
             params![id, status.as_str(), session_id, detail],
         )?;
@@ -249,7 +318,7 @@ impl Store {
 
     pub fn recover_scheduled_runs(&self) -> Result<(), StoreError> {
         self.conn()?.execute(
-            "UPDATE scheduled_job_runs SET status = 'failed', detail = 'The backend restarted while this run was in progress.'
+            "UPDATE scheduled_job_runs SET status = 'failed', finished_at = unixepoch(), detail = 'The backend restarted while this run was in progress.'
              WHERE status = 'running'",
             [],
         )?;
@@ -266,7 +335,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let due = {
             let mut query = tx.prepare(
-                "SELECT id, project_id, next_at, settings_json FROM scheduled_jobs
+                "SELECT id, project_id, next_at, settings_json, updated_at FROM scheduled_jobs
                  WHERE enabled = 1 AND next_at <= ?1 ORDER BY next_at LIMIT 100",
             )?;
             query
@@ -338,6 +407,7 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<ScheduledJob> {
         project_id: row.get(1)?,
         next_at: timestamp(row.get(2)?, 2)?,
         settings,
+        updated_at: row.get(4)?,
     })
 }
 
@@ -357,6 +427,10 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<ScheduledJobRun> {
             .transpose()?,
         status,
         detail: row.get(6)?,
+        finished_at: row
+            .get::<_, Option<i64>>(7)?
+            .map(|seconds| timestamp(seconds, 7))
+            .transpose()?,
     })
 }
 
@@ -382,6 +456,7 @@ mod tests {
                     instruction: "Check the project.".into(),
                     enabled: true,
                     schedule: JobSchedule {
+                        descriptor: None,
                         cron: "* * * * *".into(),
                         time_zone: "UTC".into(),
                         catch_up_minutes: 360,

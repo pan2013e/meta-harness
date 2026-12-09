@@ -1,0 +1,219 @@
+import { useEffect, useId, useMemo, useState } from "react";
+import { api } from "../../api/client";
+import type { JobFrequency, JobWeekday, ScheduleDescriptor, SchedulePreview, ScheduledJobSettings } from "../../types/api";
+import { AdvancedSettings } from "../common/AdvancedSettings";
+import { Button } from "../common/Button";
+import { Checkbox, SearchInput, Select, Switch } from "../common/FormControls";
+import { HelpBubble } from "../common/HelpBubble";
+import { LoadingRows } from "../common/LoadingRows";
+import { ModalDialog } from "./ModalDialog";
+
+const frequencies: readonly [JobFrequency, string][] = [
+  ["hourly", "Hourly"], ["daily", "Daily"], ["weekdays", "Weekdays"], ["weekly", "Weekly"], ["monthly", "Monthly"],
+];
+const weekdays: readonly JobWeekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+export function initialJobSettings(): ScheduledJobSettings {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  return {
+    title: "", instruction: "", enabled: true, target: { kind: "orchestrator" },
+    schedule: { cron: "", time_zone: zone, catch_up_minutes: 360,
+      descriptor: { frequency: "daily", time: "09:00", time_zone: zone } },
+    approval_timeout_minutes: 480, fetch_and_fast_forward: false,
+  };
+}
+
+export function formatJobTime(value: string, zone: string) {
+  return new Date(value).toLocaleString([], {
+    weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    timeZone: zone,
+  });
+}
+
+export function jobZoneLabel(zone: string) {
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeZone: zone, timeZoneName: "longGeneric" })
+      .formatToParts(new Date()).find(({ type }) => type === "timeZoneName")?.value ?? zone;
+  } catch {
+    return zone;
+  }
+}
+
+interface Choice { value: string; label: string }
+
+export function JobEditor({ initial, editing, targets, harnesses, saving, error, onCancel, onSave }: {
+  initial: ScheduledJobSettings;
+  editing: boolean;
+  targets: Choice[];
+  harnesses: Choice[];
+  saving: boolean;
+  error: string;
+  onCancel: () => void;
+  onSave: (value: ScheduledJobSettings) => void;
+}) {
+  const [settings, setSettings] = useState(initial);
+  const [titleEdited, setTitleEdited] = useState(!!initial.title.trim());
+  const [advanced, setAdvanced] = useState(!initial.schedule.descriptor);
+  const [custom, setCustom] = useState(!initial.schedule.descriptor);
+  const [rawCron, setRawCron] = useState(initial.schedule.descriptor ? "" : initial.schedule.cron);
+  const [zoneQuery, setZoneQuery] = useState("");
+  const [descriptor, setDescriptor] = useState<ScheduleDescriptor>(() => initial.schedule.descriptor ?? {
+    frequency: "daily", time: "09:00", time_zone: initial.schedule.time_zone,
+  });
+  const [preview, setPreview] = useState<SchedulePreview>();
+  const [previewError, setPreviewError] = useState("");
+  const enabledId = useId();
+  const timeZoneId = useId();
+  const schedule = useMemo(() => ({
+    cron: custom ? rawCron : "",
+    catch_up_minutes: settings.schedule.catch_up_minutes,
+    time_zone: descriptor.time_zone,
+    ...(custom ? {} : { descriptor }),
+  }), [custom, rawCron, descriptor, settings.schedule.catch_up_minutes]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setPreview(undefined);
+    setPreviewError("");
+    const timer = window.setTimeout(() => void api.previewJobSchedule(schedule, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setPreview(result);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setPreviewError(failure instanceof Error ? failure.message : "The schedule is unavailable.");
+    }), 220);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [schedule]);
+
+  const field = <K extends keyof ScheduledJobSettings,>(key: K, value: ScheduledJobSettings[K]) =>
+    setSettings(previous => ({ ...previous, [key]: value }));
+  const easy = (patch: Partial<ScheduleDescriptor>) => {
+    setDescriptor(previous => ({ ...previous, ...patch }));
+    setCustom(false);
+  };
+  const chooseDay = (day: JobWeekday) => {
+    const selected = descriptor.days ?? [];
+    easy({ days: selected.includes(day) ? selected.filter(value => value !== day) : [...selected, day] });
+  };
+  const target = settings.target.kind === "adapter" ? "adapter:" + settings.target.adapter_id
+    : settings.target.kind === "persona" ? "persona:" + settings.target.handle : "";
+  const zoneOptions = [...new Set([descriptor.time_zone, ...(Intl.supportedValuesOf?.("timeZone") ?? [])])]
+    .filter(zone => zone === descriptor.time_zone || zone.toLowerCase().includes(zoneQuery.trim().toLowerCase()))
+    .map(zone => ({ label: zone.replaceAll("_", " "), value: zone }));
+
+  return <ModalDialog label={editing ? "Edit scheduled job" : "New scheduled job"} onClose={onCancel}
+    className="max-h-[90dvh] max-w-2xl overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl max-sm:mb-0 max-sm:w-full">
+    <form className="flex max-h-[90dvh] flex-col" onSubmit={event => {
+      event.preventDefault();
+      if (preview && settings.title.trim() && settings.instruction.trim()) onSave({ ...settings, schedule });
+    }}>
+      <h2 className="shrink-0 border-b border-line px-4 py-3 text-lg font-semibold">{editing ? "Edit job" : "New job"}</h2>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+      <fieldset disabled={saving} className="min-w-0 space-y-4 p-4 text-sm sm:space-y-6">
+        <label className="grid gap-2">
+          What should happen?
+          <textarea rows={2} required className="mh-textarea" placeholder="e.g. Update dependencies and open a draft PR if tests pass"
+            value={settings.instruction} onChange={event => {
+              const instruction = event.target.value;
+              setSettings(previous => ({ ...previous, instruction,
+                title: titleEdited ? previous.title : Array.from(instruction.trim().split("\n", 1)[0]).slice(0, 120).join(""),
+              }));
+            }} />
+        </label>
+        <label className="grid gap-2">Title
+          <input type="text" required maxLength={120} className="mh-input" value={settings.title}
+            onChange={event => { setTitleEdited(true); field("title", event.target.value); }} />
+        </label>
+        <section className="space-y-2">
+          <h3 className="font-medium">How often?</h3>
+          {custom && <p className="text-xs text-ink-muted">This job uses a custom schedule.</p>}
+          <div role="group" aria-label="How often?" className="flex flex-wrap gap-1 sm:gap-2">
+            {frequencies.map(([value, label]) => <Button key={value} aria-pressed={!custom && descriptor.frequency === value}
+              variant="ghost" className={`border px-2 ${!custom && descriptor.frequency === value
+                ? "border-brand bg-brand-soft text-brand-ink" : "border-line"}`}
+              onClick={() => easy({ frequency: value, ...(value === "weekly" && !descriptor.days?.length ? { days: ["mon"] } : {}),
+                ...(value === "monthly" && !descriptor.day_of_month ? { day_of_month: 1 } : {}),
+              })}>{label}</Button>)}
+          </div>
+          {!custom && descriptor.frequency === "weekly" && <div role="group" aria-label="Days of the week" className="flex flex-wrap gap-2">
+            {weekdays.map(day => <label key={day} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-line px-2">
+              <Checkbox checked={descriptor.days?.includes(day) ?? false} onChange={() => chooseDay(day)} />
+              <span className="capitalize">{day}</span>
+            </label>)}
+          </div>}
+          {!custom && descriptor.frequency === "monthly" && <Select ariaLabel="Day of the month"
+            value={String(descriptor.day_of_month ?? 1)} options={[
+              ...Array.from({ length: 28 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) })),
+              { value: "last", label: "Last day" },
+            ]} onChange={value => easy({ day_of_month: value === "last" ? value : Number(value) })} />}
+          {!custom && (descriptor.frequency === "hourly" ? <label className="grid max-w-32 gap-2">At minute
+            <input type="number" min={0} max={59} className="mh-input" value={Number(descriptor.time.split(":")[1])}
+              onChange={event => easy({ time: `00:${String(Number(event.target.value)).padStart(2, "0")}` })} />
+          </label> : <label className="grid max-w-44 gap-2">At what time?
+            <input type="time" required className="mh-input" value={descriptor.time} onChange={event => easy({ time: event.target.value })} />
+          </label>)}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+            <span>{jobZoneLabel(descriptor.time_zone)} ({descriptor.time_zone})</span>
+            <Button size="sm" variant="ghost" onClick={() => {
+              setAdvanced(true);
+              window.requestAnimationFrame(() => document.getElementById(timeZoneId)?.focus());
+            }}>Change time zone</Button>
+          </div>
+        </section>
+        <section className="space-y-2">
+          <h3 className="font-medium">Who runs it?</h3>
+          <Select ariaLabel="Who runs it?" value={target} options={[{ value: "", label: "Orchestrator decides" }, ...targets]}
+            onChange={value => field("target", value.startsWith("adapter:") ? { kind: "adapter", adapter_id: value.slice(8) }
+              : value.startsWith("persona:") ? { kind: "persona", handle: value.slice(8) } : { kind: "orchestrator" })} />
+          <div className="flex items-center justify-between gap-2"><label htmlFor={enabledId}>Enable this job</label>
+            <Switch id={enabledId} checked={settings.enabled} onChange={value => field("enabled", value)} /></div>
+        </section>
+        <AdvancedSettings open={advanced} onOpenChange={setAdvanced}>
+          <div className="space-y-4">
+            <label className="grid gap-2"><span>Cron <HelpBubble topic="Cron">Use five fields for minute, hour, day, month, and weekday. For example, <code>0 9 * * MON-FRI</code> runs every weekday at 9 AM.</HelpBubble></span>
+              <input className="mh-input font-mono pointer-coarse:min-h-10" value={custom ? rawCron : preview?.cron ?? ""} placeholder="e.g. 0 9 * * MON-FRI"
+                onChange={event => { setRawCron(event.target.value); setCustom(!!event.target.value.trim()); }} /></label>
+            <div className="space-y-2">
+              <SearchInput ariaLabel="Search time zones" value={zoneQuery} onChange={setZoneQuery} placeholder="Search time zones" />
+              <Select id={timeZoneId} ariaLabel="Time zone" value={descriptor.time_zone} options={zoneOptions}
+                onChange={value => setDescriptor(previous => ({ ...previous, time_zone: value }))} />
+            </div>
+            <label className="grid gap-2"><span>Catch-up window <HelpBubble topic="Catch-up window">If the app was closed at the scheduled time, still run the job if it reopens within this many minutes. Use zero to skip missed runs.</HelpBubble></span>
+              <input type="number" className="mh-input" required min={0} max={1440} value={settings.schedule.catch_up_minutes}
+                onChange={event => field("schedule", { ...settings.schedule, catch_up_minutes: Number(event.target.value) })} /></label>
+            <label className="grid gap-2"><span>Approval timeout <HelpBubble topic="Approval timeout">How many minutes a run waits for your approval before timing out.</HelpBubble></span>
+              <input type="number" required className="mh-input" min={1} max={1440} value={settings.approval_timeout_minutes}
+                onChange={event => field("approval_timeout_minutes", Number(event.target.value))} /></label>
+            <div className="flex items-center justify-between gap-2"><span>Fetch and fast-forward <HelpBubble topic="Fetch and fast-forward">Fetch changes and update the base branch when Git can fast-forward it before the run.</HelpBubble></span>
+              <Switch ariaLabel="Fetch and fast-forward" checked={settings.fetch_and_fast_forward} onChange={value => field("fetch_and_fast_forward", value)} /></div>
+            <div className="flex items-center justify-between gap-2"><span>Open draft PR <HelpBubble topic="Open draft PR">Open a draft GitHub pull request for completed work when the project and sign-in support it.</HelpBubble></span>
+              <Switch ariaLabel="Open draft PR" checked={settings.draft_pull_request ?? false} onChange={value => field("draft_pull_request", value)} /></div>
+            {harnesses.length > 0 && <section className="space-y-2">
+              <h3>Minimum remaining quota <HelpBubble topic="Minimum remaining quota">Wait for quota if this harness has less than this percentage of its plan left.</HelpBubble></h3>
+              {harnesses.map(harness => <label className="flex items-center justify-between gap-2" key={harness.value}>{harness.label}
+                <input type="number" className="mh-input w-24" min={0} max={100} value={settings.quota_reserve_percent?.[harness.value] ?? 0}
+                  onChange={event => field("quota_reserve_percent", {
+                    ...settings.quota_reserve_percent, [harness.value]: Number(event.target.value),
+                  })} />
+              </label>)}
+            </section>}
+          </div>
+        </AdvancedSettings>
+        {error && <p role="alert" className="text-neg">{error}</p>}
+      </fieldset>
+      </div>
+      <footer className="shrink-0 space-y-2 border-t border-line bg-panel p-3 sm:p-4">
+        <div className="space-y-1 rounded-md bg-inset p-3 text-xs" aria-live="polite">
+          {preview && <p className="font-medium">{preview.description} · {jobZoneLabel(descriptor.time_zone)}</p>}
+          {preview && <p className="text-ink-muted">Next {preview.next_runs.map(value => formatJobTime(value, descriptor.time_zone)).join(" · ")}</p>}
+          {previewError && <p className="text-neg">{previewError}</p>}
+          {!preview && !previewError && <LoadingRows label="Checking schedule" rows={2} />}
+        </div>
+        <div className="flex justify-end gap-2">
+          <Button size="lg" onClick={onCancel}>Cancel</Button>
+          <Button size="lg" type="submit" variant="primary" disabled={!preview} loading={saving}>
+            {editing ? "Save job" : "Create job"}
+          </Button>
+        </div>
+      </footer>
+    </form>
+  </ModalDialog>;
+}

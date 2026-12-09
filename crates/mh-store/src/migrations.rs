@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 33;
+pub const LATEST_SCHEMA_VERSION: i64 = 34;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -776,6 +776,16 @@ pub(crate) fn apply_migrations_through(
              DROP TABLE scheduled_job_runs_v32;
              CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
              INSERT INTO schema_migrations (version) VALUES (33);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 34 && latest_version >= 34 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE scheduled_jobs ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE scheduled_job_runs ADD COLUMN manual_settings_json TEXT;
+             ALTER TABLE scheduled_job_runs ADD COLUMN finished_at INTEGER;
+             INSERT INTO schema_migrations (version) VALUES (34);
              COMMIT;",
         )?;
     }

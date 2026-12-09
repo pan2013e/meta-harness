@@ -316,6 +316,7 @@ impl SenderKind {
 pub enum MessageKind {
     Text,
     DispatchCard,
+    AgentAction,
     ConsultThread,
     ActivityPill,
     PermissionCard,
@@ -329,6 +330,7 @@ impl MessageKind {
         match self {
             Self::Text => "text",
             Self::DispatchCard => "dispatch_card",
+            Self::AgentAction => "agent_action",
             Self::ConsultThread => "consult_thread",
             Self::ActivityPill => "activity_pill",
             Self::PermissionCard => "permission_card",
@@ -341,6 +343,7 @@ impl MessageKind {
     pub fn parse(s: &str) -> Self {
         match s {
             "dispatch_card" => Self::DispatchCard,
+            "agent_action" => Self::AgentAction,
             "consult_thread" => Self::ConsultThread,
             "activity_pill" => Self::ActivityPill,
             "permission_card" => Self::PermissionCard,

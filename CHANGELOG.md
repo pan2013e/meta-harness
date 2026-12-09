@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add an easy schedule editor, a three-run preview, job cards with run history, and in-chat owner approval for agent job proposals.
 - Add owner endpoints to run a scheduled job on demand and to cancel queued or active runs.
 - Simplify mobile Settings and Sketchboard navigation, group Git upstream actions and counts in the Files toolbar, and add touch hold actions.
 - Align quota usage rows and shorten Project Memory entries with expandable summaries and paths.

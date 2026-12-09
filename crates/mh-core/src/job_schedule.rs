@@ -1,3 +1,6 @@
+mod descriptor;
+pub use descriptor::{Frequency, LastDay, MonthDay, ScheduleDescriptor, Weekday};
+
 use std::str::FromStr as _;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -9,8 +12,12 @@ use thiserror::Error;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct JobSchedule {
+    #[serde(default)]
     pub cron: String,
+    #[serde(default)]
     pub time_zone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<ScheduleDescriptor>,
     #[serde(default = "default_catch_up")]
     pub catch_up_minutes: u32,
 }
@@ -21,6 +28,8 @@ fn default_catch_up() -> u32 {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum JobScheduleError {
+    #[error("Choose a supported frequency, time, and days for the job.")]
+    Descriptor,
     #[error("Use a valid five-field cron expression (minute, hour, day, month, weekday).")]
     Cron,
     #[error("Select an IANA time zone, such as Asia/Singapore.")]
@@ -38,7 +47,53 @@ pub struct DueOccurrence {
     pub too_late: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SchedulePreview {
+    pub cron: String,
+    pub description: String,
+    pub next_runs: [DateTime<Utc>; 3],
+    pub descriptor: Option<ScheduleDescriptor>,
+}
+
 impl JobSchedule {
+    pub fn normalize(&mut self) -> Result<(), JobScheduleError> {
+        if self.cron.trim().is_empty() {
+            let descriptor = self
+                .descriptor
+                .as_ref()
+                .ok_or(JobScheduleError::Descriptor)?;
+            self.cron = descriptor.to_cron()?;
+            self.time_zone = descriptor.time_zone.clone();
+        }
+        self.cron = self.cron.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.parsed()?;
+        self.descriptor = ScheduleDescriptor::from_cron(&self.cron, &self.time_zone);
+        Ok(())
+    }
+
+    pub fn preview(&self, now: DateTime<Utc>) -> Result<SchedulePreview, JobScheduleError> {
+        let (pattern, zone) = self.parsed()?;
+        let first = pattern
+            .find_next_occurrence(&now.with_timezone(&zone), false)
+            .map_err(|_| JobScheduleError::NoOccurrence)?;
+        let second = pattern
+            .find_next_occurrence(&first, false)
+            .map_err(|_| JobScheduleError::NoOccurrence)?;
+        let third = pattern
+            .find_next_occurrence(&second, false)
+            .map_err(|_| JobScheduleError::NoOccurrence)?;
+        let descriptor = ScheduleDescriptor::from_cron(&self.cron, &self.time_zone);
+        let description = descriptor
+            .as_ref()
+            .map_or_else(|| "Custom schedule".into(), ScheduleDescriptor::description);
+        Ok(SchedulePreview {
+            cron: self.cron.clone(),
+            description,
+            next_runs: [first.to_utc(), second.to_utc(), third.to_utc()],
+            descriptor,
+        })
+    }
+
     fn parsed(&self) -> Result<(Cron, Tz), JobScheduleError> {
         if self.cron.len() > 120 || self.cron.split_whitespace().count() != 5 {
             return Err(JobScheduleError::Cron);
@@ -52,6 +107,17 @@ impl JobSchedule {
             .parse::<Tz>()
             .map_err(|_| JobScheduleError::TimeZone)?;
         Ok((pattern, time_zone))
+    }
+
+    pub fn format_occurrence(&self, time: DateTime<Utc>) -> Result<String, JobScheduleError> {
+        let zone = self
+            .time_zone
+            .parse::<Tz>()
+            .map_err(|_| JobScheduleError::TimeZone)?;
+        Ok(time
+            .with_timezone(&zone)
+            .format("%a %b %-d, %-I:%M %p")
+            .to_string())
     }
 
     pub fn next_after(&self, after: DateTime<Utc>) -> Result<DateTime<Utc>, JobScheduleError> {
@@ -127,6 +193,8 @@ pub struct ScheduledJob {
     pub project_id: String,
     pub settings: ScheduledJobSettings,
     pub next_at: DateTime<Utc>,
+    #[serde(default)]
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -166,6 +234,8 @@ pub struct ScheduledJobRun {
     pub session_id: Option<String>,
     pub scheduled_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
     pub status: JobRunStatus,
     pub detail: Option<String>,
 }
@@ -178,6 +248,7 @@ mod tests {
     #[test]
     fn schedules_the_same_local_hour_on_both_sides_of_daylight_saving() {
         let schedule = JobSchedule {
+            descriptor: None,
             cron: "0 9 * * MON".into(),
             time_zone: "America/New_York".into(),
             catch_up_minutes: 360,
@@ -194,6 +265,7 @@ mod tests {
     #[test]
     fn catches_up_the_latest_occurrence_once_and_detects_an_expired_run() {
         let schedule = JobSchedule {
+            descriptor: None,
             cron: "0 3 * * *".into(),
             time_zone: "UTC".into(),
             catch_up_minutes: 360,
@@ -219,6 +291,7 @@ mod tests {
     #[test]
     fn rejects_unsupported_schedules_and_zones() {
         let mut schedule = JobSchedule {
+            descriptor: None,
             cron: "0 0 9 * * MON".into(),
             time_zone: "UTC".into(),
             catch_up_minutes: 360,

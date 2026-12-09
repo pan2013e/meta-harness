@@ -45,6 +45,9 @@ impl SwitchToolScope {
         {
             return Some("Side chats have read-only tools.");
         }
+        if crate::job_actions::TOOLS.contains(&tool) && !self.has_project_memory {
+            return Some("Scheduled jobs require a project session.");
+        }
         match tool {
             "orchestrator_dispatch" if !self.is_orchestrator => {
                 Some("Only the session orchestrator can dispatch agents.")
@@ -96,7 +99,7 @@ const SWITCH_TOOL_NAMES: &[&str] = &[
 ];
 
 pub fn is_registered_switch_tool(name: &str) -> bool {
-    SWITCH_TOOL_NAMES.contains(&name)
+    SWITCH_TOOL_NAMES.contains(&name) || crate::job_actions::TOOLS.contains(&name)
 }
 
 pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
@@ -111,7 +114,7 @@ pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
 }
 
 pub fn list_switch_tools() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         json!({
             "name": "chat_list_peers",
             "description": "List all session group-chat members, roles, live states, active models, and worktree branches.",
@@ -375,7 +378,9 @@ pub fn list_switch_tools() -> Vec<Value> {
                 "required": ["title"]
             }
         }),
-    ]
+    ];
+    tools.extend(crate::job_actions::tools());
+    tools
 }
 
 pub async fn execute_mcp_tool(
@@ -406,6 +411,11 @@ pub async fn execute_mcp_tool(
             | "memory_curate_job"
             | "whiteboard_mutate"
             | "whiteboard_create_board"
+            | "job_create"
+            | "job_update"
+            | "job_delete"
+            | "job_run_now"
+            | "job_cancel_run"
     ) {
         Some(
             engine
@@ -424,6 +434,12 @@ pub async fn execute_mcp_tool(
         .as_ref()
         .filter(|_| matches!(tool_name, "peer_consult" | "user_ask_question"))
         .map(|turn| turn.activity.pause());
+
+    if crate::job_actions::TOOLS.contains(&tool_name) {
+        return engine
+            .execute_job_tool(&session, caller, active_turn.as_ref(), tool_name, args)
+            .await;
+    }
 
     match tool_name {
         "chat_list_peers" => {
@@ -1420,7 +1436,13 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(catalog_names.len(), SWITCH_TOOL_NAMES.len());
+        let registered = SWITCH_TOOL_NAMES
+            .iter()
+            .chain(crate::job_actions::TOOLS)
+            .copied()
+            .collect::<HashSet<_>>();
+        assert_eq!(catalog_names, registered);
+        assert_eq!(catalog_names.len(), tools.len());
         for name in &catalog_names {
             assert!(is_registered_switch_tool(name), "missing {name}");
         }

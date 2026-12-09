@@ -40,6 +40,7 @@ export type SenderKind = "user" | "member" | "orchestrator" | "system";
 export type MessageKind =
   | "text"
   | "dispatch_card"
+  | "agent_action"
   | "consult_thread"
   | "activity_pill"
   | "permission_card"
@@ -896,10 +897,35 @@ export type ScheduledJobTarget = { kind: "orchestrator" }
   | { kind: "adapter"; adapter_id: string }
   | { kind: "persona"; handle: string };
 
+export type JobFrequency = "hourly" | "daily" | "weekdays" | "weekly" | "monthly";
+export type JobWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface ScheduleDescriptor {
+  frequency: JobFrequency;
+  time: string;
+  days?: JobWeekday[];
+  day_of_month?: number | "last";
+  time_zone: string;
+}
+
+export interface JobSchedule {
+  cron: string;
+  time_zone: string;
+  catch_up_minutes: number;
+  descriptor?: ScheduleDescriptor | null;
+}
+
+export interface SchedulePreview {
+  cron: string;
+  description: string;
+  next_runs: string[];
+  descriptor: ScheduleDescriptor | null;
+}
+
 export interface ScheduledJobSettings {
   title: string;
   instruction: string;
-  schedule: { cron: string; time_zone: string; catch_up_minutes: number };
+  schedule: JobSchedule;
   enabled: boolean;
   target: ScheduledJobTarget;
   approval_timeout_minutes: number;
@@ -913,6 +939,9 @@ export interface ScheduledJob {
   project_id: string;
   settings: ScheduledJobSettings;
   next_at: string;
+  preview?: SchedulePreview | null;
+  last_run?: ScheduledJobRun | null;
+  updated_at?: number;
 }
 
 export interface ScheduledJobRun {
@@ -921,8 +950,9 @@ export interface ScheduledJobRun {
   session_id: string | null;
   scheduled_at: string;
   started_at: string | null;
-  status: "queued" | "waiting_for_quota" | "running" | "needs_review" | "completed" | "failed" | "timed_out" | "skipped";
+  status: "queued" | "waiting_for_quota" | "running" | "needs_review" | "completed" | "failed" | "timed_out" | "cancelled" | "skipped";
   detail: string | null;
+  finished_at?: string | null;
 }
 
 export type JobPushEvent = "needs_review" | "needs_approval" | "failed" | "skipped";

@@ -3,7 +3,7 @@ import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArrowLeft,
@@ -44,8 +44,10 @@ import { NetworkSettings } from "./NetworkSettings";
 import { GitHubSettings } from "./GitHubSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
-import { JobsSettings } from "./JobsSettings";
+import { LoadingRows } from "../common/LoadingRows";
 import { version } from "../../../package.json";
+
+const JobsSettings = lazy(() => import("./JobsSettings").then(module => ({ default: module.JobsSettings })));
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -443,7 +445,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               </section>
             ))}
 
-            {section === "jobs" && <JobsSettings key={activeProjectId ?? "no-project"} project={activeProjectId} remote={remote} />}
+            {section === "jobs" && <Suspense fallback={<LoadingRows label="Loading scheduled jobs" />}>
+              <JobsSettings key={activeProjectId ?? "no-project"} project={activeProjectId} remote={remote} />
+            </Suspense>}
 
             {section === "storage" && (
               <div className="space-y-4 text-xs">

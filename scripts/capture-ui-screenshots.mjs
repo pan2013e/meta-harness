@@ -547,6 +547,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Fuzzy workspace file opener (Ctrl+P).",
     );
     await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Quick Open" }).waitFor({ state: "hidden" });
 
     // 13. Command Palette (Ctrl+K)
     await page.keyboard.press("Control+k");

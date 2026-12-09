@@ -144,7 +144,7 @@ export function WhiteboardToolbar({
           >
             <span className="truncate">{activeBoard ? sketchboardTitle(activeBoard.title) : "Select Sketchboard"}</span>
             {activeBoard && (
-              <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+              <span className="shrink-0 font-mono text-2xs text-ink-muted">
                 r{activeBoard.revision}
               </span>
             )}
@@ -152,7 +152,7 @@ export function WhiteboardToolbar({
           </button>
 
           {boardMenuOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-[10px] border border-line-strong bg-panel p-1.5 shadow-xl">
+            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-lg border border-line-strong bg-panel p-1.5 shadow-xl">
               <div className="max-h-64 space-y-0.5 overflow-y-auto">
                 {boards.map((b) => {
                   const current = activeBoard?.id === b.id;
@@ -183,13 +183,13 @@ export function WhiteboardToolbar({
                             onChange={(e) => setRenameText(e.target.value)}
                             className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink"
                           />
-                          <button type="submit" className="rounded bg-brand px-1.5 py-0.5 text-[10px] text-white">
+                          <button type="submit" className="rounded bg-brand px-1.5 py-0.5 text-2xs text-white">
                             Save
                           </button>
                         </form>
                       ) : confirmingDelete ? (
                         <div className="flex flex-1 items-center justify-between gap-2">
-                          <span className="truncate text-[11px] text-neg">Delete “{b.title}”?</span>
+                          <span className="truncate text-xs text-neg">Delete “{b.title}”?</span>
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
@@ -197,14 +197,14 @@ export function WhiteboardToolbar({
                                 setConfirmDeleteId(null);
                                 void onDeleteBoard(b.id);
                               }}
-                              className="rounded bg-neg px-1.5 py-0.5 text-[10px] font-medium text-white"
+                              className="rounded bg-neg px-1.5 py-0.5 text-2xs font-medium text-white"
                             >
                               Delete
                             </button>
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="rounded border border-line px-1.5 py-0.5 text-[10px]"
+                              className="rounded border border-line px-1.5 py-0.5 text-2xs"
                             >
                               Keep
                             </button>
@@ -224,7 +224,7 @@ export function WhiteboardToolbar({
                               {sketchboardTitle(b.title)}
                               {b.archived_at != null && " (archived)"}
                             </span>
-                            <span className="shrink-0 font-mono text-[10px] text-ink-muted">
+                            <span className="shrink-0 font-mono text-2xs text-ink-muted">
                               {b.node_count}
                             </span>
                           </button>
@@ -292,7 +292,7 @@ export function WhiteboardToolbar({
                 </button>
               </form>
 
-              <label className="mt-1.5 flex cursor-pointer items-center gap-2 border-t border-line px-2 pt-1.5 text-[11px] text-ink-muted">
+              <label className="mt-1.5 flex cursor-pointer items-center gap-2 border-t border-line px-2 pt-1.5 text-xs text-ink-muted">
                 <Checkbox
                   checked={includeArchived}
                   onChange={onToggleIncludeArchived}
@@ -313,7 +313,7 @@ export function WhiteboardToolbar({
                 ? "Focused as this session's active board for agents (click to clear)"
                 : "Set as this session's active board for agents"
             }
-            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
+            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
               isSessionFocused
                 ? "border-brand/40 bg-brand-soft text-brand-ink"
                 : "border-line bg-elevated text-ink-muted hover:bg-hover hover:text-ink"
@@ -420,7 +420,7 @@ export function WhiteboardToolbar({
             <span className="sketchboard-label">Export</span>
           </button>
           {exportOpen && activeBoard && (
-            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
+            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-lg border border-line-strong bg-panel p-1 shadow-xl">
               <button type="button" onClick={() => { setExportOpen(false); onCopyLink(); }}
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
                 <Link2 className="h-3.5 w-3.5" /> Copy board link

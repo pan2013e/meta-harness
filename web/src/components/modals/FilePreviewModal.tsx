@@ -1,3 +1,4 @@
+import { confirm } from "../common/confirm";
 import { DownloadLink } from "../common/FileDownload";
 import { ModalDialog } from "./ModalDialog";
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
@@ -104,8 +105,13 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
     setSaveError((current) => (current && !conflictingEtag ? "" : current));
   }, [conflictingEtag]);
 
-  const refreshPreview = () => {
-    if (dirty && !window.confirm("Discard unsaved file changes?")) return;
+  const refreshPreview = async () => {
+    if (dirty && !await confirm({
+      title: "Discard unsaved file changes?",
+      body: "Refreshing reloads the saved version and clears this draft.",
+      confirmLabel: "Discard draft",
+      tone: "danger",
+    })) return;
     setEditing(null);
     setAutoSaved(false);
     setConflictingEtag(undefined);
@@ -201,7 +207,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         }
       }}>
         {!onClose && <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-panel/80 px-3 py-1 text-xs">
-          <div title={path} className="flex min-w-0 flex-1 items-center truncate font-mono text-[11.5px]">
+          <div title={path} className="flex min-w-0 flex-1 items-center truncate font-mono text-xs">
             {parentPath && <span className="truncate text-ink-muted">{parentPath}/</span>}
             <span className="shrink-0 font-medium text-ink">{filename}</span>
           </div>
@@ -215,7 +221,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
             )}
             {editing && <>
               {editorAutoSave && (saving || dirty || (autoSaved && !saveError)) && (
-                <span role="status" className="px-1.5 text-[11px] text-ink-muted">
+                <span role="status" className="px-1.5 text-xs text-ink-muted">
                   {saving ? "Saving…" : dirty ? "Unsaved" : "Auto-saved"}
                 </span>
               )}
@@ -250,11 +256,21 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         {saveError && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-neg">
           <span>{saveError}</span>
           {conflictingEtag && <>
-            <button type="button" className="settings-button" disabled={saving || !canEdit} onClick={() => {
-              if (window.confirm("Reload the saved file and discard this draft?")) void loadEditor();
+            <button type="button" className="settings-button" disabled={saving || !canEdit} onClick={async () => {
+              if (await confirm({
+                title: "Reload the saved file?",
+                body: "Reloading discards the changes in this draft.",
+                confirmLabel: "Reload file",
+                tone: "danger",
+              })) void loadEditor();
             }}>Reload file</button>
-            <button type="button" className="settings-button" disabled={saving || !canEdit} onClick={() => {
-              if (window.confirm("Overwrite the newer file with this draft?")) void saveEditor(conflictingEtag);
+            <button type="button" className="settings-button" disabled={saving || !canEdit} onClick={async () => {
+              if (await confirm({
+                title: "Overwrite the newer file?",
+                body: "Saving replaces the newer version with the contents of this draft.",
+                confirmLabel: "Overwrite file",
+                tone: "danger",
+              })) void saveEditor(conflictingEtag);
             }}>Overwrite</button>
           </>}
         </div>}
@@ -301,7 +317,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
       </div>
   );
   return onClose ? (
-    <ModalDialog label="File Preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden rounded-[10px] border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
+    <ModalDialog label="File Preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden rounded-lg border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
       {content}
     </ModalDialog>
   ) : content;

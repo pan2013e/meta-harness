@@ -18,7 +18,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { GitHubRepositoryPicker } from "./GitHubRepositoryPicker";
 import type { FsEntry, SshFolderListing, SshProjectCheck, SshProjectLocation, VfsDriverStatus } from "../../types/api";
 
-const betaBadge = "shrink-0 rounded border border-warn/30 bg-warn-soft px-1 py-0.5 text-[9px] leading-none text-warn";
+const betaBadge = "shrink-0 rounded border border-warn/30 bg-warn-soft px-1 py-0.5 text-2xs leading-none text-warn";
 
 function stripOuterQuotes(raw: string): string {
   const s = raw.trim();
@@ -473,7 +473,7 @@ export function FolderPickerModal({
 
           {/* Quick Breadcrumbs & Subdirectory Filter */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="flex items-center gap-1 flex-wrap text-[11px] text-ink-muted">
+            <div className="flex items-center gap-1 flex-wrap text-xs text-ink-muted">
               <button
                 type="button"
                 onClick={() => void load("")}
@@ -526,7 +526,7 @@ export function FolderPickerModal({
                     value={filterQuery}
                     onChange={(e) => setFilterQuery(e.target.value)}
                     placeholder="Filter folders…"
-                    className="w-full rounded-lg bg-inset border border-line focus:border-brand pl-7 pr-2 py-1 text-[11px] text-ink focus:outline-none"
+                    className="w-full rounded-lg bg-inset border border-line focus:border-brand pl-7 pr-2 py-1 text-xs text-ink focus:outline-none"
                   />
                 </div>
               )}
@@ -581,7 +581,7 @@ export function FolderPickerModal({
           {/* Recent Projects */}
           {projects.some((project) => project.kind !== "ssh") && (
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[10px] uppercase tracking-wider font-semibold text-ink-muted mr-1">
+              <span className="text-2xs uppercase tracking-wider font-semibold text-ink-muted mr-1">
                 Recent:
               </span>
               {projects.filter((project) => project.kind !== "ssh").slice(0, 4).map((p) => (
@@ -593,7 +593,7 @@ export function FolderPickerModal({
                     else void submitPath(p.root_path);
                   }}
                   title={p.root_path}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-[11px] text-ink-soft hover:text-ink transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-xs text-ink-soft hover:text-ink transition-colors"
                 >
                   <FolderGit2 className="w-3 h-3 text-brand-ink" />
                   <span className="truncate max-w-[140px]">{p.name}</span>
@@ -650,7 +650,7 @@ export function FolderPickerModal({
                       )}
                       <span className="truncate font-medium text-ink">{entry.name}</span>
                       {entry.is_git_repo && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-pos-soft text-pos font-mono shrink-0">
+                        <span className="text-2xs px-1.5 py-0.5 rounded bg-pos-soft text-pos font-mono shrink-0">
                           git
                         </span>
                       )}
@@ -664,7 +664,7 @@ export function FolderPickerModal({
                           void submitPath(entry.path);
                         }}
                         aria-label={`Open ${entry.name} as a project`}
-                        className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-1 rounded-md bg-brand hover:bg-brand-hover text-[11px] text-white font-medium transition-opacity"
+                        className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-1 rounded-md bg-brand hover:bg-brand-hover text-xs text-white font-medium transition-opacity"
                       >
                         Open
                       </button>}
@@ -690,7 +690,7 @@ export function FolderPickerModal({
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-line bg-elevated/50 flex items-center justify-between gap-3">
-          <span className={`${cloning ? "hidden sm:block " : ""}truncate font-mono text-[11px] text-ink-muted`}>
+          <span className={`${cloning ? "hidden sm:block " : ""}truncate font-mono text-xs text-ink-muted`}>
             {footerPath ? <span className="select-text">Target: {footerPath}</span>
               : remote ? null : cloning ? "Use a new or empty folder" : "Select a folder above or paste path"}
           </span>

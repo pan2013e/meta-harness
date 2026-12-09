@@ -1,3 +1,5 @@
+import { Badge } from "../common/Badge";
+import { Button } from "../common/Button";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
@@ -65,7 +67,7 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
     );
   }
   return (
-    <div className="turn-outcome rounded-[10px] border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
+    <div className="turn-outcome rounded-lg border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
       <div className="flex items-start gap-2">
         <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
         <div className="min-w-0 flex-1 space-y-1">
@@ -189,7 +191,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           <button
             type="button"
             onClick={() => void chatStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds })}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-xs text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
           >
             <LayoutTemplate className="w-3 h-3 text-brand-ink shrink-0" />
             <span>{message.content.replace(/\bupdated whiteboard\b/i, "updated Sketchboard")}</span>
@@ -199,7 +201,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     }
     return (
       <div className="px-6 py-1 flex items-center justify-center">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-muted">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-xs text-ink-muted">
           <Activity className="w-3 h-3 text-brand-ink shrink-0" />
           <span>{message.content}</span>
         </div>
@@ -242,21 +244,22 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
 
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] space-y-2 rounded-[10px] border border-line bg-elevated/60 p-3.5 text-xs">
+        <div className="mx-auto max-w-[50rem] space-y-2 rounded-lg border border-line bg-elevated/60 p-3.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-warn">
               <Crown className="w-3.5 h-3.5" />
               <span>Orchestrator Dispatch · @{message.sender_id}</span>
             </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider bg-panel text-ink-soft border border-line font-mono">
-              {status.replace("_", " ")}
-            </span>
+            <Badge tone={status === "awaiting_confirmation" ? "warn" : "neutral"}>
+              {status === "awaiting_confirmation" ? "Waiting for confirmation"
+                : status.charAt(0).toUpperCase() + status.slice(1).replaceAll("_", " ")}
+            </Badge>
           </div>
           <MarkdownBlock content={message.content} sessionId={message.session_id} />
           <div className="flex flex-wrap gap-1.5">
             {dispatches.map((d, idx) => (
               <div key={idx} className="flex flex-wrap items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-[11px] text-brand-ink">
+                <span className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-xs text-brand-ink">
                   @{d.target.replace(/^@+/, "")} · {d.model ?? "Auto"} / {d.effort ?? "auto"}
                 </span>
                 <AccessScopeBadges value={d} />
@@ -265,13 +268,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           </div>
           {status === "awaiting_confirmation" && dispatchId && meta.forked_history !== true && (
             <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void api.confirmDispatch(message.session_id, dispatchId).catch(reportInAppError)}
-                className="inline-flex h-7 items-center rounded-md bg-amber-500 px-3 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
-              >
-                Confirm & Run
-              </button>
+              <Button variant="primary" size="sm"
+                onClick={() => void api.confirmDispatch(message.session_id, dispatchId).catch(reportInAppError)}>
+                Confirm and run
+              </Button>
               <button
                 type="button"
                 onClick={() => void api.cancelDispatch(message.session_id, dispatchId).catch(reportInAppError)}
@@ -303,7 +303,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const target = String(message.metadata.target ?? "peer");
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] rounded-[10px] border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
+        <div className="mx-auto max-w-[50rem] rounded-lg border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
           <button
             type="button"
             onClick={() => setExpanded(consultKey, !consultExpanded)}
@@ -319,7 +319,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 Sync Consult: @{message.sender_id} → @{target}
               </span>
             </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-panel border border-line text-ink-muted">
+            <span className="text-2xs font-mono px-2 py-0.5 rounded-full bg-panel border border-line text-ink-muted">
               {consultReplies.length > 0 ? "Answered" : typeof message.metadata.consult_status === "string" ? message.metadata.consult_status : "Waiting..."}
             </span>
           </button>
@@ -330,7 +330,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 key={r.id}
                 className="mt-2 ml-5 pl-3 border-l-2 border-brand/50 space-y-1"
               >
-                <div className="text-[11px] font-semibold text-brand-ink">
+                <div className="text-xs font-semibold text-brand-ink">
                   @{r.sender_id} replied:
                 </div>
                 <div onContextMenu={(event) => handleTextMenu(event, r)}>
@@ -384,7 +384,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               </div>
             )}
           </div>
-          <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-[11px] text-ink-muted">
+          <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
             {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
                 aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
@@ -411,17 +411,17 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         <div className="flex-1 min-w-0 space-y-2">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm sm:text-[13px] font-semibold text-ink">
+              <span className="text-sm sm:text-sm font-semibold text-ink">
                 @{message.sender_id}
               </span>
               {message.sender_kind === "orchestrator" && (
-                <span className="inline-flex items-center gap-1 text-[11.5px] sm:text-[10px] px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
+                <span className="inline-flex items-center gap-1 text-xs sm:text-2xs px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
                   <Sparkles className="w-2.5 h-2.5" />
                   <span>Orchestrator</span>
                 </span>
               )}
               {model && (
-                <span className="text-[11px] text-ink-muted font-mono">
+                <span className="text-xs text-ink-muted font-mono">
                   {model}
                   {effort ? ` · ${effort}` : ""}
                 </span>
@@ -439,7 +439,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 </button>
               )}
             </div>
-            <span className="shrink-0 text-xs sm:text-[11px] text-ink-muted ml-auto">{time}</span>
+            <span className="shrink-0 text-xs sm:text-xs text-ink-muted ml-auto">{time}</span>
           </div>
 
           {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}
@@ -542,31 +542,27 @@ export function PermissionInlineCard({
 
   return (
     <div ref={card} tabIndex={-1} className="px-5 py-1.5">
-      <div className="mx-auto max-w-[50rem] rounded-[10px] border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
+      <div className="mx-auto max-w-[50rem] rounded-lg border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />
             <span>Permission Required (@{prompt.member_handle})</span>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-panel border border-line text-ink-muted">
+          <span className="text-2xs font-mono px-2 py-0.5 rounded bg-panel border border-line text-ink-muted">
             {prompt.tool_kind}
           </span>
         </div>
         <div className="text-ink font-medium">{prompt.title}</div>
         {prompt.detail && (
-          <pre className="p-2.5 rounded-md bg-inset border border-line font-mono text-[11px] text-ink-soft overflow-x-auto max-h-28">
+          <pre className="p-2.5 rounded-md bg-inset border border-line font-mono text-xs text-ink-soft overflow-x-auto max-h-28">
             {prompt.detail}
           </pre>
         )}
           <fieldset disabled={resolving} className="flex flex-wrap gap-2 pt-1">
             {allow && (
-              <button
-                type="button"
-                onClick={() => resolve(allow.option_id)}
-                className="inline-flex h-8 items-center rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-500"
-              >
-                Allow Once (Alt+A)
-              </button>
+              <Button variant="primary" onClick={() => resolve(allow.option_id)}>
+                Allow once (Alt+A)
+              </Button>
             )}
             {patternOption && prompt.suggested_pattern && (
               <button
@@ -574,9 +570,9 @@ export function PermissionInlineCard({
                 onClick={() =>
                   resolve(patternOption.option_id, prompt.suggested_pattern ?? undefined)
                 }
-                className="mh-btn-primary"
+                className="settings-button"
               >
-                Allow &ldquo;{prompt.suggested_pattern}&rdquo; for Session
+                Allow &ldquo;{prompt.suggested_pattern}&rdquo; for session
               </button>
             )}
             {deny && (

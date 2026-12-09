@@ -192,7 +192,7 @@ export function GitHubSettings() {
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="settings-heading">GitHub CLI account</h3>
               {statusBadge && (
-                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadge.cls}`}>
+                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${statusBadge.cls}`}>
                   {statusBadge.label}
                 </span>
               )}
@@ -251,11 +251,11 @@ export function GitHubSettings() {
             <div className="space-y-1.5">
               {[SWITCH_COMMAND, LOGOUT_COMMAND].map((command) => (
                 <div key={command} className="flex items-center justify-between gap-2 rounded-md border border-line bg-inset px-2.5 py-1.5">
-                  <code className="min-w-0 overflow-x-auto whitespace-nowrap select-text font-mono text-[11.5px] text-ink-soft">{command}</code>
+                  <code className="min-w-0 overflow-x-auto whitespace-nowrap select-text font-mono text-xs text-ink-soft">{command}</code>
                   <button
                     type="button"
                     aria-label={`Copy ${command}`}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
                     onClick={() => void copyPlainText(command).then(() => setNotice("Command copied.")).catch(() => setError("Could not copy the command."))}
                   >
                     <Copy className="h-3 w-3" aria-hidden="true" />
@@ -269,7 +269,7 @@ export function GitHubSettings() {
       )}
     </section>
 
-    <section className="overflow-hidden rounded-[10px] border border-line bg-elevated/50 divide-y divide-line">
+    <section className="overflow-hidden rounded-lg border border-line bg-elevated/50 divide-y divide-line">
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">

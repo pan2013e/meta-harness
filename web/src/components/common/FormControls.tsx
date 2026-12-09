@@ -245,7 +245,7 @@ export function Select({
   };
 
   const activeOptionId = open && activeIndex >= 0 ? `${generatedId}-opt-${activeIndex}` : undefined;
-  const sizeClass = size === "sm" ? "h-7 px-2 text-[11.5px]" : "h-8 px-2.5 text-xs";
+  const sizeClass = size === "sm" ? "h-7 px-2 text-xs" : "h-8 px-2.5 text-xs";
 
   return (
     <>
@@ -461,7 +461,7 @@ export function SearchInput({
         autoFocus={autoFocus}
         onKeyDown={onKeyDown}
         onChange={(event) => onChange(event.currentTarget.value)}
-        className={`mh-input pl-8 ${value ? "pr-7" : "pr-2.5"} ${size === "sm" ? "h-7 text-[11.5px]" : ""} ${inputClassName ?? ""}`}
+        className={`mh-input pl-8 ${value ? "pr-7" : "pr-2.5"} ${size === "sm" ? "h-7 text-xs" : ""} ${inputClassName ?? ""}`}
       />
       {value && (
         <button

@@ -200,16 +200,16 @@ function SideChatsMenuForParent({
         >
           <MessageCircle className="h-3.5 w-3.5" />
           <span className="hidden lg:inline">Side chats</span>
-          {items.length > 0 && <span className="rounded bg-elevated px-1 font-mono text-[10px] text-ink-muted">{items.length}</span>}
+          {items.length > 0 && <span className="rounded bg-elevated px-1 font-mono text-2xs text-ink-muted">{items.length}</span>}
         </button>
       )}
       {open && (
         <div
           role="region"
           aria-label="Side chats"
-          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-[10px] border border-line-strong bg-panel p-2 shadow-xl"
+          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-lg border border-line-strong bg-panel p-2 shadow-xl"
         >
-          <div className="mb-1.5 flex items-center justify-between px-1.5 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+          <div className="mb-1.5 flex items-center justify-between px-1.5 pt-0.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             <span>Side chats</span>
             {items.length > 0 && <span className="font-mono">{items.length}</span>}
           </div>
@@ -228,7 +228,7 @@ function SideChatsMenuForParent({
                     <button
                       type="button"
                       disabled={loading}
-                      className="rounded px-1.5 py-0.5 text-[11px] font-medium text-neg hover:bg-neg-soft"
+                      className="rounded px-1.5 py-0.5 text-xs font-medium text-neg hover:bg-neg-soft"
                       onClick={() => void remove(item.id)}
                     >
                       Delete

@@ -265,7 +265,7 @@ Open **Review & Promote** to apply the combined changes to the project checkout.
 
 Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** menu also displays subscription usage previews and **Log out** in remote deployments.
 
-Settings groups controls under **Workspace**, **Integrations**, and **Application**.
+Settings groups controls under **Workspace**, **Integrations**, and **Application**. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
 
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**

@@ -126,10 +126,10 @@ export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: 
                   }`}
                   onClick={() => setPath(file.path)}
                 >
-                  <span className="font-mono text-[11px] text-ink-muted">{file.status}</span>
+                  <span className="font-mono text-xs text-ink-muted">{file.status}</span>
                   <span className="flex-1 truncate">{file.path}</span>
-                  <span className="font-mono text-[11px] text-pos">+{file.additions}</span>
-                  <span className="font-mono text-[11px] text-neg">−{file.deletions}</span>
+                  <span className="font-mono text-xs text-pos">+{file.additions}</span>
+                  <span className="font-mono text-xs text-neg">−{file.deletions}</span>
                 </button>
               </div>
             ))}

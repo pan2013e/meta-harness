@@ -33,7 +33,7 @@ export function WorkspaceMenu() {
       e.preventDefault(); e.stopPropagation(); setOpen(false); trigger.current?.focus();
     }
   }} onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
-    {open && <div role="dialog" aria-label="Workspace menu" className="workspace-menu absolute inset-x-2 bottom-full z-40 mb-1 flex flex-col overflow-hidden rounded-[10px] border border-line-strong bg-panel p-1.5 shadow-xl">
+    {open && <div role="dialog" aria-label="Workspace menu" className="workspace-menu absolute inset-x-2 bottom-full z-40 mb-1 flex flex-col overflow-hidden rounded-lg border border-line-strong bg-panel p-1.5 shadow-xl">
       <div className="min-h-0 space-y-3 overflow-auto overscroll-contain border-b border-line px-2.5 py-2.5">
         <h2 className="text-xs font-semibold text-ink-soft">Subscription usage</h2>
         {rows.length ? rows.map(q => <div key={q.adapter_id}>

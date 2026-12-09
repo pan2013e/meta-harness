@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { SearchInput } from "../common/FormControls";
@@ -40,7 +41,7 @@ import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/C
 const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
 
 function SshBadge() {
-  return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-[10px] text-brand-ink">SSH</span>;
+  return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-2xs text-brand-ink">SSH</span>;
 }
 
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
@@ -243,7 +244,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <img src="/meta-harness.svg" alt="" className="h-7 w-7 shrink-0" />
-          <h1 className="text-[13px] font-semibold tracking-tight text-ink truncate">
+          <h1 className="text-sm font-semibold tracking-tight text-ink truncate">
             Meta-Harness
           </h1>
         </div>
@@ -262,7 +263,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       {/* Project Switcher */}
       <div className="shrink-0 space-y-2 border-b border-line p-3">
         <div className="flex items-center justify-between">
-          <span className="text-[10.5px] uppercase tracking-wider font-semibold text-ink-muted">
+          <span className="text-xs uppercase tracking-wider font-semibold text-ink-muted">
             Project
           </span>
           <div className="flex items-center gap-1">
@@ -320,7 +321,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 className="fixed inset-0 z-30"
                 onClick={() => setProjDropdownOpen(false)}
               />
-              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
+              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -364,7 +365,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                           <span className="truncate">{p.name}</span>
                           {p.kind === "ssh" && <SshBadge />}
                         </div>
-                        <div className="text-[10px] font-mono text-ink-muted truncate">
+                        <div className="text-2xs font-mono text-ink-muted truncate">
                           {p.kind === "ssh" ? `${p.ssh_target}:${p.ssh_remote_path}` : p.root_path}
                         </div>
                       </div>
@@ -382,16 +383,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         </div>
 
         {activeProject && !activeProject.is_git_repo && (
-          <div className="space-y-1.5 rounded-[10px] border border-warn/30 bg-warn-soft p-2.5 text-[11px] text-warn">
+          <div className="space-y-1.5 rounded-lg border border-warn/30 bg-warn-soft p-2.5 text-xs text-warn">
             <p>Not a Git repo — using shared-folder mode.</p>
-            <button
-              type="button"
-              onClick={() => runSessionAction(gitInitActiveProject())}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-500 px-2.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
-            >
-              <GitBranch className="w-3 h-3" />
-              <span>Initialize Git</span>
-            </button>
+            <Button variant="primary" size="sm" icon={GitBranch}
+              onClick={() => runSessionAction(gitInitActiveProject())}>
+              Initialize Git
+            </Button>
           </div>
         )}
       </div>
@@ -517,7 +514,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             );
           })}
           {activeSessions.length === 0 && (
-            <p className="text-[11px] text-ink-muted px-1 py-2">
+            <p className="text-xs text-ink-muted px-1 py-2">
               Send a message or click New to start a session.
             </p>
           )}
@@ -534,7 +531,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               type="button"
               onClick={() => setArchivedOpen((v) => !v)}
               aria-expanded={archivedOpen}
-              className="w-full flex items-center gap-1.5 px-1 py-1 text-[10.5px] font-medium text-ink-muted hover:text-ink transition-colors"
+              className="w-full flex items-center gap-1.5 px-1 py-1 text-xs font-medium text-ink-muted hover:text-ink transition-colors"
             >
               <ChevronRight
                 className={`w-3 h-3 transition-transform ${archivedOpen ? "rotate-90" : ""}`}
@@ -631,7 +628,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           aria-labelledby="delete-session-title"
           aria-describedby="delete-session-description"
           onClose={() => setDeleteTarget(null)}
-          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-[10px] border border-line-strong bg-panel p-5 text-ink shadow-2xl"
+          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-lg border border-line-strong bg-panel p-5 text-ink shadow-2xl"
         >
           <h2 id="delete-session-title" className="font-semibold">Delete session?</h2>
           <p id="delete-session-description" className="mt-2 break-words text-sm text-ink-soft">

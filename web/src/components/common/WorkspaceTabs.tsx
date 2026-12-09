@@ -316,7 +316,7 @@ export function WorkspaceTabs({ children, navigation }: {
           {chatVisible && <>
             {orchestrator && !sessionLoading && (
               <span title={`Orchestrator @${orchestrator.handle}`}
-                className="hidden items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn lg:inline-flex">
+                className="hidden items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn lg:inline-flex">
                 <Crown className="h-3 w-3" />@{orchestrator.handle}
               </span>
             )}
@@ -336,7 +336,7 @@ export function WorkspaceTabs({ children, navigation }: {
             {projectName && (
               <button type="button" aria-label="Memory" title="Project Memory" className={actionClass} onClick={() => setMemoryModalOpen(true)}>
                 <Brain className="h-3.5 w-3.5" /><span className="hidden md:inline">Memory</span>
-                {memoryCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{memoryCount}</span>}
+                {memoryCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{memoryCount}</span>}
               </button>
             )}
             {showWhiteboardButton && (
@@ -344,7 +344,7 @@ export function WorkspaceTabs({ children, navigation }: {
                 className={`${actionClass} ${showBoardSplit ? "bg-brand-soft text-brand-ink" : ""}`}
                 onClick={() => void toggleWhiteboardWorkspace()}>
                 <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
-                {whiteboardCardCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{whiteboardCardCount}</span>}
+                {whiteboardCardCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{whiteboardCardCount}</span>}
               </button>
             )}
             {statusSessionId && !sessionLoading && (
@@ -425,11 +425,11 @@ export function WorkspaceTabs({ children, navigation }: {
               role="region"
               aria-label="Workspace actions menu"
               data-header-menu=""
-              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-[10px] border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
+              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-lg border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
               {chatVisible && <>
                 {orchestrator && !sessionLoading && (
-                  <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-ink-muted">
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-ink-muted">
                     <span className="flex items-center gap-1.5 text-warn"><Crown className="h-3 w-3" />@{orchestrator.handle}</span>
                     <span>Orchestrator</span>
                   </div>
@@ -442,7 +442,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); setDiffModalOpen(true); }}
                   >
                     <span className="flex items-center gap-2 font-medium"><GitMerge className="h-3.5 w-3.5" />{activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}</span>
-                    <span className="font-mono text-[11px]">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
+                    <span className="font-mono text-xs">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
                   </button>
                 )}
                 {activeSession && activeSession.archived_at == null && !sessionLoading && (
@@ -463,7 +463,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); setMemoryModalOpen(true); }}
                   >
                     <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5" />Memory</span>
-                    {memoryCount > 0 && <span className="font-mono text-[11px] text-ink-muted">{memoryCount}</span>}
+                    {memoryCount > 0 && <span className="font-mono text-xs text-ink-muted">{memoryCount}</span>}
                   </button>
                 )}
                 {showWhiteboardButton && (
@@ -475,7 +475,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); void toggleWhiteboardWorkspace(); }}
                   >
                     <span className="flex items-center gap-2"><LayoutTemplate className="h-3.5 w-3.5" />Sketchboard</span>
-                    {whiteboardCardCount > 0 && <span className="font-mono text-[11px] text-ink-muted">{whiteboardCardCount}</span>}
+                    {whiteboardCardCount > 0 && <span className="font-mono text-xs text-ink-muted">{whiteboardCardCount}</span>}
                   </button>
                 )}
                 {statusSessionId && !sessionLoading && (

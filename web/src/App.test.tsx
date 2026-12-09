@@ -1278,8 +1278,8 @@ describe("Chat approvals and image inputs", () => {
   });
 
   it.each([
-    { button: /Allow Once/, optionId: "once", pattern: undefined },
-    { button: /for Session/, optionId: "always", pattern: '["git",["status"]]' },
+    { button: /Allow once/, optionId: "once", pattern: undefined },
+    { button: /for session/, optionId: "always", pattern: '["git",["status"]]' },
   ])("submits $optionId approval and removes the resolved card", async ({ button, optionId, pattern }) => {
     const prompt: PendingPermissionView = {
       request_id: "permission", session_id: "session", member_handle: "codex", turn_id: "turn",
@@ -3543,7 +3543,7 @@ describe("UI primitives", () => {
     expect(header).not.toBeNull();
     if (!header) throw new Error("Global Personas heading is outside its header");
     expect(within(header).getByRole("button", { name: "Help for Global personas" })).toBeTruthy();
-    expect(section.getByText("No global personas yet.")).toBeTruthy();
+    expect(section.getByRole("heading", { name: "No global personas yet" })).toBeTruthy();
     fireEvent.click(within(header).getByRole("button", { name: "New global persona" }));
     fireEvent.change(section.getByRole("textbox", { name: "Handle" }), { target: { value: "@reviewer" } });
     fireEvent.change(section.getByRole("textbox", { name: "Display name" }), { target: { value: "Reviewer" } });

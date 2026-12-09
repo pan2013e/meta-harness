@@ -29,7 +29,7 @@ export function NotificationSettings() {
         {options.map(([key, label]) => {
           const id = `notif-${key}`;
           return (
-            <div key={key} className="flex items-center justify-between gap-4 px-3 py-2.5 text-[13px]">
+            <div key={key} className="flex items-center justify-between gap-4 px-3 py-2.5 text-sm">
               <label htmlFor={id} className="cursor-pointer font-medium text-ink">{label}</label>
               <Switch
                 id={id}

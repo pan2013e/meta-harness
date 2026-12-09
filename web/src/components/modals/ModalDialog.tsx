@@ -1,8 +1,10 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-export function ModalDialog({ label, className, onClose, children }: {
+export function ModalDialog({ label, describedBy, initialFocus, className, onClose, children }: {
   label: string;
+  describedBy?: string;
+  initialFocus?: RefObject<HTMLElement | null>;
   className: string;
   onClose: () => void;
   children: ReactNode;
@@ -12,13 +14,17 @@ export function ModalDialog({ label, className, onClose, children }: {
 
   useEffect(() => {
     const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
+    if (element && !element.open) {
+      element.showModal();
+      initialFocus?.current?.focus({ preventScroll: true });
+    }
+  }, [initialFocus]);
 
   return createPortal(
     <dialog
       ref={dialog}
       aria-label={label}
+      aria-describedby={describedBy}
       aria-modal="true"
       className={`mh-modal m-auto w-[calc(100%-2rem)] p-0 text-ink ${className}`}
       onCancel={(event) => event.stopPropagation()}

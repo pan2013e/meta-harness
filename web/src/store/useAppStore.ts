@@ -1,3 +1,4 @@
+import { confirm } from "../components/common/confirm";
 import type { SessionActivity } from "../types/api";
 import { create } from "zustand";
 import { api, WsHubClient, type ChatSnapshot, type WorkspaceBootstrap } from "../api/client";
@@ -1376,12 +1377,18 @@ export const createAppStore = () => create<AppState>((set, get) => {
       set({ splitWorkspaceTabId: tabId, whiteboardSplitOpen: false });
       void get().openSessionTab(tab.sessionId);
     },
-    closeTab: (tabId) => {
+    closeTab: async (tabId) => {
+      const candidate = get().workspaceTabs.find(({ id }) => id === tabId);
+      if (candidate?.kind === "file" && candidate.dirty && !await confirm({
+        title: `Discard unsaved changes to ${candidate.title}?`,
+        body: "Closing this tab clears the unsaved draft.",
+        confirmLabel: "Discard changes",
+        tone: "danger",
+      })) return;
       const { workspaceTabs, activeTabId } = get();
       const index = workspaceTabs.findIndex(({ id }) => id === tabId);
       if (index < 0) return;
       const tab = workspaceTabs[index];
-      if (tab.kind === "file" && tab.dirty && !window.confirm(`Discard unsaved changes to ${tab.title}?`)) return;
       if (tab.kind === "draft") {
         const key = composerDraftKey(undefined, tab.projectId);
         const draft = get().composerDrafts[key];

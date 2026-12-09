@@ -251,7 +251,7 @@ export function WhiteboardCard({
         height: node.h,
         zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
       }}
-      className={`group/card absolute flex flex-col rounded-[10px] border transition-[box-shadow,opacity] ${colorMeta.border} ${
+      className={`group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${colorMeta.border} ${
         isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
       } ${selected ? "ring-2 ring-brand/70 shadow-lg" : ""} ${
         highlighted ? "ring-2 ring-brand shadow-[0_0_24px_rgba(99,102,241,0.35)] motion-safe:animate-pulse" : ""
@@ -309,7 +309,7 @@ export function WhiteboardCard({
         )}
 
         {isGroup && groupChildrenCount > 0 && (
-          <span className="rounded bg-panel/80 px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+          <span className="rounded bg-panel/80 px-1.5 py-0.5 font-mono text-2xs text-ink-muted">
             {groupChildrenCount}
           </span>
         )}
@@ -319,7 +319,7 @@ export function WhiteboardCard({
             type="button"
             onClick={cycleStatus}
             title="Click to cycle status"
-            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-2xs font-medium ${
               node.status ? STATUS_META[node.status].badge : "border-line bg-panel/60 text-ink-muted"
             }`}
           >
@@ -329,7 +329,7 @@ export function WhiteboardCard({
 
         <span
           title={node.author_kind === "agent" ? `Created by @${node.author_id}` : `Created by ${node.author_id}`}
-          className={overview ? "hidden" : "hidden items-center gap-0.5 rounded bg-panel/70 px-1 py-0.5 text-[10px] text-ink-muted sm:inline-flex"}
+          className={overview ? "hidden" : "hidden items-center gap-0.5 rounded bg-panel/70 px-1 py-0.5 text-2xs text-ink-muted sm:inline-flex"}
         >
           {node.author_kind === "agent" ? <Bot className="h-2.5 w-2.5 text-brand-ink" /> : <User className="h-2.5 w-2.5" />}
           {node.author_kind === "agent" ? `@${node.author_id}` : node.author_id}
@@ -440,28 +440,28 @@ export function WhiteboardCard({
                   placeholder="path/to/file.rs"
                   value={draftPath}
                   onChange={(e) => setDraftPath(e.target.value)}
-                  className="col-span-6 rounded border border-line bg-inset px-2 py-1 font-mono text-[11px] text-ink"
+                  className="col-span-6 rounded border border-line bg-inset px-2 py-1 font-mono text-xs text-ink"
                 />
                 <input
                   type="text"
                   placeholder="Start"
                   value={draftStartLine}
                   onChange={(e) => setDraftStartLine(e.target.value)}
-                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-[11px] text-ink"
+                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
                 />
                 <input
                   type="text"
                   placeholder="End"
                   value={draftEndLine}
                   onChange={(e) => setDraftEndLine(e.target.value)}
-                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-[11px] text-ink"
+                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
                 />
                 <input
                   type="text"
                   placeholder="Symbol"
                   value={draftSymbol}
                   onChange={(e) => setDraftSymbol(e.target.value)}
-                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-[11px] text-ink"
+                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
                 />
               </div>
             )}
@@ -480,29 +480,29 @@ export function WhiteboardCard({
               <button
                 type="button"
                 onClick={() => setEditing(false)}
-                className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-[11px] text-ink-muted hover:bg-hover"
+                className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-ink-muted hover:bg-hover"
               >
                 <X className="h-3 w-3" /> Cancel
               </button>
               <button
                 type="button"
                 onClick={() => void commitEdit()}
-                className="inline-flex items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-[11px] font-medium text-white hover:bg-brand-hover"
+                className="inline-flex items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-white hover:bg-brand-hover"
               >
                 <Check className="h-3 w-3" /> Save
               </button>
             </div>
           </div>
         ) : node.kind === "group" ? (
-          node.body ? <p className="text-[11px] text-ink-muted">{node.body}</p> : null
+          node.body ? <p className="text-xs text-ink-muted">{node.body}</p> : null
         ) : node.kind === "mermaid" ? (
           mermaidMode === "source" ? (
             <div className="flex h-full flex-col gap-1.5">
-              <pre className="flex-1 overflow-auto rounded-lg bg-inset p-2 font-mono text-[11px] text-ink-soft">{node.body}</pre>
+              <pre className="flex-1 overflow-auto rounded-lg bg-inset p-2 font-mono text-xs text-ink-soft">{node.body}</pre>
               <button
                 type="button"
                 onClick={beginEdit}
-                className="self-end rounded border border-line px-2 py-0.5 text-[11px] text-ink-soft hover:bg-hover"
+                className="self-end rounded border border-line px-2 py-0.5 text-xs text-ink-soft hover:bg-hover"
               >
                 Edit diagram
               </button>
@@ -519,7 +519,7 @@ export function WhiteboardCard({
                   disabled={!sessionId}
                   onClick={() => onOpenFile(node.code_ref!.path, node.code_ref!.start_line ?? undefined, node.code_ref!.end_line ?? undefined)}
                   title={sessionId ? `Open ${node.code_ref.path}` : "Open a session to preview workspace files"}
-                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand-soft px-2 py-1 font-mono text-[11px] text-brand-ink hover:brightness-110 disabled:opacity-60"
+                  className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand-soft px-2 py-1 font-mono text-xs text-brand-ink hover:brightness-110 disabled:opacity-60"
                 >
                   <FileCode2 className="h-3 w-3 shrink-0" />
                   <span className="truncate">
@@ -529,13 +529,13 @@ export function WhiteboardCard({
                   {sessionId && <ExternalLink className="h-2.5 w-2.5 shrink-0" />}
                 </button>
                 {node.code_ref.symbol && (
-                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-ink-soft">
+                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-ink-soft">
                     {node.code_ref.symbol}
                   </span>
                 )}
               </div>
             ) : (
-              <button type="button" onClick={beginEdit} className="text-[11px] text-brand-ink hover:underline">
+              <button type="button" onClick={beginEdit} className="text-xs text-brand-ink hover:underline">
                 + Attach workspace file path
               </button>
             )}
@@ -551,7 +551,7 @@ export function WhiteboardCard({
                     style={{ width: `${Math.round((doneCount / checklist.length) * 100)}%` }}
                   />
                 </div>
-                <span className="font-mono text-[10px] text-ink-muted">{doneCount}/{checklist.length}</span>
+                <span className="font-mono text-2xs text-ink-muted">{doneCount}/{checklist.length}</span>
               </div>
             )}
             <ul className="space-y-1">
@@ -567,7 +567,7 @@ export function WhiteboardCard({
                     {item.text}
                   </span>
                   {item.assignee && (
-                    <span className="shrink-0 rounded bg-brand-soft px-1 py-0.5 text-[10px] text-brand-ink">
+                    <span className="shrink-0 rounded bg-brand-soft px-1 py-0.5 text-2xs text-brand-ink">
                       @{item.assignee}
                     </span>
                   )}
@@ -594,7 +594,7 @@ export function WhiteboardCard({
                 placeholder="Add task…"
                 value={newTaskText}
                 onChange={(e) => setNewTaskText(e.target.value)}
-                className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1 text-[11px] text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
               />
               {members.length > 0 && (
                 <div className="w-24 shrink-0">
@@ -627,7 +627,7 @@ export function WhiteboardCard({
               <button
                 type="button"
                 onClick={beginEdit}
-                className="text-left text-[11px] italic text-ink-muted hover:text-ink-soft"
+                className="text-left text-xs italic text-ink-muted hover:text-ink-soft"
               >
                 Double-click to write notes…
               </button>
@@ -638,12 +638,12 @@ export function WhiteboardCard({
 
       {/* Annotations Footer */}
       {!isGroup && !overview && (
-        <footer className="shrink-0 border-t border-line/70 px-2.5 py-1 text-[11px]">
+        <footer className="shrink-0 border-t border-line/70 px-2.5 py-1 text-xs">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setAnnotationsOpen((o) => !o)}
-              className="inline-flex items-center gap-1 text-[10px] font-medium text-ink-muted hover:text-ink"
+              className="inline-flex items-center gap-1 text-2xs font-medium text-ink-muted hover:text-ink"
             >
               <MessageSquarePlus className="h-3 w-3" />
               {annotations.length > 0 ? `${annotations.length} note${annotations.length === 1 ? "" : "s"}` : "Add note"}
@@ -652,7 +652,7 @@ export function WhiteboardCard({
           {annotationsOpen && (
             <div className="mt-1.5 max-h-32 space-y-1 overflow-auto" data-wb-scrollable="true">
               {annotations.map((ann) => (
-                <div key={ann.id} className="rounded-md bg-inset/80 px-2 py-1 text-[11px] text-ink-soft">
+                <div key={ann.id} className="rounded-md bg-inset/80 px-2 py-1 text-xs text-ink-soft">
                   <span className={`mr-1 font-medium ${ann.author_kind === "agent" ? "text-brand-ink" : "text-ink"}`}>
                     {ann.author_kind === "agent" ? `@${ann.author_id}` : ann.author_id}:
                   </span>
@@ -671,11 +671,11 @@ export function WhiteboardCard({
                   placeholder="Add quick annotation…"
                   value={newAnnotation}
                   onChange={(e) => setNewAnnotation(e.target.value)}
-                  className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-[11px] text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                  className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
                 />
                 <button
                   type="submit"
-                  className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-ink-soft hover:bg-hover hover:text-ink"
+                  className="rounded bg-elevated px-1.5 py-0.5 text-2xs text-ink-soft hover:bg-hover hover:text-ink"
                 >
                   Post
                 </button>

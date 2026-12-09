@@ -22,7 +22,7 @@ function KeyCombo({ keys }: { keys: readonly string[] }) {
     <span className="inline-flex shrink-0 items-center gap-1">
       {keys.map((key, index) => (
         <span key={`${key}-${index}`} className="inline-flex items-center gap-1">
-          {index > 0 && <span aria-hidden="true" className="text-[10px] text-ink-muted">+</span>}
+          {index > 0 && <span aria-hidden="true" className="text-2xs text-ink-muted">+</span>}
           <kbd className="mh-kbd whitespace-nowrap">{key}</kbd>
         </span>
       ))}
@@ -78,7 +78,7 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
     <ModalDialog
       label="Keyboard shortcuts"
       onClose={onClose}
-      className="max-w-2xl overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl"
+      className="max-w-2xl overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl"
     >
       <header className="flex items-center justify-between gap-3 border-b border-line bg-elevated/40 px-4 py-3">
         <div className="flex items-center gap-2">
@@ -97,10 +97,10 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
       <div className="grid max-h-[70dvh] gap-4 overflow-y-auto p-4 sm:grid-cols-2">
         {groups.map((group) => (
           <section key={group.title} className="space-y-2">
-            <h3 className="text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
               {group.title}
             </h3>
-            <dl className="divide-y divide-line overflow-hidden rounded-[10px] border border-line bg-inset/50">
+            <dl className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-inset/50">
               {group.items.map((item) => (
                 <div key={item.label} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                   <dt className="min-w-0 truncate text-ink-soft">{item.label}</dt>

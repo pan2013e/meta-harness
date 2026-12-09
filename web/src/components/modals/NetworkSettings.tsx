@@ -69,12 +69,12 @@ function ServiceLatency({ generation }: { generation?: number }) {
             <dt className="text-xs font-medium text-ink-soft">{label}</dt>
             <dd className="mt-0.5 select-text font-mono tabular-nums text-ink">
               {result?.ttfb_ms != null ? <>{result.ttfb_ms} ms</> : measuring && canMeasure ? "…" : result?.timed_out ? "Timed out" : "Unavailable"}
-              {result?.http_status != null && <span className="block text-[11px] text-ink-muted">HTTP {result.http_status}</span>}
+              {result?.http_status != null && <span className="block text-xs text-ink-muted">HTTP {result.http_status}</span>}
             </dd>
           </div>;
         })}
       </dl>
-      {latest && <p className="text-[11px] text-ink-muted">Measured at {new Date(latest.measured_at * 1000).toLocaleTimeString()}</p>}
+      {latest && <p className="text-xs text-ink-muted">Measured at {new Date(latest.measured_at * 1000).toLocaleTimeString()}</p>}
     </section>
   );
 }

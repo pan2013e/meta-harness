@@ -7,8 +7,8 @@ import { HelpBubble } from "../common/HelpBubble";
 import { WorkspaceBackendPicker } from "./WorkspaceBackendPicker";
 
 const labelClass = "block space-y-1 text-xs font-medium text-ink-soft";
-const helpClass = "text-[11px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]";
-const fieldsClass = "min-w-0 space-y-3 rounded-[10px] border border-line bg-panel p-3.5";
+const helpClass = "text-xs leading-relaxed text-ink-muted [overflow-wrap:anywhere]";
+const fieldsClass = "min-w-0 space-y-3 rounded-lg border border-line bg-panel p-3.5";
 type Feedback = { text: string; failed?: boolean };
 
 function SaveSettings({ scope, saving, changed, invalid, feedback, onDiscard }: {

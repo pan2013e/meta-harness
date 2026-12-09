@@ -83,7 +83,7 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
       <header className="h-12 shrink-0 px-4 border-b border-line flex items-center justify-between">
         <div className="flex items-baseline gap-2">
           <h2 className="text-sm font-semibold text-ink">Import Harness Session</h2>
-          <span className="text-[11px] text-ink-muted">{results?.sessions.length ?? 0} sessions found</span>
+          <span className="text-xs text-ink-muted">{results?.sessions.length ?? 0} sessions found</span>
         </div>
         <div className="flex items-center gap-1">
           <button type="button" className="mh-btn-ghost p-1.5" title="Refresh list" aria-label="Refresh list" onClick={refresh} disabled={busy}>
@@ -130,10 +130,10 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
               <div className="flex min-w-0 items-center gap-2">
                 <HarnessAvatar handle={row.adapter_id} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">{row.title}</span>
-                <time className="shrink-0 text-[11px] text-ink-muted">{stamp(row.updated_at)}</time>
+                <time className="shrink-0 text-xs text-ink-muted">{stamp(row.updated_at)}</time>
               </div>
-              <div className="truncate text-[11px] font-mono text-ink-soft" title={row.cwd ?? undefined}>{row.cwd || "No workspace path"}</div>
-              <div className="flex items-center gap-1.5 truncate text-[10.5px] text-ink-muted">
+              <div className="truncate text-xs font-mono text-ink-soft" title={row.cwd ?? undefined}>{row.cwd || "No workspace path"}</div>
+              <div className="flex items-center gap-1.5 truncate text-xs text-ink-muted">
                 <span>{row.message_count} messages</span>
                 <span className={`rounded px-1.5 ${row.matched_project ? "bg-pos-soft text-pos" : "bg-elevated"}`}>
                   {row.matched_project ? "Matched project" : row.new_project_root ? "New project" : "Quick Session"}
@@ -151,7 +151,7 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
         </div>
       </div>
       <footer className="px-4 py-3 border-t border-line bg-panel flex items-center justify-between gap-3">
-        <span className="text-[11px] text-ink-muted">Your original CLI session stays untouched.</span>
+        <span className="text-xs text-ink-muted">Your original CLI session stays untouched.</span>
         <div className="flex shrink-0 items-center gap-2">
           <button type="button" className="settings-button" onClick={close} disabled={busy}>Cancel</button>
           <button type="submit" form="import-session-form" className="mh-btn-primary" disabled={!selected || !valid || busy}>
@@ -223,7 +223,7 @@ function ImportInspector({ row, projects, busy, onBusy, onValid, onImported }: {
         <label className="settings-heading block" htmlFor="native-session-title">Session title</label>
         <input id="native-session-title" className="mh-input w-full" value={title} required disabled={busy}
           onChange={(event) => setTitle(event.currentTarget.value)} />
-        <div className="flex flex-wrap gap-x-2 gap-y-1 text-[11px] text-ink-muted">
+        <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs text-ink-muted">
           <span>{roster[0].name}</span><span>{labels[row.profile]}</span><span>{row.message_count} messages</span>
           <span>{row.step_count} Turn Steps</span>
           {preview && <span className={preview.native_fork_available ? "text-pos" : "text-ink-muted"}>
@@ -248,7 +248,7 @@ function ImportInspector({ row, projects, busy, onBusy, onValid, onImported }: {
             { value: "project", label: "Existing project…", disabled: !projects.length },
             { value: "quick", label: "Quick Session" },
           ]} />
-        {target === "auto" && <p className="break-all text-[11px] font-mono text-ink-muted">{row.matched_project?.root_path ?? row.new_project_root}</p>}
+        {target === "auto" && <p className="break-all text-xs font-mono text-ink-muted">{row.matched_project?.root_path ?? row.new_project_root}</p>}
         {target === "project" && <Select size="sm" ariaLabel="Existing project" value={project} disabled={busy}
           onChange={setProject} options={projects.map(({ id, name }) => ({ value: id, label: name }))} />}
       </div>
@@ -261,7 +261,7 @@ function ImportInspector({ row, projects, busy, onBusy, onValid, onImported }: {
               if (!checked && orchestrator === handle) setOrchestrator(row.adapter_id);
             }} />
           {name}
-          {handle === row.adapter_id && <span className="rounded bg-brand-soft px-1.5 text-[11px] text-brand-ink">Source</span>}
+          {handle === row.adapter_id && <span className="rounded bg-brand-soft px-1.5 text-xs text-brand-ink">Source</span>}
         </label>)}
         <label className="settings-group-label block" htmlFor="native-orchestrator">Orchestrator</label>
         <Select size="sm" id="native-orchestrator" value={orchestrator} onChange={setOrchestrator} disabled={busy}

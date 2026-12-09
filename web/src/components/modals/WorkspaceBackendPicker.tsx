@@ -48,7 +48,7 @@ export function WorkspaceBackendPicker({ label, value, onChange, projectDefault,
         options={options}
         onChange={(next) => onChange(next === "inherit" ? null : next === "vfs" ? "vfs" : "native")}
       />
-      <div id={helpId} className="space-y-1 text-[11px] leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
+      <div id={helpId} className="space-y-1 text-xs leading-relaxed text-ink-muted [overflow-wrap:anywhere]">
         {value === null && projectDefault && (
           <p>Project default is <strong className="text-ink-soft">{backendNames[projectDefault]}</strong>.</p>
         )}

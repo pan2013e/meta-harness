@@ -33,7 +33,7 @@ export function QuickOpen({ target, onClose }: { target: { kind: "session" | "pr
   };
 
   return (
-    <ModalDialog label="Quick Open" onClose={onClose} className="max-w-xl overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl">
+    <ModalDialog label="Quick Open" onClose={onClose} className="max-w-xl overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl">
       <div className="relative flex items-center border-b border-line bg-panel px-3">
         <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-ink-muted" />
         <input

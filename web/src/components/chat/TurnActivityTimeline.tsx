@@ -118,7 +118,7 @@ export function TurnActivityTimeline({
           type="button"
           onClick={() => setTurnStepsExpanded(expansionKey, !expanded)}
           aria-expanded={expanded}
-          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-1.5 text-left text-ink-muted transition-colors hover:bg-hover/60 hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink max-sm:min-h-8 max-sm:text-[13px]"
+          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-1.5 text-left text-ink-muted transition-colors hover:bg-hover/60 hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink max-sm:min-h-8 max-sm:text-sm"
         >
           <span className="flex min-w-0 items-center gap-2">
             {waitingForApproval && streaming ? (
@@ -132,12 +132,12 @@ export function TurnActivityTimeline({
             {streaming && <StepChevron aria-hidden="true" className="h-3 w-3 shrink-0" />}
           </span>
           {editsCount > 0 ? (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px] text-pos">
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-pos">
               <FileDiff aria-hidden="true" className="h-3 w-3" />
               {editsCount}
             </span>
           ) : !streaming && (counters?.tool_calls ?? 0) > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10.5px]">
+            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-xs">
               <Terminal aria-hidden="true" className="h-3 w-3" />
               {counters?.tool_calls}
             </span>
@@ -188,7 +188,7 @@ export function TurnActivityTimeline({
               key={`note-${idx}`}
               className="rounded-lg border border-line bg-panel/70 px-3 py-2 text-xs text-ink-soft whitespace-pre-wrap"
             >
-              <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-ink-muted mb-1">
+              <div className="flex items-center gap-1.5 text-2xs uppercase tracking-wider text-ink-muted mb-1">
                 <Sparkles className="w-3 h-3 text-brand-ink" />
                 <span>Progress note</span>
               </div>
@@ -206,7 +206,7 @@ export function TurnActivityTimeline({
           </ol>}
 
           {entries.length === 0 && fallbackNotes.length === 0 && !legacySkills?.length && (
-            <div className="py-3 text-center text-[11px] text-ink-muted">
+            <div className="py-3 text-center text-xs text-ink-muted">
               {snapshotReady ? (streaming ? "Waiting for the first step…" : "No steps recorded.") : snapshotFailed ? <button type="button" className="settings-button" onClick={() => void loadTurnEvents(turnId)}>Retry loading steps</button> : "Loading steps…"}
             </div>
           )}

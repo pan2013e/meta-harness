@@ -20,7 +20,7 @@ export function AccessScopeFields({ value, onChange, disabled }: {
   const readOnlyId = useId();
   return (
     <fieldset className="space-y-2.5 text-xs text-ink-soft" disabled={disabled}>
-      <legend className="pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">Workspace access</legend>
+      <legend className="pb-0.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">Workspace access</legend>
       <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-inset/60 px-2.5 py-2">
         <label htmlFor={readOnlyId} className="cursor-pointer font-medium text-ink">Read-only</label>
         <Switch
@@ -32,7 +32,7 @@ export function AccessScopeFields({ value, onChange, disabled }: {
       </div>
       <div className="grid gap-2.5 sm:grid-cols-2">
         <label className="block space-y-1">
-          <span className="block text-[11px] font-medium text-ink-soft">Writable paths</span>
+          <span className="block text-xs font-medium text-ink-soft">Writable paths</span>
           <textarea
             className="mh-textarea font-mono"
             rows={2}
@@ -42,7 +42,7 @@ export function AccessScopeFields({ value, onChange, disabled }: {
           />
         </label>
         <label className="block space-y-1">
-          <span className="block text-[11px] font-medium text-ink-soft">Read-only paths</span>
+          <span className="block text-xs font-medium text-ink-soft">Read-only paths</span>
           <textarea
             className="mh-textarea font-mono"
             rows={2}
@@ -52,7 +52,7 @@ export function AccessScopeFields({ value, onChange, disabled }: {
           />
         </label>
       </div>
-      <p className="text-[11px] text-ink-muted">One workspace-relative glob per line. Read-only paths take precedence.</p>
+      <p className="text-xs text-ink-muted">One workspace-relative glob per line. Read-only paths take precedence.</p>
     </fieldset>
   );
 }
@@ -96,7 +96,7 @@ export function AccessScopeBadges({ value }: { value: AccessScope }) {
   return (
     <div className="flex flex-wrap gap-1">
       {labels.map((label) => (
-        <span key={label} className="rounded border border-line bg-panel px-1.5 py-0.5 text-[11px] text-ink-soft">
+        <span key={label} className="rounded border border-line bg-panel px-1.5 py-0.5 text-xs text-ink-soft">
           {label}
         </span>
       ))}

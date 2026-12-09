@@ -1,3 +1,5 @@
+import { IconButton } from "../common/IconButton";
+import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
@@ -334,7 +336,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-[10px] border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-lg border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
@@ -343,14 +345,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               Settings
             </h1>
           </div>
-          <button
-            type="button"
-            aria-label="Close settings"
-            onClick={closeSettings}
-            className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
-          >
-            <X size={16} />
-          </button>
+          <IconButton label="Close settings" icon={X} onClick={closeSettings} />
         </header>
 
         {/* 2-Column Body */}
@@ -362,7 +357,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
               <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-4 border-b border-line pb-3">
               <div className="flex items-center gap-1">
-                <h2 className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
+                <h2 className="text-base font-semibold leading-tight tracking-tight text-ink">
                   {settingsSectionLabel(section)}
                 </h2>
               </div>
@@ -453,16 +448,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                 {storageSummary ? (
                   <>
-                    <div className="rounded-[10px] border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
+                    <div className="rounded-lg border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
                       <div>
-                        <div className="text-[11px] text-ink-muted">
+                        <div className="text-xs text-ink-muted">
                           Total Meta-Harness Storage
                         </div>
                         <div className="text-xl font-semibold font-mono text-ink mt-0.5">
                           {formatBytes(storageSummary.total_bytes)}
                         </div>
                       </div>
-                      <div className="text-right font-mono text-[10.5px] text-ink-muted space-y-0.5 min-w-0">
+                      <div className="text-right font-mono text-xs text-ink-muted space-y-0.5 min-w-0">
                         <div className="truncate" title={storageSummary.data_dir}>
                           Data: {storageSummary.data_dir}
                         </div>
@@ -476,36 +471,36 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">SQLite Database &amp; WAL</div>
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">SQLite Database &amp; WAL</div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.database_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">Status Page revisions</div>
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">Status Page revisions</div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.status_page_bytes ?? 0)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">
                           Active project sessions ({storageSummary.active_worktrees_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.active_worktrees_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">
                           Standalone Sessions ({storageSummary.standalone_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.standalone_workspaces_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">
                           Archived Sessions ({storageSummary.archived_sessions_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
@@ -513,8 +508,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       </div>
                       {(storageSummary.recovered_workspace_bytes ?? 0) > 0 && (
-                        <div className="rounded-[10px] border border-line bg-inset p-3 sm:col-span-2">
-                          <div className="text-ink-muted text-[11px]">Recovered workspaces</div>
+                        <div className="rounded-lg border border-line bg-inset p-3 sm:col-span-2">
+                          <div className="text-ink-muted text-xs">Recovered workspaces</div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                             {formatBytes(storageSummary.recovered_workspace_bytes ?? 0)}
                           </div>
@@ -522,9 +517,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       )}
                       {!!storageSummary.workspace_recovery_bundles?.length && (
-                        <div className="space-y-2 rounded-[10px] border border-line bg-inset p-3 sm:col-span-2">
+                        <div className="space-y-2 rounded-lg border border-line bg-inset p-3 sm:col-span-2">
                           <div>
-                            <div className="text-ink-muted text-[11px]">Private session recovery bundles</div>
+                            <div className="text-ink-muted text-xs">Private session recovery bundles</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
                               {formatBytes(storageSummary.workspace_recovery_bytes ?? 0)}
                             </div>
@@ -537,7 +532,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
                                   <div className="truncate text-xs font-medium">{bundle.id} · {formatBytes(bundle.bytes)}</div>
-                                  <div className="select-text break-all font-mono text-[11px] text-ink-muted">{bundle.path}</div>
+                                  <div className="select-text break-all font-mono text-xs text-ink-muted">{bundle.path}</div>
                                 </div>
                                 {confirmRecovery !== bundle.id && (
                                   <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
@@ -559,9 +554,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           ))}
                         </div>
                       )}
-                      <div className="rounded-[10px] border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
+                      <div className="rounded-lg border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
                         <div>
-                          <div className="text-ink-muted text-[11px]">
+                          <div className="text-ink-muted text-xs">
                             Caches &amp; Orphan Directories ({storageSummary.orphan_dirs_count})
                           </div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
@@ -574,7 +569,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           )}
                         </div>
                         {storageSummary.blob_cache_bytes != null && <div className="text-right">
-                          <div className="text-ink-muted text-[11px]">Git Blob Cache</div>
+                          <div className="text-ink-muted text-xs">Git Blob Cache</div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                             {formatBytes(storageSummary.blob_cache_bytes)}
                           </div>
@@ -608,7 +603,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </button>
                     </div>
                     {confirmArchivedDelete && (
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-neg/30 bg-neg-soft p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neg/30 bg-neg-soft p-3">
                         <p>Permanently delete the archived sessions and their linked conversations in supported harnesses?</p>
                         <div className="flex gap-2">
                           <button type="button" onClick={() => setConfirmArchivedDelete(false)} className="settings-button">Cancel</button>
@@ -628,7 +623,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     )}
                   </>
                 ) : (
-                  <div className="rounded-[10px] border border-line bg-inset p-6 text-center text-ink-muted">
+                  <div className="rounded-lg border border-line bg-inset p-6 text-center text-ink-muted">
                     {storageLoading ? "Calculating storage usage…" : "No storage summary available."}
                   </div>
                 )}
@@ -662,7 +657,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         type="button"
                         aria-pressed={theme === choice.id}
                         onClick={() => setTheme(choice.id)}
-                        className={`flex items-center gap-3 rounded-[10px] border p-3 text-left transition-colors ${
+                        className={`flex items-center gap-3 rounded-lg border p-3 text-left transition-colors ${
                           theme === choice.id
                             ? "border-brand/55 bg-brand-soft"
                             : "border-line bg-elevated hover:bg-hover"
@@ -682,7 +677,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-medium">{choice.label}</div>
-                          <div className="text-[11px] text-ink-muted">{desc}</div>
+                          <div className="text-xs text-ink-muted">{desc}</div>
                         </div>
                         {theme === choice.id && (
                           <Check size={15} className="text-brand-ink shrink-0" />
@@ -697,7 +692,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         <span className="text-xs font-medium text-ink">
                           Dark theme for Follow System
                         </span>
-                        <span className="text-[11px] text-ink-muted">
+                        <span className="text-xs text-ink-muted">
                           Light mode uses Paper Daylight
                         </span>
                       </div>
@@ -791,7 +786,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </span>
                       </div>
                     </div>
-                    <p className="text-[11px] text-ink-muted">
+                    <p className="text-xs text-ink-muted">
                       Applies immediately to the Monaco file editor and diff viewer.
                     </p>
                     <pre
@@ -806,7 +801,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         <label htmlFor="editor-auto-save" className="text-xs font-medium text-ink">
                           Auto-save edited files
                         </label>
-                        <p className="text-[11px] text-ink-muted">
+                        <p className="text-xs text-ink-muted">
                           Automatically save changes after a short pause while editing files.
                         </p>
                       </div>
@@ -844,7 +839,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 </div>
 
                 {installedProbes.length === 0 ? (
-                  <div className="rounded-[10px] border border-line bg-inset p-4 text-xs text-ink-muted">
+                  <div className="rounded-lg border border-line bg-inset p-4 text-xs text-ink-muted">
                     No installed CLI harnesses were detected on PATH. Expand &ldquo;Not installed&rdquo; below to see setup instructions.
                   </div>
                 ) : (
@@ -895,7 +890,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <div className="flex items-center gap-2 flex-wrap">
                               <h3 className="text-sm font-semibold">{probe.display_name}</h3>
                               {quota?.plan_label && (
-                                <span className="rounded-md bg-inset border border-line px-1.5 py-0.5 text-[10px] font-mono text-ink-soft">
+                                <span className="rounded-md bg-inset border border-line px-1.5 py-0.5 text-2xs font-mono text-ink-soft">
                                   {quota.plan_label}
                                 </span>
                               )}
@@ -904,13 +899,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               {probe.auth_hint}
                             </p>
                             {adapters[probe.adapter_id]?.profile_dir && (
-                              <p className="mt-1 truncate text-[11px] text-ink-muted" title={adapters[probe.adapter_id].profile_dir ?? undefined}>
+                              <p className="mt-1 truncate text-xs text-ink-muted" title={adapters[probe.adapter_id].profile_dir ?? undefined}>
                                 Separate profile · {adapters[probe.adapter_id].profile_dir}
                               </p>
                             )}
                             {identityDetails.length > 0 && (
                               <p
-                                className="mt-1 truncate text-[11px] text-ink-muted"
+                                className="mt-1 truncate text-xs text-ink-muted"
                                 title={identityDetails.join(" · ")}
                               >
                                 {identityDetails.join(" · ")}
@@ -918,14 +913,14 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             )}
                             {probe.resolved_command && (
                               <p
-                                className="mt-1 truncate font-mono text-[11px] text-ink-muted"
+                                className="mt-1 truncate font-mono text-xs text-ink-muted"
                                 title={probe.resolved_command}
                               >
                                 {probe.resolved_command}
                               </p>
                             )}
                           </div>
-                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${
                             needsSignIn ? "bg-warn-soft text-warn" : probe.auth_detected ? "bg-pos-soft text-pos" : "bg-inset text-ink-muted"
                           }`}>
                             {needsSignIn ? "Require sign-in" : probe.auth_detected ? "Available" : "Sign-in unverified"}
@@ -951,7 +946,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                         <div className="grid grid-cols-1 gap-3 border-t border-line pt-3 text-xs sm:grid-cols-2">
                           <div className="space-y-1">
-                            <span className="block text-[11px] font-medium text-ink-soft">
+                            <span className="block text-xs font-medium text-ink-soft">
                               Default Model
                             </span>
                             <Select
@@ -985,7 +980,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           </div>
 
                           <div className="space-y-1">
-                            <span className="block text-[11px] font-medium text-ink-soft">
+                            <span className="block text-xs font-medium text-ink-soft">
                               Default Reasoning Effort
                             </span>
                             <Select
@@ -1028,7 +1023,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         {uninstalledProbes.map((probe) => (
                           <div
                             key={probe.adapter_id}
-                            className="space-y-2 rounded-[10px] border border-line bg-inset/60 p-3 text-xs"
+                            className="space-y-2 rounded-lg border border-line bg-inset/60 p-3 text-xs"
                           >
                             <div className="flex items-start justify-between gap-3">
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -1041,12 +1036,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 <div className="font-semibold text-ink">
                                   {probe.display_name}
                                 </div>
-                                <p className="text-[11px] text-ink-muted mt-0.5">
+                                <p className="text-xs text-ink-muted mt-0.5">
                                   {probe.auth_hint}
                                 </p>
                               </div>
                             </div>
-                            <span className="rounded-full bg-elevated px-2 py-0.5 text-[10.5px] text-ink-muted shrink-0">
+                            <span className="rounded-full bg-elevated px-2 py-0.5 text-xs text-ink-muted shrink-0">
                               Not Installed
                             </span>
                             </div>
@@ -1064,7 +1059,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "session" && (
               <div className="space-y-5 text-xs">
                 {!activeSession ? (
-                  <div className="rounded-[10px] border border-line bg-inset/60 p-6 text-center text-ink-muted">
+                  <div className="rounded-lg border border-line bg-inset/60 p-6 text-center text-ink-muted">
                     Start or select a session to configure its Orchestrator, custom personas, and permission rules.
                   </div>
                 ) : (
@@ -1097,7 +1092,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                   <span className="text-ink-muted">({m.adapter_id})</span>
                                 </div>
                                 {m.persona_prompt && (
-                                  <p className="text-[11px] text-ink-muted truncate mt-0.5">
+                                  <p className="text-xs text-ink-muted truncate mt-0.5">
                                     {m.persona_prompt}
                                   </p>
                                 )}
@@ -1109,7 +1104,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 onClick={() => void updateSession((id) => api.patchSession(id, {
                                   orchestrator_member: isOrch ? null : m.handle,
                                 }))}
-                                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] shrink-0 transition-colors ${
+                                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs shrink-0 transition-colors ${
                                   isOrch
                                     ? "bg-warn-soft border-warn/40 text-warn font-medium"
                                     : "bg-elevated border-line text-ink-soft hover:text-ink"
@@ -1120,8 +1115,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               </button>
                               {(m.handle !== m.adapter_id || Boolean(m.persona_prompt)) && (
                                 <button type="button" aria-label={"Remove persona @" + m.handle}
-                                  disabled={saving !== null} onClick={() => {
-                                    if (window.confirm(`Remove @${m.handle} from this session?`)) void removePersona(m.handle);
+                                  disabled={saving !== null} onClick={async () => {
+                                    if (await confirm({
+                                      title: `Remove @${m.handle} from this session?`,
+                                      body: "The member will leave the session and its checkout will be cleaned up.",
+                                      confirmLabel: "Remove member",
+                                      tone: "danger",
+                                    })) void removePersona(m.handle);
                                   }}
                                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg">
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -1148,7 +1148,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           </div>
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                             <label className="block space-y-1">
-                              <span className="block text-[11px] font-medium text-ink-soft">Handle</span>
+                              <span className="block text-xs font-medium text-ink-soft">Handle</span>
                               <input
                                 type="text"
                                 value={personaHandle}
@@ -1158,7 +1158,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               />
                             </label>
                             <div className="space-y-1">
-                              <span className="block text-[11px] font-medium text-ink-soft">Harness</span>
+                              <span className="block text-xs font-medium text-ink-soft">Harness</span>
                               <Select
                                 ariaLabel="Persona adapter"
                                 value={personaAdapter}
@@ -1170,7 +1170,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               />
                             </div>
                             <label className="block space-y-1">
-                              <span className="block text-[11px] font-medium text-ink-soft">Display name</span>
+                              <span className="block text-xs font-medium text-ink-soft">Display name</span>
                               <input
                                 type="text"
                                 value={personaName}
@@ -1185,7 +1185,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             disabled={saving !== null}
                             onChange={(values) => setPersonaOptions((previous) => ({ ...previous, ...values }))} />
                           <label className="block space-y-1">
-                            <span className="block text-[11px] font-medium text-ink-soft">System guidance</span>
+                            <span className="block text-xs font-medium text-ink-soft">System guidance</span>
                             <textarea
                               rows={3}
                               aria-label="Persona guidance"
@@ -1216,7 +1216,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           {permissionRules.map((r) => (
                             <div
                               key={r.id}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-md bg-inset border border-line font-mono text-[11px] text-ink-soft"
+                              className="flex items-center justify-between px-3 py-1.5 rounded-md bg-inset border border-line font-mono text-xs text-ink-soft"
                             >
                               <span className="min-w-0 break-all">
                                 {r.tool_kind}: {r.pattern}
@@ -1271,19 +1271,19 @@ function QuotaControls({ quota }: { quota: import("../../types/api").QuotaSnapsh
       void save({ manual_5h_pct: shortWindow ? Number(shortWindow) : null, manual_weekly_pct: week ? Number(week) : null });
     }}>
       <label className="space-y-1">
-        <span className="block text-[11px] text-ink-muted">5-hour remaining</span>
+        <span className="block text-xs text-ink-muted">5-hour remaining</span>
         <div className="relative flex items-center">
           <input type="number" min="0" max="100" step="any" value={shortWindow} className="mh-input w-24 pr-6 font-mono"
             onChange={(event) => setShortWindow(event.currentTarget.value)} />
-          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-[11px] text-ink-muted">%</span>
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-xs text-ink-muted">%</span>
         </div>
       </label>
       <label className="space-y-1">
-        <span className="block text-[11px] text-ink-muted">Weekly remaining</span>
+        <span className="block text-xs text-ink-muted">Weekly remaining</span>
         <div className="relative flex items-center">
           <input type="number" min="0" max="100" step="any" value={week} className="mh-input w-24 pr-6 font-mono"
             onChange={(event) => setWeek(event.currentTarget.value)} />
-          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-[11px] text-ink-muted">%</span>
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-xs text-ink-muted">%</span>
         </div>
       </label>
       <button type="submit" className="settings-button" disabled={saving}>Save calibration</button>
@@ -1348,12 +1348,12 @@ function MemberIdentityEditor({ sessionId, member }: { sessionId: string; member
     >
       <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label className="block space-y-1">
-          <span className="block text-[11px] font-medium text-ink-soft">Display name for @{member.handle}</span>
+          <span className="block text-xs font-medium text-ink-soft">Display name for @{member.handle}</span>
           <input required maxLength={128} className="mh-input" value={name}
             onChange={(event) => setName(event.currentTarget.value)} disabled={saving} />
         </label>
         <label className="block space-y-1">
-          <span className="block text-[11px] font-medium text-ink-soft">Guidance for @{member.handle}</span>
+          <span className="block text-xs font-medium text-ink-soft">Guidance for @{member.handle}</span>
           <textarea rows={3} maxLength={16000} className="mh-textarea" value={guidance}
             onChange={(event) => setGuidance(event.currentTarget.value)} disabled={saving} />
         </label>

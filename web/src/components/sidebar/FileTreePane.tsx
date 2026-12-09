@@ -180,7 +180,7 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
             <li key={path}>
               <button
                 type="button"
-                className="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-[11.5px] text-ink-soft transition-colors hover:bg-hover hover:text-ink"
+                className="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-xs text-ink-soft transition-colors hover:bg-hover hover:text-ink"
                 title={path}
                 onClick={() => openFile(path)}
                 onContextMenu={(event) => showMenu(event, path, false)}
@@ -282,7 +282,7 @@ function Directory({ target, path, revision, onOpen, onMenu }: {
               <span className="flex-1 truncate">{entry.name}</span>
               {entry.git_status && (
                 <span
-                  className={`shrink-0 rounded px-1 font-mono text-[10px] font-medium ${gitStatusTone(entry.git_status)}`}
+                  className={`shrink-0 rounded px-1 font-mono text-2xs font-medium ${gitStatusTone(entry.git_status)}`}
                   title="Git status"
                   aria-label={`Git status ${entry.git_status}`}
                 >

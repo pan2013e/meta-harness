@@ -103,7 +103,7 @@ export function GitHubRepositoryPicker({ selected, onSelect }: {
           aria-pressed={selected === repo.full_name} onClick={() => onSelect(repo.full_name)}
           className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-hover ${selected === repo.full_name ? "bg-brand-soft text-ink" : "text-ink-soft"}`}>
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{repo.full_name}</span>
-          {repo.private && <span className="flex shrink-0 items-center gap-1 text-[10px] text-ink-muted"><Lock className="h-3 w-3" aria-hidden="true" /> Private</span>}
+          {repo.private && <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-muted"><Lock className="h-3 w-3" aria-hidden="true" /> Private</span>}
           {selected === repo.full_name && <Check className="h-3.5 w-3.5 shrink-0 text-brand-ink" aria-hidden="true" />}
         </button>
       </li>)}

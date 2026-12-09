@@ -39,10 +39,10 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
     <>
       <section aria-labelledby="turn-behavior-title" className="space-y-2">
         <h3 id="turn-behavior-title" className="settings-heading">Turn behavior</h3>
-        <div className="@container divide-y divide-line rounded-[10px] border border-line bg-panel">
+        <div className="@container divide-y divide-line rounded-lg border border-line bg-panel">
           <div className="grid items-center gap-2.5 px-3.5 py-2.5 @min-[30rem]:grid-cols-[minmax(0,1fr)_14rem]">
             <div className="flex items-center gap-1">
-              <label htmlFor="session-guidance" className="block text-[13px] font-medium text-ink">Direct guidance</label>
+              <label htmlFor="session-guidance" className="block text-sm font-medium text-ink">Direct guidance</label>
               <HelpBubble topic="Direct guidance">
                 For messages that begin with a busy agent’s @handle.
               </HelpBubble>
@@ -57,7 +57,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
           </div>
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="flex items-center gap-1">
-              <label htmlFor="session-confirm-dispatch" className="cursor-pointer text-[13px] font-medium text-ink">Confirm agent dispatch</label>
+              <label htmlFor="session-confirm-dispatch" className="cursor-pointer text-sm font-medium text-ink">Confirm agent dispatch</label>
               <HelpBubble topic="Confirm agent dispatch">Ask for approval before the orchestrator sends work to another agent.</HelpBubble>
             </div>
             <Switch
@@ -70,10 +70,10 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
           <div className="px-3.5 py-2.5">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-1">
-                <label htmlFor="session-hop-limit" className="text-[13px] font-medium text-ink">Agent hop limit</label>
+                <label htmlFor="session-hop-limit" className="text-sm font-medium text-ink">Agent hop limit</label>
                 <HelpBubble topic="Agent hop limit">After this many agent-to-agent handoffs, you choose whether to continue.</HelpBubble>
               </div>
-              <output htmlFor="session-hop-limit" className="rounded bg-brand-soft px-2 py-0.5 font-mono text-[11px] text-brand-ink">{hops} hops</output>
+              <output htmlFor="session-hop-limit" className="rounded bg-brand-soft px-2 py-0.5 font-mono text-xs text-brand-ink">{hops} hops</output>
             </div>
             <input
               id="session-hop-limit"
@@ -86,7 +86,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
               className="session-hop-range mt-1.5 block w-full"
               onChange={(event) => onHopsChange(event.currentTarget.valueAsNumber)}
             />
-            <div aria-hidden="true" className="flex justify-between font-mono text-[10px] text-ink-muted"><span>{minHops}</span><span>{maxHops}</span></div>
+            <div aria-hidden="true" className="flex justify-between font-mono text-2xs text-ink-muted"><span>{minHops}</span><span>{maxHops}</span></div>
           </div>
         </div>
       </section>
@@ -94,7 +94,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
         <legend className="settings-heading mb-2"><span className="inline-flex items-center gap-1">
           Approval mode <HelpBubble topic="Approval mode">This setting applies to each persona’s next turn.</HelpBubble>
         </span></legend>
-        <div className="divide-y divide-line overflow-hidden rounded-[10px] border border-line bg-panel">
+        <div className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-panel">
           {APPROVAL_MODES.map(({ value, label, description, Icon }) => {
             const selected = session.permission_policy === value;
             return (
@@ -116,7 +116,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange }: {
                 />
                 <Icon aria-hidden="true" className={`h-4 w-4 shrink-0 ${selected ? "text-brand-ink" : "text-ink-muted"}`} />
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-medium text-ink">{label}</span>
+                  <span className="block text-sm font-medium text-ink">{label}</span>
                   <span id={`session-approval-${value}`} className="mt-0.5 block text-xs leading-snug text-ink-muted">{description}</span>
                 </span>
                 <span aria-hidden="true" className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border ${selected ? "border-brand-ink text-brand-ink" : "border-line-strong"}`}>

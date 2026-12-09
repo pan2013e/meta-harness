@@ -170,7 +170,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
             <p className="text-ink-soft">{operation.accepts_input
               ? "Finish Google sign-in, then paste the authorization code or the full Antigravity callback URL."
               : "Verifying sign-in…"}</p>
-          ) : output.trim() && <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-[11px] text-ink-soft">{output}</pre>}
+          ) : output.trim() && <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs text-ink-soft">{output}</pre>}
           {running && operation.accepts_input && (
             <div className="flex gap-2">
               <input

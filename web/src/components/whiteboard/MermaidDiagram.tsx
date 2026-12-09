@@ -111,12 +111,12 @@ export function MermaidDiagram({
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="font-medium">Mermaid syntax error</span>
         </div>
-        <p className="line-clamp-3 font-mono text-[11px] text-ink-muted">{error}</p>
+        <p className="line-clamp-3 font-mono text-xs text-ink-muted">{error}</p>
         {onOpenSource && (
           <button
             type="button"
             onClick={onOpenSource}
-            className="rounded border border-line bg-panel px-2 py-0.5 text-[11px] text-ink hover:bg-hover"
+            className="rounded border border-line bg-panel px-2 py-0.5 text-xs text-ink hover:bg-hover"
           >
             Edit source
           </button>

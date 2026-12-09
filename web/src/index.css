@@ -15,6 +15,8 @@
   --color-brand-hover: var(--mh-brand-hover);
   --color-brand-soft: var(--mh-brand-soft);
   --color-brand-ink: var(--mh-brand-ink);
+  --color-on-brand: var(--mh-on-brand);
+  --color-on-neg: var(--mh-on-neg);
   --color-pos: var(--mh-pos);
   --color-pos-soft: var(--mh-pos-soft);
   --color-warn: var(--mh-warn);
@@ -23,6 +25,19 @@
   --color-neg-soft: var(--mh-neg-soft);
   --color-skill: var(--mh-skill);
   --color-skill-soft: var(--mh-skill-soft);
+
+  --text-2xs: 10px;
+  --text-2xs--line-height: 14px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 18px;
+  --text-base: 15px;
+  --text-base--line-height: 22px;
+  --text-lg: 18px;
+  --text-lg--line-height: 24px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
 
   --font-sans: "Plus Jakarta Sans Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "Cascadia Mono", "Sarasa Mono SC", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -41,8 +56,10 @@
   --mh-line-strong: rgba(148, 163, 184, 0.26);
   --mh-ink: #f1f5f9;
   --mh-ink-soft: #b8c4d6;
-  --mh-ink-muted: #78869b;
-  --mh-brand: #6366f1;
+  --mh-ink-muted: #8a97ad;
+  --mh-brand: #5658eb;
+  --mh-on-brand: #ffffff;
+  --mh-on-neg: #19090d;
   --mh-brand-hover: #4f46e5;
   --mh-brand-soft: rgba(99, 102, 241, 0.15);
   --mh-brand-ink: #a5b4fc;
@@ -68,8 +85,10 @@
   --mh-line-strong: rgba(122, 162, 247, 0.30);
   --mh-ink: #c8d3f5;
   --mh-ink-soft: #9aa5ce;
-  --mh-ink-muted: #656f94;
+  --mh-ink-muted: #929dc5;
   --mh-brand: #7aa2f7;
+  --mh-on-brand: #0b1220;
+  --mh-on-neg: #19090d;
   --mh-brand-hover: #608df0;
   --mh-brand-soft: rgba(122, 162, 247, 0.16);
   --mh-brand-ink: #9eceff;
@@ -95,8 +114,10 @@
   --mh-line-strong: rgba(203, 166, 247, 0.30);
   --mh-ink: #cdd6f4;
   --mh-ink-soft: #a6adc8;
-  --mh-ink-muted: #7f849c;
+  --mh-ink-muted: #a1a7bd;
   --mh-brand: #cba6f7;
+  --mh-on-brand: #171121;
+  --mh-on-neg: #19090d;
   --mh-brand-hover: #b48ef0;
   --mh-brand-soft: rgba(203, 166, 247, 0.16);
   --mh-brand-ink: #dec2ff;
@@ -122,18 +143,20 @@
   --mh-line-strong: rgba(15, 23, 42, 0.22);
   --mh-ink: #0f172a;
   --mh-ink-soft: #334155;
-  --mh-ink-muted: #64748b;
+  --mh-ink-muted: #526177;
   --mh-brand: #4f46e5;
+  --mh-on-brand: #ffffff;
+  --mh-on-neg: #ffffff;
   --mh-brand-hover: #4338ca;
   --mh-brand-soft: rgba(79, 70, 229, 0.10);
   --mh-brand-ink: #4338ca;
-  --mh-pos: #059669;
+  --mh-pos: #047857;
   --mh-pos-soft: rgba(5, 150, 105, 0.10);
   --mh-warn: #b45309;
   --mh-warn-soft: rgba(217, 119, 6, 0.12);
-  --mh-neg: #dc2626;
+  --mh-neg: #b91c1c;
   --mh-neg-soft: rgba(220, 38, 38, 0.10);
-  --mh-skill: #0284c7;
+  --mh-skill: #0369a1;
   --mh-skill-soft: rgba(2, 132, 199, 0.11);
 }
 
@@ -255,15 +278,15 @@ samp,
   }
 
   .settings-card {
-    @apply rounded-[10px] border border-line bg-elevated/50 p-3.5;
+    @apply rounded-lg border border-line bg-elevated/50 p-3.5;
   }
 
   .settings-heading {
-    @apply text-[13px] font-semibold tracking-tight text-ink;
+    @apply text-sm font-semibold tracking-tight text-ink;
   }
 
   .settings-group-label {
-    @apply px-2.5 pt-2 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted;
+    @apply px-2.5 pt-2 pb-1 text-xs font-semibold uppercase tracking-wider text-ink-muted;
   }
 
   .settings-button {
@@ -279,7 +302,7 @@ samp,
   }
 
   .mh-kbd {
-    @apply inline-flex items-center rounded border border-line-strong bg-elevated px-1.5 py-0.5 font-mono text-[11px] leading-none text-ink-soft shadow-[0_1px_0_var(--mh-line-strong)];
+    @apply inline-flex items-center rounded border border-line-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-ink-soft shadow-[0_1px_0_var(--mh-line-strong)];
   }
 
   .mh-select-popover {
@@ -287,7 +310,7 @@ samp,
     --select-inset-right: env(safe-area-inset-right, 0px);
     --select-inset-bottom: env(safe-area-inset-bottom, 0px);
     --select-inset-left: env(safe-area-inset-left, 0px);
-    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl outline-none;
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 shadow-xl outline-none;
     overscroll-behavior: contain;
   }
 
@@ -341,7 +364,7 @@ samp,
     --help-inset-right: env(safe-area-inset-right, 0px);
     --help-inset-bottom: env(safe-area-inset-bottom, 0px);
     --help-inset-left: env(safe-area-inset-left, 0px);
-    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-[10px] border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-[13px] leading-relaxed text-ink-soft shadow-xl outline-none;
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-lg border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-sm leading-relaxed text-ink-soft shadow-xl outline-none;
     overscroll-behavior: contain;
   }
 
@@ -405,7 +428,7 @@ details[open] > summary .details-chevron {
 }
 
 
-.action-sheet-backdrop, .action-menu-title { display: none; }
+.action-sheet-backdrop, .action-sheet-handle, .action-menu-title { display: none; }
 
 @media (pointer: coarse) {
   .app-frame {
@@ -478,16 +501,20 @@ details[open] > summary .details-chevron {
   }
 }
 
-@media (max-width: 639px) and (pointer: coarse) {
+@media (pointer: coarse) {
   .action-sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 99; background: rgb(0 0 0 / 38%); }
   .action-menu {
-    left: max(8px, env(safe-area-inset-left)) !important; right: max(8px, env(safe-area-inset-right));
-    top: auto !important; bottom: max(8px, env(safe-area-inset-bottom)); width: auto; max-width: none;
-    max-height: 65dvh; padding: 6px; border-radius: 16px; overscroll-behavior: contain;
+    left: 0 !important; right: 0;
+    top: auto !important; bottom: 0; width: auto; max-width: none;
+    max-height: 65dvh; padding: 8px 8px max(8px, env(safe-area-inset-bottom));
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+    overscroll-behavior: contain;
+  }
+  .action-sheet-handle {
+    display: block; width: 36px; height: 4px; margin: 0 auto 4px;
+    border-radius: 9999px; background: var(--mh-line-strong);
   }
   .action-menu-title { display: block; padding: 8px 12px; font-size: 12px; font-weight: 600; color: var(--mh-ink-muted); }
-  .action-menu [role="menuitem"] { min-height: 40px; gap: 12px; padding-inline: 12px; font-size: 14px; }
-  .action-menu [role="menuitem"] svg { width: 17px; height: 17px; }
 }
 
 .sign-in {

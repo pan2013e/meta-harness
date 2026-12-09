@@ -45,7 +45,7 @@ export function HistoryPopover({
         <button
           type="button"
           onClick={onClose}
-          className="rounded px-1.5 py-0.5 text-[11px] text-ink-muted hover:bg-hover hover:text-ink"
+          className="rounded px-1.5 py-0.5 text-xs text-ink-muted hover:bg-hover hover:text-ink"
         >
           Close
         </button>
@@ -63,9 +63,9 @@ export function HistoryPopover({
           return (
             <div key={entry.id || entry.revision} className="flex items-start justify-between gap-2 px-3 py-2 hover:bg-hover/40">
               <div className="min-w-0 flex-1 space-y-0.5">
-                <div className="flex items-center gap-1.5 text-[11px]">
+                <div className="flex items-center gap-1.5 text-xs">
                   <span className="font-mono font-semibold text-ink">r{entry.revision}</span>
-                  <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] ${
+                  <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs ${
                     isAgent ? "bg-brand-soft text-brand-ink" : "bg-elevated text-ink-soft"
                   }`}>
                     {isAgent ? <Bot className="h-2.5 w-2.5" /> : <User className="h-2.5 w-2.5" />}
@@ -76,7 +76,7 @@ export function HistoryPopover({
                 <p className="break-words text-xs leading-relaxed text-ink-soft">{entry.summary || "Updated Sketchboard"}</p>
               </div>
               {isCurrent ? (
-                <span className="shrink-0 rounded-md bg-pos-soft px-1.5 py-0.5 text-[10px] font-medium text-pos">
+                <span className="shrink-0 rounded-md bg-pos-soft px-1.5 py-0.5 text-2xs font-medium text-pos">
                   Current
                 </span>
               ) : (
@@ -84,7 +84,7 @@ export function HistoryPopover({
                   type="button"
                   title={`Restore revision ${entry.revision}`}
                   onClick={() => onRestore(entry.revision)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 text-[11px] text-ink-soft hover:bg-hover hover:text-ink"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
                 >
                   <RotateCcw className="h-3 w-3" />
                   Restore

@@ -7,6 +7,7 @@ import { SignIn } from "./components/SignIn";
 import { Loader2 } from "lucide-react";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
 import { InputContextMenu } from "./components/common/InputContextMenu";
+import { ConfirmDialogViewport } from "./components/common/ConfirmDialog";
 import { NotificationViewport } from "./components/common/NotificationViewport";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
@@ -37,6 +38,7 @@ export function App() {
       <AppContent />
       <InputContextMenu />
       <NotificationViewport />
+      <ConfirmDialogViewport />
     </div>
   );
 }

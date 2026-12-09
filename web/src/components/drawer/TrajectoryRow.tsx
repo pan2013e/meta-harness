@@ -116,7 +116,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
         </summary>
         <div className="space-y-2 border-t border-line p-3">
           {entry.payloadTruncated && <p className="text-ink-muted">Large step shortened. The chat export includes the full details.</p>}
-          {entry.cwd && <p className="break-all select-text font-mono text-[11px] text-ink-muted">{entry.cwd}</p>}
+          {entry.cwd && <p className="break-all select-text font-mono text-xs text-ink-muted">{entry.cwd}</p>}
           {showCommand && <pre className="whitespace-pre-wrap break-words rounded-lg bg-inset p-2 font-mono text-ink-soft">{command}</pre>}
           {subagent && typeof input.Prompt === "string" && (
             <div><h4 className="mb-1 text-ink-muted">Task</h4><MarkdownBlock content={input.Prompt} sessionId={sessionId} /></div>
@@ -185,7 +185,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     <div className="space-y-1.5 rounded-xl border border-line bg-elevated/40 px-3 py-2 text-xs">
       <div className="flex items-center justify-between gap-2 text-ink-muted">
         <span className="font-medium capitalize">{label}</span>
-        <time className="text-[10px]">{new Date(event.created_at).toLocaleTimeString()}</time>
+        <time className="text-2xs">{new Date(event.created_at).toLocaleTimeString()}</time>
       </div>
       {payload.truncated === true && <p className="text-ink-muted">Large step shortened. The chat export includes the full details.</p>}
       {plan ? (

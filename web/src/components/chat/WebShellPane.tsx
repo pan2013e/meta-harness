@@ -450,7 +450,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
     {(!rendered || tab.status === "connecting") && tab.status !== "closed" && !failure && <div className="pointer-events-none absolute inset-x-3 top-10 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
     {active && contextMenu}
     {active && clipboard && <ModalDialog label={clipboard.kind === "copy" ? "Copy terminal text" : "Paste terminal text"}
-      className="max-w-md overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
+      className="max-w-md overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
       <form className="space-y-3 p-4" method="dialog" onSubmit={() => {
         if (clipboard.kind === "paste") paste(clipboard.text, clipboard.socket);
         setClipboard(null);
@@ -549,7 +549,7 @@ export const WebShellPane = memo(function WebShellPane({
       className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
       {rename && <ModalDialog label="Rename terminal tab" onClose={() => setRename(null)}
-        className="max-w-sm overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl">
+        className="max-w-sm overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl">
         <form className="space-y-3 p-4" onSubmit={(event) => {
           event.preventDefault();
           const label = rename.label.trim();
@@ -580,7 +580,7 @@ export const WebShellPane = memo(function WebShellPane({
                     event.preventDefault();
                     closeTab(tab.id);
                   }}
-                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-[11px] font-mono transition-colors sm:gap-1 sm:px-2 ${
+                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-xs font-mono transition-colors sm:gap-1 sm:px-2 ${
                     isActive
                       ? "bg-brand-soft border-brand/35 text-brand-ink font-medium"
                       : "bg-panel border-line text-ink-muted hover:text-ink"
@@ -636,14 +636,14 @@ export const WebShellPane = memo(function WebShellPane({
                   className="fixed inset-0 z-20"
                   onClick={() => setNewMenuOpen(false)}
                 />
-                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-[10px] border border-line-strong bg-panel p-1 text-xs shadow-xl">
-                  <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
+                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-lg border border-line-strong bg-panel p-1 text-xs shadow-xl">
+                  <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
                     Launch terminal in
                   </div>
                   <button
                     type="button"
                     onClick={() => addTab(null, workspaceLabel)}
-                    className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-hover"
+                    className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink hover:bg-hover"
                   >
                     {workspaceLabel}
                   </button>
@@ -651,7 +651,7 @@ export const WebShellPane = memo(function WebShellPane({
                     <button
                       type="button"
                       onClick={() => addTab({ projectCheckout: true }, "Project checkout")}
-                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-hover"
+                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink hover:bg-hover"
                     >
                       Project checkout
                     </button>
@@ -661,7 +661,7 @@ export const WebShellPane = memo(function WebShellPane({
                       key={m.handle}
                       type="button"
                       onClick={() => addTab({ member: m.handle }, `@${m.handle}`)}
-                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink-soft hover:bg-hover"
+                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink-soft hover:bg-hover"
                     >
                       @{m.handle}
                     </button>
@@ -674,7 +674,7 @@ export const WebShellPane = memo(function WebShellPane({
 
         <div className="flex shrink-0 items-center gap-1">
           <span
-            className="hidden max-w-[160px] truncate font-mono text-[10.5px] text-ink-muted 2xl:inline"
+            className="hidden max-w-[160px] truncate font-mono text-xs text-ink-muted 2xl:inline"
             title={targetLabel}
           >
             {workspacePathLabel(targetLabel)}

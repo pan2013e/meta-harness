@@ -1,3 +1,4 @@
+import { confirm } from "../common/confirm";
 import { SessionReference } from "../common/SessionReference";
 import { ModalDialog } from "./ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
@@ -114,10 +115,10 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
           {/* Completed Episodic Jobs */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-[11px] uppercase tracking-wider text-ink-muted font-semibold">
+              <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
                 Recent Jobs
               </h3>
-              <span className="text-[11px] text-ink-muted font-mono">
+              <span className="text-xs text-ink-muted font-mono">
                 {memoryJobs.length} recorded
               </span>
             </div>
@@ -141,18 +142,18 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                           @{j.member_handle}
                         </span>
                         {j.model && (
-                          <span className="font-mono text-[10.5px] px-1.5 py-0.2 rounded bg-elevated border border-line text-ink-soft">
+                          <span className="font-mono text-xs px-1.5 py-0.2 rounded bg-elevated border border-line text-ink-soft">
                             {j.model}{j.effort ? ` · ${j.effort}` : ""}
                           </span>
                         )}
-                        <span className="text-[10.5px] text-ink-muted">
+                        <span className="text-xs text-ink-muted">
                           curated by {j.curated_by}
                         </span>
                         {j.outcome && <span className="rounded bg-elevated px-1.5 text-xs text-ink-soft">{j.outcome}</span>}
                         {j.session_id && <SessionReference id={j.session_id} />}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[10px] font-mono text-ink-muted">
+                        <span className="text-2xs font-mono text-ink-muted">
                           {new Date(j.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
                         </span>
                         <button
@@ -171,8 +172,13 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                           type="button"
                           title="Delete job entry"
                           aria-label="Delete job entry"
-                          onClick={() => {
-                            if (window.confirm("Delete this memory entry?")) {
+                          onClick={async () => {
+                            if (await confirm({
+                              title: "Delete this memory entry?",
+                              body: "This entry will be removed from project memory.",
+                              confirmLabel: "Delete entry",
+                              tone: "danger",
+                            })) {
                               void api.deleteJob(j.id).then(() => refreshMemory()).catch(reportInAppError);
                             }
                           }}
@@ -190,7 +196,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                         {j.touched_modules.map((mod) => (
                           <span
                             key={mod}
-                            className="px-1.5 py-0.5 rounded bg-elevated border border-line select-text font-mono text-[10.5px] text-ink-soft"
+                            className="px-1.5 py-0.5 rounded bg-elevated border border-line select-text font-mono text-xs text-ink-soft"
                           >
                             {mod}
                           </span>
@@ -205,7 +211,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
 
           {/* Pinned Facts */}
           <section className="space-y-2.5 pt-3 border-t border-line">
-            <h3 className="text-[11px] uppercase tracking-wider text-ink-muted font-semibold">
+            <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
               Pinned Architecture & Rules
             </h3>
 
@@ -222,7 +228,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       key={val}
                       type="button"
                       onClick={() => setFactCategory(val)}
-                      className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors ${
+                      className={`px-2 py-0.5 rounded-md border text-xs transition-colors ${
                         factCategory === val
                           ? "bg-brand-soft border-brand text-brand-ink font-medium"
                           : "bg-inset border-line text-ink-muted hover:text-ink"
@@ -264,7 +270,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                   className="rounded-xl border border-line bg-inset p-3 flex items-start justify-between gap-2"
                 >
                   <div className="space-y-1">
-                    <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
+                    <span className="text-2xs uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
                       {f.category}
                     </span>
                     <span className="select-text text-ink">{f.summary}</span>

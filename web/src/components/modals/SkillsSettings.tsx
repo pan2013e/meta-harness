@@ -242,7 +242,7 @@ export function SkillsSettings() {
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
       <header className="flex items-center justify-between gap-3 border-b border-line pb-3">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="text-[15px] font-semibold leading-tight tracking-tight text-ink">Skills</h2>
+          <h2 id={headingId} className="text-base font-semibold leading-tight tracking-tight text-ink">Skills</h2>
           <HelpBubble topic="Skills">
             Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
           </HelpBubble>
@@ -308,7 +308,7 @@ export function SkillsSettings() {
           <div className="font-medium text-ink">Install from Git / GitHub Repository</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <label className="sm:col-span-2 space-y-1">
-              <span className="text-[11px] text-ink-soft">Repository URL or owner/repo</span>
+              <span className="text-xs text-ink-soft">Repository URL or owner/repo</span>
               <input
                 type="text"
                 required
@@ -320,7 +320,7 @@ export function SkillsSettings() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-ink-soft">Subpath (optional)</span>
+              <span className="text-xs text-ink-soft">Subpath (optional)</span>
               <input
                 type="text"
                 disabled={busy}
@@ -364,7 +364,7 @@ export function SkillsSettings() {
           <div className="font-medium text-ink">Create Custom Skill</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className="space-y-1">
-              <span className="text-[11px] text-ink-soft">Display Name</span>
+              <span className="text-xs text-ink-soft">Display Name</span>
               <input
                 type="text"
                 required
@@ -376,7 +376,7 @@ export function SkillsSettings() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-ink-soft">Slash Command Slug (optional)</span>
+              <span className="text-xs text-ink-soft">Slash Command Slug (optional)</span>
               <input
                 type="text"
                 disabled={busy}
@@ -388,7 +388,7 @@ export function SkillsSettings() {
             </label>
           </div>
           <label className="block space-y-1">
-            <span className="text-[11px] text-ink-soft">
+            <span className="text-xs text-ink-soft">
               Description (guides agents on when to activate)
             </span>
             <input
@@ -402,13 +402,13 @@ export function SkillsSettings() {
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-[11px] text-ink-soft">SKILL.md Instructions</span>
+            <span className="text-xs text-ink-soft">SKILL.md Instructions</span>
             <textarea
               rows={6}
               disabled={busy}
               value={customBody}
               onChange={(e) => setCustomBody(e.target.value)}
-              className={`${fieldClass} font-mono text-[11px]`}
+              className={`${fieldClass} font-mono text-xs`}
             />
           </label>
           <div className="flex justify-end gap-2">
@@ -448,20 +448,20 @@ export function SkillsSettings() {
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-semibold text-sm text-ink">{skill.name}</h3>
-                    <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-[11px] font-semibold text-skill">
+                    <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-xs font-semibold text-skill">
                       /{skill.id}
                     </span>
-                    <span className={`rounded-full border px-2 py-0.2 text-[10px] font-medium ${badge.cls}`}>
+                    <span className={`rounded-full border px-2 py-0.2 text-2xs font-medium ${badge.cls}`}>
                       {badge.text}
                     </span>
                     {skill.builtin_modified && (
-                      <span className="rounded-full border border-warn/30 bg-warn-soft px-2 py-0.2 text-[10px] font-medium text-warn">
+                      <span className="rounded-full border border-warn/30 bg-warn-soft px-2 py-0.2 text-2xs font-medium text-warn">
                         Modified
                       </span>
                     )}
                   </div>
                   <p className="select-text text-ink-soft leading-relaxed">{skill.description}</p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-muted">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
                     <span>
                       {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
                     </span>
@@ -501,7 +501,7 @@ export function SkillsSettings() {
                   type="button"
                   disabled={busy}
                   onClick={() => toggleExpand(skill)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-brand-ink hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink hover:underline"
                 >
                   {isExpanded ? (
                     <ChevronDown className="h-3.5 w-3.5" />
@@ -519,7 +519,7 @@ export function SkillsSettings() {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleResetBuiltin(skill.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-inset px-2 py-1 text-[11px] text-ink-soft hover:bg-hover hover:text-ink"
+                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-inset px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>Reset to Built-in</span>
@@ -532,7 +532,7 @@ export function SkillsSettings() {
                         <button
                           type="button"
                           onClick={() => setConfirmUninstallId(null)}
-                          className="rounded px-2 py-0.5 text-[11px] text-ink-muted hover:bg-hover"
+                          className="rounded px-2 py-0.5 text-xs text-ink-muted hover:bg-hover"
                         >
                           Cancel
                         </button>
@@ -540,7 +540,7 @@ export function SkillsSettings() {
                           type="button"
                           disabled={busy}
                           onClick={() => void handleUninstall(skill.id)}
-                          className="rounded bg-neg px-2 py-0.5 text-[11px] font-medium text-white"
+                          className="rounded bg-neg px-2 py-0.5 text-xs font-medium text-white"
                         >
                           Confirm Uninstall
                         </button>
@@ -577,7 +577,7 @@ export function SkillsSettings() {
                         type="button"
                         disabled={busy}
                         onClick={() => void openDetailFile(skill, f)}
-                        className={`rounded-md px-2 py-1 font-mono text-[10.5px] transition-colors ${
+                        className={`rounded-md px-2 py-1 font-mono text-xs transition-colors ${
                           detail?.file_path === f
                             ? "bg-brand-soft text-brand-ink font-semibold"
                             : "text-ink-muted hover:bg-hover hover:text-ink"
@@ -597,11 +597,11 @@ export function SkillsSettings() {
                         readOnly={isProject || busy}
                         value={draftContent}
                         onChange={(e) => setDraftContent(e.target.value)}
-                        className="w-full rounded-lg border border-line bg-app p-2.5 font-mono text-[11px] text-ink leading-relaxed focus:outline-none focus:border-brand"
+                        className="w-full rounded-lg border border-line bg-app p-2.5 font-mono text-xs text-ink leading-relaxed focus:outline-none focus:border-brand"
                       />
                       {!isProject && (
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate select-text font-mono text-[10px] text-ink-muted">
+                          <span className="truncate select-text font-mono text-2xs text-ink-muted">
                             {detail.skill.skill_dir}/{detail.file_path}
                           </span>
                           <button

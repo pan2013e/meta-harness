@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Standardize the theme colors, type scale, action buttons, and confirmation dialogs. Give touch context menus a full-width bottom sheet.
+
 - Fix Claude model discovery in fresh Linux containers. The adapters API identifies built-in catalogs and Claude falls back to the short model aliases.
 - Give sandboxed harnesses a writable home and access to standard temp and shared-memory directories. Surface filesystem launch errors and allow brokered reads of sibling worktrees in the same repository.
 

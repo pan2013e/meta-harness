@@ -846,7 +846,7 @@ export function WhiteboardCanvas({
                       }
                       if (e.key === "Escape") setEditingEdge(null);
                     }}
-                    className="w-28 rounded border border-line bg-inset px-1.5 py-0.5 text-[11px] text-ink focus:outline-none focus:ring-1 focus:ring-brand"
+                    className="w-28 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
                   />
                   <button
                     type="button"
@@ -888,7 +888,7 @@ export function WhiteboardCanvas({
                     setSelectedEdgeId(edge.id);
                     setEditingEdge({ id: edge.id, label: edge.label, direction: edge.direction });
                   }}
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-sm ${
+                  className={`rounded-full border px-2 py-0.5 text-2xs font-medium shadow-sm ${
                     isSelected
                       ? "border-brand bg-brand-soft text-brand-ink"
                       : "border-line bg-panel text-ink-soft hover:border-line-strong"
@@ -965,7 +965,7 @@ export function WhiteboardCanvas({
                 <GitBranch className="h-3.5 w-3.5 text-skill" /> Add Diagram
               </button>
             </div>
-            <p className="mt-3 text-[11px] text-ink-muted">
+            <p className="mt-3 text-xs text-ink-muted">
               Tip: Double-click anywhere to drop a card · Drag card ports to draw arrows
             </p>
           </div>
@@ -1039,7 +1039,7 @@ export function WhiteboardCanvas({
           type="button"
           title="Reset zoom to 100%"
           onClick={() => zoomAroundCenter(() => 1)}
-          className="min-w-10 rounded-full px-1.5 py-0.5 text-center font-mono text-[11px] text-ink-soft hover:bg-hover"
+          className="min-w-10 rounded-full px-1.5 py-0.5 text-center font-mono text-xs text-ink-soft hover:bg-hover"
         >
           {Math.round(zoom * 100)}%
         </button>

@@ -122,7 +122,7 @@ function makePillElement(handle: string, doc: Document): HTMLSpanElement {
   span.contentEditable = "false";
   span.dataset.mention = handle;
   span.className =
-    "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-brand-soft border border-brand/35 text-brand-ink font-mono text-[12.5px] font-semibold select-none";
+    "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-brand-soft border border-brand/35 text-brand-ink font-mono text-sm font-semibold select-none";
   span.appendChild(doc.createTextNode(`@${handle}`));
 
   const btn = doc.createElement("button");
@@ -149,10 +149,10 @@ function makeSlashPillElement(
   span.dataset.slashKind = kind;
   span.className =
     kind === "workflow"
-      ? "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-pos-soft border border-pos/35 text-pos font-mono text-[12.5px] font-semibold select-none"
+      ? "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-pos-soft border border-pos/35 text-pos font-mono text-sm font-semibold select-none"
       : kind === "skill"
-        ? "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-skill-soft border border-skill/35 text-skill font-mono text-[12.5px] font-semibold select-none"
-        : "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-warn-soft border border-warn/35 text-warn font-mono text-[12.5px] font-semibold select-none";
+        ? "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-skill-soft border border-skill/35 text-skill font-mono text-sm font-semibold select-none"
+        : "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-warn-soft border border-warn/35 text-warn font-mono text-sm font-semibold select-none";
   span.appendChild(doc.createTextNode(`/${command}`));
 
   const btn = doc.createElement("button");
@@ -584,7 +584,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         {isEmpty && placeholder && (
           <div
             aria-hidden="true"
-            className="editor-placeholder pointer-events-none absolute inset-0 text-[13.5px] leading-relaxed text-ink-muted select-none"
+            className="editor-placeholder pointer-events-none absolute inset-0 text-sm leading-relaxed text-ink-muted select-none"
           >
             {placeholder}
           </div>
@@ -623,7 +623,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
               insertPlainText(event.dataTransfer.getData("text/plain"), selectionRangeWithin(event.currentTarget));
             }
           }}
-          className="min-h-[46px] w-full bg-transparent text-[13.5px] leading-relaxed text-ink focus:outline-none whitespace-pre-wrap break-words"
+          className="min-h-[46px] w-full bg-transparent text-sm leading-relaxed text-ink focus:outline-none whitespace-pre-wrap break-words"
         />
         {contextMenu}
       </div>

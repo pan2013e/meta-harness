@@ -136,14 +136,14 @@ export function StatusPagePane({ sessionId, visible, docked, editable, onSplit, 
   return <div className="flex h-full min-h-0 flex-col bg-panel">
     <div className="h-10 shrink-0 px-3 border-b border-line bg-panel flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-1.5">
-        {updating ? <span role="status" className="flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-warn-soft px-2 text-[11px] font-medium text-warn">
+        {updating ? <span role="status" className="flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-warn-soft px-2 text-xs font-medium text-warn">
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-warn" />Updating…
         </span> : monitor?.phase === "error" ? <button type="button" onClick={() => setErrorDetails(!errorDetails)}
-          aria-expanded={errorDetails} className="h-6 shrink-0 rounded-full bg-neg-soft px-2 text-[11px] font-medium text-neg">Error</button>
+          aria-expanded={errorDetails} className="h-6 shrink-0 rounded-full bg-neg-soft px-2 text-xs font-medium text-neg">Error</button>
         : monitor?.phase === "idle" ? <span title={newest ? timestamp.format(newest.created_at) : undefined}
-          className="h-6 shrink-0 rounded-full bg-pos-soft px-2 text-[11px] font-medium leading-6 text-pos">
+          className="h-6 shrink-0 rounded-full bg-pos-soft px-2 text-xs font-medium leading-6 text-pos">
           Live{newest && <span className="hidden xl:inline"> · updated {age(newest.created_at)}</span>}
-        </span> : <span className="h-6 shrink-0 rounded-full bg-elevated px-2 text-[11px] font-medium leading-6 text-ink-muted">Paused</span>}
+        </span> : <span className="h-6 shrink-0 rounded-full bg-elevated px-2 text-xs font-medium leading-6 text-ink-muted">Paused</span>}
         {newest && <Select size="sm" className="min-w-0 font-mono" ariaLabel="Status page revision"
           value={historical ? String(currentRev) : "latest"} onChange={(value) => setViewing(value === "latest" ? null : Number(value))}
           options={[{ value: "latest", label: `Rev ${newest.revision} (Latest)` },
@@ -159,7 +159,7 @@ export function StatusPagePane({ sessionId, visible, docked, editable, onSplit, 
         {editable && <div className="relative" ref={popover}>
           <Action label="Monitor settings" onClick={() => setSettings(!settings)}><Settings2 className="h-3.5 w-3.5" /></Action>
           {settings && monitor && <div role="dialog" aria-label="Monitor settings"
-            className="absolute right-0 top-full z-20 mt-2 max-h-[calc(100dvh-6rem)] max-w-[calc(100vw-5rem)] w-80 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-3.5 shadow-xl">
+            className="absolute right-0 top-full z-20 mt-2 max-h-[calc(100dvh-6rem)] max-w-[calc(100vw-5rem)] w-80 overflow-y-auto rounded-lg border border-line-strong bg-panel p-3.5 shadow-xl">
             <MonitorFields initial={monitor.config} onSave={save} />
           </div>}
         </div>}

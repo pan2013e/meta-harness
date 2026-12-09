@@ -1,5 +1,5 @@
 import { Copy, ExternalLink, FileCode2, LayoutTemplate, Link } from "lucide-react";
-import type { MouseEvent } from "react";
+import { useRef, type MouseEvent } from "react";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { contextMenuLocation, useContextMenu, type MenuLocation } from "./ContextMenu";
@@ -28,16 +28,27 @@ export function linkMenuItems(link: HTMLAnchorElement) {
 
 export function useLinkContextMenu() {
   const { openMenu, contextMenu } = useContextMenu("Link actions");
+  const selecting = useRef(false);
   const show = (location: MenuLocation) => {
     if (location.anchor instanceof HTMLAnchorElement) openMenu(location, linkMenuItems(location.anchor));
   };
   const hold = useLongPress(show, findLink);
-  return { contextMenu, handlers: { ...hold, onContextMenu(event: MouseEvent<HTMLElement>) {
+  const hasSelectionInLink = (link: HTMLAnchorElement) => {
+    const selected = link.ownerDocument.getSelection();
+    return !!selected && !selected.isCollapsed && selected.containsNode(link, true);
+  };
+  return { contextMenu, handlers: { ...hold,
+    onPointerDown(event: Parameters<typeof hold.onPointerDown>[0]) {
+      const link = event.target instanceof Element ? findLink(event.target) : null;
+      selecting.current = !!link && hasSelectionInLink(link);
+      hold.onPointerDown(event);
+    },
+    onContextMenu(event: MouseEvent<HTMLElement>) {
     if (event.defaultPrevented || !(event.target instanceof Element)) return;
     const link = findLink(event.target);
     if (!link) return;
-    const selected = link.ownerDocument.getSelection();
-    if (selected && !selected.isCollapsed && selected.containsNode(link, true)) return;
+    // WebKit can select the target word as part of the context-menu gesture.
+    if (hasSelectionInLink(link) && (selecting.current || event.button !== 2)) return;
     if ((event.nativeEvent as PointerEvent).pointerType === "touch" ||
       (!event.nativeEvent.clientX && !event.nativeEvent.clientY && window.matchMedia("(pointer: coarse)").matches)) {
       event.preventDefault();

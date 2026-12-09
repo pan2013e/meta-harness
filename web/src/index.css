@@ -567,7 +567,7 @@ body { margin: 0; }
 .mh-modal:modal {
   --dialog-radius: var(--corner-dialog);
   --dialog-action-radius: var(--dialog-radius);
-  --dialog-viewport-height: var(--workspace-height, 100dvh);
+  --dialog-viewport-height: min(100dvh, var(--workspace-height, 100dvh));
   --dialog-viewport-top: var(--workspace-top, 0px);
   --dialog-top: calc(var(--dialog-chrome-height, 0px) + env(safe-area-inset-top) + 1rem);
   --dialog-bottom: calc(env(safe-area-inset-bottom) + 1rem);

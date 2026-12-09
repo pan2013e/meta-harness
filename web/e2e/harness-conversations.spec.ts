@@ -7,7 +7,7 @@ async function expectCentered(page: Page, dialog: Locator) {
     const bounds = await dialog.boundingBox();
     if (!bounds) return Number.POSITIVE_INFINITY;
     return Math.max(Math.abs(bounds.x + bounds.width / 2 - viewport.width / 2),
-      Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2));
+      Math.abs(bounds.y + bounds.height / 2 - viewport.height / 2), 16 - bounds.x, 16 - bounds.y);
   }).toBeLessThan(3);
   const { x, y } = (await dialog.boundingBox())!;
   expect(x).toBeGreaterThanOrEqual(15);

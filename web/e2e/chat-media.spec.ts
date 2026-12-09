@@ -16,6 +16,20 @@ test("opens Markdown link actions and previews attached images", async ({ page, 
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
 
+  if (!hasTouch) {
+    await link.evaluate(element => {
+      const selection = window.getSelection()!;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await link.click({ button: "right" });
+    const textMenu = page.getByRole("menu", { name: "Message actions" });
+    await expect(textMenu.getByRole("menuitem", { name: "Quote in composer" })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+
   await page.locator('input[type="file"]').first().setInputFiles([
     { name: "first.png", mimeType: "image/png", buffer: png },
     { name: "second.png", mimeType: "image/png", buffer: png },

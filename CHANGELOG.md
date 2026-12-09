@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Let owners update open sessions from their base branch while preserving session commits. Add an opt-in setting to fast-forward clean idle sessions.
 - Add an easy schedule editor, a three-run preview, job cards with run history, and in-chat owner approval for agent job proposals.
 - Add owner endpoints to run a scheduled job on demand and to cancel queued or active runs.
 - Simplify mobile Settings and Sketchboard navigation, group Git upstream actions and counts in the Files toolbar, and add touch hold actions.

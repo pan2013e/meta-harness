@@ -321,6 +321,12 @@ export const api = {
     apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
 
+  sessionBaseStatus: (session: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/base-status`, { signal }),
+  updateSessionFromBase: (session: string, expectedBaseHead: string) =>
+    apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/update-from-base`, {
+      method: "POST", body: JSON.stringify({ expected_base_head: expectedBaseHead }),
+    }),
   decideJobAction: (session: string, action: string, approve: boolean) =>
     apiFetch<ChatMessage>(
       `/api/sessions/${encodeURIComponent(session)}/job-actions/${encodeURIComponent(action)}/decision`, {
@@ -676,7 +682,7 @@ export const api = {
 
   listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects?include_hidden=true"),
   vfsStatus: () => apiFetch<{ status: VfsDriverStatus }>("/api/vfs/status"),
-  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend }) =>
+  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend; keep_idle_sessions_up_to_date?: boolean }) =>
     apiFetch<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
       method: "PATCH", body: JSON.stringify(payload),
     }),
@@ -713,7 +719,7 @@ export const api = {
       { method: "POST" }
     ),
   gitPullProject: (projectId: string) =>
-    apiFetch<{ message: string }>(
+    apiFetch<{ message: string; pending_session_updates?: import("../types/api").SessionBaseStatus[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/git-pull`,
       { method: "POST" }
     ),

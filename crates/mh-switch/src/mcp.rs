@@ -49,6 +49,15 @@ impl SwitchToolScope {
             return Some("Scheduled jobs require a project session.");
         }
         match tool {
+            "session_update_from_base"
+                if !self.is_orchestrator
+                    || !self.has_project_memory
+                    || self.isolation_mode != IsolationMode::WorktreePerMember =>
+            {
+                Some(
+                    "Only the active orchestrator of an isolated project chat can request a base update.",
+                )
+            }
             "orchestrator_dispatch" if !self.is_orchestrator => {
                 Some("Only the session orchestrator can dispatch agents.")
             }
@@ -81,6 +90,7 @@ const SWITCH_TOOL_NAMES: &[&str] = &[
     "chat_send_message",
     "user_ask_question",
     "session_read",
+    "session_update_from_base",
     "peer_consult",
     "trajectory_list",
     "trajectory_read",
@@ -380,6 +390,9 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
     ];
     tools.extend(crate::job_actions::tools());
+    tools.push(json!({"name":"session_update_from_base",
+        "description":"Propose an update from the project base branch. The owner must approve after the current turn finishes.",
+        "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
     tools
 }
 
@@ -416,6 +429,7 @@ pub async fn execute_mcp_tool(
             | "job_delete"
             | "job_run_now"
             | "job_cancel_run"
+            | "session_update_from_base"
     ) {
         Some(
             engine
@@ -442,6 +456,15 @@ pub async fn execute_mcp_tool(
     }
 
     match tool_name {
+        "session_update_from_base" => {
+            engine
+                .propose_base_update(
+                    &session,
+                    caller,
+                    active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
+                )
+                .await
+        }
         "chat_list_peers" => {
             let members = engine.store.list_members(&reference_session.id)?;
             let available = engine.available_members(&members).await;

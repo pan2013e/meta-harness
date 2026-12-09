@@ -234,7 +234,8 @@ fn should_forward(
         | WsEvent::ScheduledJobNotification { .. }
         | WsEvent::SessionDeleted { .. }
         | WsEvent::ProjectsChanged
-        | WsEvent::SessionUpdated { .. } => None,
+        | WsEvent::SessionUpdated { .. }
+        | WsEvent::SessionBaseStatus { .. } => None,
     };
 
     ev_session.is_none_or(|actual| active_session == Some(actual))

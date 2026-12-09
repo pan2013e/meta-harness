@@ -1,4 +1,8 @@
+mod base_update;
 mod push;
+pub use base_update::{
+    BaseUpdateStatus, apply_base_update, base_update_status, clean_base_update_member,
+};
 pub(crate) use push::SSH_BATCH as PROJECT_PUSH_SSH_BATCH;
 pub use push::{push_project_checkout, upstream_counts};
 use std::path::{Path, PathBuf};

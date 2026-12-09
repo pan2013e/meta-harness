@@ -1,0 +1,316 @@
+use super::*;
+
+#[tokio::test]
+async fn owner_base_update_checks_the_observed_head_and_excludes_base_files_from_review() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("base-update");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("README.md"), "Base update fixture").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Base update", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let opened: Value = http
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Base update fixture","orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = opened["session"]["id"].as_str().unwrap();
+    let session = engine.store.get_session(id).unwrap();
+    let observed = session.base_commit_sha.as_ref().unwrap();
+    let path = std::path::PathBuf::from(session.integration_wt_path.as_ref().unwrap());
+    let integration = session.integration_branch.as_deref().unwrap();
+    let member = engine
+        .ensure_executor_checkout(&session, &root, integration, "codex")
+        .await
+        .unwrap();
+    engine
+        .store
+        .update_member_runtime(
+            id,
+            "codex",
+            None,
+            Some(&member.branch),
+            member.path.to_str(),
+        )
+        .unwrap();
+    std::fs::write(
+        member.path.join("uncommitted.txt"),
+        "Preserve uncommitted work",
+    )
+    .unwrap();
+    std::fs::write(root.join("from-base.txt"), "Base changes").unwrap();
+    recovery_fixture_git(&root, &["add", "from-base.txt"]).await;
+    recovery_fixture_git(&root, &["commit", "-m", "Add base fixture file"]).await;
+    let new_base = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+    let status_url = format!("{base}/api/sessions/{id}/base-status");
+    let update_url = format!("{base}/api/sessions/{id}/update-from-base");
+    let status: Value = http
+        .get(&status_url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["behind"], 1);
+    assert_eq!(status["commit_subjects"][0], "Add base fixture file");
+    let stale = http
+        .post(&update_url)
+        .json(&json!({"expected_base_head": observed}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+    assert!(!path.join("from-base.txt").exists());
+
+    let updated: Value = http
+        .post(&update_url)
+        .json(&json!({"expected_base_head": new_base}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["behind"], 0);
+    assert_eq!(updated["baseline_sha"], new_base);
+    assert_eq!(
+        new_base,
+        recovery_fixture_git(&path, &["rev-parse", "HEAD"]).await
+    );
+    assert!(path.join("from-base.txt").exists());
+    assert!(!member.path.join("from-base.txt").exists());
+    assert!(member.path.join("uncommitted.txt").exists());
+    std::fs::remove_file(member.path.join("uncommitted.txt")).unwrap();
+    engine
+        .ensure_executor_checkout(&session, &root, integration, "codex")
+        .await
+        .unwrap();
+    assert!(member.path.join("from-base.txt").exists());
+
+    std::fs::write(path.join("session-work.txt"), "Session changes").unwrap();
+    recovery_fixture_git(&path, &["add", "session-work.txt"]).await;
+    recovery_fixture_git(&path, &["commit", "-m", "Add session fixture file"]).await;
+    std::fs::write(root.join("later.txt"), "Later changes").unwrap();
+    recovery_fixture_git(&root, &["add", "later.txt"]).await;
+    recovery_fixture_git(&root, &["commit", "-m", "Advance base again"]).await;
+    let later = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+    http.post(&update_url)
+        .json(&json!({"expected_base_head": later}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        recovery_fixture_git(&path, &["diff", "--name-only", &later, "HEAD"]).await,
+        "session-work.txt"
+    );
+    assert!(path.join("later.txt").exists());
+    assert_eq!(
+        engine
+            .store
+            .get_session(id)
+            .unwrap()
+            .base_commit_sha
+            .as_deref(),
+        Some(later.as_str())
+    );
+
+    std::fs::write(root.join("README.md"), "Changed by the primary checkout\n").unwrap();
+    recovery_fixture_git(&root, &["add", "README.md"]).await;
+    recovery_fixture_git(&root, &["commit", "-m", "Edit the base side"]).await;
+    std::fs::write(path.join("README.md"), "Changed by the session\n").unwrap();
+    recovery_fixture_git(&path, &["add", "README.md"]).await;
+    recovery_fixture_git(&path, &["commit", "-m", "Edit the session side"]).await;
+    let conflict_head = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+    let session_head = recovery_fixture_git(&path, &["rev-parse", "HEAD"]).await;
+    let conflict = http
+        .post(&update_url)
+        .json(&json!({"expected_base_head": conflict_head}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict.status(), reqwest::StatusCode::CONFLICT);
+    assert!(conflict.text().await.unwrap().contains("README.md"));
+    assert_eq!(
+        recovery_fixture_git(&path, &["rev-parse", "HEAD"]).await,
+        session_head
+    );
+    assert!(
+        recovery_fixture_git(&path, &["status", "--porcelain"])
+            .await
+            .is_empty()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn opted_in_projects_fast_forward_clean_sessions_and_skip_dirty_ones() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("idle-fast-forward");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("README.md"), "Automatic update fixture").unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Idle update", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let open = || async {
+        let result: Value = http
+            .post(format!("{base}/api/projects/{}/sessions", project.id))
+            .json(&json!({"title":"Idle update fixture","orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        engine
+            .store
+            .get_session(result["session"]["id"].as_str().unwrap())
+            .unwrap()
+    };
+    let clean = open().await;
+    let dirty = open().await;
+    std::fs::write(
+        std::path::Path::new(dirty.integration_wt_path.as_ref().unwrap()).join("working.txt"),
+        "Keep this edit",
+    )
+    .unwrap();
+    std::fs::write(root.join("next.txt"), "Update from upstream").unwrap();
+    recovery_fixture_git(&root, &["add", "next.txt"]).await;
+    recovery_fixture_git(&root, &["commit", "-m", "Advance the base"]).await;
+    let new_head = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+    engine
+        .refresh_project_session_bases(&project.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.store.get_session(&clean.id).unwrap().base_commit_sha,
+        clean.base_commit_sha
+    );
+    http.patch(format!("{base}/api/projects/{}", project.id))
+        .json(&json!({"keep_idle_sessions_up_to_date": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    engine
+        .refresh_project_session_bases(&project.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.store.get_session(&clean.id).unwrap().base_commit_sha,
+        Some(new_head)
+    );
+    assert_eq!(
+        engine.store.get_session(&dirty.id).unwrap().base_commit_sha,
+        dirty.base_commit_sha
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ssh_base_update_refreshes_the_linked_checkout_and_local_overlay() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    if !mh_acp::virtual_worktrees::probe_vfs_driver()
+        .available_for_test()
+        .unwrap()
+    {
+        server.abort();
+        return;
+    }
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("ssh-base-update");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("README.md"), "SSH base fixture").unwrap();
+    init_git_repo(&root).await.unwrap();
+    std::fs::write(temp.path().join(".ssh-fixture"), "").unwrap();
+    let target = format!(
+        "fixture-{}",
+        hex::encode(temp.path().to_string_lossy().as_bytes())
+    );
+    let path = dunce::simplified(&root)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let path = if cfg!(windows) {
+        format!("/{}{}", &path[..1], &path[2..])
+    } else {
+        path
+    };
+    let http = reqwest::Client::builder()
+        .timeout(FIXTURE_TIMEOUT)
+        .build()
+        .unwrap();
+    let attached = successful_ssh_json(
+        http.post(format!("{base}/api/projects"))
+            .json(&json!({"kind":"ssh", "ssh_target":target, "ssh_remote_path":path}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let project = attached["project"]["id"].as_str().unwrap();
+    let opened = successful_ssh_json(
+        http.post(format!("{base}/api/projects/{project}/sessions"))
+            .json(&json!({"title":"SSH base fixture","orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let id = opened["session"]["id"].as_str().unwrap();
+    std::fs::write(root.join("new-base.txt"), "New remote file\n").unwrap();
+    recovery_fixture_git(&root, &["add", "new-base.txt"]).await;
+    recovery_fixture_git(&root, &["commit", "-m", "Advance the SSH base"]).await;
+    let expected = recovery_fixture_git(&root, &["rev-parse", "HEAD"]).await;
+    successful_ssh_json(
+        http.post(format!("{base}/api/sessions/{id}/update-from-base"))
+            .json(&json!({"expected_base_head":expected}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let session = engine.store.get_session(id).unwrap();
+    assert_eq!(session.base_commit_sha.as_deref(), Some(expected.as_str()));
+    let virtual_checkout = engine.session_workspace(&session).await.unwrap();
+    assert_eq!(
+        tokio::fs::read_to_string(virtual_checkout.join("new-base.txt"))
+            .await
+            .unwrap(),
+        "New remote file\n"
+    );
+    assert!(
+        http.delete(format!("{base}/api/sessions/{id}"))
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    server.abort();
+}

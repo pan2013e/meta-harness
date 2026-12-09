@@ -3,11 +3,10 @@ import { useShallow } from "zustand/react/shallow";
 import { api } from "./api/client";
 import { reportInAppError } from "./inAppNotifications";
 import { ChatPane } from "./components/chat/ChatPane";
-import { SignIn } from "./components/SignIn";
 import { Loader2 } from "lucide-react";
 import { DesktopTitleBar } from "./components/common/DesktopTitleBar";
 import { InputContextMenu } from "./components/common/InputContextMenu";
-import { ConfirmDialogViewport } from "./components/common/ConfirmDialog";
+import { useConfirmationQueue } from "./components/common/confirm";
 import { NotificationViewport } from "./components/common/NotificationViewport";
 import { Sidebar } from "./components/sidebar/Sidebar";
 import { applyThemeToDom, useAppStore, type StartupTask } from "./store/useAppStore";
@@ -23,6 +22,8 @@ const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal")
 const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
 const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
 const SettingsDialog = lazy(() => import("./components/modals/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
+const SignIn = lazy(() => import("./components/SignIn").then(m => ({ default: m.SignIn })));
+const ConfirmDialogViewport = lazy(() => import("./components/common/ConfirmDialog").then(m => ({ default: m.ConfirmDialogViewport })));
 
 const STARTUP_LABELS: Record<StartupTask, string> = {
   workspace: "Opening workspace",
@@ -32,13 +33,14 @@ const STARTUP_LABELS: Record<StartupTask, string> = {
 const DOCKED_SIDEBAR = "(min-width: 1024px)";
 
 export function App() {
+  const hasConfirmation = useConfirmationQueue(state => state.requests.length > 0);
   return (
     <div className="app-frame flex w-full flex-col overflow-hidden bg-app text-ink">
       <DesktopTitleBar />
       <AppContent />
       <InputContextMenu />
       <NotificationViewport />
-      <ConfirmDialogViewport />
+      {hasConfirmation && <Suspense fallback={null}><ConfirmDialogViewport /></Suspense>}
     </div>
   );
 }
@@ -252,7 +254,7 @@ function AppContent() {
     );
   }
 
-  if (authRequired && !authenticated) return <SignIn remote={remoteAccess} onConnected={init} />;
+  if (authRequired && !authenticated) return <Suspense fallback={null}><SignIn remote={remoteAccess} onConnected={init} /></Suspense>;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">

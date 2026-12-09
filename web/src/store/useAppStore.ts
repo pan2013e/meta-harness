@@ -224,6 +224,7 @@ interface HopPausedBanner {
 }
 
 interface AppState {
+  sessionBaseBehind: Record<string, number>;
   remoteAccess: boolean;
   previewPortRanges: PreviewPortRange[];
   authRequired: boolean;
@@ -903,6 +904,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     members: [],
     memberOptions: {},
     memberStatuses: {},
+    sessionBaseBehind: {},
     permissionRules: [],
     pendingPermissions: [],
     sessionDiff: null,
@@ -2543,6 +2545,12 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
         case "session.roster_changed": {
           if (activeSid === ev.session_id) void get().selectSession(ev.session_id);
+          break;
+        }
+        case "session.base_status": {
+          set((state) => state.sessionBaseBehind[ev.session_id] === ev.behind ? state : ({
+            sessionBaseBehind: { ...state.sessionBaseBehind, [ev.session_id]: ev.behind },
+          }));
           break;
         }
         case "session.updated": {

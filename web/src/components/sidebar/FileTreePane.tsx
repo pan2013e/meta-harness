@@ -168,7 +168,12 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
               ...(pull ? [{
                 label: upstream ? `Pull from upstream · ${upstream.behind} behind` : "Pull from upstream",
                 icon: ArrowDown,
-                action: () => void pull.run().then((changed) => { if (changed) setRevision((value) => value + 1); }),
+                action: () => void pull.run().then((changed) => {
+                  if (changed) {
+                    setRevision((value) => value + 1);
+                    window.dispatchEvent(new Event("mh-base-changed"));
+                  }
+                }),
               }] : []),
               ...(push ? [{
                 label: upstream ? `Push to upstream · ${upstream.ahead} ahead` : "Push to upstream",

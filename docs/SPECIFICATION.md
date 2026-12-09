@@ -138,6 +138,12 @@ A second fixture had 12,000 tracked files totaling 111.4 MiB. One clean integrat
 
 ---
 
+### Updating from the project base
+
+`GET /api/sessions/{id}/base-status` reports the recorded baseline, current base head, commit counts, and recent subjects. `POST /api/sessions/{id}/update-from-base` requires the observed `expected_base_head`. The broker reserves the integration and member checkouts under the session lifecycle lock, verifies the base again, and fast-forwards or merges the integration branch without rebasing it. The recorded baseline advances only after integration contains the reviewed base commit. Clean member worktrees sync from integration, while dirty ones retry on turn start. SSH linked worktrees update through the SSH checkout broker.
+
+The broker publishes `session.base_status` for sidebar counts and refreshes after Git pull, promotion, and on a periodic check. With the project’s **Keep idle sessions up to date** setting on, it can only fast-forward a clean session without session commits. An orchestrator’s update request requires a separate owner decision even when this setting is on.
+
 ## 3. ACP Client Lifecycle & Worktree-Smart Permissions (`mh-acp`)
 
 ### 3.1 Lazy Spawning, Hibernation & Cross-Platform Process Supervision
@@ -242,6 +248,7 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | `job_list`, `job_get` | Project session | Lists upcoming scheduled jobs and reads their latest results and run history. |
 | `job_create`, `job_update`, `job_run_now` | Active turns in a project session | Proposes a job, changes its settings, or requests an immediate run. New jobs, substantive edits, and immediate runs require the owner to approve a chat card. |
 | `job_delete`, `job_cancel_run` | Active turns in a project session | Deletes a job without active or unreviewed work, or cancels a queued or active run in the current project. |
+| `session_update_from_base` | Active orchestrator in an isolated project chat | Requests an owner decision on a pinned base commit through an AgentActionCard. |
 | `whiteboard_list` | All | Lists non-archived whiteboards for the current project or Quick Session with revision and card counts. |
 | `whiteboard_read` | All | Reads a whiteboard (defaults to the active board at summary detail without layout coordinates) and advances the member's revision cursor. |
 | `whiteboard_mutate` | Active chat turns | Batch-creates, updates, connects, annotates, or arranges whiteboard cards with optimistic revision checks and human-card lock protection, recording a clickable update in the agent trajectory. |

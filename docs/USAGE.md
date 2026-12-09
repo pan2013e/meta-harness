@@ -286,6 +286,12 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
 
+### Update a session from its base branch
+
+When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes.
+
+Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
+
 ### Schedule a background job
 
 In a Git project, open **Settings → Jobs → New job**. Enter the instruction, choose how often it runs, and check the next three run times before saving. **Advanced options** holds custom schedules, time zones, quota reserves, and the draft pull request option. In the composer, you can also enter `/schedule weekdays 09:00 @codex` or `/schedule weekly mon,wed 03:00 @codex` followed by the instruction. The desktop and native CLI run jobs while Meta-Harness is open.

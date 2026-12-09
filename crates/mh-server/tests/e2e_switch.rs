@@ -2,6 +2,8 @@
 mod project_push;
 #[path = "e2e_switch/scheduled_jobs.rs"]
 mod scheduled_jobs;
+#[path = "e2e_switch/session_base.rs"]
+mod session_base;
 #[path = "e2e_switch/sketchboard_plan.rs"]
 mod sketchboard_plan;
 

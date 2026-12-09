@@ -24,6 +24,8 @@ pub struct Project {
     pub ssh_target: Option<String>,
     #[serde(default)]
     pub ssh_remote_path: Option<String>,
+    #[serde(default)]
+    pub keep_idle_sessions_up_to_date: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -881,6 +883,8 @@ pub enum WsEvent {
     },
     #[serde(rename = "session.updated")]
     SessionUpdated { session: Session },
+    #[serde(rename = "session.base_status")]
+    SessionBaseStatus { session_id: String, behind: u32 },
     #[serde(rename = "session.deleted")]
     SessionDeleted { session_id: String },
     #[serde(rename = "projects.changed")]

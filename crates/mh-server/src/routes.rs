@@ -3,6 +3,7 @@ use adapter_catalog::AdapterListQuery;
 pub use adapter_catalog::list_adapters;
 mod project_push;
 pub use project_push::{git_push_project, project_upstream_counts};
+pub(crate) mod session_base;
 mod workspace_file_save;
 pub use workspace_file_save::save_workspace_file;
 
@@ -933,7 +934,9 @@ pub async fn git_pull_project(
                     }
                     _ => err_resp(StatusCode::CONFLICT, error.to_string()),
                 })?;
-        Ok(Json(json!({ "message": message })))
+        let pending = state.switch.refresh_project_session_bases(&project_id).await.unwrap_or_default();
+        Ok(Json(json!({ "message": message, "pending_session_updates": pending.into_iter()
+            .filter(|status| status.behind > 0 && status.blocked_reason.is_none()).collect::<Vec<_>>() })))
     })
     .await
     .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
@@ -1880,6 +1883,7 @@ pub struct PatchProjectRequest {
     pub check_command: Option<Option<String>>,
     pub cow_seed_dirs: Option<Vec<String>>,
     pub workspace_backend: Option<mh_core::WorkspaceBackendKind>,
+    pub keep_idle_sessions_up_to_date: Option<bool>,
 }
 
 pub async fn vfs_status() -> Json<Value> {
@@ -1963,6 +1967,7 @@ pub async fn patch_project(
                 check_command: validate_check_command(body.check_command)?,
                 cow_seed_dirs,
                 workspace_backend: body.workspace_backend,
+                keep_idle_sessions_up_to_date: body.keep_idle_sessions_up_to_date,
             },
         )
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -4285,6 +4290,14 @@ async fn promote_session_changes(
             integration_branch: int_br.to_string(),
             ahead_commits: report.as_ref().map_or(0, |report| report.ahead_commits),
             diff_stat: report.map_or_else(DiffStat::default, |report| report.diff_stat),
+        });
+    }
+    if let Some(project) = sess.project_id {
+        let engine = state.switch.clone();
+        tokio::spawn(async move {
+            if let Err(error) = engine.refresh_project_session_bases(&project).await {
+                tracing::debug!(%error, "Could not refresh session bases after promotion");
+            }
         });
     }
 

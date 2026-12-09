@@ -154,6 +154,36 @@ async function apiJson(baseUrl, path, init = {}) {
   return response.json();
 }
 
+async function captureBaseUpdate(page, take, mobile) {
+  await page.getByRole("textbox", { name: "Message group chat" }).waitFor();
+  const banner = page.getByRole("region", { name: "Base branch update" });
+  await banner.waitFor();
+  await banner.getByRole("button", { name: "View commits" }).click();
+  await take(page, mobile ? "32-mobile-base-update.png" : "31-base-update.png", "Session base update",
+    "Workspace", mobile ? "390×844" : "1440×900", "Review the new base commits before updating the integration worktree.");
+}
+
+async function captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, includeMobile) {
+  runCommand("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@local", "commit", "--allow-empty", "-m", "Refresh the project README"], workspace.project.root_path);
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      await captureBaseUpdate(page, take, mobile);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function seedWorkspace(baseUrl, projectPath) {
   const starterDir = join(dirname(projectPath), "starter-app");
   mkdirSync(join(starterDir, "src"), { recursive: true });
@@ -304,6 +334,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await page.screenshot({ path: target });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
   };
+  if (process.env.MH_SCREENSHOT_BASE_UPDATE) {
+    await captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, includeMobile);
+    return shots;
+  }
 
   // --- Desktop Captures (1440x900 @2x) ---
   const desktopContext = await browser.newContext({

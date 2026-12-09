@@ -2,7 +2,8 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { Project, Session, WorkspaceBackend } from "../../types/api";
-import { Select } from "../common/FormControls";
+import { Select, Switch } from "../common/FormControls";
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { HelpBubble } from "../common/HelpBubble";
 import { WorkspaceBackendPicker } from "./WorkspaceBackendPicker";
 
@@ -165,7 +166,7 @@ export function SessionGitSettings({ session, project }: { session: Session; pro
   );
 }
 
-type ProjectDraft = { command: string; directories: string; backend: WorkspaceBackend };
+type ProjectDraft = { command: string; directories: string; backend: WorkspaceBackend; keepUpdated: boolean };
 
 export function ProjectGitSettings({ project }: { project: Project }) {
   const heading = useId();
@@ -174,12 +175,13 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const savedCommand = project.check_command ?? "";
   const savedDirectories = project.cow_seed_dirs?.join("\n") ?? "";
   const savedBackend = project.workspace_backend ?? "native";
-  const [saved, setSaved] = useState<ProjectDraft>({ command: savedCommand, directories: savedDirectories, backend: savedBackend });
+  const savedKeepUpdated = project.keep_idle_sessions_up_to_date ?? false;
+  const [saved, setSaved] = useState<ProjectDraft>({ command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated });
   const [edits, setEdits] = useState<Partial<ProjectDraft>>({});
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  useEffect(() => setSaved({ command: savedCommand, directories: savedDirectories, backend: savedBackend }),
-    [savedCommand, savedDirectories, savedBackend]);
+  useEffect(() => setSaved({ command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated }),
+    [savedCommand, savedDirectories, savedBackend, savedKeepUpdated]);
 
   const draft = { ...saved, ...edits };
   const command = draft.command.trim();
@@ -187,7 +189,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const commandChanged = command !== saved.command;
   const directoriesChanged = !ssh && directories.join("\n") !== saved.directories;
   const backendChanged = !ssh && draft.backend !== saved.backend;
-  const changed = commandChanged || directoriesChanged || backendChanged;
+  const changed = commandChanged || directoriesChanged || backendChanged || draft.keepUpdated !== saved.keepUpdated;
   const edit = (next: Partial<ProjectDraft>) => {
     setEdits((current) => ({ ...current, ...next }));
     setFeedback(null);
@@ -201,11 +203,13 @@ export function ProjectGitSettings({ project }: { project: Project }) {
         ...(commandChanged && { check_command: command || null }),
         ...(directoriesChanged && { cow_seed_dirs: directories }),
         ...(backendChanged && { workspace_backend: draft.backend }),
+        ...(draft.keepUpdated !== saved.keepUpdated && { keep_idle_sessions_up_to_date: draft.keepUpdated }),
       });
       setSaved({
         command: updated.check_command ?? "",
         directories: updated.cow_seed_dirs?.join("\n") ?? "",
         backend: updated.workspace_backend ?? "native",
+        keepUpdated: updated.keep_idle_sessions_up_to_date ?? false,
       });
       setEdits({});
       useAppStore.setState((state) => ({ projects: state.projects.map((item) => item.id === project.id ? updated : item) }));
@@ -270,6 +274,16 @@ export function ProjectGitSettings({ project }: { project: Project }) {
               </div>
             </>
           )}
+          <AdvancedSettings>
+            <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-panel p-3">
+              <div>
+                <label htmlFor={`${heading}-keep-updated`} className="text-sm font-medium">Keep idle sessions up to date</label>
+                <p id={`${heading}-keep-updated-help`} className={helpClass}>Fast-forwards clean sessions with no changes of their own.</p>
+              </div>
+              <Switch id={`${heading}-keep-updated`} ariaDescribedBy={`${heading}-keep-updated-help`} checked={draft.keepUpdated}
+                onChange={(keepUpdated) => edit({ keepUpdated })} />
+            </div>
+          </AdvancedSettings>
           <SaveSettings
             scope="project defaults"
             saving={saving}

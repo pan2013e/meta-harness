@@ -1,4 +1,5 @@
 import { IconButton } from "../common/IconButton";
+import { Badge } from "../common/Badge";
 import { LongPressArea } from "../common/LongPressArea";
 import { Button } from "../common/Button";
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
@@ -53,6 +54,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 } = {}) {
   const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
   const fileSession = useAppStore((state) => state.activeSession);
+  const sessionBaseBehind = useAppStore((state) => state.sessionBaseBehind);
   const [sessionFilter, setSessionFilter] = useState("");
   const {
     projects,
@@ -125,8 +127,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const pullProject = async (projectId: string) => {
     setPendingPulls((pending) => new Set(pending).add(projectId));
     try {
-      const { message } = await api.gitPullProject(projectId);
+      const { message, pending_session_updates: updates = [] } = await api.gitPullProject(projectId);
       notifyInApp(message, "success");
+      if (updates.length) {
+        const { offerSessionBaseUpdates } = await import("./offerSessionBaseUpdates");
+        await offerSessionBaseUpdates(updates);
+      }
       return true;
     } catch (error) {
       reportInAppError(error);
@@ -234,6 +240,8 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     />
   ) : <>
     <span className="truncate">{session.title}</span>
+    {!!sessionBaseBehind[session.id] && !session.archived_at &&
+      <span aria-hidden="true"><Badge>↓{sessionBaseBehind[session.id]}</Badge></span>}
     {session.pinned && <Pin className="h-3 w-3 shrink-0 text-brand-ink" aria-label="Pinned" />}
   </>;
 

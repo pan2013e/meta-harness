@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 34;
+pub const LATEST_SCHEMA_VERSION: i64 = 35;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -789,6 +789,14 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 35 && latest_version >= 35 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN keep_idle_sessions_up_to_date INTEGER NOT NULL DEFAULT 0;
+             INSERT INTO schema_migrations (version) VALUES (35);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1002,6 +1010,7 @@ mod tests {
                     check_command: Some(Some("cargo check".into())),
                     cow_seed_dirs: Some(vec!["node_modules".into(), ".venv".into()]),
                     workspace_backend: None,
+                    ..Default::default()
                 },
             )
             .unwrap();

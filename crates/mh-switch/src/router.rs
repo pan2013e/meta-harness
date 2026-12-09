@@ -236,10 +236,20 @@ pub struct ConflictResolution {
     source_turn_id: String,
     #[serde(default)]
     integration_commit: Option<String>,
+    #[serde(default)]
+    base_update: bool,
 }
 
 impl ConflictResolution {
     fn prompt(&self) -> String {
+        if self.base_update {
+            return format!(
+                "The owner asked to update this session from the base branch `{}`. Git found conflicts in {} and kept the integration checkout unchanged. Merge the reviewed base commit `{}` into the current integration worktree, resolve the conflicts, and commit the merge. Preserve existing session work.",
+                self.member_branch,
+                self.conflicting_files.join(", "),
+                self.member_commit,
+            );
+        }
         build_conflict_escalation_prompt(
             &self.member_handle,
             &self.member_branch,
@@ -2715,6 +2725,29 @@ impl SwitchEngine {
         });
     }
 
+    pub(crate) async fn schedule_base_conflict(
+        self: &Arc<Self>,
+        session_id: &str,
+        base_branch: &str,
+        base_commit: &str,
+        integration_commit: &str,
+        conflicting_files: Vec<String>,
+    ) {
+        let chain_id = format!("base-{}", uuid::Uuid::new_v4().simple());
+        let conflict = ConflictResolution {
+            member_handle: "git-broker".into(),
+            member_branch: base_branch.into(),
+            member_commit: base_commit.into(),
+            conflicting_files,
+            diff_preview: String::new(),
+            source_turn_id: chain_id.clone(),
+            integration_commit: Some(integration_commit.into()),
+            base_update: true,
+        };
+        self.schedule_orchestrator_resolution(session_id, &chain_id, conflict)
+            .await;
+    }
+
     async fn schedule_orchestrator_resolution(
         self: &Arc<Self>,
         session_id: &str,
@@ -4777,6 +4810,29 @@ impl SwitchEngine {
                 return;
             }
             let int_wt = PathBuf::from(int_wt_str);
+            if let TurnPurpose::ConflictResolution(conflict) = purpose
+                && conflict.base_update
+                && (committed_in_turn || has_published_worker_git)
+                && mh_acp::worktree::worktree_contains_commit(&int_wt, &conflict.member_commit)
+                    .await
+                    .unwrap_or(false)
+            {
+                match self.store.update_session_git_state(
+                    &session.id,
+                    session.base_branch.as_deref(),
+                    Some(&conflict.member_commit),
+                    Some(int_br),
+                    Some(int_wt_str),
+                    session.isolation_mode,
+                ) {
+                    Ok(updated) => {
+                        let _ = self
+                            .events_tx
+                            .send(WsEvent::SessionUpdated { session: updated });
+                    }
+                    Err(error) => warn!(%error, "Could not record the resolved base update"),
+                }
+            }
             let mut committed_dirty = false;
             if !preserve_workspace
                 && !has_published_worker_git
@@ -4993,6 +5049,7 @@ impl SwitchEngine {
                         diff_preview,
                         source_turn_id: turn_id.to_owned(),
                         integration_commit,
+                        base_update: false,
                     };
                     if matches!(purpose, TurnPurpose::ExecutorConflictResolution(_)) {
                         self.schedule_orchestrator_resolution(&session.id, chain_id, conflict)

@@ -509,6 +509,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
         .route(
+            "/api/sessions/{id}/base-status",
+            get(routes::session_base::status),
+        )
+        .route(
+            "/api/sessions/{id}/update-from-base",
+            post(routes::session_base::update),
+        )
+        .route(
             "/api/sessions/{id}/job-actions/{action_id}/decision",
             post(scheduled_jobs::decide_job_action),
         )

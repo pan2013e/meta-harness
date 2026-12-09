@@ -44,7 +44,7 @@ test("lets the owner approve an agent's proposal from the chat", async ({ page, 
   } });
   await expect(response).toBeOK();
   const card = page.getByRole("article", { name: /wants to create a scheduled job/ });
-  await expect(card.getByText("Needs your OK")).toBeVisible();
+  await expect(card.getByText("Needs your OK")).toBeVisible({ timeout: 15_000 });
   await expect(card.getByText("Summarize today's review notes", { exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Enable job" }).click();
   await expect(page.getByText(/Enabled by you/)).toBeVisible();

@@ -61,6 +61,9 @@ enum JobAction {
         id: String,
         updated_at: i64,
     },
+    UpdateFromBase {
+        expected_base_head: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -118,6 +121,72 @@ fn settings_from_value(mut value: Value) -> Result<ScheduledJobSettings, SwitchE
 }
 
 impl SwitchEngine {
+    pub(crate) async fn propose_base_update(
+        &self,
+        session: &Session,
+        caller: &str,
+        turn: &ActiveMemberTurn,
+    ) -> Result<Value, SwitchError> {
+        let status = self.session_base_status(&session.id).await?;
+        if status.behind == 0 {
+            return Ok(json!({"status":"up_to_date"}));
+        }
+        let project_id = session
+            .project_id
+            .clone()
+            .ok_or_else(|| invalid("Choose a project chat."))?;
+        let id = format!("action_{}", uuid::Uuid::new_v4().simple());
+        let action = "update this session from its base";
+        let proposal = Proposal {
+            id: id.clone(),
+            session_id: session.id.clone(),
+            project_id,
+            actor: caller.into(),
+            action: action.into(),
+            summary: vec![
+                json!({"label":"Base branch","value":status.base_branch}),
+                json!({"label":"New commits","value":status.behind.to_string()}),
+                json!({"label":"Update","value":if status.can_fast_forward { "Fast-forward the integration worktree" } else { "Merge into integration and keep session commits" }}),
+            ],
+            approve_label: "Update session".into(),
+            decision: "pending".into(),
+            decision_label: None,
+            decided_at: None,
+            work: JobAction::UpdateFromBase {
+                expected_base_head: status.base_head_sha,
+            },
+        };
+        self.with_active_mcp_turn(&session.id, caller, turn, || {
+            self.save_proposal(session, caller, turn, &proposal)
+        })
+        .await?;
+        Ok(json!({"proposal":id,"status":"pending_approval"}))
+    }
+
+    fn save_proposal(
+        &self,
+        session: &Session,
+        caller: &str,
+        turn: &ActiveMemberTurn,
+        proposal: &Proposal,
+    ) -> Result<(), SwitchError> {
+        let message = self.store.append_message(NewMessageParams {
+            id: Some(proposal.id.clone()),
+            session_id: session.id.clone(),
+            chain_id: turn.chain_id.clone(),
+            parent_msg_id: None,
+            sender_kind: SenderKind::Member,
+            sender_id: caller.into(),
+            recipients: Vec::new(),
+            kind: MessageKind::AgentAction,
+            content: format!("@{caller} wants to {}", proposal.action),
+            turn_id: Some(turn.turn_id.clone()),
+            metadata: json!({"proposal": proposal}),
+        })?;
+        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+        Ok(())
+    }
+
     pub async fn validate_scheduled_job(
         &self,
         project_id: &str,
@@ -372,28 +441,14 @@ impl SwitchEngine {
             decided_at: None,
         };
         self.with_active_mcp_turn(&session.id, caller, turn, || {
-            let message = self.store.append_message(NewMessageParams {
-                id: Some(id.clone()),
-                session_id: session.id.clone(),
-                chain_id: turn.chain_id.clone(),
-                parent_msg_id: None,
-                sender_kind: SenderKind::Member,
-                sender_id: caller.into(),
-                recipients: Vec::new(),
-                kind: MessageKind::AgentAction,
-                content: format!("@{caller} wants to {action}"),
-                turn_id: Some(turn.turn_id.clone()),
-                metadata: json!({"proposal": proposal}),
-            })?;
-            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
-            Ok(())
+            self.save_proposal(session, caller, turn, &proposal)
         })
         .await?;
         Ok(json!({ "proposal": id, "status": "pending_approval", "schedule": preview }))
     }
 
     pub async fn decide_job_action(
-        &self,
+        self: &std::sync::Arc<Self>,
         session_id: &str,
         id: &str,
         approved: bool,
@@ -437,6 +492,7 @@ impl SwitchEngine {
                 } else {
                     match &proposal.work {
                         JobAction::Run { .. } => "Run queued by you",
+                        JobAction::UpdateFromBase { .. } => "Updated by you",
                         JobAction::Create { .. } | JobAction::Update { .. } => "Enabled by you",
                     }
                 }
@@ -454,7 +510,10 @@ impl SwitchEngine {
         Ok(message)
     }
 
-    async fn apply_job_action(&self, proposal: &Proposal) -> Result<(), SwitchError> {
+    async fn apply_job_action(
+        self: &std::sync::Arc<Self>,
+        proposal: &Proposal,
+    ) -> Result<(), SwitchError> {
         let project = proposal.project_id.as_str();
         let now = chrono::Utc::now();
         match &proposal.work {
@@ -481,6 +540,10 @@ impl SwitchEngine {
                     Some(*updated_at),
                 )?;
                 self.scheduled_run_wake.notify_one();
+            }
+            JobAction::UpdateFromBase { expected_base_head } => {
+                self.update_session_from_base(&proposal.session_id, expected_base_head)
+                    .await?;
             }
         }
         Ok(())

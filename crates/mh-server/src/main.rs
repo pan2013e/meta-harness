@@ -478,6 +478,22 @@ async fn run(
     switch.set_internal_mcp_url(internal_mcp_url).await;
     let job_shutdown = tokio_util::sync::CancellationToken::new();
     let mut job_scheduler = mh_server::start_scheduled_jobs(state.clone(), job_shutdown.clone());
+    let mut base_monitor = {
+        let engine = switch.clone();
+        let shutdown = job_shutdown.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = interval.tick() => if let Err(error) = engine.poll_session_bases().await {
+                        warn!(%error, "Could not check project base branches");
+                    },
+                }
+            }
+        })
+    };
 
     let scheme = if tls.is_some() { "https" } else { "http" };
     let authority = bind.rsplit_once(':').map_or_else(
@@ -550,6 +566,12 @@ async fn run(
         .is_err()
     {
         job_scheduler.abort();
+    }
+    if tokio::time::timeout(std::time::Duration::from_secs(65), &mut base_monitor)
+        .await
+        .is_err()
+    {
+        base_monitor.abort();
     }
     info!("shutting down ACP child processes...");
     github.shutdown().await;

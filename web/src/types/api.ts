@@ -60,6 +60,7 @@ export type TrajectoryEventKind =
 export type PromoteMode = "merge" | "squash" | "patch";
 
 export interface Project {
+  keep_idle_sessions_up_to_date?: boolean;
   in_recents?: boolean;
   id: string;
   name: string;
@@ -683,6 +684,7 @@ export type WsEvent =
   | { type: "scheduled_job.notification"; id: string; job_id: string; project_id: string; session_id: string | null; kind: JobPushEvent }
   | { type: "activity.notification"; id: string; session_id: string; member_handle: string; kind: ActivityNotificationKind }
   | { type: "session.updated"; session: Session }
+  | { type: "session.base_status"; session_id: string; behind: number }
   | { type: "session.deleted"; session_id: string }
   | { type: "projects.changed" }
   | { type: "session.roster_changed"; session_id: string }
@@ -913,6 +915,18 @@ export interface JobSchedule {
   time_zone: string;
   catch_up_minutes: number;
   descriptor?: ScheduleDescriptor | null;
+}
+
+export interface SessionBaseStatus {
+  session_id: string;
+  base_branch: string;
+  baseline_sha: string;
+  base_head_sha: string;
+  behind: number;
+  ahead: number;
+  can_fast_forward: boolean;
+  commit_subjects: string[];
+  blocked_reason: string | null;
 }
 
 export interface SchedulePreview {

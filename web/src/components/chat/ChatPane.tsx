@@ -22,6 +22,7 @@ import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
+const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
 
 const NO_CONSULT_REPLIES: ChatMessage[] = [];
 const NO_NOTES: string[] = [];
@@ -495,6 +496,11 @@ export function ChatPane() {
             onSelect={(result) => chatStore.setState({ messageJump: {
               sessionId: result.session_id, messageId: result.message_id, seq: result.seq,
             } })} /></Suspense>}
+          {activeSession.project_id && activeSession.base_branch && !activeSession.archived_at &&
+            !activeSession.side_chat_parent_id && <Suspense fallback={null}>
+              <SessionBaseBanner key={activeSession.id} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
+                busy={Object.values(memberStatuses).some(member => !!member.turnId)} />
+            </Suspense>}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}

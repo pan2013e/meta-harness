@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Label both composer meters with what remains. Show the harness-reported default model and offer a retry when built-in model choices are in use.
+
 - Standardize the theme colors, type scale, action buttons, and confirmation dialogs. Give touch context menus a full-width bottom sheet.
 
 - Fix Claude model discovery in fresh Linux containers. The adapters API identifies built-in catalogs and Claude falls back to the short model aliases.

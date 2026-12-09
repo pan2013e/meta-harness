@@ -404,6 +404,8 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 
 ### 7.3 Workspace UI
 
+The composer labels both subscription and context meters with what remains. The context meter also shows the amount used. Harness model preferences show the adapter-reported default when available. If discovery returned a built-in catalog, Settings explains the fallback and can retry model discovery.
+
 Use the shared action buttons, status badges, and confirmation dialogs. Text uses the theme's five steps (10, 12, 13, 15, and 18 px). Use 6 px corners for controls, 10 px for cards and menus, and pill corners for badges. Use all four theme palettes for surface, text, action, and status roles. Use an informational pulse for ongoing work and a static outlined marker for permission requests, with a text status. Use sentence case and the single-character ellipsis. On touch screens, context menus are bottom sheets with 44 px rows.
 
 - The left sidebar lists projects, Quick Sessions, active sessions, and archived sessions. Opening an archived chat shows its transcript with a restore action. `Ctrl+B` collapses it. Session deletion uses an in-app confirmation dialog. Archive, restore, and deletion (including archived-session cleanup) act on linked conversations in their original profiles through Codex App Server and compatible Claude Code ACP versions. Claude adapters that advertise the AIR archive extension use its archived-title convention. Antigravity archive and restore retain the native conversation. Deletion uses exact linked UUIDs in the recorded profile and checks which conversations remain. Other harnesses without supported lifecycle operations keep their own histories and the UI reports this.

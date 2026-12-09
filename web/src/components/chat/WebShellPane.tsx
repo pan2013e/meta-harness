@@ -25,36 +25,14 @@ interface TerminalTab {
   cwd?: string;
 }
 
-function getXtermTheme(theme: ThemeId) {
-  if (theme === "daylight") {
-    return {
-      background: "#f8fafc",
-      foreground: "#0f172a",
-      cursor: "#4338ca",
-      selectionBackground: "rgba(79, 70, 229, 0.22)",
-    };
-  }
-  if (theme === "tokyo-night") {
-    return {
-      background: "#12131c",
-      foreground: "#c8d3f5",
-      cursor: "#7aa2f7",
-      selectionBackground: "rgba(122, 162, 247, 0.26)",
-    };
-  }
-  if (theme === "catppuccin") {
-    return {
-      background: "#11111b",
-      foreground: "#cdd6f4",
-      cursor: "#cba6f7",
-      selectionBackground: "rgba(203, 166, 247, 0.24)",
-    };
-  }
+function getXtermTheme(doc: Document) {
+  const theme = doc.defaultView?.getComputedStyle(doc.documentElement);
+  const read = (name: string) => theme?.getPropertyValue(name).trim() || undefined;
   return {
-    background: "#06080c",
-    foreground: "#e2e8f0",
-    cursor: "#818cf8",
-    selectionBackground: "rgba(99, 102, 241, 0.28)",
+    background: read("--mh-terminal-bg"),
+    foreground: read("--mh-ink"),
+    cursor: read("--mh-brand-ink"),
+    selectionBackground: read("--mh-terminal-selection"),
   };
 }
 
@@ -87,9 +65,9 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
   const [hasSelection, setHasSelection] = useState(false);
   const [clipboard, setClipboard] = useState<{ kind: "copy"; text: string } | { kind: "paste"; text: string; socket: WebSocket } | null>(null);
   const { openMenu, contextMenu } = useContextMenu("Terminal actions");
-  const latest = useRef({ theme, active, touchKeyboard, onStatusChange, onCwdChange });
-  latest.current = { theme, active, touchKeyboard, onStatusChange, onCwdChange };
-  useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(theme); }, [theme]);
+  const latest = useRef({ active, touchKeyboard, onStatusChange, onCwdChange });
+  latest.current = { active, touchKeyboard, onStatusChange, onCwdChange };
+  useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(termRef.current.element?.ownerDocument ?? document); }, [theme]);
   useEffect(() => { termRef.current?.textarea?.setAttribute("inputmode", touchKeyboard ? "none" : "text"); }, [touchKeyboard]);
 
   const canType = tab.status === "open" && rendered;
@@ -258,7 +236,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
           lineHeight: 1.32, scrollback: 5000, convertEol: false,
           fontFamily: '"JetBrains Mono Variable", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-          theme: getXtermTheme(latest.current.theme),
+          theme: getXtermTheme(host.ownerDocument),
         });
         termRef.current = term = terminal;
         const fit = new FitAddon();

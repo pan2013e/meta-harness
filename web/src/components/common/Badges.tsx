@@ -5,37 +5,31 @@ export const THEMES: Array<{
   id: ThemeId;
   label: string;
   desc: string;
-  swatch: [string, string, string];
 }> = [
   {
     id: "system",
-    label: "Follow System",
+    label: "Follow system",
     desc: "Match your device’s appearance",
-    swatch: ["#090b10", "#ffffff", "#6366f1"],
   },
   {
     id: "obsidian",
     label: "Obsidian Studio",
     desc: "Deep slate & indigo",
-    swatch: ["#090b10", "#151b26", "#6366f1"],
   },
   {
     id: "tokyo-night",
     label: "Tokyo Night",
     desc: "Storm midnight blue",
-    swatch: ["#161722", "#222639", "#7aa2f7"],
   },
   {
     id: "catppuccin",
     label: "Catppuccin Mocha",
     desc: "Warm espresso & mauve",
-    swatch: ["#181825", "#28283c", "#cba6f7"],
   },
   {
     id: "daylight",
     label: "Paper Daylight",
     desc: "Crisp high-contrast light",
-    swatch: ["#f4f6f9", "#ffffff", "#4f46e5"],
   },
 ];
 

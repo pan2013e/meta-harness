@@ -1,5 +1,6 @@
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
+import { ModelLabel } from "../common/ModelLabel";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
@@ -114,6 +115,12 @@ function readTurnOutcome(message: ChatMessage) {
 
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
+  const members = useChatStore((state) => state.members);
+  const catalogs = useChatStore((state) => state.adapterCatalogs);
+  const modelCatalog = (handle: string) => {
+    const name = handle.replace(/^@+/, "");
+    return catalogs[members.find((member) => member.handle === name)?.adapter_id ?? name];
+  };
   const failedCheckCommit = useChatStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useChatStore((state) => {
@@ -260,7 +267,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             {dispatches.map((d, idx) => (
               <div key={idx} className="flex flex-wrap items-center gap-1.5">
                 <span className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-xs text-brand-ink">
-                  @{d.target.replace(/^@+/, "")} · {d.model ?? "Auto"} / {d.effort ?? "auto"}
+                  @{d.target.replace(/^@+/, "")} · {d.model ? <ModelLabel catalog={modelCatalog(d.target)} model={d.model} /> : "Automatic"} / {d.effort ?? "automatic"}
                 </span>
                 <AccessScopeBadges value={d} />
               </div>
@@ -421,8 +428,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 </span>
               )}
               {model && (
-                <span className="text-xs text-ink-muted font-mono">
-                  {model}
+                <span className="text-xs text-ink-muted">
+                  <ModelLabel catalog={modelCatalog(message.sender_id)} model={model} />
                   {effort ? ` · ${effort}` : ""}
                 </span>
               )}

@@ -32,6 +32,7 @@ import type {
 } from "../../types/api";
 import { HarnessAvatar, QuotaSnapshotSummary } from "../common/Badges";
 import { HelpBubble } from "../common/HelpBubble";
+import { Tooltip } from "../common/Tooltip";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { markdownSketchboardLink } from "../../sketchboardLinks";
 import { selectionRangeWithin } from "../../desktop";
@@ -766,7 +767,8 @@ export const Composer = memo(function Composer({
   const contextSegments = useMemo(() => activeContextBreakdown ? contextUsageSegments(activeContextBreakdown, draftTokens) : [], [activeContextBreakdown, draftTokens]);
   const estimatedContextTotal = contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
   const contextTotalWithDraft = reportedUsage ? activeContextBreakdown.used_tokens + draftTokens : estimatedContextTotal;
-  const contextPct = Math.min(100, (contextTotalWithDraft / contextWindow) * 100);
+  const remainingContext = Math.max(0, 100 - (contextTotalWithDraft / contextWindow) * 100);
+  const contextLeft = formatPercent(Math.floor(remainingContext));
   const quotaIds = [...new Set(recipients.map((member) => member.adapter_id))];
   const reportedRemaining = quotaIds.map((id) => quotaRemaining(quotas[id])).filter((value): value is number => value !== null);
   const remainingQuota = reportedRemaining.length ? Math.min(...reportedRemaining) : null;
@@ -1407,8 +1409,8 @@ export const Composer = memo(function Composer({
                   const rect = anchor.getBoundingClientRect();
                   options.openMenu({ anchor, x: rect.left, y: rect.top }, [
                     ...(sideChat ? [] : [{ label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) }]),
-                    ...(quotaIds.length ? [{ label: "Subscription usage", icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
-                    ...(activeContextBreakdown ? [{ label: "Context · " + formatPercent(contextPct), icon: Gauge, action: () => setContextOpen(true) }] : []),
+                    ...(quotaIds.length ? [{ label: remainingQuota === null ? "Plan usage unavailable" : `Plan ${formatPercent(remainingQuota)} left`, icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
+                    ...(activeContextBreakdown ? [{ label: `Context ${contextLeft} left · ${formatCompactTokens(contextTotalWithDraft)} used`, icon: Gauge, action: () => setContextOpen(true) }] : []),
                   ]);
                 }}><SlidersHorizontal size={17} /></button>
 
@@ -1484,11 +1486,11 @@ export const Composer = memo(function Composer({
             <div className="composer-actions ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 whitespace-nowrap">
               {quotaIds.length > 0 && (
                 <div className="composer-secondary @min-[48rem]:relative">
+                  <Tooltip className="composer-meter" text="Subscription plan remaining for the active harnesses">
                   <button
                     type="button"
                     aria-label={remainingQuota === null ? "Subscription usage" : `Subscription usage: ${formatPercent(remainingQuota)} remaining`}
                     aria-expanded={quotaOpen}
-                    title={remainingQuota === null ? "Subscription usage unavailable" : `${formatPercent(remainingQuota)} of subscription remaining`}
                     onClick={() => {
                       const next = !quotaOpen;
                       closeAllMenus();
@@ -1498,9 +1500,10 @@ export const Composer = memo(function Composer({
                   >
                     {remainingQuota === null
                       ? <CircleGauge className="h-[15px] w-[15px]" />
-                      : <ContextRing pct={remainingQuota} accent="var(--mh-pos)" mode="remaining" />}
-                    <span>{remainingQuota === null ? "—" : formatPercent(remainingQuota)}</span>
+                      : <ContextRing pct={remainingQuota} />}
+                    <span>{remainingQuota === null ? "Plan —" : `Plan ${formatPercent(remainingQuota)} left`}</span>
                   </button>
+                  </Tooltip>
                   {quotaOpen && (
                     <>
                       <div className="fixed inset-0 z-20" onClick={closeAllMenus} />
@@ -1522,6 +1525,7 @@ export const Composer = memo(function Composer({
               {/* Context Usage Ring & Composition Popover (anchored inward right-0) */}
               {activeContextBreakdown && (
                 <div className="composer-secondary @min-[48rem]:relative">
+                  <Tooltip className="composer-meter" text="Space left in the model’s context window">
                   <button
                     type="button"
                     aria-label="Context usage"
@@ -1533,11 +1537,10 @@ export const Composer = memo(function Composer({
                     }}
                     className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-xs text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
                   >
-                    <ContextRing pct={contextPct} />
-                    <span>
-                      {formatPercent(contextPct)} · {formatCompactTokens(contextTotalWithDraft)}
-                    </span>
+                    <ContextRing pct={remainingContext} />
+                    <span>Context {contextLeft} left · {formatCompactTokens(contextTotalWithDraft)} used</span>
                   </button>
+                  </Tooltip>
 
                   {contextOpen && (
                     <>
@@ -1641,22 +1644,12 @@ export const Composer = memo(function Composer({
   );
 });
 
-function ContextRing({
-  pct,
-  accent = "var(--mh-brand)",
-  mode = "used",
-}: {
-  pct: number;
-  accent?: string;
-  mode?: "used" | "remaining";
-}) {
+function ContextRing({ pct }: { pct: number }) {
   const clamped = Math.max(0, Math.min(100, pct));
   const r = 5.5;
   const circ = 2 * Math.PI * r;
   const offset = circ - (clamped / 100) * circ;
-  const stroke = mode === "remaining"
-    ? (clamped > 50 ? accent : clamped > 15 ? "var(--mh-warn)" : "var(--mh-neg)")
-    : (clamped >= 85 ? "var(--mh-neg)" : clamped >= 60 ? "var(--mh-warn)" : accent);
+  const stroke = clamped > 50 ? "var(--mh-pos)" : clamped >= 20 ? "var(--mh-warn)" : "var(--mh-neg)";
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <circle

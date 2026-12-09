@@ -2797,7 +2797,7 @@ describe("UI primitives", () => {
     vi.spyOn(api, "harnessOperation").mockResolvedValue({ operation: null });
     await act(async () => { render(<SettingsDialog onClose={() => {}} />); });
     const harness = (name: string) => within(screen.getByRole("heading", { name }).closest("section")!);
-    expect(harness("Claude Code").getByText("Require sign-in")).toBeTruthy();
+    expect(harness("Claude Code").getByText("Sign-in required")).toBeTruthy();
     expect(harness("Claude Code").queryByText("Available")).toBeNull();
     expect(harness("Codex").getByText("Available")).toBeTruthy();
     expect(harness("Antigravity").getByText("Sign-in unverified")).toBeTruthy();
@@ -4020,8 +4020,7 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
   });
   const { rerender } = render(<Composer />);
   const quotaButton = screen.getByRole("button", { name: /Subscription usage: 78% remaining/i });
-  expect(quotaButton.title).toBe("78% of subscription remaining");
-  expect(within(quotaButton).getByText("78%")).toBeTruthy();
+  expect(within(quotaButton).getByText("Plan 78% left")).toBeTruthy();
 
   useAppStore.setState({
     quotas: {
@@ -4042,11 +4041,10 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
   });
   rerender(<Composer />);
   const cooldownButton = screen.getByRole("button", { name: /Subscription usage: 0% remaining/i });
-  expect(cooldownButton.title).toBe("0% of subscription remaining");
-  expect(within(cooldownButton).getByText("0%")).toBeTruthy();
+  expect(within(cooldownButton).getByText("Plan 0% left")).toBeTruthy();
 });
 
-it("lets users choose which dark theme Follow System resolves to", () => {
+it("lets users choose which dark theme Follow system resolves to", () => {
   if (!HTMLDialogElement.prototype.showModal) {
     HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
@@ -4057,10 +4055,10 @@ it("lets users choose which dark theme Follow System resolves to", () => {
   useAppStore.setState({ settingsSection: "appearance", theme: "obsidian", systemDarkTheme: "obsidian" });
 
   render(<SettingsDialog onClose={() => {}} />);
-  expect(screen.queryByRole("group", { name: "Follow System dark theme" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Follow system dark theme" })).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: /Follow System/ }));
-  const darkPicker = screen.getByRole("group", { name: "Follow System dark theme" });
+  fireEvent.click(screen.getByRole("button", { name: /Follow system/ }));
+  const darkPicker = screen.getByRole("group", { name: "Follow system dark theme" });
   expect(document.documentElement.dataset.theme).toBe("obsidian");
 
   fireEvent.click(within(darkPicker).getByRole("button", { name: "Tokyo Night" }));

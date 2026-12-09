@@ -1,7 +1,11 @@
 import { cloneElement, useEffect, useId, useRef, useState, type ReactElement, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 
-export function Tooltip({ text, children }: { text: string; children: ReactElement<{ "aria-describedby"?: string }> }) {
+export function Tooltip({ text, children, className = "" }: {
+  text: string;
+  children: ReactElement<{ "aria-describedby"?: string }>;
+  className?: string;
+}) {
   const id = useId();
   const tooltip = useRef<HTMLSpanElement>(null);
   const delay = useRef<number | undefined>(undefined);
@@ -38,7 +42,7 @@ export function Tooltip({ text, children }: { text: string; children: ReactEleme
 
   return (
     <span
-      className="inline-flex max-w-full"
+      className={`inline-flex max-w-full ${className}`}
       onPointerEnter={(event) => { if (event.pointerType !== "touch") show(event); }}
       onPointerLeave={hide}
       onPointerDown={(event) => { if (event.pointerType === "touch") show(event, 500); }}

@@ -52,6 +52,8 @@
   --mh-elevated: #151b26;
   --mh-hover: #1c2433;
   --mh-inset: #06080c;
+  --mh-terminal-bg: var(--mh-inset);
+  --mh-terminal-selection: rgba(99, 102, 241, 0.28);
   --mh-line: rgba(148, 163, 184, 0.14);
   --mh-line-strong: rgba(148, 163, 184, 0.26);
   --mh-ink: #f1f5f9;
@@ -81,6 +83,8 @@
   --mh-elevated: #222639;
   --mh-hover: #292e42;
   --mh-inset: #12131c;
+  --mh-terminal-bg: var(--mh-inset);
+  --mh-terminal-selection: rgba(122, 162, 247, 0.26);
   --mh-line: rgba(122, 162, 247, 0.15);
   --mh-line-strong: rgba(122, 162, 247, 0.30);
   --mh-ink: #c8d3f5;
@@ -110,6 +114,8 @@
   --mh-elevated: #28283c;
   --mh-hover: #313244;
   --mh-inset: #11111b;
+  --mh-terminal-bg: var(--mh-inset);
+  --mh-terminal-selection: rgba(203, 166, 247, 0.24);
   --mh-line: rgba(180, 190, 254, 0.14);
   --mh-line-strong: rgba(203, 166, 247, 0.30);
   --mh-ink: #cdd6f4;
@@ -139,6 +145,8 @@
   --mh-elevated: #f8fafc;
   --mh-hover: #eef2f7;
   --mh-inset: #f1f4f8;
+  --mh-terminal-bg: var(--mh-elevated);
+  --mh-terminal-selection: rgba(79, 70, 229, 0.22);
   --mh-line: rgba(15, 23, 42, 0.10);
   --mh-line-strong: rgba(15, 23, 42, 0.22);
   --mh-ink: #0f172a;
@@ -488,6 +496,7 @@ details[open] > summary .details-chevron {
   }
   .composer-secondary { display: contents; }
   .composer-secondary > button { display: none; }
+  .composer-meter { display: none; }
   .composer-options, .composer-actions > button {
     width: 34px; height: 34px; padding: 0; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center; border-radius: 10px;

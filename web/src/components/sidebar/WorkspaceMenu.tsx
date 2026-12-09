@@ -52,7 +52,7 @@ export function WorkspaceMenu() {
     <button ref={trigger} aria-label="Usage and settings" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}
       className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover aria-expanded:bg-hover">
       <CircleUserRound size={24} className="shrink-0 text-brand-ink" />
-      <span className="flex-1 text-sm font-medium">Workspace<span className="block text-xs font-normal text-ink-muted">Usage &amp; settings</span></span>
+      <span className="flex-1 text-sm font-medium">Usage and settings</span>
       <ChevronsUpDown size={14} className="text-ink-muted" />
     </button>
   </div>;

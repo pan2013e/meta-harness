@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import type { DarkThemeId, SessionMember } from "../../types/api";
+import type { DarkThemeId, SessionMember, ThemeId } from "../../types/api";
 import { chatAdapterAvailable, DEFAULT_EDITOR_FONT_SIZE, useAppStore } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
@@ -34,6 +34,8 @@ import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
 import { ProblemReport } from "./ProblemReport";
 import { ExperimentalSettings } from "./ExperimentalSettings";
+import { Badge } from "../common/Badge";
+import { HarnessModelDefaults } from "./HarnessModelDefaults";
 import { NotificationSettings } from "./NotificationSettings";
 import { AuthenticationSettings } from "./AuthenticationSettings";
 import { PackagesSettings } from "./PackagesSettings";
@@ -109,6 +111,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     savedProfiles,
     quotasRefreshing,
     refreshQuotasLive,
+    retryAdapterCatalogs,
+    loadingModels,
     updateAdapterDefaults,
     updateMemberConfig,
     activeProjectId,
@@ -137,6 +141,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     savedProfiles: state.savedProfiles,
     quotasRefreshing: state.quotasRefreshing,
     refreshQuotasLive: state.refreshQuotasLive,
+    retryAdapterCatalogs: state.retryAdapterCatalogs,
+    loadingModels: state.startupTasks.includes("models"),
     updateAdapterDefaults: state.updateAdapterDefaults,
     updateMemberConfig: state.updateMemberConfig,
     activeProjectId: state.activeProjectId,
@@ -641,13 +647,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               <div className="space-y-4">
                 <div className="settings-card space-y-3">
                   <h2 className="settings-heading">
-                    Workspace Theme
+                    Color theme
                   </h2>
                   <div className="grid gap-2.5 sm:grid-cols-2" aria-label="Color theme">
                     {THEMES.map((choice) => {
-                      const swatch = choice.id === "system"
-                        ? [selectedDarkTheme.swatch[0], "#ffffff", selectedDarkTheme.swatch[2]]
-                        : choice.swatch;
                       const desc = choice.id === "system"
                         ? `Light: Paper Daylight · Dark: ${selectedDarkTheme.label}`
                         : choice.desc;
@@ -663,18 +666,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             : "border-line bg-elevated hover:bg-hover"
                         }`}
                       >
-                        <span
-                          aria-hidden="true"
-                          className="flex h-9 w-12 shrink-0 overflow-hidden rounded-md border border-line"
-                        >
-                          {swatch.map((color, idx) => (
-                            <span
-                              key={`${color}-${idx}`}
-                              className="flex-1"
-                              style={{ background: color }}
-                            />
-                          ))}
-                        </span>
+                        <ThemeSwatch choice={choice.id} systemDarkTheme={selectedDarkTheme.id} />
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-medium">{choice.label}</div>
                           <div className="text-xs text-ink-muted">{desc}</div>
@@ -690,13 +682,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     <div className="space-y-2 border-t border-line/70 pt-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-ink">
-                          Dark theme for Follow System
+                          Dark theme when following system
                         </span>
                         <span className="text-xs text-ink-muted">
                           Light mode uses Paper Daylight
                         </span>
                       </div>
-                      <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Follow System dark theme">
+                      <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Follow system dark theme">
                         {darkThemeOptions.map((option) => (
                           <button
                             key={option.id}
@@ -709,18 +701,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 : "border-line bg-elevated hover:bg-hover"
                             }`}
                           >
-                            <span
-                              aria-hidden="true"
-                              className="flex h-6 w-8 shrink-0 overflow-hidden rounded border border-line"
-                            >
-                              {option.swatch.map((color, idx) => (
-                                <span
-                                  key={`${color}-${idx}`}
-                                  className="flex-1"
-                                  style={{ background: color }}
-                                />
-                              ))}
-                            </span>
+                            <ThemeSwatch choice={option.id} compact />
                             <span className="min-w-0 flex-1 truncate text-xs font-medium">{option.label}</span>
                             {systemDarkTheme === option.id && (
                               <Check size={13} className="text-brand-ink shrink-0" />
@@ -834,7 +815,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       size={13}
                       className={quotasRefreshing ? "motion-safe:animate-spin" : ""}
                     />
-                    {quotasRefreshing ? "Refreshing…" : "Refresh Models & Quotas"}
+                    {quotasRefreshing ? "Refreshing…" : "Refresh models and quotas"}
                   </button>
                 </div>
 
@@ -856,25 +837,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       adapter?.timezone ? `TZ ${adapter.timezone}` : null,
                       adapter?.locale ? `Locale ${adapter.locale}` : null,
                     ].filter((part): part is string => Boolean(part));
-                    const modelDetails =
-                      catalog?.model_details && catalog.model_details.length > 0
-                        ? catalog.model_details
-                        : (catalog?.models ?? []).map((m) => ({
-                            value: m.value,
-                            label: m.label,
-                            description: "",
-                            is_default: false,
-                            default_effort: null,
-                            supported_efforts: catalog?.efforts ?? [],
-                          }));
-                    const activeDetail = modelDetails.find(
-                      (m) => m.value === (pref?.default_model ?? "")
-                    );
-                    const efforts =
-                      activeDetail && activeDetail.supported_efforts.length > 0
-                        ? activeDetail.supported_efforts
-                        : catalog?.efforts ?? [];
-
                     return (
                       <section
                         key={probe.adapter_id}
@@ -898,11 +860,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <p className="mt-0.5 text-xs text-ink-muted">
                               {probe.auth_hint}
                             </p>
-                            {adapters[probe.adapter_id]?.profile_dir && (
-                              <p className="mt-1 truncate text-xs text-ink-muted" title={adapters[probe.adapter_id].profile_dir ?? undefined}>
-                                Separate profile · {adapters[probe.adapter_id].profile_dir}
-                              </p>
-                            )}
+                            {adapter?.profile_dir && <ProfilePath path={adapter.profile_dir} />}
                             {identityDetails.length > 0 && (
                               <p
                                 className="mt-1 truncate text-xs text-ink-muted"
@@ -920,11 +878,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               </p>
                             )}
                           </div>
-                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs ${
-                            needsSignIn ? "bg-warn-soft text-warn" : probe.auth_detected ? "bg-pos-soft text-pos" : "bg-inset text-ink-muted"
-                          }`}>
-                            {needsSignIn ? "Require sign-in" : probe.auth_detected ? "Available" : "Sign-in unverified"}
-                          </span>
+                          <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
+                            {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
+                          </Badge>
                         </div>
                         <HarnessMaintenance
                           adapterId={probe.adapter_id}
@@ -944,61 +900,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         )}
                         {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
 
-                        <div className="grid grid-cols-1 gap-3 border-t border-line pt-3 text-xs sm:grid-cols-2">
-                          <div className="space-y-1">
-                            <span className="block text-xs font-medium text-ink-soft">
-                              Default Model
-                            </span>
-                            <Select
-                              ariaLabel={`${probe.display_name} default model`}
-                              value={pref?.default_model ?? ""}
-                              disabled={saving !== null}
-                              className="font-mono"
-                              options={[
-                                { value: "", label: "Harness Default" },
-                                ...(pref?.default_model && !modelDetails.some((m) => m.value === pref.default_model)
-                                  ? [{ value: pref.default_model, label: pref.default_model }]
-                                  : []),
-                                ...modelDetails.map((m) => ({ value: m.value, label: m.label })),
-                              ]}
-                              onChange={(next) => {
-                                const nextModel = next || null;
-                                const nextDetail = modelDetails.find((m) => m.value === nextModel);
-                                const allowed =
-                                  nextDetail && nextDetail.supported_efforts.length > 0
-                                    ? nextDetail.supported_efforts
-                                    : catalog?.efforts ?? [];
-                                const curEff = pref?.default_effort ?? null;
-                                const validEff =
-                                  curEff === null || allowed.some((x) => x.value === curEff);
-                                void handleDefaultChange(probe.adapter_id, {
-                                  default_model: nextModel,
-                                  ...(validEff ? {} : { default_effort: null }),
-                                });
-                              }}
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <span className="block text-xs font-medium text-ink-soft">
-                              Default Reasoning Effort
-                            </span>
-                            <Select
-                              ariaLabel={`${probe.display_name} default effort`}
-                              value={pref?.default_effort ?? ""}
-                              disabled={saving !== null}
-                              options={[
-                                { value: "", label: "Harness Default" },
-                                ...efforts.map((eff) => ({ value: eff.value, label: eff.label })),
-                              ]}
-                              onChange={(next) =>
-                                void handleDefaultChange(probe.adapter_id, {
-                                  default_effort: next || null,
-                                })
-                              }
-                            />
-                          </div>
-                        </div>
+                        <HarnessModelDefaults
+                          name={probe.display_name}
+                          catalog={catalog}
+                          preferences={pref}
+                          saving={saving !== null}
+                          loading={loadingModels}
+                          retrying={quotasRefreshing}
+                          onRetry={() => void retryAdapterCatalogs()}
+                          onChange={(values) => void handleDefaultChange(probe.adapter_id, values)}
+                        />
                       </section>
                     );
                   })
@@ -1241,6 +1152,31 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
         </div>
       </div>
     </ModalDialog>
+  );
+}
+
+function ProfilePath({ path }: { path: string }) {
+  const boundary = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  return (
+    <p className="mt-1 flex min-w-0 text-xs text-ink-muted" title={path}>
+      <span className="truncate">{path.slice(0, boundary)}</span>
+      <span className="max-w-full shrink-0 truncate">{path.slice(boundary)}</span>
+    </p>
+  );
+}
+
+function ThemeSwatch({ choice, systemDarkTheme = "obsidian", compact }: {
+  choice: ThemeId;
+  systemDarkTheme?: DarkThemeId;
+  compact?: boolean;
+}) {
+  return (
+    <span aria-hidden="true" data-theme={choice === "system" ? systemDarkTheme : choice}
+      className={`flex shrink-0 overflow-hidden rounded-md border border-line ${compact ? "h-6 w-8" : "h-9 w-12"}`}>
+      <span className="flex-1 bg-[var(--mh-app)]" />
+      <span data-theme={choice === "system" ? "daylight" : undefined} className="flex-1 bg-[var(--mh-elevated)]" />
+      <span className="flex-1 bg-[var(--mh-brand)]" />
+    </span>
   );
 }
 

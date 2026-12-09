@@ -320,10 +320,10 @@ export function WhiteboardCard({
             onClick={cycleStatus}
             title="Click to cycle status"
             className={`shrink-0 rounded-full border px-1.5 py-0.5 text-2xs font-medium ${
-              node.status ? STATUS_META[node.status].badge : "border-line bg-panel/60 text-ink-muted"
+              node.status ? STATUS_META[node.status].badge : "text-ink-muted opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             }`}
           >
-            {planTask ? <span className="capitalize">{planTask.status}</span> : node.status ? STATUS_META[node.status].label : "Status"}
+            {planTask ? <span className="capitalize">{planTask.status}</span> : node.status ? STATUS_META[node.status].label : "Set status"}
           </button>
         )}
 

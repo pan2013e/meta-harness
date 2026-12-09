@@ -437,6 +437,7 @@ interface AppState {
   refreshHarnessProbes: () => Promise<void>;
   refreshGitStatus: () => Promise<void>;
   refreshQuotasLive: () => Promise<void>;
+  retryAdapterCatalogs: () => Promise<void>;
   handleWsEvent: (ev: WsEvent) => void;
 }
 
@@ -2234,7 +2235,28 @@ export const createAppStore = () => create<AppState>((set, get) => {
       set({ gitStatus: { git_available, git_version: git_version ?? null, ...(git_inconclusive && { git_inconclusive: true }) } });
     },
 
+    retryAdapterCatalogs: async () => {
+      if (get().quotasRefreshing) return;
+      const request = ++catalogRequest;
+      set({ quotasRefreshing: true });
+      try {
+        const { adapters, catalogs, probes, saved_profiles } = await api.listAdapters(true);
+        if (request !== catalogRequest) return;
+        set({
+          adapters,
+          adapterCatalogs: catalogs ?? get().adapterCatalogs,
+          probes: probes ?? get().probes,
+          savedProfiles: saved_profiles ?? get().savedProfiles,
+        });
+      } catch (error) {
+        reportInAppError(error);
+      } finally {
+        if (request === catalogRequest) set({ quotasRefreshing: false });
+      }
+    },
+
     refreshQuotasLive: async () => {
+      if (get().quotasRefreshing) return;
       const request = ++catalogRequest;
       set({ quotasRefreshing: true });
       try {

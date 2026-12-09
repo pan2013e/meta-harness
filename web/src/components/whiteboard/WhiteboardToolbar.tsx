@@ -144,8 +144,8 @@ export function WhiteboardToolbar({
           >
             <span className="truncate">{activeBoard ? sketchboardTitle(activeBoard.title) : "Select Sketchboard"}</span>
             {activeBoard && (
-              <span className="shrink-0 font-mono text-2xs text-ink-muted">
-                r{activeBoard.revision}
+              <span className="shrink-0 text-2xs tabular-nums text-ink-muted" aria-label="Board revision">
+                Rev {activeBoard.revision}
               </span>
             )}
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />

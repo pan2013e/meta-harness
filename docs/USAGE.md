@@ -33,7 +33,7 @@ For an existing remote folder, choose **Initialize Git** if it has no repository
 
 ### Connect GitHub
 
-1. Open **Workspace → Settings → GitHub**. The account belongs to the operating-system user running the backend. If that user already signed in with GitHub CLI, check the displayed account. Docker includes `gh`. On a native installation, install [GitHub CLI](https://cli.github.com/) and make it available to the backend.
+1. Open **Usage and settings → Settings → GitHub**. The account belongs to the operating-system user running the backend. If that user already signed in with GitHub CLI, check the displayed account. Docker includes `gh`. On a native installation, install [GitHub CLI](https://cli.github.com/) and make it available to the backend.
 2. Choose **Connect to GitHub**. Follow the link to GitHub, enter the code for the sign-in you just started, and review the requested access. Finish authorization on GitHub. Keep the one-time code private.
 3. Open **Clone repository**, choose GitHub, and search by owner or repository name. Select a repository and a new or empty destination, then clone it. You can also enter a URL manually. Organization policies, SSO, and your account's repository permissions still apply.
 4. The picker uses GitHub CLI for the selected HTTPS clone. For subsequent pushes, pulls, and ordinary HTTPS Git operations, choose **Configure Git HTTPS** and confirm. This runs [`gh auth setup-git`](https://cli.github.com/manual/gh_auth_setup-git) for GitHub.com. It changes the Git credential helper for GitHub and Gist across that backend OS account. Existing SSH remotes keep their SSH authentication.
@@ -263,14 +263,14 @@ Open **Review & Promote** to apply the combined changes to the project checkout.
 
 ## 6. Settings, Separate Profiles, Global Personas, & Backups
 
-Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** menu also displays subscription usage previews and **Log out** in remote deployments.
+Open **Usage and settings → Settings** in the bottom-left sidebar. The menu also displays subscription usage previews and **Log out** in remote deployments.
 
 Settings groups controls under **Workspace**, **Integrations**, and **Application**. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
 
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**
   - Inspect CLI availability and live subscription usage windows. **Check CLI version** works in all deployments. **Upgrade CLI** is available for supported native launchers. Docker updates its bundled programs when the host replaces the image, and keeps signed-out harnesses out of group chat and routing while preserving their member settings and history for when they sign in again.
-  - Set adapter-level **Default Model** and **Default Reasoning Effort**. In a self-hosted container, workers have an app-managed home for tools and use the selected profile for sign-in. Keep project, profile, and app data paths outside the shared system temp directories.
+  - Set adapter-level **Default model** and **Default reasoning effort**. If the live list is unavailable, use the built-in choices or choose **Retry**. In a self-hosted container, workers have an app-managed home for tools and use the selected profile for sign-in. Keep project, profile, and app data paths outside the shared system temp directories.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
   - **Advanced · Harness configuration:** For supported CLIs, view and edit the active profile’s native configuration file directly in Meta-Harness. Review settings that can start commands or change permissions. Files edited here are included in Settings backups for the active profiles and may contain credentials.
@@ -308,7 +308,7 @@ On an HTTPS Docker deployment, open **Settings → Notifications → Enable mobi
 
 Use **Settings → About → Report a problem** to open a GitHub bug report with the app version, platform, deployment mode, and available built-in CLI versions. Review the form before submitting it. For a vulnerability, use the repository’s [private reporting form](https://github.com/pan2013e/meta-harness/security/advisories/new).
 
-Choose **Workspace → Settings → About → Export diagnostics** to save `meta-harness-diagnostics.json`. The report includes platform and version details, Git and harness availability, driver and proxy status, memory and storage counts, and recent operational events. The backend keeps up to 500 of these events in memory. Restarting clears that history.
+Choose **Usage and settings → Settings → About → Export diagnostics** to save `meta-harness-diagnostics.json`. The report includes platform and version details, Git and harness availability, driver and proxy status, memory and storage counts, and recent operational events. The backend keeps up to 500 of these events in memory. Restarting clears that history.
 
 Review the file before attaching it to an issue. The app does not upload it. The report excludes conversation text, raw logs, paths, hostnames, and credentials. A settings export or a database backup can contain sensitive records. Keep those files private.
 

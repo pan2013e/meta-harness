@@ -899,14 +899,31 @@ impl Store {
     pub fn delete_member(&self, session_id: &str, handle: &str) -> Result<(), StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction()?;
-        let changed = tx.execute(
-            "DELETE FROM session_members WHERE session_id = ?1 AND handle = ?2",
-            params![session_id, handle],
-        )?;
-        if changed == 0 {
-            return Err(StoreError::NotFound(format!(
-                "member {session_id}/{handle}"
-            )));
+        let (adapter, reference): (String, Option<String>) = tx
+            .query_row(
+                "DELETE FROM session_members WHERE session_id = ?1 AND handle = ?2
+             RETURNING adapter_id, acp_session_id",
+                params![session_id, handle],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound(format!("member {session_id}/{handle}")))?;
+        if let Some(reference) = reference {
+            let removed = tx.execute(
+                "DELETE FROM session_harness_conversations
+                 WHERE session_id = ?1 AND adapter_id = ?2 AND acp_session_id = ?3
+                   AND NOT EXISTS (SELECT 1 FROM session_members m
+                       WHERE m.session_id = ?1 AND m.adapter_id = ?2 AND m.acp_session_id = ?3)",
+                params![session_id, adapter, reference],
+            )?;
+            if removed > 0 {
+                crate::conversation_cleanup::record_orphan(
+                    &tx,
+                    &adapter,
+                    &reference,
+                    now_millis(),
+                )?;
+            }
         }
         tx.execute(
             "INSERT INTO removed_session_members (session_id, handle) VALUES (?1, ?2)",

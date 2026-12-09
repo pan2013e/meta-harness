@@ -1,3 +1,4 @@
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { useEffect, useState } from "react";
 import { Fingerprint, Trash2 } from "lucide-react";
 import { DeviceSessions } from "./DeviceSessions";
@@ -115,4 +116,3 @@ export function AuthenticationSettings() {
       onClick={() => void run(async () => { await api.logout(); window.location.reload(); })}>Log out</button>
   </div>;
 }
-import { AdvancedSettings } from "../common/AdvancedSettings";

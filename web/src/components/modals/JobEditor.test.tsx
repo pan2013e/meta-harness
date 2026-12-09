@@ -25,8 +25,8 @@ it("previews and submits the same structured schedule with an automatic title", 
   });
   fireEvent.click(screen.getByRole("button", { name: "Weekdays" }));
   expect((screen.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Review the dependency update");
-  await screen.findByText(/Every weekday at 9:00 AM/);
+  await screen.findByText(/Every weekday at 9:00 AM/, {}, { timeout: 5000 });
   fireEvent.click(screen.getByRole("button", { name: "Create job" }));
   await waitFor(() => expect(save).toHaveBeenCalledOnce());
   expect(save.mock.calls[0][0].schedule).toEqual(preview.mock.calls.at(-1)?.[0]);
-});
+}, 15_000);

@@ -397,6 +397,7 @@ fn catalog_policy(
         worker_git: None,
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     })
 }
 

@@ -164,6 +164,13 @@ Right-click selected chat text to copy it or choose **Quote in composer**. Each 
 
 ## 3. Diff Review, Promotion, & In-App Previews
 
+Use the chat’s **Interrupted Git work** action to inspect private commits from a cancelled or failed turn. An integration checkout that still matches the saved base and index can apply the retained work. **Save as branch** keeps the recovered commit for review. **Discard** removes the retained Git stage after confirmation. The live worktree files remain available. Archiving keeps pending stages with their original checkouts. Deleting a chat exports retained Git objects, index data and provenance into **Storage & Data → Advanced → Recovered workspaces**.
+
+To recover a deleted turn from the host, open the saved `recovery.json` for the commit ID and object format. In a repository using that format, run `git index-pack --stdin --strict < /path/to/objects.pack` from a shell that supports input redirection. Then use `git branch recovered-turn <head>` with the recorded commit ID. The bundle’s index is saved separately. If the private stage could not be read by Git, the bundle keeps its raw stage files for manual inspection.
+
+In **Project defaults → Advanced**, use **Suggest seed directories** to fill in copy-on-write candidates based on the local project’s manifests. Review the list before saving it. Linux container projects can set **Dependency cache sharing** to this project, explicitly share across opted-in projects, or choose per-agent isolation.
+
+
 ### Review & Promote Changes
 
 After a merge or squash promotion, choose **Push** in the promotion notification, or use **Push to upstream** in the **Files** toolbar later. Set a remote upstream for the project branch first. The notification pushes the commit created by the promotion. If the checkout has moved, review it and push from **Files**.
@@ -343,6 +350,8 @@ These snapshots cover the database only. Keep separate backups of repositories, 
 Each active Git session checks out one integration copy of the tracked files. An executor gets a separate checkout when it first needs one. The checkouts share the repository’s Git object database. Their working files and any dependencies or build outputs created inside them occupy additional disk space. Archive idle sessions to reclaim the managed checkouts while retaining the transcript and branches.
 
 **Settings → Storage & Data → Recalculate** totals logical file sizes in the managed workspace directories. Files in your original project and its shared Git object store are outside these totals. For a managed Quick Session, its own repository is inside the workspace and is included. Filesystem compression, hard links, and allocation overhead can make the OS’s free-space change differ from this estimate.
+
+**Build outputs** shows Git-ignored artifacts in common build directories of local native worktrees. Clean one worktree from the breakdown or use **Clean build outputs** for all listed worktrees. Cleanup waits for workspace access and stops idle agent services after confirmation. It keeps tracked files, ordinary untracked files, and other ignored directories.
 
 **Private session recovery bundles** lists copies preserved from ignored files or a virtual worktree overlay. Review the saved path and its `recovery.json` before choosing **Discard** for a bundle. Cache cleanup keeps the bundles and reports both the space it reclaimed and the cache space still in use.
 

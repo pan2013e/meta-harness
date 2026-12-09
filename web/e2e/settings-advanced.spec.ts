@@ -28,3 +28,33 @@ test("keeps Settings pages inside the viewport and defers advanced network probe
     if (hasTouch) await settings.getByRole("button", { name: "Back to Settings sections" }).click();
   }
 });
+
+test("opens a linked Advanced field from the workspace URL", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  await page.evaluate(() => { window.location.hash = "project-check-command"; });
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const command = settings.getByRole("textbox", { name: /check command/i });
+  await expect(command).toBeVisible();
+  await expect(command).toBeFocused();
+});
+
+test("resets advanced session controls without changing project defaults", async ({ page, request, workspace, hasTouch }) => {
+  const endpoint = "/api/sessions/" + workspace.sessionId;
+  const changed = await request.patch(endpoint, { data: {
+    guidance_mode: "interrupt", max_hops: 9, check_command_override: "npm run custom",
+  } });
+  await expect(changed).toBeOK();
+  await openWorkspace(page, workspace, hasTouch);
+  await page.evaluate(() => { window.location.hash = "session-guidance"; });
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  const disclosure = settings.getByRole("button", { name: /Advanced.*3 changed/ });
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await settings.getByRole("button", { name: "Reset advanced settings to defaults" }).first().click();
+  await page.getByRole("dialog", { name: "Reset advanced settings?" })
+    .getByRole("button", { name: "Reset settings" }).click();
+  await expect.poll(async () => {
+    const response = await request.get(endpoint);
+    const { session } = await response.json();
+    return [session.guidance_mode, session.max_hops, session.check_command_override];
+  }).toEqual(["queue", 6, null]);
+});

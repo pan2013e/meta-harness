@@ -226,6 +226,7 @@ interface HopPausedBanner {
 interface AppState {
   sketchboardPlanRuns: Record<string, import("../types/api").SketchboardPlanRun>;
   sessionBaseBehind: Record<string, number>;
+  sessionBaseProgress: Record<string, import("../types/api").BaseUpdatePhase>;
   remoteAccess: boolean;
   previewPortRanges: PreviewPortRange[];
   authRequired: boolean;
@@ -906,6 +907,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     memberOptions: {},
     memberStatuses: {},
     sessionBaseBehind: {},
+    sessionBaseProgress: {},
     sketchboardPlanRuns: {},
     permissionRules: [],
     pendingPermissions: [],
@@ -2551,6 +2553,10 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
         case "sketchboard.plan_updated": {
           set(state => ({ sketchboardPlanRuns: { ...state.sketchboardPlanRuns, [ev.session_id]: ev.run } }));
+          break;
+        }
+        case "session.base_update_progress": {
+          set(state => ({ sessionBaseProgress: { ...state.sessionBaseProgress, [ev.session_id]: ev.phase } }));
           break;
         }
         case "session.base_status": {

@@ -1,8 +1,10 @@
 mod base_update;
+mod build_outputs;
 mod push;
 pub use base_update::{
     BaseUpdateStatus, apply_base_update, base_update_status, clean_base_update_member,
 };
+pub use build_outputs::{BuildOutput, clean_build_outputs, list_build_outputs};
 pub(crate) use push::SSH_BATCH as PROJECT_PUSH_SSH_BATCH;
 pub use push::{push_project_checkout, upstream_counts};
 use std::path::{Path, PathBuf};
@@ -1369,6 +1371,7 @@ pub async fn dehydrate_worktree_with_storage(
     if let Some(data) = data_dir
         && pending_worker_stage(&verified, data).await?
     {
+        tracing::debug!(checkout = %path.display(), "Retaining checkout with interrupted Git work");
         return Ok(false);
     }
     let check = git_output(

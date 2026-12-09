@@ -132,6 +132,7 @@ async fn packaged_development_tools_run_offline_in_a_worker_scope() {
         worker_git: None,
         github: None,
         tool_cache: Some(cache.clone()),
+        shared_tool_cache: None,
     };
     let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
     let scope = WorkerScope::start(executable).unwrap();
@@ -370,6 +371,7 @@ async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
             config: github.clone(),
         }),
         tool_cache: Some(cache.clone()),
+        shared_tool_cache: None,
     };
     let mut child = authorized
         .spawn_with_policy(
@@ -472,6 +474,7 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
         worker_git: None,
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let mut worker = scope.spawn_with_policy(
         "/bin/sh".as_ref(),
@@ -572,6 +575,7 @@ async fn shared_temporary_directories_allow_new_entries_and_reject_protected_chi
         worker_git: None,
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let temp_profile = tempfile::tempdir_in("/tmp").unwrap();
     let mut overlapping = policy.clone();
@@ -698,6 +702,7 @@ async fn ssh_transport_reads_its_config_without_granting_it_to_other_workers() {
             worker_git: None,
             github: None,
             tool_cache: None,
+            shared_tool_cache: None,
         };
         let script = if transport {
             "set -e; cat \"$1\"; if printf forbidden >> \"$1\"; then exit 1; fi"
@@ -785,6 +790,7 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
         worker_git: Some(stage.launch_policy()),
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let command = format!(
@@ -936,6 +942,7 @@ async fn executor_can_commit_but_cannot_update_peer_refs_or_delete_shared_object
         worker_git: Some(stage.launch_policy()),
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
     let command = format!(
@@ -1081,6 +1088,7 @@ async fn private_git_stage_retains_aborted_work_and_rejects_invalid_or_stale_pub
         worker_git: Some(stage.launch_policy()),
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let run = |stage, command| {
         let policy = policy(stage);
@@ -1207,6 +1215,7 @@ async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
         worker_git: None,
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let (code, output) = run_post_merge_check(
         &root,
@@ -1263,6 +1272,7 @@ async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
         worker_git: None,
         github: None,
         tool_cache: None,
+        shared_tool_cache: None,
     };
     let extra_env = vec![
         ("TZ".into(), "America/New_York".into()),
@@ -1305,4 +1315,98 @@ async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
             profile.display()
         )
     );
+}
+
+#[tokio::test]
+async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
+    use mh_acp::{FsIsolationPolicy, SharedToolCache};
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let project = root.join("checkout");
+    let data = root.join("data");
+    let shared = data.join("worker-caches/shared/proj_fixture");
+    let adjacent = data.join("worker-caches/shared/proj_other");
+    for path in [&project, &shared.join("npm"), &adjacent] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::fs::write(adjacent.join("private"), "other project").unwrap();
+    let scope = WorkerScope::start(Path::new(env!("CARGO_BIN_EXE_meta-harness"))).unwrap();
+    for read_only in [false, true] {
+        let policy = FsIsolationPolicy {
+            read_only_workspace: read_only,
+            workspace_root: project.clone(),
+            workspace_boundaries: vec![project.clone()],
+            writable_worktree: (!read_only).then(|| project.clone()),
+            data_dir: data.clone(),
+            git_common_dir: None,
+            worktree_git_dir: None,
+            allowed_profile_dir: None,
+            harness_home: None,
+            harness_scratch: None,
+            ssh_config_dir: None,
+            worker_git: None,
+            github: None,
+            tool_cache: None,
+            shared_tool_cache: Some(SharedToolCache {
+                root: shared.clone(),
+                unverified: false,
+                compiled: false,
+            }),
+        };
+        let script = if read_only {
+            r#"test "$(cat "$npm_config_cache/download")" = data; if (echo changed > "$npm_config_cache/download"); then exit 1; fi; if cat "$1"; then exit 1; fi"#
+        } else {
+            r#"echo data > "$npm_config_cache/download"; if cat "$1"; then exit 1; fi"#
+        };
+        let mut worker = scope
+            .spawn_with_policy(
+                "/bin/sh".as_ref(),
+                vec![
+                    "-ec".into(),
+                    script.into(),
+                    "cache-worker".into(),
+                    adjacent.join("private").to_string_lossy().into_owned(),
+                ],
+                project.clone(),
+                &[],
+                Some(&policy),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), worker.child.wait())
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(shared.join("npm/download"))
+            .unwrap()
+            .trim(),
+        "data"
+    );
+    let lock = mh_core::dependency_cache::open_shared_cache_lock(&data).unwrap();
+    assert!(matches!(
+        lock.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(scope);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("Cache lock could not be acquired: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
 }

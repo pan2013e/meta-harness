@@ -251,13 +251,12 @@ impl SwitchEngine {
         let result = self
             .dispatch_plan_tasks(session_id, id, &cancel, signal, &mut workers)
             .await;
-        while let Some(completed) = workers.join_next().await {
-            if let Ok((card, _, outcome)) = completed
-                && let Err(error) = self.plan_result(session_id, id, &card, outcome)
-            {
+        drain_plan_workers(&mut workers, |card, outcome| {
+            if let Err(error) = self.plan_result(session_id, id, &card, outcome) {
                 warn!(%error, %card, "Could not record a drained plan task");
             }
-        }
+        })
+        .await;
         result
     }
 
@@ -660,4 +659,53 @@ Sketchboard ID: {}. Use whiteboard_read for additional context if needed.",
         plan.board_id
     ));
     brief
+}
+
+async fn drain_plan_workers(
+    workers: &mut JoinSet<PlanTaskCompletion>,
+    mut record: impl FnMut(String, Result<(String, String), SwitchError>),
+) {
+    while let Some(completed) = workers.join_next().await {
+        if let Ok((card, _, outcome)) = completed {
+            record(card, outcome);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dispatch_conflict_waits_for_the_live_worker_and_records_its_result() {
+        let mut workers = JoinSet::new();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        workers.spawn(async move {
+            receive.await.unwrap();
+            (
+                "card".into(),
+                "codex".into(),
+                Ok(("turn_fixture".into(), "Saved changes".into())),
+            )
+        });
+        let dispatch_result = Err::<(), _>(StoreError::Conflict(
+            "The task changed before dispatch.".into(),
+        ));
+        let mut records = Vec::new();
+        {
+            let draining = drain_plan_workers(&mut workers, |card, result| {
+                records.push((card, result.unwrap().0))
+            });
+            tokio::pin!(draining);
+            tokio::select! {
+                biased;
+                () = &mut draining => panic!("The live worker was discarded"),
+                () = tokio::task::yield_now() => {}
+            }
+            send.send(()).unwrap();
+            draining.await;
+        }
+        assert!(dispatch_result.is_err());
+        assert_eq!(records, vec![("card".into(), "turn_fixture".into())]);
+    }
 }

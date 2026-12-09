@@ -1658,6 +1658,7 @@ mod tests {
             worker_git: None,
             github: None,
             tool_cache: None,
+            shared_tool_cache: None,
         };
         #[cfg(unix)]
         {

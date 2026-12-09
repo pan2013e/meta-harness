@@ -175,6 +175,17 @@ function AppContent() {
   }, [init]);
 
   useEffect(() => {
+    function openLinkedSetting() {
+      if (["#session-guidance", "#project-check-command"].includes(window.location.hash)) {
+        setSettingsOpen(true);
+      }
+    }
+    openLinkedSetting();
+    window.addEventListener("hashchange", openLinkedSetting);
+    return () => window.removeEventListener("hashchange", openLinkedSetting);
+  }, [setSettingsOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || document.querySelector("dialog[open], [aria-modal=true]") ||
           (e.target instanceof Element && e.target.closest(".xterm"))) return;

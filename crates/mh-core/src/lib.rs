@@ -2,6 +2,7 @@ mod access;
 mod chat_image;
 pub mod config;
 pub mod dag;
+pub mod dependency_cache;
 pub mod domain;
 pub mod error;
 pub mod mention;

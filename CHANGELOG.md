@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Report and clean Git-ignored build outputs per managed worktree in Storage & Data.
+- Measure known transcript sizes from separate profiles when the harness omits them.
+
+- Preserve retained private Git stages when deleting a chat, keep resumable checkouts on archive, and expose interrupted Git work in chat actions and Storage & Data.
+- Share download caches across local agent worktrees in a Linux container. Add project isolation, broader opt-in sharing, cache cleanup and copy-on-write seed suggestions.
+- Show separate integration and agent-worktree phases for base updates and explain how Project Memory search entries were selected.
+- Add opt-in retention for recorded orphaned harness conversations, lightweight harness counts and direct navigation to advanced settings.
+
 - Reduce Rust debug artifacts, reuse compiled dependencies in CI, and require sccache for local builds with a capped cache shared across worktrees.
 
 ## 2.1.0

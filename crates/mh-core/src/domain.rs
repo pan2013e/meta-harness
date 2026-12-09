@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum BaseUpdatePhase {
+    Integration,
+    Agents { total: usize },
+    Done,
+}
+
 /// A validated local directory or SSH repository.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -26,6 +34,25 @@ pub struct Project {
     pub ssh_remote_path: Option<String>,
     #[serde(default)]
     pub keep_idle_sessions_up_to_date: bool,
+    #[serde(default)]
+    pub cache_settings: ProjectCacheSettings,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheScope {
+    #[default]
+    Project,
+    Isolated,
+    Global,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProjectCacheSettings {
+    pub scope: CacheScope,
+    pub allow_unverified: bool,
+    pub compiled_outputs: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,6 +590,8 @@ pub struct EpisodicJob {
     pub curated_by: String,
     pub pinned: bool,
     pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -677,6 +706,8 @@ pub struct StorageSummary {
     pub cache_and_orphans_bytes: u64,
     #[serde(default)]
     pub blob_cache_bytes: u64,
+    #[serde(default)]
+    pub shared_dependency_cache_bytes: u64,
     #[serde(default)]
     pub recovered_workspace_bytes: u64,
     #[serde(default)]
@@ -891,6 +922,11 @@ pub enum WsEvent {
     SessionUpdated { session: Session },
     #[serde(rename = "session.base_status")]
     SessionBaseStatus { session_id: String, behind: u32 },
+    #[serde(rename = "session.base_update_progress")]
+    SessionBaseUpdateProgress {
+        session_id: String,
+        phase: BaseUpdatePhase,
+    },
     #[serde(rename = "sketchboard.plan_updated")]
     SketchboardPlanUpdated {
         session_id: String,

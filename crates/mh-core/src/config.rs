@@ -21,6 +21,7 @@ pub struct AppConfig {
 pub struct ServerConfig {
     pub bind: String,
     pub open_browser_on_start: bool,
+    pub shared_dependency_cache_max_gib: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +141,7 @@ impl Default for ServerConfig {
         Self {
             bind: "127.0.0.1:4410".to_string(),
             open_browser_on_start: true,
+            shared_dependency_cache_max_gib: 20,
         }
     }
 }

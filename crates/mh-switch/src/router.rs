@@ -1123,6 +1123,9 @@ impl SwitchEngine {
                 engine.runtime_generation.fetch_add(1, Ordering::Release);
             }
             engine.supervisor.forget_session(&id).await;
+            if let Err(error) = engine.remove_session_tool_cache(&id).await {
+                tracing::warn!(%error, session_id = %id, "Could not remove private dependency caches");
+            }
             result
         })
         .await

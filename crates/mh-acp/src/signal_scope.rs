@@ -243,6 +243,26 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             grant_if_present(&ruleset, directory, rights, &exclude)?;
         }
     }
+    if let Some(cache) = &policy.shared_tool_cache {
+        let root = mh_core::normalize_path(&cache.root)?;
+        if root != cache.root || root.parent() != Some(data.join("worker-caches/shared").as_path())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Invalid shared dependency cache directory.",
+            ));
+        }
+        grant_if_present(
+            &ruleset,
+            &root,
+            if policy.read_only_workspace {
+                READ
+            } else {
+                READ | WRITE
+            },
+            &[],
+        )?;
+    }
     if !policy.read_only_workspace {
         if let Some(cache) = &policy.tool_cache {
             let root = mh_core::normalize_path(cache)?;
@@ -539,6 +559,7 @@ mod tests {
             worker_git: None,
             github: None,
             tool_cache: None,
+            shared_tool_cache: None,
         })
         .unwrap();
         std::thread::scope(|scope| {

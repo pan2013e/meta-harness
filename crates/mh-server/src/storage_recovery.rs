@@ -110,7 +110,7 @@ fn valid_bundle_id(id: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
         && id.rsplit_once('-').is_some_and(|(prefix, suffix)| {
-            (prefix.ends_with("-ignored") || prefix.ends_with("-upper"))
+            (prefix.ends_with("-ignored") || prefix.ends_with("-upper") || prefix.ends_with("-git"))
                 && suffix.len() == 6
                 && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })

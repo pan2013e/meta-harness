@@ -1,6 +1,7 @@
 import { MemoryJobCard } from "./MemoryJobCard";
 import { MemorySuggestions, useMemorySuggestions } from "./MemorySuggestions";
 import { Button } from "../common/Button";
+import { Badge } from "../common/Badge";
 import { Checkbox, Select } from "../common/FormControls";
 import { confirm } from "../common/confirm";
 import { SessionReference } from "../common/SessionReference";
@@ -57,10 +58,19 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<"jobs" | "facts" | "suggested">("facts");
   const [member, setMember] = useState("");
   const [age, setAge] = useState("");
+  const [jobType, setJobType] = useState("all");
   const [selected, setSelected] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
   const cutoff = age ? Date.now() - Number(age) * 86_400_000 : 0;
-  const visibleJobs = memoryJobs.filter(job => (!member || job.member_handle === member) && job.created_at >= cutoff);
+  const visibleJobs = memoryJobs.filter(job => {
+    if ((member && job.member_handle !== member) || job.created_at < cutoff) return false;
+    switch (jobType) {
+      case "pinned": return job.pinned;
+      case "curated": return job.curated_by !== "system";
+      case "recorded": return job.curated_by === "system";
+      default: return true;
+    }
+  });
   const members = [...new Set(memoryJobs.map(job => job.member_handle))].sort();
   const removeJobs = async () => {
     if (!selected.length || deleting) return;
@@ -158,10 +168,12 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                 options={[{ value: "", label: "All members" }, ...members.map(value => ({ value, label: `@${value}` }))]} />
               <Select ariaLabel="Filter jobs by date" value={age} onChange={setAge}
                 options={[{ value: "", label: "Any time" }, { value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "90", label: "Last 90 days" }]} />
+              <Select ariaLabel="Filter jobs by type" value={jobType} onChange={setJobType}
+                options={[{ value: "all", label: "All records" }, { value: "pinned", label: "Pinned" }, { value: "curated", label: "Agent curated" }, { value: "recorded", label: "Automatically recorded" }]} />
               {selected.length > 0 && <Button variant="danger" disabled={deleting} onClick={() => void removeJobs()}>Delete selected</Button>}
             </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
+              <h3 className="text-xs text-ink-muted font-semibold">
                 Recent jobs
               </h3>
               <span className="text-xs text-ink-muted font-mono">
@@ -183,7 +195,8 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       onChange={checked => setSelected(ids => checked ? [...ids, job.id] : ids.filter(id => id !== job.id))} />
                     <div className="min-w-0 flex-1"><MemoryJobCard job={job}
                     sessionLink={job.session_id ? <SessionReference id={job.session_id} /> : undefined}
-                    onChanged={() => void refreshMemory()} /></div>
+                    onChanged={() => void refreshMemory()} />
+                    {query && job.recall_reason && <p className="mt-1 text-xs text-ink-muted">{job.recall_reason}</p>}</div>
                   </div>
                 ))}
               </div>
@@ -192,8 +205,8 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
 
           {/* Pinned Facts */}
           {tab === "facts" && <section className="space-y-2.5 pt-3 border-t border-line">
-            <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
-              Pinned Architecture & Rules
+            <h3 className="text-xs text-ink-muted font-semibold">
+              Project facts
             </h3>
 
             {activeProjectId && (
@@ -251,10 +264,8 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                   className="rounded-xl border border-line bg-inset p-3 flex items-start justify-between gap-2"
                 >
                   <div className="space-y-1">
-                    <span className="text-2xs uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
-                      {f.category}
-                    </span>
-                    <span className="select-text text-ink">{f.summary}</span>
+                    <Badge tone="brand">{f.category.charAt(0).toUpperCase() + f.category.slice(1).replaceAll("_", " ")}</Badge>
+                    <span className="ml-2 select-text text-ink">{f.summary}</span>
                   </div>
                   {activeProjectId && (
                     <div className="flex shrink-0 gap-1">

@@ -977,7 +977,8 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
 
     // 21. Settings -> Storage & Data
     await settingsDialog.getByRole("button", { name: "Storage & Data", exact: true }).click();
-    await page.waitForTimeout(350);
+    const outputInventory = settingsDialog.getByRole("region", { name: "Build outputs", exact: true });
+    await outputInventory.getByText(/^Build outputs ·/).waitFor();
     await take(
       page,
       "21-settings-storage.png",

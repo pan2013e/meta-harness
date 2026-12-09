@@ -25,7 +25,8 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
   const project = useAppStore((state) => state.projects.find((item) => item.id === session.project_id));
   const minHops = Math.min(2, session.max_hops);
   const maxHops = Math.max(16, session.max_hops);
-  const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch">>) => {
+  const update = async (change: Partial<Pick<Session, "guidance_mode" | "permission_policy" | "confirm_before_dispatch" |
+    "max_hops" | "workspace_backend_override" | "check_command_override">>) => {
     setSaving(true);
     try {
       const result = await api.patchSession(session.id, change);
@@ -38,9 +39,14 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
   };
 
   if (advanced) return <>
-    <AdvancedSettings section="session" count={session.isolation_mode === "worktree_per_member" ? 4 : 2}
+    <AdvancedSettings section="session" focusField="session-guidance" count={session.isolation_mode === "worktree_per_member" ? 4 : 2}
       changed={Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== 6) + Number(!!session.workspace_backend_override) + Number(session.check_command_override != null)}
-      reset={() => { onHopsChange(6); void update({ guidance_mode: "queue" }); }}>
+      reset={() => void update({
+        guidance_mode: "queue", max_hops: 6,
+        ...(session.isolation_mode === "worktree_per_member" && {
+          workspace_backend_override: null, check_command_override: null,
+        }),
+      })}>
       <div className="grid gap-2 sm:grid-cols-2 sm:items-center">
         <label htmlFor="session-guidance">Direct guidance <HelpBubble topic="Direct guidance">Choose how messages beginning with a busy agent’s handle are delivered.</HelpBubble></label>
         <Select id="session-guidance" disabled={saving} value={session.guidance_mode ?? "queue"} options={guidanceOptions}

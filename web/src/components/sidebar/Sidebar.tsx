@@ -1,3 +1,4 @@
+import { History } from "lucide-react";
 import { IconButton } from "../common/IconButton";
 import { Badge } from "../common/Badge";
 import { confirm } from "../common/confirm";
@@ -49,6 +50,8 @@ const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane })
 function SshBadge() {
   return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-2xs text-brand-ink">SSH</span>;
 }
+
+const InterruptedGitDialog = lazy(() => import("../modals/InterruptedGitDialog").then(module => ({ default: module.InterruptedGitDialog })));
 
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
@@ -111,6 +114,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const pushingProject = useProjectPush(state => activeProjectId != null && state.pending.has(activeProjectId));
   const pushProject = useProjectPush(state => state.push);
 
+  const [interrupted, setInterrupted] = useState<{ id: string; archived: boolean } | null>(null);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -259,22 +263,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             Meta-Harness
           </h1>
         </div>
-        <button
-          type="button"
-          ref={collapseButton}
-          title={drawer ? "Close sidebar" : "Collapse sidebar (Ctrl+B)"}
-          aria-label={drawer ? "Close sidebar" : "Collapse sidebar"}
-          onClick={onClose ?? toggleSidebar}
-          className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-hover hover:text-ink"
-        >
-          <PanelLeftClose className="w-3.5 h-3.5" />
-        </button>
+        <IconButton ref={collapseButton} icon={PanelLeftClose}
+          label={drawer ? "Close sidebar" : "Collapse sidebar"}
+          tooltip={drawer ? "Close sidebar" : "Collapse sidebar (Ctrl+B)"}
+          onClick={onClose ?? toggleSidebar} size="sm" />
       </div>
 
       {/* Project Switcher */}
       <div className="shrink-0 space-y-2 border-b border-line p-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs uppercase tracking-wider font-semibold text-ink-muted">
+          <span className="text-xs font-semibold text-ink-muted">
             Project
           </span>
           <div className="flex items-center gap-1">
@@ -438,7 +436,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             size="sm"
             inputRef={filterInput}
             ariaLabel="Filter sessions"
-            placeholder="Filter sessions"
+            placeholder="Filter chats"
             value={sessionFilter}
             onChange={setSessionFilter}
             className="min-w-0 flex-1"
@@ -592,6 +590,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 
       </div>}
       <WorkspaceMenu />
+      {interrupted && <Suspense fallback={null}><InterruptedGitDialog session={interrupted.id} archived={interrupted.archived} onClose={() => setInterrupted(null)} /></Suspense>}
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}
@@ -603,9 +602,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             { label: "Export Markdown", icon: Download, action: () => runSessionAction(
               saveGeneratedFile("meta-harness-session.md", () => api.exportSession(contextTarget.id, "markdown"))) },
             {
-              label: "Copy Session ID", icon: Copy,
+              label: "Copy session ID", icon: Copy,
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
             },
+            ...(contextTarget.isolation_mode === "worktree_per_member" ? [{
+              label: "Interrupted Git work", icon: History,
+              action: () => setInterrupted({ id: contextTarget.id, archived: contextTarget.archived_at != null }),
+            }] : []),
             { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
             ...(contextTarget.archived_at == null && contextTarget.project_id && contextTarget.isolation_mode === "worktree_per_member" ? [{
               label: "Fork chat",

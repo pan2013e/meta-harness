@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
@@ -31,6 +32,7 @@ import { GlobalPersonas } from "./GlobalPersonas";
 import { MemberAccessEditor } from "../common/AccessScopeFields";
 import { SettingsNavigation, settingsSectionLabel } from "./SettingsNavigation";
 import { SettingsBackup } from "./SettingsBackup";
+import { BuildOutputSettings } from "./BuildOutputSettings";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
 import { ProblemReport } from "./ProblemReport";
@@ -48,8 +50,21 @@ import { LoadingRows } from "../common/LoadingRows";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { version } from "../../../package.json";
 
+const InterruptedGit = lazy(() => import("./InterruptedGit").then(module => ({ default: module.InterruptedGit })));
 const JobsSettings = lazy(() => import("./JobsSettings").then(module => ({ default: module.JobsSettings })));
 const BackgroundTaskSettings = lazy(() => import("./BackgroundTaskSettings").then(module => ({ default: module.BackgroundTaskSettings })));
+function HarnessConversationLink({ adapter, onOpen }: { adapter: string; onOpen: () => void }) {
+  const [count, setCount] = useState<number>();
+  useEffect(() => {
+    const request = new AbortController();
+    void api.harnessConversationSummary(adapter, request.signal).then(result => {
+      if (!request.signal.aborted) setCount(result.count);
+    }).catch(() => undefined);
+    return () => request.abort();
+  }, [adapter]);
+  return <Button size="sm" variant="ghost" onClick={onOpen}>Conversations{count !== undefined && (" · " + count)}</Button>;
+}
+
 const HarnessConversations = lazy(() => import("./HarnessConversations").then(module => ({ default: module.HarnessConversations })));
 
 function formatBytes(bytes: number): string {
@@ -66,13 +81,26 @@ function formatBytes(bytes: number): string {
 
 export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
   const remote = useAppStore((state) => state.remoteAccess);
+  const [conversationHarness, setConversationHarness] = useState<string | null>(null);
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
+  const [mobileDetail, setMobileDetail] = useState(false);
+  useEffect(() => {
+    const activate = () => {
+      const field = window.location.hash.slice(1);
+      if (field === "session-guidance" || field === "project-check-command") {
+        setSection("session");
+        setMobileDetail(true);
+      }
+    };
+    activate();
+    window.addEventListener("hashchange", activate);
+    return () => window.removeEventListener("hashchange", activate);
+  }, [setSection]);
   const [showLicenses, setShowLicenses] = useState(false);
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const page = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const [mobileDetail, setMobileDetail] = useState(false);
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
@@ -185,6 +213,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
   const closeSettings = () => {
     if (hopDraft && hopTimer.current !== undefined) saveHops(hopDraft);
+    if (["#project-check-command", "#session-guidance"].includes(window.location.hash)) {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
     onClose();
   };
   const maxHops = hopDraft && hopDraft.id === activeSession?.id ? hopDraft.value : activeSession?.max_hops;
@@ -457,7 +488,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 <SettingsBackup />
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="settings-heading">
-                    Disk Usage &amp; Cleanup
+                    Disk usage and cleanup
                   </h2>
                   <button
                     type="button"
@@ -478,7 +509,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     <div className="rounded-lg border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
                       <div>
                         <div className="text-xs text-ink-muted">
-                          Total Meta-Harness Storage
+                          Total Meta-Harness storage
                         </div>
                         <div className="text-xl font-semibold font-mono text-ink mt-0.5">
                           {formatBytes(storageSummary.total_bytes)}
@@ -494,6 +525,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                     </div>
 
+                    {storageSummary.shared_dependency_cache_bytes !== undefined && <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Shared dependency caches · {formatBytes(storageSummary.shared_dependency_cache_bytes)}</span>
+                      <Button size="sm" disabled={!storageSummary.shared_dependency_cache_bytes} onClick={async () => {
+                        if (await confirm({ title: "Clean shared dependency caches?", body: "Packages will be downloaded again on the next build.", confirmLabel: "Clean dependency caches", tone: "default" })) {
+                          try { await api.cleanDependencyCaches(); void loadStorage(); } catch (error) { reportInAppError(error); }
+                        }
+                      }}>Clean dependency caches</Button>
+                    </div>}
+                    <BuildOutputSettings formatBytes={formatBytes} onCleaned={() => void loadStorage()} />
                     {storageSummary.accounting_incomplete && (
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
@@ -511,7 +551,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </button>
 
                     </div>
-                    <AdvancedSettings section="storage" count={4}>
+                    <AdvancedSettings section="storage" count={5}>
+                    {activeSession?.isolation_mode === "worktree_per_member" && <Disclosure label="Interrupted Git work in this chat">
+                      <Suspense fallback={<LoadingRows label="Loading interrupted Git work" rows={2} />}><InterruptedGit key={activeSession.id} session={activeSession.id} archived={activeSession.archived_at != null} onNavigate={closeSettings} /></Suspense>
+                    </Disclosure>}
                   <section aria-label="Harness conversations" className="settings-card space-y-2">
                     <h3 className="settings-heading">Harness conversations</h3>
                     <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
@@ -521,7 +564,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   </section>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <div className="rounded-lg border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-xs">SQLite Database &amp; WAL</div>
+                        <div className="text-ink-muted text-xs">SQLite database and WAL</div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.database_bytes)}
                         </div>
@@ -536,7 +579,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                       <div className="rounded-lg border border-line bg-inset p-3">
                         <div className="text-ink-muted text-xs">
-                          Standalone Sessions ({storageSummary.standalone_count})
+                          Standalone sessions ({storageSummary.standalone_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.standalone_workspaces_bytes)}
@@ -544,7 +587,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                       <div className="rounded-lg border border-line bg-inset p-3">
                         <div className="text-ink-muted text-xs">
-                          Archived Sessions ({storageSummary.archived_sessions_count})
+                          Archived sessions ({storageSummary.archived_sessions_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.archived_bytes)}
@@ -630,7 +673,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       >
                         <Archive className="w-3.5 h-3.5" />
                         <span>
-                          Delete Archived Sessions ({storageSummary.archived_sessions_count})
+                          Delete archived sessions ({storageSummary.archived_sessions_count})
                         </span>
                       </button>
                     {confirmArchivedDelete && (
@@ -910,7 +953,21 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           onRetry={() => void retryAdapterCatalogs()}
                           onChange={(values) => void handleDefaultChange(probe.adapter_id, values)}
                         />
-                        <AdvancedSettings section={`harness.${probe.adapter_id}`} count={4} changed={Number(!!adapter?.profile_dir)}>
+                        {adapter?.enabled && <HarnessConversationLink adapter={probe.adapter_id} onOpen={() => setConversationHarness(probe.adapter_id)} />}
+                        <AdvancedSettings reveal={conversationHarness === probe.adapter_id} section={`harness.${probe.adapter_id}`} count={4}
+                          changed={Number(!!adapter?.profile_dir) + Number(quota?.source === "user_calibrated")}
+                          reset={quota?.source === "user_calibrated" || (adapter?.profile_dir && savedProfiles.includes(probe.adapter_id)) ? () => {
+                            void (async () => {
+                              const app = useAppStore.getState();
+                              if (quota?.source === "user_calibrated") {
+                                const { quota: updated } = await api.updateQuota(probe.adapter_id, { manual_5h_pct: null, manual_weekly_pct: null, plan_label: null });
+                                app.handleWsEvent({ type: "quota.updated", snapshot: updated });
+                              }
+                              if (adapter?.profile_dir && savedProfiles.includes(probe.adapter_id)) {
+                                await app.selectHarnessProfile(probe.adapter_id, "default");
+                              }
+                            })().catch(reportInAppError);
+                          } : undefined}>
                             {adapter?.profile_dir && <ProfilePath path={adapter.profile_dir} />}
                             {identityDetails.length > 0 && (
                               <p
@@ -930,9 +987,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             )}
                           {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
                           {adapter?.enabled && <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
-                            <HarnessConversations adapter={probe.adapter_id} name={adapter.display_name} />
+                            <HarnessConversations key={probe.adapter_id + String(conversationHarness === probe.adapter_id)} adapter={probe.adapter_id} name={adapter.display_name}
+                              openInitially={conversationHarness === probe.adapter_id} onCloseManager={() => setConversationHarness(null)} />
                           </Suspense>}
-                          {quota && <QuotaControls key={probe.adapter_id} quota={quota} />}
+                          {quota && <QuotaControls key={probe.adapter_id + quota.source} quota={quota} />}
                           {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
                         </AdvancedSettings>
                       </section>

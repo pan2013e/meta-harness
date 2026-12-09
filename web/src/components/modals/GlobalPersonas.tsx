@@ -1,3 +1,4 @@
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { EmptyState } from "../common/EmptyState";
 import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
@@ -203,4 +204,3 @@ export function GlobalPersonas() {
     </section>
   );
 }
-import { AdvancedSettings } from "../common/AdvancedSettings";

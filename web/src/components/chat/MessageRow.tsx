@@ -1,4 +1,5 @@
 import { IconButton } from "../common/IconButton";
+import { Tooltip } from "../common/Tooltip";
 import { LongPressArea } from "../common/LongPressArea";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -428,14 +429,14 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           </LongPressArea>
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
             {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-              <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
-                aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
+              <Tooltip text={copied ? "Copied" : "Copy"}><button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
+                aria-label={copied ? "Message copied" : "Copy your message"}>
                 {copied ? <Check size={13} className="text-pos" /> : <Copy size={13} />}
-              </button>
-              {onReply && <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" aria-label="Re-run message"
-                title="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content, false, message.session_id)}>
+              </button></Tooltip>
+              {onReply && <Tooltip text="Prefill composer with this message"><button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" aria-label="Re-run message"
+                onClick={() => chatStore.getState().insertComposerText(message.content, false, message.session_id)}>
                 <RotateCcw size={13} />
-              </button>}
+              </button></Tooltip>}
             </div>}
             {messageMenuButton}
             <span>{time}</span>
@@ -512,19 +513,19 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           {!outcome && messageMenuButton}
           {finalResponse && (
             <div aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
-              <button type="button" aria-label="Copy message as Markdown" title="Copy Markdown"
+              <Tooltip text="Copy Markdown"><button type="button" aria-label="Copy message as Markdown"
                 className="rounded p-1.5 hover:bg-hover hover:text-ink"
                 onClick={copyMessage}>
                 {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
-              </button>
-              {onForkPoint && <button type="button" aria-label="Fork chat from this message" title="Fork from here"
+              </button></Tooltip>
+              {onForkPoint && <Tooltip text="Fork from here"><button type="button" aria-label="Fork chat from this message"
                 className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onForkPoint(message.seq)}>
                 <GitFork className="h-4 w-4" />
-              </button>}
-              {onReply && <button type="button" aria-label={`Reply to @${message.sender_id}`} title={`Reply to @${message.sender_id}`}
+              </button></Tooltip>}
+              {onReply && <Tooltip text={`Reply to @${message.sender_id}`}><button type="button" aria-label={`Reply to @${message.sender_id}`}
                 className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onReply(message.sender_id)}>
                 <Reply className="h-4 w-4" />
-              </button>}
+              </button></Tooltip>}
             </div>
           )}
         </div>

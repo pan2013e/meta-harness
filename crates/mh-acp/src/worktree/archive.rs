@@ -89,6 +89,7 @@ async fn cleanup_local(
     let result = async {
         let mut prepared = Vec::new();
         let mut locations = Vec::new();
+        let mut retained_checkouts = false;
         for path in managed {
             if virtual_worktrees::workspace(&path).is_none() {
                 match tokio::fs::symlink_metadata(&path).await {
@@ -100,18 +101,30 @@ async fn cleanup_local(
                 }
             }
             let verified = verify_managed_checkout(repo, &path).await?;
-            if pending_worker_stage(&verified, data_dir).await? {
-                return Err(AcpError::Git(format!("The checkout at {} has retained private Git work. Resume or recover that work before removing the checkout.", path.display())));
+            let stages = worker_git::pending_stages(&verified, data_dir)?;
+            if matches!(intent, CleanupIntent::Archive(_)) && !stages.is_empty() {
+                // Keep the registered checkout, its index and its baseline for an explicit resume.
+                retained_checkouts = true;
+                locations.push(format!(
+                    "Retained interrupted Git work for {}. Restore the chat to review it.",
+                    path.display()
+                ));
+                continue;
             }
             if virtual_worktrees::workspace(&path).is_none()
                 && let Some(marker) = virtual_worktrees::marker(&path)
-                && tokio::fs::symlink_metadata(marker).await.is_ok_and(|info| info.is_file())
+                && tokio::fs::symlink_metadata(marker)
+                    .await
+                    .is_ok_and(|info| info.is_file())
             {
                 virtual_worktrees::mount_for_recovery(repo, &verified, data_dir).await?;
                 temporary_mounts.push(path.clone());
             }
             if super::worktree_has_merge(&path).await? || unfinished_operation(&verified).await? {
-                return Err(AcpError::Git(format!("Finish the Git operation in {} before removing that checkout.", path.display())));
+                return Err(AcpError::Git(format!(
+                    "Finish the Git operation in {} before removing that checkout.",
+                    path.display()
+                )));
             }
             if let CleanupIntent::Archive(title) = intent
                 && verified.is_managed_head()
@@ -125,20 +138,35 @@ async fn cleanup_local(
             {
                 locations.push(location);
             }
-            if virtual_worktrees::workspace(&path).is_some_and(|view| !view.dirty_paths().is_empty()) {
+            if virtual_worktrees::workspace(&path)
+                .is_some_and(|view| !view.dirty_paths().is_empty())
+            {
                 locations.push(preserve_upper(&path, data_dir, session, verified.head()).await?);
             }
-            prepared.push(verify_managed_checkout(repo, &path).await?);
+            prepared.push((verify_managed_checkout(repo, &path).await?, stages));
         }
-        for original in &prepared {
+        for (original, stages) in &prepared {
             let path = original.checkout();
             let _lock = virtual_worktrees::lock_checkout(path).await?;
             let verified = verify_managed_checkout(repo, path).await?;
             if verified.head() != original.head()
                 || verified.attached_ref() != original.attached_ref()
-                || pending_worker_stage(&verified, data_dir).await?
+                || worker_git::pending_stages(&verified, data_dir)? != *stages
             {
-                return Err(AcpError::Git(format!("Checkout {} changed during recovery. Retry cleanup.", path.display())));
+                return Err(AcpError::Git(format!(
+                    "Checkout {} changed during recovery. Retry cleanup.",
+                    path.display()
+                )));
+            }
+            for stage in stages {
+                let saved = worker_git::preserve_stage(stage, &verified, data_dir, session).await?;
+                locations.push(format!(
+                    "Preserved interrupted Git work at {}.",
+                    saved.display()
+                ));
+            }
+            for stage in stages {
+                worker_git::remove_exported_stage(stage, &verified)?;
             }
             virtual_worktrees::unmount(path).await?;
             let path_arg = dunce::simplified(path).to_string_lossy();
@@ -146,12 +174,14 @@ async fn cleanup_local(
             virtual_worktrees::discard_new_backing(path).await?;
         }
         if only.is_none()
+            && !retained_checkouts
             && let Some(warning) = tidy_session_directory(repo, session).await?
         {
             locations.push(warning);
         }
         Ok(locations)
-    }.await;
+    }
+    .await;
     finish_temporary_mounts(result, temporary_mounts, async |path| {
         if virtual_worktrees::workspace(&path).is_some() {
             virtual_worktrees::unmount(&path).await?;
@@ -187,7 +217,7 @@ pub async fn pending_worker_stage(
         .map_err(io::Error::other)?
 }
 
-async fn unfinished_operation(verified: &VerifiedCheckout) -> Result<bool, AcpError> {
+pub(super) async fn unfinished_operation(verified: &VerifiedCheckout) -> Result<bool, AcpError> {
     let git_dir = verified.git_dir().to_owned();
     Ok(tokio::task::spawn_blocking(move || -> io::Result<bool> {
         for marker in [
@@ -493,7 +523,10 @@ fn copy_private(input: &mut std::fs::File, target: &Path) -> io::Result<()> {
     output.sync_all()
 }
 
-fn recovery_storage(data_dir: &Path, prefix: &str) -> io::Result<(tempfile::TempDir, PathBuf)> {
+pub(super) fn recovery_storage(
+    data_dir: &Path,
+    prefix: &str,
+) -> io::Result<(tempfile::TempDir, PathBuf)> {
     let data = mh_core::normalize_for_create(data_dir)?;
     let root = data.join("workspace-recovery");
     mh_core::scoped_file::create_dir_all(&root).map_err(|error| {
@@ -511,7 +544,7 @@ fn recovery_storage(data_dir: &Path, prefix: &str) -> io::Result<(tempfile::Temp
     Ok((backup, data))
 }
 
-fn publish_recovery(backup: tempfile::TempDir) -> io::Result<PathBuf> {
+pub(super) fn publish_recovery(backup: tempfile::TempDir) -> io::Result<PathBuf> {
     let path = backup.path();
     let name = path
         .file_name()

@@ -76,6 +76,7 @@ async fn owner_base_update_checks_the_observed_head_and_excludes_base_files_from
     assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
     assert!(!path.join("from-base.txt").exists());
 
+    let mut events = engine.events_tx.subscribe();
     let updated: Value = http
         .post(&update_url)
         .json(&json!({"expected_base_head": new_base}))
@@ -89,6 +90,22 @@ async fn owner_base_update_checks_the_observed_head_and_excludes_base_files_from
         .unwrap();
     assert_eq!(updated["behind"], 0);
     assert_eq!(updated["baseline_sha"], new_base);
+    let mut phases = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let mh_core::WsEvent::SessionBaseUpdateProgress { session_id, phase } = event
+            && session_id == id
+        {
+            phases.push(serde_json::to_value(phase).unwrap());
+        }
+    }
+    assert_eq!(
+        phases,
+        vec![
+            json!({"step":"integration"}),
+            json!({"step":"agents","total":1}),
+            json!({"step":"done"})
+        ]
+    );
     assert_eq!(
         new_base,
         recovery_fixture_git(&path, &["rev-parse", "HEAD"]).await

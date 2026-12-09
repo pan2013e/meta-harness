@@ -619,6 +619,24 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound(format!("message {id}")))
     }
 
+    pub fn turn_reply_pointer(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Option<(String, i64)>, StoreError> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT id, seq FROM messages
+             WHERE session_id = ?1 AND turn_id = ?2 AND sender_kind IN ('member', 'orchestrator')
+               AND kind = 'text'
+             ORDER BY seq DESC LIMIT 1",
+                params![session_id, turn_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
+
     pub fn list_resolved_turn_questions(
         &self,
         session_id: &str,

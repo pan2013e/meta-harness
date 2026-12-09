@@ -23,8 +23,8 @@ function sizeLabel(bytes: number) {
   return `${Math.round(bytes / 1024 ** scale * 10) / 10} ${units[scale]}`;
 }
 
-export function HarnessConversations({ adapter, name, openInitially = false, showName = false }: {
-  adapter: string; name: string; openInitially?: boolean; showName?: boolean;
+export function HarnessConversations({ adapter, name, openInitially = false, showName = false, onCloseManager }: {
+  adapter: string; name: string; openInitially?: boolean; showName?: boolean; onCloseManager?: () => void;
 }) {
   const [open, setOpen] = useState(openInitially);
   const [showExternal, setShowExternal] = useState(false);
@@ -97,10 +97,10 @@ export function HarnessConversations({ adapter, name, openInitially = false, sho
 
   const rows = (page?.conversations ?? []).filter(row => !filter || row.kind === filter);
   const selected = (page?.conversations ?? []).filter(row => selection.includes(row.id));
-  const setRetention = async (oneOff: boolean) => {
+  const setRetention = async (change: Partial<HarnessConversationPage["retention"]>) => {
     if (!page) return;
     try {
-      const retention = await api.saveHarnessConversationRetention(adapter, { ...page.retention, one_off: oneOff });
+      const retention = await api.saveHarnessConversationRetention(adapter, { ...page.retention, ...change });
       setPage(current => current && ({ ...current, retention }));
     } catch (error) { setError(String(error)); }
   };
@@ -109,18 +109,24 @@ export function HarnessConversations({ adapter, name, openInitially = false, sho
       <span>{showName ? name : "Conversations"} {page && `· ${count} · ${page.total_size ? sizeLabel(page.total_size) : "—"} · ${cleanable.length} can be cleaned up`}</span>
       <Button size="sm" icon={HardDrive} aria-label={`Manage ${name} conversations`} onClick={openManager}>Manage</Button>
     </div>
-    {open && <ModalDialog label={`${name} conversations and storage`} onClose={() => setOpen(false)}
+    {open && <ModalDialog label={`${name} conversations and storage`} onClose={() => { setOpen(false); onCloseManager?.(); }}
       presentation="mobile-sheet" className="flex max-w-3xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl max-sm:h-[90dvh]">
       <header className="flex items-center justify-between gap-2 border-b border-line p-4">
         <h2 className="text-lg font-semibold">{name} conversations</h2>
-        <div className="dialog-actions"><IconButton icon={X} label="Close" onClick={() => setOpen(false)} /></div>
+        <div className="dialog-actions"><IconButton icon={X} label="Close" onClick={() => { setOpen(false); onCloseManager?.(); }} /></div>
       </header>
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
         {page && <div className="flex items-start justify-between gap-2 text-sm">
           <div><p>Automatically clean up one-off conversations</p>
             <p className="text-xs text-ink-muted">Retry any one-off conversations still present after one day.</p></div>
           <Switch ariaLabel="Automatically clean up one-off conversations" checked={page.retention.one_off}
-            onChange={value => void setRetention(value)} />
+            onChange={value => void setRetention({ one_off: value })} />
+        </div>}
+        {page && <div className="flex items-start justify-between gap-2 text-sm">
+          <div><p>Automatically clean up orphaned conversations</p>
+            <p className="text-xs text-ink-muted">Delete recorded orphaned conversations after 30 days.</p></div>
+          <Switch ariaLabel="Automatically clean up orphaned conversations" checked={page.retention.orphaned ?? false}
+            onChange={value => void setRetention({ orphaned: value })} />
         </div>}
         {page?.default_profile && <div className="flex items-center justify-between gap-2 text-sm">
           Show conversations from outside Meta-Harness

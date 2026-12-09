@@ -2,9 +2,9 @@
 //! Only the backend holds the launch socket. A separate subreaper owns the launcher
 //! and any detached descendants so closing the scope still tears down the whole tree.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
-    fs,
+    fs::{self, File},
     io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
@@ -43,6 +43,7 @@ pub struct WorkerScope(
     OwnedFd,
     Arc<Mutex<HashSet<PathBuf>>>,
     tokio::sync::watch::Receiver<bool>,
+    Arc<Mutex<HashMap<PathBuf, File>>>,
 );
 
 #[doc(hidden)]
@@ -119,8 +120,12 @@ impl WorkerScope {
         let mut child = command.spawn()?;
         let stages = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
         let cleanup = Arc::clone(&stages);
+        let cache_locks = Arc::new(Mutex::new(HashMap::new()));
+        let active_cache_locks = Arc::clone(&cache_locks);
         let (exit, completed) = tokio::sync::watch::channel(false);
         tokio::spawn(async move {
+            // Keep the leases through supervisor exit and reaping of detached children.
+            let _active_cache_locks = active_cache_locks;
             if let Ok(status) = child.wait().await {
                 let stages = {
                     let mut stages = cleanup.lock().unwrap_or_else(PoisonError::into_inner);
@@ -138,7 +143,7 @@ impl WorkerScope {
                 }
             }
         });
-        Ok(Self(backend, stages, completed))
+        Ok(Self(backend, stages, completed, cache_locks))
     }
 
     pub(crate) fn close(&self) {
@@ -187,6 +192,15 @@ impl WorkerScope {
         extra_env: &[(String, String)],
         fs_isolation: Option<&crate::FsIsolationPolicy>,
     ) -> io::Result<ScopedIo> {
+        if let Some(policy) = fs_isolation.filter(|policy| policy.shared_tool_cache.is_some()) {
+            let data = mh_core::normalize_path(&policy.data_dir)?;
+            let mut locks = self.3.lock().unwrap_or_else(PoisonError::into_inner);
+            if let std::collections::hash_map::Entry::Vacant(entry) = locks.entry(data.clone()) {
+                let lock = mh_core::dependency_cache::open_shared_cache_lock(&data)?;
+                lock.try_lock_shared().map_err(io::Error::from)?;
+                entry.insert(lock);
+            }
+        }
         let (stdin, child_in) = stream_pair()?;
         let (stdout, child_out) = stream_pair()?;
         let (stderr, child_err) = stream_pair()?;
@@ -390,6 +404,7 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
             return None;
         }
     };
+    let has_uv_lock = PathBuf::from(&request.cwd).join("uv.lock").is_file();
     let mut command = std::process::Command::new(request.program);
     if request.fs_isolation.is_some() {
         crate::worker_process::apply_scoped_env_allowlist(&mut command);
@@ -448,8 +463,51 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
                 .env("CARGO_HOME", cache.join("cargo"))
                 .env("npm_config_cache", cache.join("npm"))
                 .env("NPM_CONFIG_CACHE", cache.join("npm"))
-                .env("npm_config_userconfig", "/dev/null")
-                .env("NPM_CONFIG_USERCONFIG", "/dev/null");
+                .env("npm_config_userconfig", cache.join("npmrc"))
+                .env("NPM_CONFIG_USERCONFIG", cache.join("npmrc"))
+                .env("PIP_CONFIG_FILE", cache.join("pip.conf"))
+                .env("NETRC", cache.join("netrc"))
+                .env("GRADLE_USER_HOME", cache.join("gradle"))
+                .env("MAVEN_USER_HOME", cache.join("maven"))
+                .env("DOTNET_CLI_HOME", cache.join("dotnet"))
+                .env("BUNDLE_USER_HOME", cache.join("bundle"));
+            if policy.shared_tool_cache.is_some() {
+                command.env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never");
+            }
+            for item in mh_core::dependency_cache::DEPENDENCY_CACHES {
+                let root = policy
+                    .shared_tool_cache
+                    .as_ref()
+                    .filter(|shared| item.share_for_checkout(shared.unverified, has_uv_lock))
+                    .map_or(cache, |shared| &shared.root);
+                for variable in item.environment {
+                    command.env(variable, root.join(item.directory));
+                }
+            }
+            if let Some(shared) = policy
+                .shared_tool_cache
+                .as_ref()
+                .filter(|shared| shared.compiled)
+            {
+                command
+                    .env("RUSTC_WRAPPER", "sccache")
+                    .env("SCCACHE_DIR", shared.root.join("sccache"))
+                    .env("SCCACHE_SERVER_UDS", shared.root.join("sccache.sock"))
+                    .env("SCCACHE_CACHE_SIZE", "5G")
+                    .env("GOCACHE", shared.root.join("go-build"))
+                    .env("CCACHE_DIR", shared.root.join("ccache"));
+            }
+        }
+        if policy.tool_cache.is_none()
+            && let Some(shared) = &policy.shared_tool_cache
+        {
+            for item in mh_core::dependency_cache::DEPENDENCY_CACHES {
+                if item.share_for_checkout(shared.unverified, has_uv_lock) {
+                    for variable in item.environment {
+                        command.env(variable, shared.root.join(item.directory));
+                    }
+                }
+            }
         }
     }
     command.process_group(0);

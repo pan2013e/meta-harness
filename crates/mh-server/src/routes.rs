@@ -3,6 +3,8 @@ use adapter_catalog::AdapterListQuery;
 pub use adapter_catalog::list_adapters;
 mod project_push;
 pub use project_push::{git_push_project, project_upstream_counts};
+pub(crate) mod build_outputs;
+pub(crate) mod interrupted_git;
 pub(crate) mod session_base;
 mod workspace_file_save;
 pub use workspace_file_save::save_workspace_file;
@@ -1884,6 +1886,7 @@ pub struct PatchProjectRequest {
     pub cow_seed_dirs: Option<Vec<String>>,
     pub workspace_backend: Option<mh_core::WorkspaceBackendKind>,
     pub keep_idle_sessions_up_to_date: Option<bool>,
+    pub cache_settings: Option<mh_core::ProjectCacheSettings>,
 }
 
 pub async fn vfs_status() -> Json<Value> {
@@ -1923,6 +1926,28 @@ fn validate_check_command(
         ));
     }
     Ok(command.map(|command| command.map(|command| command.trim().to_owned())))
+}
+
+pub async fn project_seed_suggestions(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Vec<&'static str>> {
+    let project = state
+        .switch
+        .store
+        .get_project(&id)
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    if project.kind == mh_core::ProjectKind::Ssh {
+        return Ok(Json(Vec::new()));
+    }
+    let root = state
+        .switch
+        .project_workspace_root(&project)
+        .map_err(map_switch_err)?;
+    Ok(Json(mh_core::dependency_cache::seed_directory_suggestions(
+        &root,
+    )))
 }
 
 pub async fn patch_project(
@@ -1968,6 +1993,7 @@ pub async fn patch_project(
                 cow_seed_dirs,
                 workspace_backend: body.workspace_backend,
                 keep_idle_sessions_up_to_date: body.keep_idle_sessions_up_to_date,
+                cache_settings: body.cache_settings,
             },
         )
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -4505,8 +4531,15 @@ pub async fn delete_project_fact(
 }
 
 #[derive(Debug, Deserialize)]
-pub struct PatchJobRequest {
-    pub pinned: bool,
+#[serde(untagged)]
+pub enum PatchJobRequest {
+    Pin {
+        pinned: bool,
+    },
+    Edit {
+        previous_summary: String,
+        summary: String,
+    },
 }
 
 pub async fn patch_memory_job(
@@ -4514,11 +4547,16 @@ pub async fn patch_memory_job(
     AxumPath(job_id): AxumPath<String>,
     Json(body): Json<PatchJobRequest>,
 ) -> ApiResult<Value> {
-    state
-        .switch
-        .store
-        .set_job_pinned(&job_id, body.pinned)
-        .map_err(|e| err_resp(StatusCode::NOT_FOUND, e.to_string()))?;
+    let store = &state.switch.store;
+    match body {
+        PatchJobRequest::Pin { pinned } => store.set_job_pinned(&job_id, pinned),
+        PatchJobRequest::Edit {
+            previous_summary,
+            summary,
+        } => store.edit_job_summary(&job_id, &previous_summary, &summary),
+    }
+    .map_err(SwitchError::from)
+    .map_err(map_switch_err)?;
     Ok(Json(json!({ "updated": true })))
 }
 
@@ -4834,6 +4872,11 @@ fn scan_storage(
         archived_bytes,
         cache_and_orphans_bytes,
         blob_cache_bytes,
+        shared_dependency_cache_bytes: if scan == StorageScan::Archived {
+            0
+        } else {
+            switch.shared_dependency_cache_bytes()?
+        },
         recovered_workspace_bytes: recovered_quick_bytes,
         workspace_recovery_bytes,
         workspace_recovery_bundles,
@@ -4885,6 +4928,15 @@ fn is_managed_workspace_name(name: &str, standalone: bool) -> bool {
 #[derive(Debug, Deserialize)]
 pub struct CleanupStorageRequest {
     pub action: String,
+}
+
+pub async fn clean_dependency_caches(State(state): State<AppState>) -> ApiResult<Value> {
+    state
+        .switch
+        .clean_shared_dependency_caches()
+        .await
+        .map_err(map_switch_err)?;
+    Ok(Json(json!({"cleaned": true})))
 }
 
 pub async fn cleanup_storage_handler(

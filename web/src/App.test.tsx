@@ -3620,7 +3620,7 @@ describe("UI primitives", () => {
 
     await waitFor(() => {
       expect(screen.getByText("5.06 MB")).toBeTruthy();
-      expect(screen.getByText("Archived Sessions (2)")).toBeTruthy();
+      expect(screen.getByText("Archived sessions (2)")).toBeTruthy();
       expect(screen.getByText("Git Blob Cache")).toBeTruthy();
       expect(screen.getByText("128.0 KB")).toBeTruthy();
       expect(screen.getByText("Recovered workspaces")).toBeTruthy();
@@ -3819,7 +3819,7 @@ it("opens quota previews for signed-in harnesses and remote logout from the work
   expect(screen.queryByText("Claude Code")).toBeNull();
   expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("button", { name: "Settings" }), { key: "Escape" });
-  expect(screen.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Usage and settings menu" })).toBeNull();
   await waitFor(() => expect(probe).toHaveBeenCalledOnce());
 });
 

@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+## 2.1.0
+
+- Keep Plan preview buttons and dropdowns on the same platform control radius, with larger corners reserved for the sheet.
+- Expire waiting jobs, surface invalid schedules for repair, cap run duration, discard stale reminders, and require explicit review or retry for interrupted plan tasks.
+- Use small-model families for background tasks and expose model, effort, and memory settings under Harnesses & Models.
+- Keep less common Settings controls under remembered Advanced disclosures.
+- Open chat link actions on right-click or hold and preview images in a full-window viewer.
+
+- Give browser alerts and scheduled-job mobile push separate controls, status, and test actions.
+- Apply the platform radius scale to the composer, chat bubbles, code blocks, menus, and modal actions.
+- Size and place new Sketchboard cards from their content and dependencies. Preview task order on the canvas and stream plan progress over WebSocket.
+- Improve Project Memory summaries and recall ranking, add a suggested-facts inbox, and offer a scheduled Memory tidy job.
+- Clean up disposable harness conversations, retry lifecycle failures, and let owners review and manage conversation storage from Settings.
+- Center popup dialogs and nested confirmations on the available mobile screen. Keep the Conversations manager as a mobile bottom sheet.
+- Use a consistent corner-radius scale for controls, cards, menus, dialogs, and sheets on Windows, macOS, Linux, iOS, and Android.
+- Let owners update open sessions from their base branch while preserving session commits. Add an opt-in setting to fast-forward clean idle sessions.
+- Add an easy schedule editor, a three-run preview, job cards with run history, and in-chat owner approval for agent job proposals.
+- Add owner endpoints to run a scheduled job on demand and to cancel queued or active runs.
+- Simplify mobile Settings and Sketchboard navigation, group Git upstream actions and counts in the Files toolbar, and add touch hold actions.
+- Align quota usage rows and shorten Project Memory entries with expandable summaries and paths.
+
+### Removed
+
+- Retire Status Page and the background progress monitor. The upgrade backs up the database before removing the feature’s tables and stored pages.
+
+### Changed
+
+- Label both composer meters with what remains. Show the harness-reported default model and offer a retry when built-in model choices are in use.
+
+- Standardize the theme colors, type scale, action buttons, and confirmation dialogs. Give touch context menus a full-width bottom sheet.
+
+- Fix Claude model discovery in fresh Linux containers. The adapters API identifies built-in catalogs and Claude falls back to the short model aliases.
+- Give sandboxed harnesses a writable home and access to standard temp and shared-memory directories. Surface filesystem launch errors and allow brokered reads of sibling worktrees in the same repository.
+
+- Make Sketchboard plan execution opt-in under **Settings → Application → Experimental** and center its preview dialog.
+- Keep Settings navigation groups from overlapping on narrow screens.
+
 ## 2.0.0
 
 Meta-Harness 2.0.0 adds scheduled jobs with mobile approvals, executable Sketchboard plans, and an explicit push action after promotion. The native CLI now authenticates owner API requests.

@@ -59,7 +59,7 @@ export function ChatSearch({ sessionId, onClose, onSelect }: {
         className="w-56 max-w-full"
         onChange={(value) => { setIndex(-1); setQuery(value); }}
       />
-      <output className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] text-ink-muted" aria-live="polite">
+      <output className="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-xs text-ink-muted" aria-live="polite">
         {failed ? "Search failed" : index >= 0 ? `${index + 1} of ${results.length}` : `${results.length} matches`}
       </output>
       <button type="button" className="settings-button h-7 w-7 px-0" disabled={!results.length} aria-label="Previous match" onClick={() => move(-1)}>

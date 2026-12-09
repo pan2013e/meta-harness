@@ -160,7 +160,8 @@ async fn confirmed_plan_merges_prerequisites_before_dispatching_dependents() {
     let cancelled = successful_ssh_json(http.get(&url).send().await.unwrap()).await;
     assert_eq!(cancelled["id"], second["id"]);
     assert_eq!(cancelled["status"], "cancelled");
-    assert_eq!(cancelled["tasks"][0]["status"], "pending");
+    assert_eq!(cancelled["tasks"][0]["status"], "interrupted");
+    assert!(cancelled["tasks"][0]["turn_id"].as_str().is_some());
     assert!(
         !std::path::Path::new(&integration)
             .join("must-not-write.txt")

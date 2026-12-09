@@ -96,11 +96,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("fixture.sqlite");
         let conn = rusqlite::Connection::open(&file).unwrap();
-        conn.execute_batch("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
-            INSERT INTO schema_migrations VALUES(12);
-            CREATE TABLE passkeys(origin TEXT, credential_id BLOB, credential TEXT, PRIMARY KEY(origin,credential_id));
-            INSERT INTO passkeys VALUES('https://one.example',x'0102','legacy');
-            INSERT INTO passkeys VALUES('https://two.example',x'0102','another');").unwrap();
+        crate::migrations::apply_migrations_through(&conn, 12).unwrap();
+        conn.execute_batch(
+            "INSERT INTO passkeys VALUES('https://one.example',x'0102','legacy');
+            INSERT INTO passkeys VALUES('https://two.example',x'0102','another');",
+        )
+        .unwrap();
         drop(conn);
         let store = Store::open(&file).unwrap();
         let keys = store.passkey_summaries("https://one.example").unwrap();

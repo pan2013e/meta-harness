@@ -1,5 +1,30 @@
 use super::*;
 
+pub async fn project_upstream_counts(
+    State(state): State<AppState>,
+    AxumPath(project_id): AxumPath<String>,
+) -> ApiResult<Value> {
+    let project = state
+        .switch
+        .store
+        .get_project(&project_id)
+        .map_err(|error| err_resp(StatusCode::NOT_FOUND, error.to_string()))?;
+    if !project.is_git_repo || project.kind == mh_core::ProjectKind::Ssh {
+        return Ok(Json(json!({ "upstream": null })));
+    }
+    let root = state
+        .switch
+        .project_workspace_root(&project)
+        .map_err(map_switch_err)?;
+    require_repository_root(&root).await?;
+    let counts = mh_acp::worktree::upstream_counts(&root)
+        .await
+        .map_err(|error| err_resp(StatusCode::CONFLICT, error.to_string()))?;
+    Ok(Json(
+        json!({ "upstream": counts.map(|(ahead, behind)| json!({ "ahead": ahead, "behind": behind })) }),
+    ))
+}
+
 #[derive(Deserialize)]
 pub struct ProjectPushRequest {
     pub expected_branch: Option<String>,

@@ -2,6 +2,8 @@
 
 Use this guide to open a workspace, collaborate with agents, and review their work. See the [README](../README.md#install-and-launch) for native installation and the [remote deployment guide](REMOTE.md) for Docker.
 
+Right-click a Markdown link in chat, or hold it on a touch screen, for options to open it or copy its address. Tap an attached or workspace image to zoom or download it. Use the arrow keys or swipe between images in the same attachment group.
+
 ---
 
 ## 1. Workspaces: Projects vs. Quick Sessions
@@ -33,7 +35,7 @@ For an existing remote folder, choose **Initialize Git** if it has no repository
 
 ### Connect GitHub
 
-1. Open **Workspace → Settings → GitHub**. The account belongs to the operating-system user running the backend. If that user already signed in with GitHub CLI, check the displayed account. Docker includes `gh`. On a native installation, install [GitHub CLI](https://cli.github.com/) and make it available to the backend.
+1. Open **Usage and settings → Settings → GitHub**. The account belongs to the operating-system user running the backend. If that user already signed in with GitHub CLI, check the displayed account. Docker includes `gh`. On a native installation, install [GitHub CLI](https://cli.github.com/) and make it available to the backend.
 2. Choose **Connect to GitHub**. Follow the link to GitHub, enter the code for the sign-in you just started, and review the requested access. Finish authorization on GitHub. Keep the one-time code private.
 3. Open **Clone repository**, choose GitHub, and search by owner or repository name. Select a repository and a new or empty destination, then clone it. You can also enter a URL manually. Organization policies, SSO, and your account's repository permissions still apply.
 4. The picker uses GitHub CLI for the selected HTTPS clone. For subsequent pushes, pulls, and ordinary HTTPS Git operations, choose **Configure Git HTTPS** and confirm. This runs [`gh auth setup-git`](https://cli.github.com/manual/gh_auth_setup-git) for GitHub.com. It changes the Git credential helper for GitHub and Gist across that backend OS account. Existing SSH remotes keep their SSH authentication.
@@ -83,21 +85,11 @@ Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F`
 
 ### Import a native harness session
 
-Choose **Import harness session** beside **New**, or run **Import native harness session…** in the command palette. Search by title, message, or folder. The picker starts with the active Codex, Claude Code, and Antigravity CLI profiles. Select a harness to choose another saved profile. Use **Show already imported** to include history already associated with a Meta-Harness chat.
+Choose **Import harness session** from the arrow beside **New**, or run **Import native harness session…** in the command palette. Search by title, message, or folder. The picker starts with the active Codex, Claude Code, and Antigravity CLI profiles. Select a harness to choose another saved profile. Use **Show already imported** to include history already associated with a Meta-Harness chat.
 
 Select a transcript to inspect recent messages and Turn Steps. Choose the matched project, register the recorded folder or Git root, choose another existing project, or create a Quick Session. In a container, the recorded folder must be under the shared workspace to register or match it automatically. Choose the roster and orchestrator, then select **Import Session**.
 
 The import creates a separate chat with searchable messages and their recorded timestamps. The source harness uses a separate native fork when its ACP driver can create one. If the chat reports that it copied the transcript, the source member will receive that history in its first turn. Select the profile used for import to resume a native fork. Archive and delete only manage native conversations created for the imported chat. Antigravity import uses its readable CLI history logs. Conversations without readable transcripts are unavailable in the picker.
-
-### Generate a Status Page
-
-Open **Status Page** from a group chat and choose **Enable Monitor**. The selected harness reads chat progress and the integration checkout and consumes that harness's normal subscription quota. It keeps its work outside the chat timeline and stores published pages in the app data directory.
-
-The monitor reacts to new messages, finished turns, integration changes, and check results. **Monitor settings** controls the model, reasoning effort, focus instructions, cooldown, and heartbeat during active turns. **Refresh** runs the monitor immediately when enabled. **Stop All** pauses it until a new user message or a manual refresh. Disabling or archiving stops it. Restoring an archived chat resumes an enabled monitor.
-
-Use the revision menu to browse up to 50 saved snapshots. **Open in new tab** opens a short-lived preview. **Export HTML** downloads a standalone page or a ZIP when it includes binary assets. Deleting the chat removes its status history. Status pages count toward **Settings → Storage & Data**.
-
----
 
 ## 2. Multi-Agent Group Chat & Routing
 
@@ -254,7 +246,7 @@ Open **Sketchboard** in the top header or type `/sketchboard`. Project chats sha
 
 ### Run a Sketchboard plan
 
-In an isolated group chat, open a Sketchboard and choose **Preview plan**. Select a group or individual cards. A directed arrow from one task to another makes the second task wait for the first. The preview shows the order, estimated input tokens, and hop budget. Choose an assignee for a card or leave it on **Automatic**, then select **Run plan** to authorize the listed tasks.
+Enable **Run Sketchboard cards as a plan** in **Settings → Application → Experimental**. In an isolated group chat, open a Sketchboard and choose **Preview plan**. Select a group or individual cards. A directed arrow from one task to another makes the second task wait for the first. The preview shows the order, estimated input tokens, and hop budget. Choose an assignee for a card or leave it on **Automatic**, then select **Run plan** to authorize the listed tasks.
 
 Independent tasks can run in parallel. A dependent task waits for its prerequisites to reach the session integration branch. Check the task status and expand **Steps** to inspect its work. Retry or skip a failed task, or choose **Cancel plan** to stop the run. A run interrupted by a backend restart needs confirmation through **Resume plan**.
 
@@ -263,18 +255,18 @@ Open **Review & Promote** to apply the combined changes to the project checkout.
 
 ## 6. Settings, Separate Profiles, Global Personas, & Backups
 
-Open **Workspace → Settings** in the bottom-left sidebar. The **Workspace** menu also displays subscription usage previews and **Log out** in remote deployments.
+Open **Usage and settings → Settings** in the bottom-left sidebar. The menu also displays subscription usage previews and **Log out** in remote deployments.
 
-Settings groups controls under **Workspace**, **Integrations**, and **Application**.
+Settings groups controls under **Workspace**, **Integrations**, and **Application**. On a narrow screen, choose a section from the list and use **Back** to return. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
 
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**
   - Inspect CLI availability and live subscription usage windows. **Check CLI version** works in all deployments. **Upgrade CLI** is available for supported native launchers. Docker updates its bundled programs when the host replaces the image, and keeps signed-out harnesses out of group chat and routing while preserving their member settings and history for when they sign in again.
-  - Set adapter-level **Default Model** and **Default Reasoning Effort**.
+  - Set adapter-level **Default model** and **Default reasoning effort**. If the live list is unavailable, use the built-in choices or choose **Retry**. In a self-hosted container, workers have an app-managed home for tools and use the selected profile for sign-in. Keep project, profile, and app data paths outside the shared system temp directories.
   - **Separate Profiles:** Click **Create profile & sign in** to isolate a harness account directory. Codex offers **Sign in with browser** and **Use device code** from that menu. Switch profiles with **Use default CLI profile** or **Use saved separate profile**, or configure `profile_dir` in `harnesses.toml`.
   - **Antigravity:** If the harness asks for authentication, open Harnesses settings and choose to sign in when ready. Open the Google link for that attempt and submit its code or full callback URL. The quota meter checks the selected profile. If the shared CLI requests sign-in, open `agy` in your terminal and sign in there, then refresh usage. For a separate profile, use its sign-in control in Settings. **Check shared CLI usage** queries the ordinary CLI profile separately. A failed probe shows its reason. [Antigravity CLI commands](https://antigravity.google/docs/cli/reference)
   - **Advanced · Harness configuration:** For supported CLIs, view and edit the active profile’s native configuration file directly in Meta-Harness. Review settings that can start commands or change permissions. Files edited here are included in Settings backups for the active profiles and may contain credentials.
-- **Global Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model/effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
+- **Personas:** Define reusable specialist handles (e.g., `@codex-reviewer`) with custom instructions, adapter binding, and default model and effort. New sessions automatically include templates whose harness is installed, or click **Add to session** for an active chat.
 - **Skills:** Enable/disable installed skills, inspect or edit `SKILL.md` and `references/` files, reset the preinstalled **`Meta-Harness Docs`** (`/meta-harness-docs`) guide, or install additional `SKILL.md` bundles via **Install Folder…**, **Install from Git URL**, or **New Custom Skill**. The desktop app uses the system folder picker for **Install Folder…**. Repo-local `.agents/skills/` bundles are also discovered automatically.
   - **Git skill updates:** Use **Check for updates** on a Git-installed skill. Review any local-edit notice before applying an update, which replaces that skill’s files and preserves its enabled setting.
 - **GitHub:** Sign in via GitHub CLI for **Clone repository**, optionally configure Git HTTPS credentials (`gh auth setup-git`), and (in Docker) manage the opt-in **Allow container agents to use GitHub** switch. [Connect GitHub](#connect-github)
@@ -285,8 +277,10 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 - **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
 - **Appearance.** Choose **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, or **Paper Daylight**. **Follow System** uses Paper Daylight in light mode and lets you choose the dark theme. Under **Code Editor**, adjust the font size used by the workspace editor and diff viewer, or enable **Auto-save edited files**.
-- **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
+- **Background tasks:** Under **Harnesses & Models**, choose whether to save project memory automatically. Open **Advanced** to change the models and effort levels used for session titles, memory curation, and message routing.
+- **Notifications:** Turn on **This browser** or **This desktop app** for approval requests and turn results while away from the chat. Each card has a **Send test** action. On HTTPS container deployments, **Mobile push (scheduled jobs)** has its own switch, delivery events, and test action. Open Meta-Harness from the iPhone Home Screen before enabling push.
 - **Storage & Data:**
+  - Open **Advanced → Harness conversations** to review each harness’s conversation count and any storage size it reports. You can also choose **Manage** under the harness’s **Advanced** section in **Harnesses & Models**. On mobile, the manager opens as a scrollable bottom sheet. Review the selected conversations in the confirmation dialog before deleting. Outside history can be displayed on the default profile and stays protected.
   - View itemized disk usage across the session database (including upgrade backups), active project worktrees, Quick Sessions, archived sessions, blob cache, and orphan caches.
   - Review or discard **Private session recovery bundles**, and run **Clear Caches & Orphans** or **Delete Archived Sessions**.
   - **Settings backup:** Export/import versioned JSON containing your theme, harness model defaults, quota preferences, global personas, and active-profile harness configuration files edited in Meta-Harness *(store backups privately, as edited harness configs may contain credentials)*.
@@ -296,19 +290,35 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
 
+### Run a Sketchboard plan
+
+Enable **Run Sketchboard cards as a plan** under **Settings → Application → Experimental**. Choose a group or a task card and select **Run as plan**. Review the numbered tasks and their assignees before running. The canvas shows each task’s progress, and the card menu offers retry, skip, and reassignment when a task needs attention. Use **Fit to content** to restore automatic sizing after resizing a card.
+
+### Review project memory
+
+Open **Memory** to browse completed jobs, accepted facts, and suggested facts. Accept, edit, or dismiss an agent’s suggestion in **Suggested**. To periodically consolidate exact duplicates and stale unpinned job entries, create a scheduled job and choose **Memory tidy** under **Who runs it?**.
+
+### Update a session from its base branch
+
+When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes.
+
+Under **Settings → Session → Project defaults → Advanced options**, turn on **Keep idle sessions up to date** to fast-forward clean sessions without their own commits. You can also review multiple open sessions after pulling from upstream in **Files**.
+
 ### Schedule a background job
 
-In a Git project, open **Settings → Jobs**. Choose a five-field cron schedule, an IANA time zone, and the harness or persona to run. For a weekly schedule, you can also enter `/schedule weekly mon 03:00 @codex` followed by the instruction in the composer. The desktop and native CLI run jobs while Meta-Harness is open.
+In a Git project, open **Settings → Jobs → New job**. Enter the instruction, choose how often it runs, and check the next three run times before saving. **Advanced** holds custom schedules, time zones, quota reserves, the draft pull request option, and **Max run time** (120 minutes by default). A queued run that misses its catch-up window is skipped. In the composer, you can also enter `/schedule weekdays 09:00 @codex` or `/schedule weekly mon,wed 03:00 @codex` followed by the instruction. The desktop and native CLI run jobs while Meta-Harness is open.
+
+You can ask an agent to propose a job. Review the instruction and schedule on its card, then choose **Enable job** or **Discard**. Significant edits and requests to run immediately also require your approval. Use **Run now** on a job card to run it once. You can cancel from **View history** and reopen the chat to inspect any partial work.
 
 Each run opens a new group chat from the current base branch. **Run history** links to the chat when the work needs review or the job stops. Review the changes through **Review & Promote**, then mark the run reviewed to allow the next scheduled run. Opt in to draft pull requests from a local GitHub HTTPS checkout after signing in to GitHub CLI.
 
-On an HTTPS Docker deployment, open **Settings → Notifications → Enable mobile push** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
+On an HTTPS Docker deployment, turn on **Mobile push (scheduled jobs)** under **Settings → Notifications** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
 
 ### Sharing a diagnostics report
 
 Use **Settings → About → Report a problem** to open a GitHub bug report with the app version, platform, deployment mode, and available built-in CLI versions. Review the form before submitting it. For a vulnerability, use the repository’s [private reporting form](https://github.com/pan2013e/meta-harness/security/advisories/new).
 
-Choose **Workspace → Settings → About → Export diagnostics** to save `meta-harness-diagnostics.json`. The report includes platform and version details, Git and harness availability, driver and proxy status, memory and storage counts, and recent operational events. The backend keeps up to 500 of these events in memory. Restarting clears that history.
+Choose **Usage and settings → Settings → About → Export diagnostics** to save `meta-harness-diagnostics.json`. The report includes platform and version details, Git and harness availability, driver and proxy status, memory and storage counts, and recent operational events. The backend keeps up to 500 of these events in memory. Restarting clears that history.
 
 Review the file before attaching it to an issue. The app does not upload it. The report excludes conversation text, raw logs, paths, hostnames, and credentials. A settings export or a database backup can contain sensitive records. Keep those files private.
 

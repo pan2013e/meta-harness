@@ -20,6 +20,12 @@ Open the local sign-in URL printed by the CLI for the embedded UI. The link expi
 
 To keep a development instance separate from an existing app, set `MH_DATA_DIR`, `MH_CONFIG_DIR`, and `MH_WORKSPACE_DIR` to temporary directories and choose another loopback port with `--bind`. When using Vite with that instance, point the proxy targets in [the Vite configuration](../web/vite.config.ts) at the same test port.
 
+## UI corner radii
+
+Platform values live in `web/src/platform-corners.css`. The browser identifies the client platform, so a Linux server can still show the iOS style on an iPhone. Use `rounded-sm` for small details, `rounded-md` for controls, `rounded-lg` for cards, and `rounded-full` for pills or circles. `rounded-message`, `rounded-code`, and `rounded-menu` name chat bubbles, code blocks, and floating menus explicitly. `ModalDialog` and coarse-pointer context menus apply the dialog and sheet values directly. Use `dialog-actions` for actions that should share the dialog’s radius. The composer surface and its main actions share the platform card radius. Apply theme colors independently.
+
+Windows follows Fluent geometry. macOS and iOS use app-defined values informed by Apple’s controls and sheets. Android uses a Material 3-inspired scale. Linux uses an Adwaita-inspired default because Linux desktop environments use different themes.
+
 ## Verification
 
 Run the checks from the repository root in this order. The web build must finish before Cargo embeds its assets.
@@ -53,6 +59,8 @@ npm --prefix web run screenshots -- --out ui-review --browser chromium
 ```
 
 The gallery includes desktop captures at 1440 × 900 CSS pixels with 2× device scale and a separate mobile set. Use a fresh output directory for each run. Capture the README GIF from the same UI with offline demo data and representative model names. Keep the cursor visible as it moves between controls, mark clicks, and hold each result long enough to read at the width of the README.
+
+For each release, capture all themes with `npm --prefix web run screenshots -- --theme all --out docs/media/screenshots/vMAJOR.MINOR.PATCH/workbench --browser chromium`. Capture desktop and mobile views for the changed workflows too, then link the galleries from the version folder. Commit the archive before tagging the release. [Release screenshot archive](media/screenshots/README.md)
 
 ## Build and release
 

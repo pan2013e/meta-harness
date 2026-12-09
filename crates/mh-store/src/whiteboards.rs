@@ -1,4 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
+
+mod geometry;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -294,12 +296,13 @@ impl Store {
         let mut deleted_edge_ids = Vec::new();
         let mut annotated_node_ids = Vec::new();
         let mut changed_node_ids = Vec::new();
+        let mut agent_batch = BTreeSet::new();
 
         let plan_locked = crate::sketchboard_plans::plan_locked_cards(&tx, board_id)?;
         for operation in &ops {
             if matches!(
                 operation,
-                WhiteboardMutationOp::UpdateNode { id, .. } | WhiteboardMutationOp::DeleteNode { id }
+                WhiteboardMutationOp::UpdateNode { id, .. } | WhiteboardMutationOp::DeleteNode { id } | WhiteboardMutationOp::FitNode { id }
                     if plan_locked.contains(id)
             ) || (matches!(operation, WhiteboardMutationOp::AutoArrange { .. })
                 && !plan_locked.is_empty())
@@ -369,7 +372,22 @@ impl Store {
                         .map(|c| truncate_chars(c.trim(), 32))
                         .filter(|c| !c.is_empty());
 
-                    let (def_w, def_h) = kind.default_size();
+                    let (def_w, def_h) = if actor_kind == WhiteboardAuthorKind::Agent {
+                        geometry::estimate_size(kind, &title, &body, checklist.len())
+                    } else {
+                        kind.default_size()
+                    };
+                    if actor_kind == WhiteboardAuthorKind::Agent
+                        && kind != WhiteboardNodeKind::Group
+                        && x.is_none()
+                        && y.is_none()
+                        && effective_group_id.is_none()
+                        && placement
+                            .as_ref()
+                            .is_none_or(|hint| hint.relative_to.is_none())
+                    {
+                        agent_batch.insert(node_id.clone());
+                    }
                     let width = w.unwrap_or(def_w).clamp(160.0, 1600.0);
                     let height = h.unwrap_or(def_h).clamp(90.0, 1600.0);
                     let (pos_x, pos_y) = resolve_node_placement(
@@ -401,6 +419,7 @@ impl Store {
                         author_kind: actor_kind,
                         author_id: actor_id.clone(),
                         locked: effective_locked,
+                        size_locked: w.is_some() || h.is_some(),
                         created_at: now,
                         updated_at: now,
                     });
@@ -445,7 +464,12 @@ impl Store {
                             validate_group_membership(&doc, &id, node_kind, trimmed)?;
                         }
                     }
+                    let content_changed = title.is_some() || body.is_some() || checklist.is_some();
                     let node = &mut doc.nodes[idx];
+                    let previous_height = node.h;
+                    if w.is_some() || h.is_some() {
+                        node.size_locked = true;
+                    }
                     if let Some(t) = title {
                         node.title = validate_optional_title(&t, node_kind)?;
                     }
@@ -495,10 +519,50 @@ impl Store {
                         node.locked = lk;
                     }
                     node.updated_at = now;
+                    if content_changed
+                        && !node.size_locked
+                        && node.kind != WhiteboardNodeKind::Group
+                        && node.author_kind == WhiteboardAuthorKind::Agent
+                    {
+                        geometry::fit(node);
+                    }
+                    let grew = node.h > previous_height;
                     push_unique(&mut updated_node_ids, &id);
                     push_unique(&mut changed_node_ids, &id);
+                    if grew {
+                        for moved in geometry::push_down(&mut doc, &id, &plan_locked) {
+                            push_unique(&mut updated_node_ids, &moved);
+                            push_unique(&mut changed_node_ids, &moved);
+                        }
+                    }
+                }
+                WhiteboardMutationOp::FitNode { id } => {
+                    let node = doc
+                        .nodes
+                        .iter_mut()
+                        .find(|node| node.id == id)
+                        .ok_or_else(|| StoreError::NotFound(format!("whiteboard node {id}")))?;
+                    if actor_kind == WhiteboardAuthorKind::Agent && node.locked {
+                        return Err(StoreError::Validation(
+                            "Agents cannot resize a locked card.".into(),
+                        ));
+                    }
+                    let previous_height = node.h;
+                    node.size_locked = false;
+                    geometry::fit(node);
+                    node.updated_at = now;
+                    let grew = node.h > previous_height;
+                    push_unique(&mut updated_node_ids, &id);
+                    push_unique(&mut changed_node_ids, &id);
+                    if grew {
+                        for moved in geometry::push_down(&mut doc, &id, &plan_locked) {
+                            push_unique(&mut updated_node_ids, &moved);
+                            push_unique(&mut changed_node_ids, &moved);
+                        }
+                    }
                 }
                 WhiteboardMutationOp::DeleteNode { id } => {
+                    agent_batch.remove(&id);
                     let idx = doc
                         .nodes
                         .iter()
@@ -509,6 +573,17 @@ impl Store {
                             "Card '{}' ({}) is human-authored/locked and cannot be deleted by agents.",
                             doc.nodes[idx].title, doc.nodes[idx].id
                         )));
+                    }
+                    if doc.nodes[idx].kind == WhiteboardNodeKind::Group
+                        && doc.nodes.iter().any(|child| {
+                            child.group_id.as_deref() == Some(&id)
+                                && (plan_locked.contains(&child.id)
+                                    || (child.locked && actor_kind == WhiteboardAuthorKind::Agent))
+                        })
+                    {
+                        return Err(StoreError::Validation(
+                            "This group contains a locked card.".into(),
+                        ));
                     }
                     let removed = doc.nodes.remove(idx);
                     if removed.kind == WhiteboardNodeKind::Group {
@@ -661,6 +736,9 @@ impl Store {
             }
         }
 
+        for id in geometry::place_agent_batch(&mut doc, &agent_batch) {
+            push_unique(&mut changed_node_ids, &id);
+        }
         let summary = describe_revision(&detail.document, &doc);
         let revision_entry = if summary.is_empty() {
             WhiteboardRevisionEntry {
@@ -1570,6 +1648,13 @@ fn describe_revision(before: &WhiteboardDocument, after: &WhiteboardDocument) ->
         }
         if (old.w, old.h) != (node.w, node.h) {
             actions.push(format!("Resized “{}”", title(node)));
+        }
+        if old.size_locked != node.size_locked {
+            actions.push(format!(
+                "{} size for “{}”",
+                if node.size_locked { "Locked" } else { "Fitted" },
+                title(node)
+            ));
         }
         if old.locked != node.locked {
             actions.push(format!(

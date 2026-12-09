@@ -364,7 +364,7 @@ impl QuotaTracker {
                 source: QuotaSource::Cooldown429,
                 windows: vec![QuotaWindow {
                     id: "cooldown".into(),
-                    label: "429 Cooldown".into(),
+                    label: "Paused".into(),
                     remaining_pct: 0.0,
                     resets_at: pref.rate_limited_until,
                     window_mins: None,
@@ -523,7 +523,7 @@ impl QuotaTracker {
         if let Some(p5) = w5 {
             windows.push(QuotaWindow {
                 id: "5h".into(),
-                label: "5h Window".into(),
+                label: "5-hour".into(),
                 remaining_pct: p5,
                 resets_at: None,
                 window_mins: Some(300),
@@ -882,18 +882,18 @@ fn parse_codex_wham_usage(json: &Value) -> Option<LiveProbeOutcome> {
 
 fn classify_window(mins: Option<i64>, is_primary: bool) -> (String, String) {
     match mins {
-        Some(m) if m <= 360 => ("5h".into(), format!("{}h Window", (m / 60).max(1))),
+        Some(m) if m <= 360 => ("5h".into(), format!("{}-hour", (m / 60).max(1))),
         Some(m) if m >= 1440 => {
             let days = m / 1440;
             if days == 7 {
                 ("7d".into(), "Weekly".into())
             } else {
-                ("7d".into(), format!("{days}d Window"))
+                ("7d".into(), format!("{days}-day"))
             }
         }
-        Some(m) if m % 60 == 0 => ("custom".into(), format!("{}h Window", m / 60)),
-        Some(m) => ("custom".into(), format!("{m}m Window")),
-        None if is_primary => ("5h".into(), "5h Window".into()),
+        Some(m) if m % 60 == 0 => ("custom".into(), format!("{}-hour", m / 60)),
+        Some(m) => ("custom".into(), format!("{m}-minute")),
+        None if is_primary => ("5h".into(), "5-hour".into()),
         None => ("7d".into(), "Weekly".into()),
     }
 }
@@ -1013,10 +1013,15 @@ fn parse_claude_usage_json(json: &Value, sub_type: Option<&str>) -> LiveProbeOut
     };
 
     let defs = [
-        ("five_hour", "5h", "5h Window", Some(300i64)),
-        ("seven_day", "7d", "Weekly (All)", Some(10080)),
-        ("seven_day_sonnet", "7d_sonnet", "Sonnet 7d", Some(10080)),
-        ("seven_day_opus", "7d_opus", "Opus 7d", Some(10080)),
+        ("five_hour", "5h", "5-hour", Some(300i64)),
+        ("seven_day", "7d", "Weekly · All models", Some(10080)),
+        (
+            "seven_day_sonnet",
+            "7d_sonnet",
+            "Weekly · Sonnet",
+            Some(10080),
+        ),
+        ("seven_day_opus", "7d_opus", "Weekly · Opus", Some(10080)),
     ];
 
     for (key, id, label, mins) in defs {

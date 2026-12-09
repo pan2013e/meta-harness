@@ -1,7 +1,12 @@
+import { IconButton } from "../common/IconButton";
+import { LongPressArea } from "../common/LongPressArea";
+import { Badge } from "../common/Badge";
+import { Button } from "../common/Button";
+import { ModelLabel } from "../common/ModelLabel";
 import { DownloadLink } from "../common/FileDownload";
 import { messageAttachmentUrl } from "../../api/client";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
-import { memo, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -13,6 +18,7 @@ import {
   GitCommitHorizontal,
   GitFork,
   LayoutTemplate,
+  MoreHorizontal,
   Play,
   Quote,
   Reply,
@@ -22,15 +28,19 @@ import {
 } from "lucide-react";
 import { reportInAppError } from "../../inAppNotifications";
 import { api, messageImageUrl } from "../../api/client";
+import { InlineImage } from "../common/InlineImage";
 import { copyPlainText, selectionRangeWithin } from "../../desktop";
 import type { ChatMessage, DispatchTaskSpec, PendingPermissionView } from "../../types/api";
 import { HarnessAvatar } from "../common/Badges";
 import { MarkdownBlock } from "../common/MarkdownBlock";
-import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
 import { AccessScopeBadges } from "../common/AccessScopeFields";
+import type { AgentActionProposal } from "./AgentActionCard";
+
+const AgentActionCard = lazy(() => import("./AgentActionCard").then(module => ({ default: module.AgentActionCard })));
 
 interface Props {
   message: ChatMessage;
@@ -65,7 +75,7 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
     );
   }
   return (
-    <div className="turn-outcome rounded-[10px] border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
+    <div className="turn-outcome rounded-lg border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
       <div className="flex items-start gap-2">
         <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
         <div className="min-w-0 flex-1 space-y-1">
@@ -112,6 +122,12 @@ function readTurnOutcome(message: ChatMessage) {
 
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
+  const members = useChatStore((state) => state.members);
+  const catalogs = useChatStore((state) => state.adapterCatalogs);
+  const modelCatalog = (handle: string) => {
+    const name = handle.replace(/^@+/, "");
+    return catalogs[members.find((member) => member.handle === name)?.adapter_id ?? name];
+  };
   const failedCheckCommit = useChatStore((state) => state.activeSession?.last_check_status?.status === "failed"
     ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useChatStore((state) => {
@@ -128,18 +144,28 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const consultExpanded = useChatStore((state) => state.expandedTurnSteps[consultKey] === true);
   const setExpanded = useChatStore((state) => state.setTurnStepsExpanded);
   const { openMenu, contextMenu } = useContextMenu("Message actions");
+  const openContentMenu = (location: MenuLocation, source = message, text = source.content) => {
+    if (!text.trim()) return;
+    const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
+    openMenu(location, [
+      { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
+      ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
+    ]);
+  };
   const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>, source: ChatMessage = message) => {
     const selection = selectionRangeWithin(event.currentTarget);
     if (!selection || selection.collapsed) return;
     const text = event.currentTarget.ownerDocument.getSelection()?.toString() ?? "";
     if (!text.trim()) return;
     event.preventDefault();
-    const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
-    openMenu(contextMenuLocation(event, event.currentTarget), [
-      { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
-      ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
-    ]);
+    openContentMenu(contextMenuLocation(event, event.currentTarget), source, text);
   };
+  const messageMenuButton = message.content.trim() && (
+    <span className="pointer-fine:hidden">
+      <IconButton size="sm" icon={MoreHorizontal} label="Message options" aria-haspopup="menu"
+        onClick={(event) => openContentMenu(contextMenuLocation(event, event.currentTarget))} />
+    </span>
+  );
   const streaming = message.metadata.streaming === true;
   const sourceTurnId = message.metadata.via === "mcp_chat_send_message" ? message.turn_id : null;
   const outcome = readTurnOutcome(message);
@@ -189,7 +215,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           <button
             type="button"
             onClick={() => void chatStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds })}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-xs text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
           >
             <LayoutTemplate className="w-3 h-3 text-brand-ink shrink-0" />
             <span>{message.content.replace(/\bupdated whiteboard\b/i, "updated Sketchboard")}</span>
@@ -199,7 +225,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     }
     return (
       <div className="px-6 py-1 flex items-center justify-center">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-[11px] text-ink-muted">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-xs text-ink-muted">
           <Activity className="w-3 h-3 text-brand-ink shrink-0" />
           <span>{message.content}</span>
         </div>
@@ -232,6 +258,22 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     );
   }
 
+  if (message.kind === "agent_action") {
+    const proposal = message.metadata.proposal as AgentActionProposal | undefined;
+    if (!proposal) return null;
+    const inherited = message.metadata.forked_history === true && proposal.decision === "pending";
+    return <div className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">
+      {inherited ? <p className="text-xs text-ink-muted">{message.content} · Open the original chat to decide</p> : (
+        <Suspense fallback={null}>
+          <AgentActionCard proposal={proposal} onDecide={async (decision) => {
+            const updated = await api.decideJobAction(message.session_id, message.id, decision === "approve");
+            chatStore.getState().handleWsEvent({ type: "chat.message_completed", message: updated });
+          }} />
+        </Suspense>
+      )}
+    </div>;
+  }
+
   if (message.kind === "dispatch_card") {
     const meta = message.metadata;
     const status = String(meta.status ?? "dispatched");
@@ -242,22 +284,23 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
 
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] space-y-2 rounded-[10px] border border-line bg-elevated/60 p-3.5 text-xs">
+        <div className="mx-auto max-w-[50rem] space-y-2 rounded-lg border border-line bg-elevated/60 p-3.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-warn">
               <Crown className="w-3.5 h-3.5" />
               <span>Orchestrator Dispatch · @{message.sender_id}</span>
             </div>
-            <span className="px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider bg-panel text-ink-soft border border-line font-mono">
-              {status.replace("_", " ")}
-            </span>
+            <Badge tone={status === "awaiting_confirmation" ? "warn" : "neutral"}>
+              {status === "awaiting_confirmation" ? "Waiting for confirmation"
+                : status.charAt(0).toUpperCase() + status.slice(1).replaceAll("_", " ")}
+            </Badge>
           </div>
           <MarkdownBlock content={message.content} sessionId={message.session_id} />
           <div className="flex flex-wrap gap-1.5">
             {dispatches.map((d, idx) => (
               <div key={idx} className="flex flex-wrap items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-[11px] text-brand-ink">
-                  @{d.target.replace(/^@+/, "")} · {d.model ?? "Auto"} / {d.effort ?? "auto"}
+                <span className="px-2 py-0.5 rounded-md bg-panel border border-line font-mono text-xs text-brand-ink">
+                  @{d.target.replace(/^@+/, "")} · {d.model ? <ModelLabel catalog={modelCatalog(d.target)} model={d.model} /> : "Automatic"} / {d.effort ?? "automatic"}
                 </span>
                 <AccessScopeBadges value={d} />
               </div>
@@ -265,13 +308,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           </div>
           {status === "awaiting_confirmation" && dispatchId && meta.forked_history !== true && (
             <div className="flex gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => void api.confirmDispatch(message.session_id, dispatchId).catch(reportInAppError)}
-                className="inline-flex h-7 items-center rounded-md bg-amber-500 px-3 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
-              >
-                Confirm & Run
-              </button>
+              <Button variant="primary" size="sm"
+                onClick={() => void api.confirmDispatch(message.session_id, dispatchId).catch(reportInAppError)}>
+                Confirm and run
+              </Button>
               <button
                 type="button"
                 onClick={() => void api.cancelDispatch(message.session_id, dispatchId).catch(reportInAppError)}
@@ -303,7 +343,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     const target = String(message.metadata.target ?? "peer");
     return (
       <div className="px-5 py-1.5">
-        <div className="mx-auto max-w-[50rem] rounded-[10px] border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
+        <div className="mx-auto max-w-[50rem] rounded-lg border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
           <button
             type="button"
             onClick={() => setExpanded(consultKey, !consultExpanded)}
@@ -319,7 +359,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 Sync Consult: @{message.sender_id} → @{target}
               </span>
             </span>
-            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-panel border border-line text-ink-muted">
+            <span className="text-2xs font-mono px-2 py-0.5 rounded-full bg-panel border border-line text-ink-muted">
               {consultReplies.length > 0 ? "Answered" : typeof message.metadata.consult_status === "string" ? message.metadata.consult_status : "Waiting..."}
             </span>
           </button>
@@ -330,7 +370,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 key={r.id}
                 className="mt-2 ml-5 pl-3 border-l-2 border-brand/50 space-y-1"
               >
-                <div className="text-[11px] font-semibold text-brand-ink">
+                <div className="text-xs font-semibold text-brand-ink">
                   @{r.sender_id} replied:
                 </div>
                 <div onContextMenu={(event) => handleTextMenu(event, r)}>
@@ -368,7 +408,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         className="group mx-auto flex max-w-[50rem] justify-end px-4 py-2.5 sm:px-6"
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
-          <div onContextMenu={handleTextMenu} className="rounded-xl border border-brand/25 bg-brand-soft/85 px-3.5 py-2">
+          <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}
+            className="rounded-message border border-brand/25 bg-brand-soft/85 px-3 py-2">
             {message.content.trim() && <MarkdownBlock content={message.content} sessionId={message.session_id} />}
             {attachments.length > 0 && <div className="flex flex-wrap gap-1 py-1">
               {attachments.map(({ id, filename }) => <DownloadLink key={id} download={filename}
@@ -378,14 +419,15 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             {images.length > 0 && (
               <div className="flex flex-wrap gap-2 py-1">
                 {images.map((_, index) => (
-                  <img key={index} loading="lazy" src={messageImageUrl(message.session_id, message.id, index)}
-                    alt={`Attached image ${index + 1}`} className="max-h-72 max-w-full rounded-md border border-brand/20 object-contain" />
+                  <InlineImage key={index} loading="lazy" index={index} images={images.map((_, position) => ({
+                    src: messageImageUrl(message.session_id, message.id, position), name: `Attached image ${position + 1}`,
+                  }))} className="max-h-72 max-w-full rounded-md border border-brand/20 object-contain" />
                 ))}
               </div>
             )}
-          </div>
-          <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-[11px] text-ink-muted">
-            {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+          </LongPressArea>
+          <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
+            {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
                 aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
                 {copied ? <Check size={13} className="text-pos" /> : <Copy size={13} />}
@@ -395,6 +437,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 <RotateCcw size={13} />
               </button>}
             </div>}
+            {messageMenuButton}
             <span>{time}</span>
           </div>
         </div>
@@ -411,18 +454,18 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         <div className="flex-1 min-w-0 space-y-2">
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-sm sm:text-[13px] font-semibold text-ink">
+              <span className="text-sm sm:text-sm font-semibold text-ink">
                 @{message.sender_id}
               </span>
               {message.sender_kind === "orchestrator" && (
-                <span className="inline-flex items-center gap-1 text-[11.5px] sm:text-[10px] px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
+                <span className="inline-flex items-center gap-1 text-xs sm:text-2xs px-1.5 py-0.5 rounded-md bg-elevated text-ink-soft font-medium">
                   <Sparkles className="w-2.5 h-2.5" />
                   <span>Orchestrator</span>
                 </span>
               )}
               {model && (
-                <span className="text-[11px] text-ink-muted font-mono">
-                  {model}
+                <span className="text-xs text-ink-muted">
+                  <ModelLabel catalog={modelCatalog(message.sender_id)} model={model} />
                   {effort ? ` · ${effort}` : ""}
                 </span>
               )}
@@ -439,7 +482,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 </button>
               )}
             </div>
-            <span className="shrink-0 text-xs sm:text-[11px] text-ink-muted ml-auto">{time}</span>
+            <span className="shrink-0 text-xs sm:text-xs text-ink-muted ml-auto">{time}</span>
           </div>
 
           {outcomeCard && <div onContextMenu={handleTextMenu}>{outcomeCard}</div>}
@@ -462,10 +505,11 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           )}
 
           {!outcome && message.content.trim() && (
-            <div onContextMenu={handleTextMenu}>
+            <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}>
               <MarkdownBlock content={message.content} sessionId={message.session_id} />
-            </div>
+            </LongPressArea>
           )}
+          {!outcome && messageMenuButton}
           {finalResponse && (
             <div aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
               <button type="button" aria-label="Copy message as Markdown" title="Copy Markdown"
@@ -542,31 +586,27 @@ export function PermissionInlineCard({
 
   return (
     <div ref={card} tabIndex={-1} className="px-5 py-1.5">
-      <div className="mx-auto max-w-[50rem] rounded-[10px] border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
+      <div className="mx-auto max-w-[50rem] rounded-lg border border-neg/40 bg-neg-soft p-3.5 space-y-2 text-xs">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />
             <span>Permission Required (@{prompt.member_handle})</span>
           </div>
-          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-panel border border-line text-ink-muted">
+          <span className="text-2xs font-mono px-2 py-0.5 rounded bg-panel border border-line text-ink-muted">
             {prompt.tool_kind}
           </span>
         </div>
         <div className="text-ink font-medium">{prompt.title}</div>
         {prompt.detail && (
-          <pre className="p-2.5 rounded-md bg-inset border border-line font-mono text-[11px] text-ink-soft overflow-x-auto max-h-28">
+          <pre className="p-2.5 rounded-code bg-inset border border-line font-mono text-xs text-ink-soft overflow-x-auto max-h-28">
             {prompt.detail}
           </pre>
         )}
           <fieldset disabled={resolving} className="flex flex-wrap gap-2 pt-1">
             {allow && (
-              <button
-                type="button"
-                onClick={() => resolve(allow.option_id)}
-                className="inline-flex h-8 items-center rounded-md bg-emerald-600 px-3 text-xs font-medium text-white hover:bg-emerald-500"
-              >
-                Allow Once (Alt+A)
-              </button>
+              <Button variant="primary" onClick={() => resolve(allow.option_id)}>
+                Allow once (Alt+A)
+              </Button>
             )}
             {patternOption && prompt.suggested_pattern && (
               <button
@@ -574,9 +614,9 @@ export function PermissionInlineCard({
                 onClick={() =>
                   resolve(patternOption.option_id, prompt.suggested_pattern ?? undefined)
                 }
-                className="mh-btn-primary"
+                className="settings-button"
               >
-                Allow &ldquo;{prompt.suggested_pattern}&rdquo; for Session
+                Allow &ldquo;{prompt.suggested_pattern}&rdquo; for session
               </button>
             )}
             {deny && (

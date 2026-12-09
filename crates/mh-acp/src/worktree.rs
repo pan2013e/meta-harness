@@ -1,6 +1,10 @@
+mod base_update;
 mod push;
+pub use base_update::{
+    BaseUpdateStatus, apply_base_update, base_update_status, clean_base_update_member,
+};
 pub(crate) use push::SSH_BATCH as PROJECT_PUSH_SSH_BATCH;
-pub use push::push_project_checkout;
+pub use push::{push_project_checkout, upstream_counts};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1615,6 +1619,10 @@ pub async fn worktree_contains_commit(path: &Path, commit: &str) -> Result<bool,
         )));
     }
     Ok(ok)
+}
+
+pub async fn head_subject(worktree: &Path) -> Result<String, AcpError> {
+    git_value(worktree, &["log", "-1", "--format=%s", "HEAD", "--"]).await
 }
 
 pub async fn get_head_sha(wt_path: &Path) -> Option<String> {

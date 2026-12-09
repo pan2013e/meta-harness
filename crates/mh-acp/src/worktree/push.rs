@@ -6,6 +6,37 @@ use super::{git_value, review, workspace_git};
 
 pub(crate) const SSH_BATCH: &str = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ForwardX11=no -o PermitLocalCommand=no";
 
+/// Read the locally recorded difference between the primary checkout and its upstream.
+pub async fn upstream_counts(root: &Path) -> Result<Option<(u32, u32)>, AcpError> {
+    let (found, _, _) =
+        super::run_git(root, &["rev-parse", "--verify", "--quiet", "@{upstream}"]).await?;
+    if !found {
+        return Ok(None);
+    }
+    let counts = super::git_value(
+        root,
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            "HEAD...@{upstream}",
+            "--",
+        ],
+    )
+    .await?;
+    let (ahead, behind) = counts
+        .split_once('\t')
+        .ok_or_else(|| AcpError::Git("Git returned invalid upstream counts.".into()))?;
+    Ok(Some((
+        ahead
+            .parse()
+            .map_err(|_| AcpError::Git("Git returned an invalid ahead count.".into()))?,
+        behind
+            .parse()
+            .map_err(|_| AcpError::Git("Git returned an invalid behind count.".into()))?,
+    )))
+}
+
 /// Publish one commit to the configured upstream of the primary checkout.
 pub async fn push_project_checkout(
     root: &Path,
@@ -117,4 +148,61 @@ fn push_error(detail: &str) -> AcpError {
         "Git could not push to the upstream. Check the remote configuration, access, and branch rules."
     };
     AcpError::Git(message.into())
+}
+
+#[cfg(test)]
+mod upstream_tests {
+    use super::*;
+    use crate::worktree::{git_change, init_git_repo};
+
+    #[tokio::test]
+    async fn reads_primary_checkout_divergence_from_local_tracking_refs() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        init_git_repo(root).await.unwrap();
+        assert_eq!(upstream_counts(root).await.unwrap(), None);
+        let branch = git_value(root, &["branch", "--show-current"])
+            .await
+            .unwrap();
+        let tracking = format!("refs/remotes/origin/{branch}");
+        git_change(root, &["config", "remote.origin.url", "."])
+            .await
+            .unwrap();
+        git_change(
+            root,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ],
+        )
+        .await
+        .unwrap();
+        git_change(root, &["update-ref", &tracking, "HEAD"])
+            .await
+            .unwrap();
+        git_change(
+            root,
+            &["branch", "--set-upstream-to", &format!("origin/{branch}")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(upstream_counts(root).await.unwrap(), Some((0, 0)));
+        git_change(
+            root,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Fixture commit",
+            ],
+        )
+        .await
+        .unwrap();
+        assert_eq!(upstream_counts(root).await.unwrap(), Some((1, 0)));
+    }
 }

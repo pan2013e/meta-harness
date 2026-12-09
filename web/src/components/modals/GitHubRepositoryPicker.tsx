@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useState } from "react";
 import { Check, Lock, Search } from "lucide-react";
 import { api } from "../../api/client";
@@ -71,7 +72,7 @@ export function GitHubRepositoryPicker({ selected, onSelect }: {
     <p role="alert">Could not check GitHub access.</p>
     <button type="button" className="settings-button" onClick={() => reloadAccount((count) => count + 1)}>Retry GitHub</button>
   </div>;
-  if (!account) return <p role="status" className="text-ink-muted">Checking GitHub CLI…</p>;
+  if (!account) return <LoadingRows label="Checking GitHub CLI" rows={3} />;
   if (account.status !== "connected") return <div className="space-y-2 text-ink-muted">
     <p>{account.status === "missing" ? "Install GitHub CLI on the backend to browse repositories."
       : account.status === "unavailable" ? "GitHub CLI couldn't verify the backend account. Reconnect to browse your repositories."
@@ -103,7 +104,7 @@ export function GitHubRepositoryPicker({ selected, onSelect }: {
           aria-pressed={selected === repo.full_name} onClick={() => onSelect(repo.full_name)}
           className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left hover:bg-hover ${selected === repo.full_name ? "bg-brand-soft text-ink" : "text-ink-soft"}`}>
           <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{repo.full_name}</span>
-          {repo.private && <span className="flex shrink-0 items-center gap-1 text-[10px] text-ink-muted"><Lock className="h-3 w-3" aria-hidden="true" /> Private</span>}
+          {repo.private && <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-muted"><Lock className="h-3 w-3" aria-hidden="true" /> Private</span>}
           {selected === repo.full_name && <Check className="h-3.5 w-3.5 shrink-0 text-brand-ink" aria-hidden="true" />}
         </button>
       </li>)}

@@ -1,26 +1,36 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-export function ModalDialog({ label, className, onClose, children }: {
+export function ModalDialog({ label, describedBy, initialFocus, className, onClose, onKeyDown, children, presentation = "centered" }: {
   label: string;
+  describedBy?: string;
+  initialFocus?: RefObject<HTMLElement | null>;
   className: string;
   onClose: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
+  presentation?: "centered" | "mobile-sheet" | "responsive-panel";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedBackdrop = useRef(false);
 
   useEffect(() => {
     const element = dialog.current;
-    if (element && !element.open) element.showModal();
-  }, []);
+    if (element && !element.open) {
+      element.showModal();
+      initialFocus?.current?.focus({ preventScroll: true });
+    }
+  }, [initialFocus]);
 
   return createPortal(
     <dialog
       ref={dialog}
       aria-label={label}
+      aria-describedby={describedBy}
       aria-modal="true"
-      className={`mh-modal m-auto w-[calc(100%-2rem)] p-0 text-ink ${className}`}
+      data-presentation={presentation}
+      className={`mh-modal p-0 text-ink ${className}`}
+      onKeyDown={onKeyDown}
       onCancel={(event) => event.stopPropagation()}
       onClose={(event) => { event.stopPropagation(); onClose(); }}
       onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}

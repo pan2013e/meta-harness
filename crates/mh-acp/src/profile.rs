@@ -114,6 +114,37 @@ pub(crate) fn worker_profile_dir(
         .map(|base| base.join(child))
 }
 
+pub(crate) fn configure_worker_profile(
+    policy: &mut crate::FsIsolationPolicy,
+    adapter_id: &str,
+    adapter: &AdapterConfig,
+    command: &str,
+    env: &mut Vec<(String, String)>,
+) -> Result<(), AcpError> {
+    let profile = worker_profile_dir(adapter, command, env);
+    if adapter.profile_dir.is_none()
+        && let Some(profile) = &profile
+    {
+        let assignment = match adapter.quota_provider.as_str() {
+            "codex_local" => Some(("CODEX_HOME", profile.as_path())),
+            "claude_local" => Some(("CLAUDE_CONFIG_DIR", profile.as_path())),
+            "google_local" if is_agy(command) => Some(("GEMINI_HOME", profile.as_path())),
+            "google_local" => profile.parent().map(|path| ("GEMINI_CLI_HOME", path)),
+            _ => None,
+        };
+        if let Some((key, path)) = assignment {
+            env.push((key.into(), path.to_string_lossy().into_owned()));
+        }
+    }
+    policy.allowed_profile_dir = profile;
+    policy.harness_home = Some(mh_core::paths::managed_harness_directory(
+        &policy.data_dir,
+        "harness-homes",
+        adapter_id,
+    )?);
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(crate) fn has_agy_keyring_entry() -> bool {
     use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredFree, CredReadW};

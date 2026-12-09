@@ -3,15 +3,13 @@ import type {
   NativeImportTarget,
   NativeProfile,
   NativeSessionCandidate,
-  MonitorConfig,
-  MonitorState,
-  StatusRevision,
   WorkspaceBackend,
   VfsDriverStatus,
   AccessScope,
   AppUpdateCheck,
   AdapterConfig,
   AdapterModelCatalog,
+  BackgroundTaskSettings,
   AdapterModelPref,
   AdapterProbeStatus,
   ChatMessage,
@@ -104,7 +102,6 @@ export interface MessageSearchResult {
 
 export interface ChatSnapshot {
   session: Session;
-  monitor?: MonitorState | null;
   members: SessionMember[];
   messages?: ChatMessage[];
   permission_rules: PermissionRule[];
@@ -319,12 +316,57 @@ export interface PackageStatus {
 }
 
 export const api = {
+  sendJobPushTest: () => apiFetch<{ sent: boolean }>("/api/job-push/test", { method: "POST" }),
   jobPushStatus: (signal?: AbortSignal) =>
-    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null }>("/api/job-push", { signal }),
+    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean }>("/api/job-push", { signal }),
   saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[]) =>
-    apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
+    apiFetch<{ enabled: boolean; added_at?: number | null }>("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
 
+  suggestedProjectFacts: (project: string, signal?: AbortSignal) =>
+    apiFetch<ProjectFact[]>(`/api/projects/${encodeURIComponent(project)}/memory/suggestions`, { signal }),
+  decideProjectFact: (project: string, suggestion: string, accept: boolean, summary?: string) =>
+    apiRequest(`/api/projects/${encodeURIComponent(project)}/memory/suggestions/${encodeURIComponent(suggestion)}`, {
+      method: "POST", body: JSON.stringify({ accept, summary }),
+    }),
+  harnessConversations: (adapter: string, showExternal = false, cursor?: string, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ show_external: String(showExternal) });
+    if (cursor) query.set("cursor", cursor);
+    return apiFetch<import("../types/api").HarnessConversationPage>(`/api/adapters/${encodeURIComponent(adapter)}/conversations?${query}`, { signal });
+  },
+  manageHarnessConversations: (adapter: string, action: "archive" | "delete", ids: string[]) =>
+    apiFetch<{ results: { id: string; status: "done" | "queued" | "busy" | "protected" }[] }>(
+      `/api/adapters/${encodeURIComponent(adapter)}/conversations/actions`, { method: "POST", body: JSON.stringify({ action, ids }) },
+    ),
+  saveHarnessConversationRetention: (adapter: string, retention: import("../types/api").HarnessConversationPage["retention"]) =>
+    apiFetch<import("../types/api").HarnessConversationPage["retention"]>(
+      `/api/adapters/${encodeURIComponent(adapter)}/conversations/retention`, { method: "PUT", body: JSON.stringify(retention) },
+    ),
+  sessionBaseStatus: (session: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/base-status`, { signal }),
+  updateSessionFromBase: (session: string, expectedBaseHead: string) =>
+    apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/update-from-base`, {
+      method: "POST", body: JSON.stringify({ expected_base_head: expectedBaseHead }),
+    }),
+  decideJobAction: (session: string, action: string, approve: boolean) =>
+    apiFetch<ChatMessage>(
+      `/api/sessions/${encodeURIComponent(session)}/job-actions/${encodeURIComponent(action)}/decision`, {
+        method: "POST", body: JSON.stringify({ approve }),
+      },
+    ),
+  previewJobSchedule: (schedule: import("../types/api").JobSchedule, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").SchedulePreview>("/api/jobs/schedule-preview", {
+      method: "POST", body: JSON.stringify(schedule), signal,
+    }),
+  runScheduledJob: (project: string, job: string) =>
+    apiFetch<import("../types/api").ScheduledJobRun>(
+      `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/run`, { method: "POST" },
+    ),
+  cancelScheduledRun: (project: string, job: string, run: string) =>
+    apiFetch<import("../types/api").ScheduledJobRun>(
+      `/api/projects/${encodeURIComponent(project)}/jobs/${encodeURIComponent(job)}/runs/${encodeURIComponent(run)}/cancel`,
+      { method: "POST" },
+    ),
   scheduledJobs: (project: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").ScheduledJob[]>(`/api/projects/${encodeURIComponent(project)}/jobs`, { signal }),
   saveScheduledJob: (project: string, settings: import("../types/api").ScheduledJobSettings, job?: string) =>
@@ -365,21 +407,6 @@ export const api = {
         method: "POST", body: JSON.stringify(control),
       },
     ),
-  getMonitor: (id: string, signal?: AbortSignal) =>
-    apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { signal }),
-  setMonitor: (id: string, config: MonitorConfig) =>
-    apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { method: "PUT", body: JSON.stringify(config) }),
-  refreshMonitor: async (id: string) => {
-    await apiRequest(`/api/sessions/${encodeURIComponent(id)}/monitor/refresh`, { method: "POST" });
-  },
-  statusRevisions: (id: string, signal?: AbortSignal) =>
-    apiFetch<{ revisions: StatusRevision[] }>(`/api/sessions/${encodeURIComponent(id)}/status-page/revisions`, { signal }),
-  openStatusPage: (id: string, revision: number, signal?: AbortSignal) =>
-    apiFetch<{ src: string; expires_at: number; revision: number }>(
-      `/api/sessions/${encodeURIComponent(id)}/status-page/open?revision=${revision}`, { signal },
-    ),
-  exportStatusPage: async (id: string, revision: number) =>
-    (await apiRequest(`/api/sessions/${encodeURIComponent(id)}/status-page/export?revision=${revision}`)).blob(),
   listNativeSessions: (query: URLSearchParams, signal?: AbortSignal) =>
     apiFetch<{ sessions: NativeSessionCandidate[]; profiles: Record<string, NativeProfile[]>; projects: Project[]; errors: string[] }>(
       `/api/import/sessions?${query}`, { signal },
@@ -524,6 +551,10 @@ export const api = {
     apiFetch<{ path: string }>("/api/fs/mkdir", {
       method: "POST", body: JSON.stringify({ parent, name }), signal,
     }),
+  projectUpstream: (id: string, signal?: AbortSignal) =>
+    apiFetch<{ upstream: { ahead: number; behind: number } | null }>(
+      `/api/projects/${encodeURIComponent(id)}/git-upstream`, { signal },
+    ),
   listAdapters: (refresh = false, summary = false) =>
     apiFetch<AdapterListing>(summary ? "/api/adapters?summary=true" : refresh ? "/api/adapters?refresh=true" : "/api/adapters"),
   updateAdapterDefaults: (
@@ -541,6 +572,8 @@ export const api = {
     apiFetch<{ probes: AdapterProbeStatus[] }>("/api/adapters/probe"),
   exportSettings: () => apiFetch<SettingsFile>("/api/settings"),
   notificationPreferences: () => apiFetch<NotificationPreferences>("/api/settings/notifications"),
+  backgroundTasks: (signal?: AbortSignal) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { signal }),
+  saveBackgroundTasks: (settings: BackgroundTaskSettings) => apiFetch<BackgroundTaskSettings>("/api/settings/background-tasks", { method: "PUT", body: JSON.stringify(settings) }),
   saveNotificationPreferences: (prefs: NotificationPreferences) =>
     apiFetch<NotificationPreferences>("/api/settings/notifications", { method: "PUT", body: JSON.stringify(prefs) }),
   importSettings: (document: unknown) =>
@@ -672,7 +705,7 @@ export const api = {
 
   listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects?include_hidden=true"),
   vfsStatus: () => apiFetch<{ status: VfsDriverStatus }>("/api/vfs/status"),
-  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend }) =>
+  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend; keep_idle_sessions_up_to_date?: boolean }) =>
     apiFetch<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
       method: "PATCH", body: JSON.stringify(payload),
     }),
@@ -709,7 +742,7 @@ export const api = {
       { method: "POST" }
     ),
   gitPullProject: (projectId: string) =>
-    apiFetch<{ message: string }>(
+    apiFetch<{ message: string; pending_session_updates?: import("../types/api").SessionBaseStatus[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/git-pull`,
       { method: "POST" }
     ),

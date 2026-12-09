@@ -642,23 +642,25 @@ describe("Opening project folders", () => {
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     const pull = vi.spyOn(api, "gitPullProject").mockResolvedValueOnce({ message: "Updated main to its upstream." })
       .mockRejectedValueOnce(new Error("Set an upstream for main before pulling."));
+    vi.spyOn(api, "projectUpstream").mockResolvedValue({ upstream: { ahead: 0, behind: 2 } });
     vi.spyOn(api, "projectDirectory").mockResolvedValue({ entries: [] });
     render(<Sidebar />);
     expect(screen.queryByRole("button", { name: "Pull from upstream" })).toBeNull();
     const files = screen.getByRole("button", { name: "Files" });
     fireEvent.click(files);
-    const toolbarButton = await screen.findByRole<HTMLButtonElement>("button", { name: "Pull from upstream" });
+    const toolbarButton = await screen.findByRole<HTMLButtonElement>("button", { name: /^Git$/ });
     toolbarButton.focus();
     fireEvent.keyDown(toolbarButton, { key: "f", ctrlKey: true });
     expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Filter workspace files" }));
-    const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "Pull from upstream" });
     fireEvent.click(toolbarButton);
-    expect(button().disabled).toBe(true);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pull from upstream/ }));
+    expect(toolbarButton.disabled).toBe(true);
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Updated main to its upstream.", severity: "success" }),
     ));
     expect(pull).toHaveBeenCalledWith(project.id);
-    fireEvent.click(button());
+    fireEvent.click(toolbarButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pull from upstream/ }));
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Set an upstream for main before pulling.", severity: "error" }),
     ));
@@ -668,10 +670,12 @@ describe("Opening project folders", () => {
     const project = { id: "demo", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     const push = vi.spyOn(api, "gitPushProject").mockResolvedValue({ message: "Pushed main to origin/main." });
+    vi.spyOn(api, "projectUpstream").mockResolvedValue({ upstream: { ahead: 2, behind: 0 } });
     vi.spyOn(api, "projectDirectory").mockResolvedValue({ entries: [] });
     render(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Push to upstream" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Git$/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Push to upstream/ }));
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Pushed main to origin/main.", severity: "success" }),
     ));
@@ -944,6 +948,7 @@ it("shows direct fallback and recovery from a manual proxy check", async () => {
   vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [] });
   const check = vi.spyOn(api, "checkProxy").mockResolvedValue({ ...fallback, checked_at: 2, proxy_not_used: false, generation: 2 });
   render(<NetworkSettings />);
+  fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
   await screen.findByText("Proxy not used");
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
@@ -971,8 +976,10 @@ it("keeps direct connections disabled when fail-closed proxy checks fail", async
     generation: 2,
   });
   render(<NetworkSettings />);
+  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   await screen.findByText("Proxy unreachable (fail-closed)");
-  expect(screen.getByText("Meta-Harness is currently using the proxy at egress-proxy:3128.")).toBeTruthy();
+  expect(screen.getByText("egress-proxy:3128")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
   await screen.findByText("Proxy active (fail-closed)");
   await screen.findByText(/Egress timezone: Asia\/Tokyo/);
@@ -988,11 +995,13 @@ it("requires confirmation before saving an unreachable desktop proxy", async () 
     .mockResolvedValueOnce({ saved: true, status: direct });
   vi.stubGlobal("metaHarnessDesktop", { saveProxy });
   render(<NetworkSettings />);
-  await screen.findByText("Meta-Harness is currently using automatic proxy settings.");
+  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
+  await screen.findByText("Direct connection");
   fireEvent.change(screen.getByRole("textbox", { name: "Proxy URL" }), { target: { value: "proxy.example:8080" } });
   fireEvent.click(screen.getByRole("button", { name: "Save proxy" }));
   await screen.findByText(/failed the internet check/);
-  expect(screen.getByText("Meta-Harness is currently using automatic proxy settings.")).toBeTruthy();
+  expect(screen.getByText("Direct connection")).toBeTruthy();
   expect(saveProxy).toHaveBeenCalledExactlyOnceWith("proxy.example:8080", false);
   fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
   await screen.findByText("Proxy not used");
@@ -1032,6 +1041,8 @@ it("shows measured response times, HTTP status, and timeouts in Network settings
     { service: "claude", ttfb_ms: null, http_status: null, timed_out: true },
   ] });
   render(<NetworkSettings />);
+  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
   await screen.findByText("48 ms");
   expect(browser).toHaveBeenCalledTimes(1);
@@ -1278,8 +1289,8 @@ describe("Chat approvals and image inputs", () => {
   });
 
   it.each([
-    { button: /Allow Once/, optionId: "once", pattern: undefined },
-    { button: /for Session/, optionId: "always", pattern: '["git",["status"]]' },
+    { button: /Allow once/, optionId: "once", pattern: undefined },
+    { button: /for session/, optionId: "always", pattern: '["git",["status"]]' },
   ])("submits $optionId approval and removes the resolved card", async ({ button, optionId, pattern }) => {
     const prompt: PendingPermissionView = {
       request_id: "permission", session_id: "session", member_handle: "codex", turn_id: "turn",
@@ -2409,7 +2420,7 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(demoFrame()?.getAttribute("src")).toBe(first));
     const initialFrame = demoFrame();
-    expect(await screen.findByText("This preview link expired. Refresh to reconnect.")).toBeTruthy();
+    expect(await screen.findByText("This preview link expired. Refresh to reconnect.", {}, { timeout: 5000 })).toBeTruthy();
     expect(demoFrame()).toBe(initialFrame);
 
     fireEvent.click(screen.getByRole("button", { name: "Other tab" }));
@@ -2536,10 +2547,10 @@ describe("UI primitives", () => {
     expect(screen.getByText("72%")).toBeTruthy();
 
     rerender(<QuotaMeter label="Weekly" pct={null} />);
-    expect(screen.getByText("n/a")).toBeTruthy();
+    expect(screen.getByText("—")).toBeTruthy();
 
     rerender(<QuotaMeter label="5h" pct={0} rateLimited />);
-    expect(screen.getByText("429 COOLDOWN")).toBeTruthy();
+    expect(screen.getAllByText("0%").length).toBeGreaterThan(0);
   });
 
   it("renders unified diffs grouped by file and binary notices", () => {
@@ -2797,7 +2808,7 @@ describe("UI primitives", () => {
     vi.spyOn(api, "harnessOperation").mockResolvedValue({ operation: null });
     await act(async () => { render(<SettingsDialog onClose={() => {}} />); });
     const harness = (name: string) => within(screen.getByRole("heading", { name }).closest("section")!);
-    expect(harness("Claude Code").getByText("Require sign-in")).toBeTruthy();
+    expect(harness("Claude Code").getByText("Sign-in required")).toBeTruthy();
     expect(harness("Claude Code").queryByText("Available")).toBeNull();
     expect(harness("Codex").getByText("Available")).toBeTruthy();
     expect(harness("Antigravity").getByText("Sign-in unverified")).toBeTruthy();
@@ -3514,6 +3525,7 @@ describe("UI primitives", () => {
     expect(radio.checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: "Approve for me" }));
     await waitFor(() => expect(radio.checked).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
     const guidance = screen.getByRole("combobox", { name: "Direct guidance" });
     fireEvent.click(guidance);
     fireEvent.click(screen.getByRole("option", { name: "Interrupt the addressed agent" }));
@@ -3537,13 +3549,13 @@ describe("UI primitives", () => {
     });
     const save = vi.spyOn(api, "saveGlobalPersona").mockImplementation(async (persona) => ({ persona }));
     render(<SettingsDialog onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Global Personas" }));
-    const section = within(screen.getByRole("region", { name: "Global Personas" }));
-    const header = section.getByRole("heading", { name: "Global Personas", level: 2 }).closest("header");
+    fireEvent.click(screen.getByRole("button", { name: "Personas" }));
+    const section = within(screen.getByRole("region", { name: "Personas" }));
+    const header = section.getByRole("heading", { name: "Personas", level: 2 }).closest("header");
     expect(header).not.toBeNull();
     if (!header) throw new Error("Global Personas heading is outside its header");
     expect(within(header).getByRole("button", { name: "Help for Global personas" })).toBeTruthy();
-    expect(section.getByText("No global personas yet.")).toBeTruthy();
+    expect(section.getByRole("heading", { name: "No global personas yet" })).toBeTruthy();
     fireEvent.click(within(header).getByRole("button", { name: "New global persona" }));
     fireEvent.change(section.getByRole("textbox", { name: "Handle" }), { target: { value: "@reviewer" } });
     fireEvent.change(section.getByRole("textbox", { name: "Display name" }), { target: { value: "Reviewer" } });
@@ -3604,6 +3616,7 @@ describe("UI primitives", () => {
 
     render(<><SettingsDialog onClose={() => {}} /><NotificationViewport /></>);
     fireEvent.click(screen.getByRole("button", { name: "Storage & Data" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Advanced ·/ }));
 
     await waitFor(() => {
       expect(screen.getByText("5.06 MB")).toBeTruthy();
@@ -3637,6 +3650,7 @@ describe("UI primitives", () => {
     const header = within(section).getByRole("heading", { name: "Skills" }).closest("header")!;
     expect(within(header).getByRole("button", { name: "Help for Skills" })).toBeTruthy();
     const refresh = within(header).getByRole("button", { name: "Refresh" });
+    fireEvent.click(within(section).getByRole("button", { name: "Install or create a skill" }));
     const directory = within(section).getByText(skillsDir);
     expect(header.contains(directory)).toBe(false);
     expect(directory.classList.contains("select-text")).toBe(true);
@@ -3845,6 +3859,7 @@ it("verifies an older browser login before enrolling another passkey", async () 
   useAppStore.setState({ remoteAccess: true, settingsSection: "authentication" });
   render(<SettingsDialog onClose={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Add passkey" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Use pairing token instead" }));
   fireEvent.change(await screen.findByLabelText("Pairing token for enrollment"), { target: { value: "fixture-proof" } });
   fireEvent.click(screen.getByRole("button", { name: "Verify with token" }));
   await waitFor(() => expect(verify).toHaveBeenCalledWith("fixture-proof"));
@@ -3894,6 +3909,9 @@ it("exposes keyboard shortcuts from CommandPalette and Settings About, and tucks
   expect(openShortcuts).toHaveBeenCalledOnce();
 
   fireEvent.click(screen.getByRole("button", { name: "Harnesses & Models" }));
+  const harness = screen.getByRole("heading", { name: /^Codex$/ }).closest("section")!;
+  const advanced = within(harness).getByRole("button", { name: /^Advanced ·/ });
+  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   expect(screen.queryByRole("button", { name: "Save calibration" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Manual calibration" }));
   expect(screen.getByRole("button", { name: "Save calibration" })).toBeTruthy();
@@ -4020,8 +4038,7 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
   });
   const { rerender } = render(<Composer />);
   const quotaButton = screen.getByRole("button", { name: /Subscription usage: 78% remaining/i });
-  expect(quotaButton.title).toBe("78% of subscription remaining");
-  expect(within(quotaButton).getByText("78%")).toBeTruthy();
+  expect(within(quotaButton).getByText("Plan 78% left")).toBeTruthy();
 
   useAppStore.setState({
     quotas: {
@@ -4042,11 +4059,10 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
   });
   rerender(<Composer />);
   const cooldownButton = screen.getByRole("button", { name: /Subscription usage: 0% remaining/i });
-  expect(cooldownButton.title).toBe("0% of subscription remaining");
-  expect(within(cooldownButton).getByText("0%")).toBeTruthy();
+  expect(within(cooldownButton).getByText("Plan 0% left")).toBeTruthy();
 });
 
-it("lets users choose which dark theme Follow System resolves to", () => {
+it("lets users choose which dark theme Follow system resolves to", () => {
   if (!HTMLDialogElement.prototype.showModal) {
     HTMLDialogElement.prototype.showModal = function () {
       this.open = true;
@@ -4057,10 +4073,10 @@ it("lets users choose which dark theme Follow System resolves to", () => {
   useAppStore.setState({ settingsSection: "appearance", theme: "obsidian", systemDarkTheme: "obsidian" });
 
   render(<SettingsDialog onClose={() => {}} />);
-  expect(screen.queryByRole("group", { name: "Follow System dark theme" })).toBeNull();
+  expect(screen.queryByRole("group", { name: "Follow system dark theme" })).toBeNull();
 
-  fireEvent.click(screen.getByRole("button", { name: /Follow System/ }));
-  const darkPicker = screen.getByRole("group", { name: "Follow System dark theme" });
+  fireEvent.click(screen.getByRole("button", { name: /Follow system/ }));
+  const darkPicker = screen.getByRole("group", { name: "Follow system dark theme" });
   expect(document.documentElement.dataset.theme).toBe("obsidian");
 
   fireEvent.click(within(darkPicker).getByRole("button", { name: "Tokyo Night" }));

@@ -6,26 +6,26 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use mh_core::{
-    AdapterConfig, AdapterModelCatalog, AppConfig, ChatImage, ConfigOptionChoice,
-    DiscoveredConfigOption, ModelChoiceDetail, PendingPermissionView, PermissionPolicy,
-    PermissionRule, TrajectoryEventKind,
+    AdapterConfig, AdapterModelCatalog, AppConfig, ChatImage, DiscoveredConfigOption,
+    PendingPermissionView, PermissionPolicy, PermissionRule, TrajectoryEventKind,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdout, Command};
+use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tracing::{debug, info};
 
 use crate::broker::{BrokerCallbacks, MemberBrokerContext, PermissionResolution};
-use crate::client::{
-    AcpClient, PromptTextOutput, TurnStreamListener, find_option_by_category_or_id,
-};
+use crate::client::{AcpClient, PromptTextOutput, TurnStreamListener};
 use crate::platform::{
     ProcessTreeGuard, cli_process, find_cli_binary, prepare_isolated_command, resolve_command,
 };
 use crate::protocol::{McpEnvVar, McpServerSpec, PromptResult, SWITCH_MCP_SERVER_NAME};
 use crate::quota::{AdapterProbeStatus, probe_installed_adapters};
 use crate::{AcpError, TurnActivity};
+
+mod catalog;
+pub use catalog::{RemoteCatalogProbe, builtin_adapter_catalog};
 
 #[derive(Debug, Clone)]
 pub struct MemberSpawnSpec {
@@ -48,9 +48,12 @@ pub struct MemberSpawnSpec {
     pub rules: Arc<RwLock<Vec<PermissionRule>>>,
 }
 
+#[derive(Clone)]
 pub struct EphemeralPrompt<'a> {
+    pub adapter_id: &'a str,
     pub cwd: &'a Path,
     pub effort: Option<&'a str>,
+    pub model: Option<&'a str>,
     pub prompt_text: &'a str,
     pub timeout: Duration,
     pub read_only: bool,
@@ -165,6 +168,12 @@ pub struct AcpSupervisor {
     adapter_activity: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     idle_ttl: Duration,
     idle_observer: OnceLock<Arc<dyn IdleMemberObserver>>,
+    conversation_observer: OnceLock<Arc<dyn OneOffConversationObserver>>,
+}
+
+pub trait OneOffConversationObserver: Send + Sync {
+    fn created(&self, adapter: &str, reference: &str);
+    fn cleaned(&self, adapter: &str, reference: &str);
 }
 
 impl AcpSupervisor {
@@ -182,6 +191,7 @@ impl AcpSupervisor {
             adapter_activity: Mutex::new(HashMap::new()),
             idle_ttl: Duration::from_secs(idle_process_ttl_secs.max(30)),
             idle_observer: OnceLock::new(),
+            conversation_observer: OnceLock::new(),
         });
 
         let weak = Arc::downgrade(&sup);
@@ -203,6 +213,30 @@ impl AcpSupervisor {
         let _ = self.idle_observer.set(observer);
     }
 
+    pub fn set_conversation_observer(&self, observer: Arc<dyn OneOffConversationObserver>) {
+        let _ = self.conversation_observer.set(observer);
+    }
+
+    pub async fn conversation_is_loaded(&self, adapter_id: &str, reference: &str) -> bool {
+        let clients: Vec<_> = self
+            .clients
+            .lock()
+            .await
+            .values()
+            .filter(|client| client.adapter_id == adapter_id)
+            .cloned()
+            .collect();
+        for client in clients {
+            if let Some(id) = client.client.acp_session_id.read().await.as_deref()
+                && crate::profile::store_profile_session(client.profile_dir.as_deref(), id)
+                    == reference
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     pub async fn get_or_spawn(
         &self,
         spec: MemberSpawnSpec,
@@ -219,12 +253,7 @@ impl AcpSupervisor {
         let session_id = spec.session_id.clone();
         let member_handle = spec.member_handle.clone();
         let managed = self
-            .setup_member(
-                spec,
-                Arc::new(EphemeralCallbacks::default()),
-                Some(source),
-                false,
-            )
+            .setup_member(spec, Arc::new(EphemeralCallbacks), Some(source), false)
             .await?;
         let forked = managed
             .client
@@ -235,67 +264,6 @@ impl AcpSupervisor {
             .ok_or(AcpError::InvalidSessionFork);
         self.retire_member(&session_id, &member_handle).await;
         forked
-    }
-
-    pub async fn run_monitor_prompt(
-        &self,
-        mut spec: MemberSpawnSpec,
-        mut cancel: watch::Receiver<u64>,
-        model: Option<&str>,
-        effort: Option<&str>,
-        prompt: &str,
-        allows_tool: fn(&str) -> bool,
-    ) -> Result<(), AcpError> {
-        let session = spec.session_id.clone();
-        let caller = spec.member_handle.clone();
-        spec.startup_cancel = Some(cancel.clone());
-        let result = async {
-            let managed = self
-                .get_or_spawn(
-                    spec,
-                    Arc::new(EphemeralCallbacks {
-                        allows_tool: Some(allows_tool),
-                    }),
-                )
-                .await?;
-            let client = &managed.client;
-            *managed.active_turn_id.write().await = Some(caller.clone());
-            let execution = async {
-                client.apply_monitor_read_only_mode().await?;
-                let (applied_model, applied_effort) =
-                    client.apply_model_and_effort(model, effort, None).await;
-                if (model.is_some() && applied_model.is_none())
-                    || (effort.is_some() && applied_effort.is_none())
-                {
-                    return Err(AcpError::ProcessExited(
-                        "The monitor model or reasoning effort is unavailable.".into(),
-                    ));
-                }
-                managed
-                    .prompt(
-                        &caller,
-                        prompt,
-                        &[],
-                        Arc::new(NoopStreamListener),
-                        Arc::new(TurnActivity::default()),
-                    )
-                    .await?;
-                Ok(())
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.changed() => {
-                    let _ = tokio::time::timeout(Duration::from_millis(200), client.cancel()).await;
-                    Err(AcpError::Cancelled)
-                }
-                result = tokio::time::timeout(Duration::from_secs(180), execution) => {
-                    result.map_err(|_| AcpError::Timeout("Progress monitor".into()))?
-                }
-            }
-        }
-        .await;
-        self.remove_member(&session, &caller).await;
-        result
     }
 
     pub async fn resume_forked_member(
@@ -405,6 +373,16 @@ impl AcpSupervisor {
         {
             extra_env.extend(crate::read_only_command::environment());
         }
+        let mut fs_isolation = spec.fs_isolation.clone();
+        if let Some(policy) = &mut fs_isolation {
+            crate::profile::configure_worker_profile(
+                policy,
+                &spec.adapter_id,
+                &spec.adapter,
+                &command,
+                &mut extra_env,
+            )?;
+        }
         let active_turn_id = Arc::new(RwLock::new(None));
         let broker_ctx = MemberBrokerContext {
             session_id: spec.session_id.clone(),
@@ -416,11 +394,7 @@ impl AcpSupervisor {
             active_turn_id: Arc::clone(&active_turn_id),
             rules: spec.rules,
             effective_scope: Arc::new(RwLock::new(spec.effective_scope.clone())),
-            fs_isolation: spec.fs_isolation.clone().map(|mut policy| {
-                policy.allowed_profile_dir =
-                    crate::profile::worker_profile_dir(&spec.adapter, &command, &extra_env);
-                policy
-            }),
+            fs_isolation,
             adapter_outbound_proxy: spec.adapter.outbound_proxy.clone(),
             adapter_identity_env: crate::profile::adapter_identity_env(&spec.adapter),
         };
@@ -810,13 +784,34 @@ impl AcpSupervisor {
         adapter: &AdapterConfig,
         prompt: EphemeralPrompt<'_>,
     ) -> Result<String, AcpError> {
-        self.run_ephemeral(adapter, prompt, false)
-            .await
-            .map(|result| result.0)
+        let result = self.run_ephemeral(adapter, prompt.clone(), false).await;
+        if prompt.model.is_some()
+            && matches!(
+                &result,
+                Err(AcpError::RateLimited(_)
+                    | AcpError::ModelUnavailable(_)
+                    | AcpError::ModelCatalogUnavailable
+                    | AcpError::Rpc { code: 429, .. })
+            )
+        {
+            return self
+                .run_ephemeral(
+                    adapter,
+                    EphemeralPrompt {
+                        model: None,
+                        ..prompt
+                    },
+                    false,
+                )
+                .await
+                .map(|result| result.0);
+        }
+        result.map(|result| result.0)
     }
 
     pub async fn native_fork_available(
         &self,
+        adapter_id: &str,
         adapter: &AdapterConfig,
         cwd: &Path,
         fs_isolation: Option<crate::FsIsolationPolicy>,
@@ -824,8 +819,10 @@ impl AcpSupervisor {
         self.run_ephemeral(
             adapter,
             EphemeralPrompt {
+                adapter_id,
                 cwd,
                 effort: None,
+                model: None,
                 prompt_text: "",
                 timeout: Duration::from_secs(8),
                 read_only: true,
@@ -844,8 +841,10 @@ impl AcpSupervisor {
         initialize_only: bool,
     ) -> Result<(String, bool), AcpError> {
         let EphemeralPrompt {
+            adapter_id,
             cwd,
             effort,
+            model,
             prompt_text,
             timeout,
             read_only,
@@ -867,8 +866,13 @@ impl AcpSupervisor {
         extra_env.extend(crate::profile::adapter_network_and_identity_env(adapter));
         if let Some(policy) = &mut fs_isolation {
             policy.read_only_workspace |= read_only;
-            policy.allowed_profile_dir =
-                crate::profile::worker_profile_dir(adapter, &command, &extra_env);
+            crate::profile::configure_worker_profile(
+                policy,
+                adapter_id,
+                adapter,
+                &command,
+                &mut extra_env,
+            )?;
         }
         let effective_scope = mh_core::EffectiveAccessScope::resolve(
             &mh_core::AccessScopeSpec {
@@ -893,7 +897,7 @@ impl AcpSupervisor {
             adapter_outbound_proxy: adapter.outbound_proxy.clone(),
             adapter_identity_env: crate::profile::adapter_identity_env(adapter),
         };
-        let callbacks = Arc::new(EphemeralCallbacks::default());
+        let callbacks = Arc::new(EphemeralCallbacks);
         #[cfg(target_os = "linux")]
         let scope = crate::signal_scope::workers_scoped()
             .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
@@ -919,7 +923,8 @@ impl AcpSupervisor {
             if initialize_only {
                 return Ok((String::new(), fork));
             }
-            client.new_session(cwd, Vec::new()).await?;
+            let created = client.new_session(cwd, Vec::new()).await?;
+            self.track_one_off(adapter_id, adapter, &created.session_id);
             if read_only
                 && let Some(provider) =
                     crate::approval::acp_provider(&adapter.quota_provider, &command, &args)
@@ -928,8 +933,13 @@ impl AcpSupervisor {
                     .apply_approval_mode(provider, PermissionPolicy::RequireApproval, true)
                     .await?;
             }
-            if effort.is_some() {
-                let _ = client.apply_model_and_effort(None, effort, None).await;
+            if model.is_some() || effort.is_some() {
+                let (selected, _) = client.apply_model_and_effort(model, effort, None).await;
+                if model.is_some() && selected.is_none() {
+                    return Err(AcpError::ModelUnavailable(
+                        "The harness did not accept the utility model.".into(),
+                    ));
+                }
             }
             let (_, out) = client
                 .prompt("ephemeral_title", prompt_text, listener)
@@ -937,10 +947,44 @@ impl AcpSupervisor {
             Ok::<_, AcpError>((out.final_text, fork))
         })
         .await;
+        self.cleanup_one_off(adapter_id, adapter, &client).await;
         client.shutdown().await;
         match res {
             Ok(inner) => inner,
             Err(_) => Err(AcpError::Timeout("ephemeral prompt timed out".into())),
+        }
+    }
+
+    fn track_one_off(&self, adapter_id: &str, adapter: &AdapterConfig, id: &str) {
+        if let Some(observer) = self.conversation_observer.get() {
+            observer.created(
+                adapter_id,
+                &crate::profile::store_profile_session(adapter.profile_dir.as_deref(), id),
+            );
+        }
+    }
+
+    async fn cleanup_one_off(&self, adapter_id: &str, adapter: &AdapterConfig, client: &AcpClient) {
+        let Some(id) = client.acp_session_id.read().await.clone() else {
+            return;
+        };
+        let (method, field) = if adapter.quota_provider == "codex_local" {
+            ("thread/delete", "threadId")
+        } else {
+            ("session/delete", "sessionId")
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.request(method, json!({(field):id})),
+        )
+        .await;
+        if result.is_ok_and(|result| result.is_ok())
+            && let Some(observer) = self.conversation_observer.get()
+        {
+            observer.cleaned(
+                adapter_id,
+                &crate::profile::store_profile_session(adapter.profile_dir.as_deref(), &id),
+            );
         }
     }
 
@@ -1103,119 +1147,6 @@ impl AcpSupervisor {
         }
     }
 
-    /// Resolves and caches model choices for the selected harness profile.
-    pub async fn resolve_adapter_catalog(
-        &self,
-        adapter_id: &str,
-        adapter: &AdapterConfig,
-        refresh: bool,
-        remote_paths: Option<(&mh_core::AppPaths, &Path)>,
-    ) -> AdapterModelCatalog {
-        {
-            let cache = self.catalog_cache.lock().await;
-            if !refresh
-                && let Some(entry) = cache.get(adapter_id)
-                && entry.is_current(adapter)
-            {
-                return entry.catalog.clone();
-            }
-        }
-
-        let mut catalog = builtin_adapter_catalog(adapter_id);
-        let mut agy_auth = None;
-        let mut retry_soon = false;
-        let Ok(_activity) = self.adapter_activity(adapter_id).await.try_read_owned() else {
-            return catalog;
-        };
-        if adapter.quota_provider == "codex_local" && adapter.enabled {
-            if let Some(live) = probe_codex_models(adapter).await {
-                catalog = live;
-                catalog.adapter_id = adapter_id.to_string();
-            }
-            if let Some(cfg_model) = read_codex_configured_model(adapter.profile_dir.as_deref())
-                && !catalog
-                    .models
-                    .iter()
-                    .any(|m| m.value.eq_ignore_ascii_case(&cfg_model))
-            {
-                catalog.models.insert(
-                    0,
-                    ConfigOptionChoice {
-                        value: cfg_model.clone(),
-                        label: cfg_model.clone(),
-                    },
-                );
-                catalog.model_details.insert(
-                    0,
-                    ModelChoiceDetail {
-                        value: cfg_model.clone(),
-                        label: cfg_model,
-                        description: "Configured in the Codex profile".into(),
-                        is_default: false,
-                        default_effort: None,
-                        supported_efforts: catalog.efforts.clone(),
-                    },
-                );
-            }
-        }
-        if adapter.quota_provider == "claude_local" && adapter.enabled {
-            if let Ok(Some(live)) = probe_claude_catalog(
-                adapter,
-                adapter_id,
-                catalog.default_context_window,
-                remote_paths,
-            )
-            .await
-            {
-                catalog = live;
-            } else {
-                debug!(adapter_id, "Claude model catalog unavailable");
-                retry_soon = true;
-            }
-        }
-        if adapter.quota_provider == "google_local"
-            && let Ok((command, args)) = resolve_adapter_command(adapter)
-            && crate::profile::is_agy(&command)
-        {
-            let live = if adapter.profile_dir.is_some() {
-                match probe_agy_profile_catalog(adapter, adapter_id, &command, args).await {
-                    Ok(live) => {
-                        agy_auth = Some(AgyProfileAuth::Verified);
-                        live
-                    }
-                    Err(AcpError::AuthenticationRequired) => {
-                        agy_auth = Some(AgyProfileAuth::SignInRequired);
-                        None
-                    }
-                    Err(_) => {
-                        agy_auth = Some(AgyProfileAuth::Unavailable);
-                        None
-                    }
-                }
-            } else {
-                let agy_env = crate::profile::adapter_network_and_identity_env(adapter);
-                crate::antigravity::run_agy(&command, None, &agy_env, &["models"])
-                    .await
-                    .and_then(|output| crate::antigravity::model_catalog(&output, adapter_id))
-            };
-            if let Some(live) = live {
-                catalog = live;
-            }
-        }
-
-        self.catalog_cache.lock().await.insert(
-            adapter_id.to_string(),
-            CachedCatalog {
-                checked_at: Instant::now(),
-                profile_dir: adapter.profile_dir.clone(),
-                catalog: catalog.clone(),
-                agy_auth,
-                retry_soon,
-            },
-        );
-        catalog
-    }
-
     pub async fn shutdown_all(&self) {
         let removed: Vec<Arc<ManagedMemberClient>> = {
             let mut guard = self.clients.lock().await;
@@ -1297,202 +1228,6 @@ impl AcpSupervisor {
     }
 }
 
-async fn probe_claude_catalog(
-    adapter: &AdapterConfig,
-    adapter_id: &str,
-    default_context_window: u64,
-    remote_paths: Option<(&mh_core::AppPaths, &Path)>,
-) -> Result<Option<AdapterModelCatalog>, AcpError> {
-    let (command, mut args) = resolve_adapter_command(adapter)?;
-    let temp = tempfile::tempdir()?;
-    let cwd = dunce::canonicalize(temp.path())?;
-    let mut env: Vec<_> = adapter
-        .extra_env
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    crate::profile::apply_profile(adapter, &command, &mut args, &mut env).await?;
-    env.extend(crate::profile::adapter_network_and_identity_env(adapter));
-    let fs_isolation = remote_paths.map(|(paths, root)| crate::FsIsolationPolicy {
-        read_only_workspace: true,
-        workspace_root: cwd.clone(),
-        workspace_boundaries: vec![root.to_path_buf(), paths.workspaces_dir.clone()],
-        writable_worktree: None,
-        git_common_dir: None,
-        allowed_profile_dir: crate::profile::worker_profile_dir(adapter, &command, &env),
-        ssh_config_dir: None,
-        data_dir: paths.data_dir.clone(),
-        worktree_git_dir: None,
-        worker_git: None,
-        github: None,
-        tool_cache: None,
-    });
-    #[cfg(target_os = "linux")]
-    let scope = fs_isolation
-        .is_some()
-        .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
-        .transpose()?
-        .map(Arc::new);
-    let client = AcpClient::spawn_in_scope(
-        &command,
-        &args,
-        &cwd,
-        &env,
-        catalog_probe_context(adapter, adapter_id, &cwd, fs_isolation),
-        Arc::new(EphemeralCallbacks::default()),
-        #[cfg(target_os = "linux")]
-        scope.as_ref(),
-    )
-    .await?;
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
-        client.initialize().await?;
-        client.new_session(&cwd, Vec::new()).await?;
-        let options = client.config_options.read().await;
-        Ok::<_, AcpError>(claude_catalog(&options, adapter_id, default_context_window))
-    })
-    .await;
-    client.shutdown().await;
-    result.map_err(|_| AcpError::Timeout("Claude model discovery".into()))?
-}
-
-fn claude_catalog(
-    options: &[DiscoveredConfigOption],
-    adapter_id: &str,
-    default_context_window: u64,
-) -> Option<AdapterModelCatalog> {
-    let model = find_option_by_category_or_id(options, &["model"], &["model"])?;
-    if model.choices.is_empty() {
-        return None;
-    }
-    let efforts: Vec<_> = find_option_by_category_or_id(
-        options,
-        &["thought_level", "reasoning_effort"],
-        &["reasoning_effort", "thought_level", "effort"],
-    )
-    .into_iter()
-    .flat_map(|option| &option.choices)
-    .filter(|choice| choice.value != "default")
-    .cloned()
-    .collect();
-    // The picker already exposes the harness default as an unset model preference.
-    let models: Vec<_> = model
-        .choices
-        .iter()
-        .filter(|choice| choice.value != "default")
-        .cloned()
-        .collect();
-    let model_details = models
-        .iter()
-        .map(|choice| {
-            let is_default = model.current_value.as_deref() == Some(choice.value.as_str());
-            ModelChoiceDetail {
-                value: choice.value.clone(),
-                label: choice.label.clone(),
-                description: String::new(),
-                is_default,
-                default_effort: None,
-                supported_efforts: if is_default {
-                    efforts.clone()
-                } else {
-                    Vec::new()
-                },
-            }
-        })
-        .collect();
-    Some(AdapterModelCatalog {
-        adapter_id: adapter_id.to_string(),
-        models,
-        model_details,
-        efforts,
-        default_context_window,
-    })
-}
-
-async fn probe_agy_profile_catalog(
-    adapter: &AdapterConfig,
-    adapter_id: &str,
-    command: &str,
-    mut args: Vec<String>,
-) -> Result<Option<AdapterModelCatalog>, AcpError> {
-    // Windows agy can authenticate through Credential Manager without a profile token file.
-    let temp = tempfile::tempdir()?;
-    let mut env = vec![
-        ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
-        ("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), "true".into()),
-    ];
-    crate::profile::apply_profile(adapter, command, &mut args, &mut env).await?;
-    env.extend(crate::profile::adapter_network_and_identity_env(adapter));
-    let cwd = temp.path();
-    let client = AcpClient::spawn(
-        command,
-        &args,
-        cwd,
-        &env,
-        catalog_probe_context(adapter, adapter_id, cwd, None),
-        Arc::new(EphemeralCallbacks::default()),
-    )
-    .await?;
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        client.initialize().await?;
-        client.new_session(cwd, Vec::new()).await
-    })
-    .await;
-    client.shutdown().await;
-    let response =
-        result.map_err(|_| AcpError::Timeout("Antigravity profile verification".into()))??;
-    let catalog = response.models.and_then(|models| {
-        let rows = models
-            .get("availableModels")?
-            .as_array()?
-            .iter()
-            .filter_map(|model| {
-                Some(format!(
-                    "{}\t{}",
-                    model.get("modelId")?.as_str()?,
-                    model.get("name")?.as_str()?
-                ))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        crate::antigravity::model_catalog(&rows, adapter_id)
-    });
-    Ok(catalog)
-}
-
-fn catalog_probe_context(
-    adapter: &AdapterConfig,
-    adapter_id: &str,
-    cwd: &Path,
-    fs_isolation: Option<crate::FsIsolationPolicy>,
-) -> MemberBrokerContext {
-    MemberBrokerContext {
-        effective_scope: Default::default(),
-        fs_isolation,
-        session_id: "catalog".into(),
-        member_handle: adapter_id.into(),
-        project_root: cwd.to_path_buf(),
-        member_worktree: cwd.to_path_buf(),
-        skill_read_roots: Arc::new(RwLock::new(Vec::new())),
-        permission_policy: PermissionPolicy::RequireApproval,
-        active_turn_id: Arc::new(RwLock::new(None)),
-        rules: Arc::new(RwLock::new(Vec::new())),
-        adapter_outbound_proxy: adapter.outbound_proxy.clone(),
-        adapter_identity_env: crate::profile::adapter_identity_env(adapter),
-    }
-}
-
-fn format_effort_label(val: &str) -> String {
-    match val.to_ascii_lowercase().as_str() {
-        "low" => "Low".into(),
-        "medium" => "Medium".into(),
-        "high" => "High".into(),
-        "xhigh" => "Extra High".into(),
-        "max" => "Max".into(),
-        "ultra" => "Ultra".into(),
-        other => other.to_string(),
-    }
-}
-
 pub(crate) fn codex_model_command(adapter: &AdapterConfig) -> Option<Command> {
     if let Some(override_path) = std::env::var_os("CODEX_PATH")
         .and_then(|path| path.into_string().ok())
@@ -1536,7 +1271,7 @@ pub(crate) fn codex_model_command(adapter: &AdapterConfig) -> Option<Command> {
 }
 
 async fn read_rpc_result(
-    lines: &mut Lines<BufReader<ChildStdout>>,
+    lines: &mut Lines<impl tokio::io::AsyncBufRead + Unpin>,
     id: i64,
 ) -> Result<Value, AcpError> {
     while let Some(line) = lines.next_line().await? {
@@ -1717,6 +1452,69 @@ async fn change_profile_conversations(
     })
 }
 
+pub async fn list_profile_conversations(
+    adapter: &AdapterConfig,
+    cursor: Option<&str>,
+) -> Result<Value, AcpError> {
+    let codex = adapter.quota_provider == "codex_local";
+    let mut cmd = if codex {
+        codex_app_server_command(adapter, adapter.profile_dir.as_deref())
+            .ok_or_else(|| AcpError::CommandNotFound("codex".into()))?
+    } else {
+        let (command, mut args) = resolve_adapter_command(adapter)?;
+        let mut env = Vec::new();
+        crate::profile::apply_profile(adapter, &command, &mut args, &mut env).await?;
+        let (executable, args) = resolve_command(&command, &args)?;
+        let mut cmd = Command::new(executable);
+        crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
+        cmd.args(args)
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        prepare_isolated_command(&mut cmd);
+        crate::profile::apply_adapter_command_env(&mut cmd, adapter);
+        cmd
+    };
+    let mut child = cmd.spawn()?;
+    let mut guard = ProcessTreeGuard::attach(&child);
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AcpError::ProcessExited("Missing harness stdin".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AcpError::ProcessExited("Missing harness stdout".into()))?;
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut lines = BufReader::new(stdout).lines();
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"meta-harness","version":env!("CARGO_PKG_VERSION")}}});
+        if codex {
+            stdin.write_all(crate::protocol::CODEX_APP_SERVER_INITIALIZE.as_bytes()).await?;
+        } else {
+            stdin.write_all(format!("{initialize}\n").as_bytes()).await?;
+        }
+        let initialized = read_rpc_result(&mut lines, 1).await?;
+        let method = if codex {
+            stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n").await?;
+            "thread/list"
+        } else if initialized.pointer("/agentCapabilities/sessionCapabilities/list").is_some_and(|value| value.is_object() || value.as_bool() == Some(true)) {
+            "session/list"
+        } else {
+            return Err(AcpError::Rpc { code: -32601, message: "The harness does not advertise conversation listing.".into(), data: None });
+        };
+        let mut params = if codex { json!({"limit":100}) } else { json!({}) };
+        if let Some(cursor) = cursor { params["cursor"] = json!(cursor); }
+        let request = json!({"jsonrpc":"2.0","id":2,"method":method,"params":params});
+        stdin.write_all(format!("{request}\n").as_bytes()).await?;
+        read_rpc_result(&mut lines, 2).await
+    }).await;
+    guard.kill_tree();
+    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+    result.unwrap_or_else(|_| Err(AcpError::Timeout("Harness conversation list".into())))
+}
+
 fn conversation_method(
     codex: bool,
     action: HarnessConversationAction,
@@ -1764,275 +1562,10 @@ fn conversation_method(
     ))
 }
 
-async fn probe_codex_models(adapter: &AdapterConfig) -> Option<AdapterModelCatalog> {
-    let mut cmd = codex_app_server_command(adapter, adapter.profile_dir.as_deref())?;
-
-    let mut child = cmd.spawn().ok()?;
-    let mut guard = ProcessTreeGuard::attach(&child);
-    let mut stdin = child.stdin.take()?;
-    let stdout = child.stdout.take()?;
-
-    let rpc_fut = async {
-        stdin
-            .write_all(crate::protocol::CODEX_APP_SERVER_INITIALIZE.as_bytes())
-            .await
-            .ok()?;
-        stdin.flush().await.ok()?;
-
-        let mut lines = BufReader::new(stdout).lines();
-        read_rpc_result(&mut lines, 1).await.ok()?;
-
-        stdin
-            .write_all(
-                br#"{"jsonrpc":"2.0","method":"initialized"}
-"#,
-            )
-            .await
-            .ok()?;
-        stdin.flush().await.ok()?;
-
-        let mut models = Vec::new();
-        let mut cursor: Option<String> = None;
-        let mut seen = HashSet::new();
-        for id in 2..=17 {
-            let request = json!({"jsonrpc":"2.0", "id":id, "method":"model/list", "params":{"cursor":cursor, "limit":100, "includeHidden":false}});
-            stdin
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .ok()?;
-            stdin.flush().await.ok()?;
-            let mut page = read_rpc_result(&mut lines, id).await.ok()?;
-            models.append(page.get_mut("data")?.as_array_mut()?);
-            cursor = page
-                .get("nextCursor")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            match &cursor {
-                None => return parse_codex_models_result(&json!({"data": models})),
-                Some(next) if !seen.insert(next.clone()) => return None,
-                _ => {}
-            }
-        }
-        None
-    };
-
-    let catalog = tokio::time::timeout(Duration::from_secs(8), rpc_fut)
-        .await
-        .ok()
-        .flatten();
-
-    guard.kill_tree();
-    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
-    catalog
-}
-
-fn parse_codex_models_result(result: &Value) -> Option<AdapterModelCatalog> {
-    let data = result.get("data")?.as_array()?;
-    let mut models = Vec::new();
-    let mut model_details = Vec::new();
-    let mut effort_union: Vec<ConfigOptionChoice> = Vec::new();
-    let mut seen_efforts: HashSet<String> = HashSet::new();
-    let mut seen_models = HashSet::new();
-
-    for entry in data {
-        if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let Some(id) = ["model", "id"].into_iter().find_map(|key| {
-            entry
-                .get(key)
-                .and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-        }) else {
-            continue;
-        };
-        if !seen_models.insert(id.to_string()) {
-            continue;
-        }
-        let id = id.to_string();
-        let display = entry
-            .get("displayName")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&id)
-            .to_string();
-        let description = entry
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let is_default = entry
-            .get("isDefault")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let default_effort = entry
-            .get("defaultReasoningEffort")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        let mut supported = Vec::new();
-        if let Some(arr) = entry
-            .get("supportedReasoningEfforts")
-            .and_then(Value::as_array)
-        {
-            for e in arr {
-                if let Some(val) = e.get("reasoningEffort").and_then(Value::as_str) {
-                    let ch = ConfigOptionChoice {
-                        value: val.to_string(),
-                        label: format_effort_label(val),
-                    };
-                    if seen_efforts.insert(val.to_string()) {
-                        effort_union.push(ch.clone());
-                    }
-                    supported.push(ch);
-                }
-            }
-        }
-
-        models.push(ConfigOptionChoice {
-            value: id.clone(),
-            label: display.clone(),
-        });
-        model_details.push(ModelChoiceDetail {
-            value: id,
-            label: display,
-            description,
-            is_default,
-            default_effort,
-            supported_efforts: supported,
-        });
-    }
-
-    if models.is_empty() {
-        return None;
-    }
-    if effort_union.is_empty() {
-        effort_union = ["low", "medium", "high", "xhigh", "max", "ultra"]
-            .into_iter()
-            .map(|e| ConfigOptionChoice {
-                value: e.into(),
-                label: format_effort_label(e),
-            })
-            .collect();
-    }
-
-    Some(AdapterModelCatalog {
-        adapter_id: "codex".into(),
-        models,
-        model_details,
-        efforts: effort_union,
-        default_context_window: 200_000,
-    })
-}
-
-pub fn builtin_adapter_catalog(adapter_id: &str) -> AdapterModelCatalog {
-    let codex_efforts: Vec<ConfigOptionChoice> = ["low", "medium", "high", "xhigh", "max", "ultra"]
-        .into_iter()
-        .map(|v| ConfigOptionChoice {
-            value: v.into(),
-            label: format_effort_label(v),
-        })
-        .collect();
-
-    let (models, model_details, efforts) = match adapter_id {
-        "codex" => {
-            let entries = [
-                ("gpt-6-astra", "GPT-6-Astra", true, Some("medium")),
-                ("gpt-5.6-sol", "GPT-5.6-Sol", false, Some("low")),
-                ("gpt-5.6-terra", "GPT-5.6-Terra", false, Some("medium")),
-                ("gpt-5.6-luna", "GPT-5.6-Luna", false, Some("medium")),
-            ];
-            let m = entries
-                .iter()
-                .map(|(v, l, _, _)| ConfigOptionChoice {
-                    value: (*v).into(),
-                    label: (*l).into(),
-                })
-                .collect();
-            let d = entries
-                .iter()
-                .map(|(v, l, def, de)| ModelChoiceDetail {
-                    value: (*v).into(),
-                    label: (*l).into(),
-                    description: String::new(),
-                    is_default: *def,
-                    default_effort: de.map(str::to_string),
-                    supported_efforts: codex_efforts.clone(),
-                })
-                .collect();
-            (m, d, codex_efforts)
-        }
-        "claude" => {
-            let effs: Vec<ConfigOptionChoice> = ["low", "medium", "high"]
-                .into_iter()
-                .map(|v| ConfigOptionChoice {
-                    value: v.into(),
-                    label: format_effort_label(v),
-                })
-                .collect();
-            let entries = [
-                ("claude-sonnet-4-6", "Claude Sonnet 4.6", true),
-                ("claude-opus-4-6", "Claude Opus 4.6", false),
-                ("claude-haiku-4-5", "Claude Haiku 4.5", false),
-            ];
-            let m = entries
-                .iter()
-                .map(|(v, l, _)| ConfigOptionChoice {
-                    value: (*v).into(),
-                    label: (*l).into(),
-                })
-                .collect();
-            let d = entries
-                .iter()
-                .map(|(v, l, def)| ModelChoiceDetail {
-                    value: (*v).into(),
-                    label: (*l).into(),
-                    description: String::new(),
-                    is_default: *def,
-                    default_effort: Some("medium".into()),
-                    supported_efforts: effs.clone(),
-                })
-                .collect();
-            (m, d, effs)
-        }
-        _ => (Vec::new(), Vec::new(), Vec::new()),
-    };
-
-    let default_context_window = match adapter_id {
-        "antigravity" => 1_000_000,
-        _ => 200_000,
-    };
-
-    AdapterModelCatalog {
-        adapter_id: adapter_id.to_string(),
-        models,
-        model_details,
-        efforts,
-        default_context_window,
-    }
-}
-
-fn read_codex_configured_model(profile: Option<&Path>) -> Option<String> {
-    let codex_dir = crate::profile::profile_home(profile, "CODEX_HOME", ".codex")?;
-    let raw = std::fs::read_to_string(codex_dir.join("config.toml")).ok()?;
-    let val: toml::Value = toml::from_str(&raw).ok()?;
-    val.get("model")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-#[derive(Default)]
-struct EphemeralCallbacks {
-    allows_tool: Option<fn(&str) -> bool>,
-}
+struct EphemeralCallbacks;
 
 #[async_trait]
 impl BrokerCallbacks for EphemeralCallbacks {
-    fn may_auto_approve_switch_tool(&self, tool: &str) -> bool {
-        self.allows_tool.is_some_and(|allows| allows(tool))
-    }
     async fn request_user_permission(
         &self,
         prompt: PendingPermissionView,
@@ -2202,53 +1735,6 @@ pub fn build_mcp_bridge_spec(
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_catalog_preserves_acp_model_ids_and_handles_harness_defaults() {
-        let response = serde_json::from_value(json!({
-            "sessionId": "test",
-            "configOptions": [{
-                "id": "model",
-                "category": "model",
-                "currentValue": "default",
-                "options": [
-                    {"value": "default", "name": "Default"},
-                    {"value": "opus", "name": "Opus"},
-                    {"value": "sonnet[1m]", "name": "Sonnet (1M context)"}
-                ]
-            }, {
-                "id": "effort",
-                "currentValue": "default",
-                "options": ["default", "high", "max"]
-            }]
-        }))
-        .unwrap();
-        let options = crate::protocol::parse_new_session_options(&response);
-        let catalog = claude_catalog(&options, "claude", 200_000).unwrap();
-
-        assert_eq!(catalog.models.len(), 2);
-        assert_eq!(catalog.models[0].value, "opus");
-        assert_eq!(catalog.models[1].value, "sonnet[1m]");
-        assert!(catalog.model_details.iter().all(|model| !model.is_default));
-        assert_eq!(catalog.efforts.len(), 2);
-        assert_eq!(catalog.efforts[1].value, "max");
-    }
-
-    #[test]
-    fn claude_catalog_accepts_legacy_acp_model_state() {
-        let response = serde_json::from_value(json!({
-            "sessionId": "test",
-            "models": {
-                "currentModelId": "sonnet",
-                "availableModels": [{"modelId": "sonnet", "name": "Sonnet"}]
-            }
-        }))
-        .unwrap();
-        let options = crate::protocol::parse_new_session_options(&response);
-        let catalog = claude_catalog(&options, "claude", 200_000).unwrap();
-        assert_eq!(catalog.models[0].value, "sonnet");
-        assert!(catalog.model_details[0].is_default);
-    }
-
     #[tokio::test]
     async fn forgetting_a_deleted_session_releases_its_closed_entry() {
         let supervisor = AcpSupervisor::new(300);
@@ -2285,21 +1771,6 @@ mod tests {
             conversation_method(false, Restore, &air),
             Some(("_session/unarchive", "sessionId"))
         );
-    }
-
-    #[test]
-    fn codex_catalog_keeps_public_model_slugs_and_skips_invalid_rows() {
-        let catalog = parse_codex_models_result(&json!({"data":[
-            {"hidden":true,"model":"internal"},
-            {"description":"missing model"},
-            {"id":"legacy-id","model":"latest-slug","displayName":"Latest","isDefault":true,
-            "supportedReasoningEfforts":[{"reasoningEffort":"medium"}]},
-            {"model":"latest-slug"}
-        ]}))
-        .unwrap();
-        assert_eq!(catalog.models.len(), 1);
-        assert_eq!(catalog.models[0].value, "latest-slug");
-        assert!(catalog.model_details[0].is_default);
     }
 
     #[test]

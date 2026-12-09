@@ -23,7 +23,6 @@ mod service_latency;
 mod settings;
 mod sketchboard_plans;
 mod skills;
-mod status_page;
 mod storage_recovery;
 mod trajectory_image;
 mod web_preview;
@@ -38,6 +37,9 @@ use axum::{
     middleware,
     routing::{delete, get, patch, post},
 };
+mod harness_conversations;
+mod memory_suggestions;
+
 use rust_embed::RustEmbed;
 
 use mh_switch::SwitchEngine;
@@ -174,6 +176,7 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(job_push::remove),
         )
         .route("/api/job-push/snooze", post(job_push::snooze))
+        .route("/api/job-push/test", post(job_push::test_push))
         .route(
             "/api/auth/session",
             post(create_auth_session).layer(DefaultBodyLimit::max(8192)),
@@ -226,6 +229,10 @@ pub fn build_router(state: AppState) -> Router {
             get(settings::notification_preferences).put(settings::save_notification_preferences),
         )
         .route(
+            "/api/settings/background-tasks",
+            get(settings::background_tasks).put(settings::save_background_tasks),
+        )
+        .route(
             "/api/skills",
             get(skills::list_skills).post(skills::create_custom_skill),
         )
@@ -259,6 +266,18 @@ pub fn build_router(state: AppState) -> Router {
             post(settings::add_persona_to_session),
         )
         .route("/api/adapters/{id}/version", get(harness_jobs::version))
+        .route(
+            "/api/adapters/{id}/conversations",
+            get(harness_conversations::list),
+        )
+        .route(
+            "/api/adapters/{id}/conversations/actions",
+            post(harness_conversations::actions),
+        )
+        .route(
+            "/api/adapters/{id}/conversations/retention",
+            axum::routing::put(harness_conversations::retention),
+        )
         .route(
             "/api/adapters/{id}/config",
             get(harness_config::read).put(harness_config::save),
@@ -330,6 +349,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::git_push_project),
         )
         .route(
+            "/api/projects/{id}/git-upstream",
+            get(routes::project_upstream_counts),
+        )
+        .route(
             "/api/projects/{id}/sessions",
             get(routes::list_sessions).post(routes::create_session),
         )
@@ -347,6 +370,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/projects/{id}/memory", get(routes::get_project_memory))
         .route(
+            "/api/projects/{id}/memory/suggestions",
+            get(memory_suggestions::list),
+        )
+        .route(
+            "/api/projects/{id}/memory/suggestions/{suggestion_id}",
+            post(memory_suggestions::decide),
+        )
+        .route(
             "/api/projects/{id}/memory/facts",
             post(routes::create_project_fact),
         )
@@ -363,12 +394,24 @@ pub fn build_router(state: AppState) -> Router {
             get(scheduled_jobs::list).post(scheduled_jobs::create),
         )
         .route(
+            "/api/jobs/schedule-preview",
+            post(scheduled_jobs::preview_schedule),
+        )
+        .route(
             "/api/projects/{id}/jobs/{job_id}",
             axum::routing::put(scheduled_jobs::update).delete(scheduled_jobs::delete),
         )
         .route(
             "/api/projects/{id}/jobs/{job_id}/runs",
             get(scheduled_jobs::history),
+        )
+        .route(
+            "/api/projects/{id}/jobs/{job_id}/run",
+            post(scheduled_jobs::run_now),
+        )
+        .route(
+            "/api/projects/{id}/jobs/{job_id}/runs/{run_id}/cancel",
+            post(scheduled_jobs::cancel_run),
         )
         .route(
             "/api/projects/{id}/jobs/{job_id}/runs/{run_id}/review",
@@ -494,24 +537,16 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
         .route(
-            "/api/sessions/{id}/monitor",
-            get(status_page::get_monitor).put(status_page::put_monitor),
+            "/api/sessions/{id}/base-status",
+            get(routes::session_base::status),
         )
         .route(
-            "/api/sessions/{id}/monitor/refresh",
-            post(status_page::refresh),
+            "/api/sessions/{id}/update-from-base",
+            post(routes::session_base::update),
         )
         .route(
-            "/api/sessions/{id}/status-page/revisions",
-            get(status_page::revisions),
-        )
-        .route(
-            "/api/sessions/{id}/status-page/open",
-            get(status_page::open),
-        )
-        .route(
-            "/api/sessions/{id}/status-page/export",
-            get(status_page::export),
+            "/api/sessions/{id}/job-actions/{action_id}/decision",
+            post(scheduled_jobs::decide_job_action),
         )
         .route(
             "/api/sessions/{id}/questions/{question_id}",
@@ -591,10 +626,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/preview/{session_id}/{grant}/{*path}",
             get(web_preview::read),
-        )
-        .route(
-            "/status-preview/{session_id}/{grant}/{*path}",
-            get(status_page::read),
         )
         .fallback(routes::serve_embedded_spa)
         .layer(middleware::from_fn_with_state(

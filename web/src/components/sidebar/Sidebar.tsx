@@ -1,3 +1,8 @@
+import { IconButton } from "../common/IconButton";
+import { Badge } from "../common/Badge";
+import { confirm } from "../common/confirm";
+import { LongPressArea } from "../common/LongPressArea";
+import { Button } from "../common/Button";
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { SearchInput } from "../common/FormControls";
@@ -8,7 +13,9 @@ import {
   ArchiveRestore,
   Check,
   ChevronRight,
+  ChevronDown,
   ChevronsUpDown,
+  FileInput,
   Copy,
   Download,
   FolderGit2,
@@ -35,12 +42,12 @@ import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useProjectPush } from "../../projectPush";
 import type { Session } from "../../types/api";
-import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
+import { ContextMenu, contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 
 const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
 
 function SshBadge() {
-  return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-[10px] text-brand-ink">SSH</span>;
+  return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-2xs text-brand-ink">SSH</span>;
 }
 
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
@@ -48,6 +55,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 } = {}) {
   const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
   const fileSession = useAppStore((state) => state.activeSession);
+  const sessionBaseBehind = useAppStore((state) => state.sessionBaseBehind);
   const [sessionFilter, setSessionFilter] = useState("");
   const {
     projects,
@@ -106,10 +114,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
-  const deleteDialog = useRef<HTMLDialogElement>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
+  const { openMenu: openNewChatMenu, contextMenu: newChatMenu } = useContextMenu("New chat options");
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     location: MenuLocation;
@@ -119,8 +126,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const pullProject = async (projectId: string) => {
     setPendingPulls((pending) => new Set(pending).add(projectId));
     try {
-      const { message } = await api.gitPullProject(projectId);
+      const { message, pending_session_updates: updates = [] } = await api.gitPullProject(projectId);
       notifyInApp(message, "success");
+      if (updates.length) {
+        const { offerSessionBaseUpdates } = await import("./offerSessionBaseUpdates");
+        await offerSessionBaseUpdates(updates);
+      }
       return true;
     } catch (error) {
       reportInAppError(error);
@@ -135,15 +146,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   };
 
   useEffect(() => {
-    if (deleteTarget && !deleteDialog.current?.open) deleteDialog.current?.showModal();
-  }, [deleteTarget]);
-
-  useEffect(() => {
     if (drawer) collapseButton.current?.focus();
   }, [drawer]);
 
   useEffect(() => {
-    if (!drawer || contextMenu || deleteTarget) return;
+    if (!drawer || contextMenu) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (projDropdownOpen) setProjDropdownOpen(false);
@@ -151,13 +158,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [drawer, onClose, contextMenu, projDropdownOpen, deleteTarget]);
+  }, [drawer, onClose, contextMenu, projDropdownOpen]);
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return;
-    const { id, title } = deleteTarget;
-    deleteDialog.current?.close();
-    setDeleteTarget(null);
+  const confirmDelete = async ({ id, title }: Session) => {
+    const approved = await confirm({
+      title: "Delete session?",
+      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses.`,
+      confirmLabel: "Delete session",
+      tone: "danger",
+    });
+    if (!approved) return;
     void deleteSessionById(id).catch((error: unknown) => {
       setError(`Could not delete “${title}”. ${error instanceof Error ? error.message : String(error)}`);
     });
@@ -228,6 +238,8 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     />
   ) : <>
     <span className="truncate">{session.title}</span>
+    {!!sessionBaseBehind[session.id] && !session.archived_at &&
+      <span aria-hidden="true"><Badge>↓{sessionBaseBehind[session.id]}</Badge></span>}
     {session.pinned && <Pin className="h-3 w-3 shrink-0 text-brand-ink" aria-label="Pinned" />}
   </>;
 
@@ -243,7 +255,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <img src="/meta-harness.svg" alt="" className="h-7 w-7 shrink-0" />
-          <h1 className="text-[13px] font-semibold tracking-tight text-ink truncate">
+          <h1 className="text-sm font-semibold tracking-tight text-ink truncate">
             Meta-Harness
           </h1>
         </div>
@@ -262,7 +274,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       {/* Project Switcher */}
       <div className="shrink-0 space-y-2 border-b border-line p-3">
         <div className="flex items-center justify-between">
-          <span className="text-[10.5px] uppercase tracking-wider font-semibold text-ink-muted">
+          <span className="text-xs uppercase tracking-wider font-semibold text-ink-muted">
             Project
           </span>
           <div className="flex items-center gap-1">
@@ -280,16 +292,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 </button>
               </>
             )}
-            <button
-              type="button"
-              disabled={pickingFolder}
-              aria-busy={pickingFolder || undefined}
-              onClick={() => void openProjectWithNativeOrModal()}
-              className="settings-button h-7 shrink-0 gap-1 px-2 text-xs"
-            >
-              {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />}
-              <span>Open</span>
-            </button>
+            <Button size="sm" icon={FolderOpen} loading={pickingFolder} onClick={() => void openProjectWithNativeOrModal()}>
+              Open
+            </Button>
           </div>
         </div>
 
@@ -320,7 +325,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 className="fixed inset-0 z-30"
                 onClick={() => setProjDropdownOpen(false)}
               />
-              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
+              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {
@@ -364,7 +369,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                           <span className="truncate">{p.name}</span>
                           {p.kind === "ssh" && <SshBadge />}
                         </div>
-                        <div className="text-[10px] font-mono text-ink-muted truncate">
+                        <div className="text-2xs font-mono text-ink-muted truncate">
                           {p.kind === "ssh" ? `${p.ssh_target}:${p.ssh_remote_path}` : p.root_path}
                         </div>
                       </div>
@@ -382,16 +387,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         </div>
 
         {activeProject && !activeProject.is_git_repo && (
-          <div className="space-y-1.5 rounded-[10px] border border-warn/30 bg-warn-soft p-2.5 text-[11px] text-warn">
+          <div className="space-y-1.5 rounded-lg border border-warn/30 bg-warn-soft p-2.5 text-xs text-warn">
             <p>Not a Git repo — using shared-folder mode.</p>
-            <button
-              type="button"
-              onClick={() => runSessionAction(gitInitActiveProject())}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md bg-amber-500 px-2.5 text-xs font-semibold text-zinc-950 transition-colors hover:bg-amber-400"
-            >
-              <GitBranch className="w-3 h-3" />
-              <span>Initialize Git</span>
-            </button>
+            <Button variant="primary" size="sm" icon={GitBranch}
+              onClick={() => runSessionAction(gitInitActiveProject())}>
+              Initialize Git
+            </Button>
           </div>
         )}
       </div>
@@ -422,6 +423,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading files…</p>}>
           <FileTreePane key={`${fileTarget.kind}:${fileTarget.id}`} target={fileTarget} onNavigate={onNavigate}
             filterRef={filterInput}
+            projectId={activeProject?.is_git_repo ? activeProject.id : undefined}
             writable={fileTarget.kind === "session" && !fileSession?.side_chat_parent_id && activeProject?.kind !== "ssh"}
             pull={activeProject?.is_git_repo && activeProject.kind !== "ssh"
               ? { pending: pullingProject, run: () => pullProject(activeProject.id) } : undefined}
@@ -441,28 +443,28 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             onChange={setSessionFilter}
             className="min-w-0 flex-1"
           />
-          <button
-            type="button"
-            title="New session"
-            onClick={() => { startSessionDraft(); onNavigate?.(); }}
-            className="settings-button h-7 shrink-0 gap-1 px-2 text-xs"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5 text-brand-ink" />
-            <span>New</span>
-          </button>
-          <button type="button" title="Import harness session" aria-label="Import harness session"
-            className="mh-btn-ghost h-7 shrink-0 px-2"
-            onClick={() => { useAppStore.getState().setImportModalOpen(true); onNavigate?.(); }}>
-            <Download className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button size="sm" icon={MessageSquarePlus}
+              onClick={() => { startSessionDraft(); onNavigate?.(); }}>New</Button>
+            <IconButton size="sm" icon={ChevronDown} label="New chat options" aria-haspopup="menu"
+              onClick={(event) => openNewChatMenu(contextMenuLocation(event, event.currentTarget), [
+                { label: "New chat", icon: MessageSquarePlus, action: () => { startSessionDraft(); onNavigate?.(); } },
+                { label: "Import harness session", icon: FileInput, action: () => {
+                  useAppStore.getState().setImportModalOpen(true);
+                  onNavigate?.();
+                }},
+              ])} />
+          </div>
+          {newChatMenu}
         </div>
         <div className="space-y-0.5">
           {activeSessions.map((s) => {
             const active = s.id === selectedSessionId;
             const isEditing = editingSessionId === s.id;
             return (
-              <div
+              <LongPressArea
                 key={s.id}
+                onHold={(location) => { if (!isEditing) setContextMenu({ sessionId: s.id, location }); }}
                 onClick={() => {
                   if (!isEditing) {
                     void selectSession(s.id);
@@ -513,11 +515,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     <MoreHorizontal className="w-3.5 h-3.5" />
                   </button>
                 )}
-              </div>
+              </LongPressArea>
             );
           })}
           {activeSessions.length === 0 && (
-            <p className="text-[11px] text-ink-muted px-1 py-2">
+            <p className="text-xs text-ink-muted px-1 py-2">
               Send a message or click New to start a session.
             </p>
           )}
@@ -534,7 +536,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               type="button"
               onClick={() => setArchivedOpen((v) => !v)}
               aria-expanded={archivedOpen}
-              className="w-full flex items-center gap-1.5 px-1 py-1 text-[10.5px] font-medium text-ink-muted hover:text-ink transition-colors"
+              className="w-full flex items-center gap-1.5 px-1 py-1 text-xs font-medium text-ink-muted hover:text-ink transition-colors"
             >
               <ChevronRight
                 className={`w-3 h-3 transition-transform ${archivedOpen ? "rotate-90" : ""}`}
@@ -620,34 +622,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               : { label: "Archive", icon: Archive, tone: "muted", action: () => runSessionAction(archiveSession(contextTarget.id, true)) },
             {
               label: "Delete", icon: Trash2, tone: "danger",
-              action: () => setDeleteTarget({ id: contextTarget.id, title: contextTarget.title }),
+              action: () => void confirmDelete(contextTarget),
             },
           ]}
         />
-      )}
-      {deleteTarget && (
-        <dialog
-          ref={deleteDialog}
-          aria-labelledby="delete-session-title"
-          aria-describedby="delete-session-description"
-          onClose={() => setDeleteTarget(null)}
-          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-[10px] border border-line-strong bg-panel p-5 text-ink shadow-2xl"
-        >
-          <h2 id="delete-session-title" className="font-semibold">Delete session?</h2>
-          <p id="delete-session-description" className="mt-2 break-words text-sm text-ink-soft">
-            Delete “{deleteTarget.title}”, its worktrees, and linked conversations in supported harnesses?
-          </p>
-          <div className="mt-5 flex justify-end gap-2 text-sm">
-            <button type="button" autoFocus onClick={() => deleteDialog.current?.close()}
-              className="settings-button">
-              Cancel
-            </button>
-            <button type="button" onClick={confirmDelete}
-              className="inline-flex h-8 items-center rounded-md bg-neg-soft px-3 text-xs font-medium text-neg hover:bg-neg/20">
-              Delete session
-            </button>
-          </div>
-        </dialog>
       )}
     </aside>
   );

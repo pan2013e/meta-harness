@@ -10,6 +10,8 @@ import { SessionReference } from "./SessionReference";
 import type { PreviewPortRange } from "../../types/api";
 import { portPreviewOpenUrl, projectFileUrl, sessionFileUrl } from "../../api/client";
 import { parseSketchboardHref } from "../../sketchboardLinks";
+import { useLinkContextMenu } from "./LinkContextMenu";
+import { InlineImage } from "./InlineImage";
 
 const HighlightedCode = lazy(() => import("./HighlightedCode"));
 const MermaidDiagram = lazy(() => import("../whiteboard/MermaidDiagram").then(({ MermaidDiagram }) => ({ default: MermaidDiagram })));
@@ -117,12 +119,14 @@ export function MarkdownBlock({
     sid, activeProjectRoot, new Set(skillSlugsKey.split(",")), previewPorts, file,
   ), [sid, activeProjectRoot, skillSlugsKey, previewPorts, file]);
   const sections = useMemo(() => splitDetails(content), [content]);
+  const { handlers, contextMenu } = useLinkContextMenu();
   const renderMarkdown = (source: string) => (
     <Markdown remarkPlugins={markdownPlugins} components={components} urlTransform={linkDestination}>{source}</Markdown>
   );
 
   return (
-    <div className="chat-prose space-y-2.5 text-[13.5px] leading-relaxed text-ink break-words">
+    <div className="chat-prose space-y-2.5 text-sm leading-relaxed text-ink break-words" {...handlers}>
+      {contextMenu}
       {sections.map((section, idx) =>
         section.kind === "details" ? (
           <details
@@ -298,8 +302,8 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
   };
 
   return (
-    <div className="rounded-xl border border-line bg-inset overflow-hidden my-1.5 shadow-sm">
-      <div className="flex select-none items-center justify-between px-3 py-1.5 bg-elevated border-b border-line text-[11px] text-ink-muted">
+    <div className="rounded-code border border-line bg-inset overflow-hidden my-1.5 shadow-sm">
+      <div className="flex select-none items-center justify-between px-3 py-1.5 bg-elevated border-b border-line text-xs text-ink-muted">
         <div className="flex items-center gap-2">
           {languageLabel && <span className="font-medium text-ink-soft">{languageLabel}</span>}
           <span className="font-mono">{languageLabel ? `· ${lineCount}` : lineCount}</span>
@@ -400,7 +404,7 @@ function markdownComponents(
     const preview = previewTarget(value, previewPorts);
     if (!preview) return null;
     return (
-      <a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer"
+      <a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer" data-link-kind="preview"
         className="text-brand-ink underline decoration-brand/40 hover:decoration-brand" title="Open demo in a workspace tab"
         onClick={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -421,7 +425,7 @@ function markdownComponents(
     const relative = file && relativeDocumentPath(href, file.path);
     const url = relative && fileUrl(relative);
     if (relative && url) {
-      return <a href={url} className="text-brand-ink underline" onClick={(event) => {
+      return <a href={url} className="text-brand-ink underline" data-link-kind="file" data-link-path={relative} onClick={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         event.preventDefault();
         const store = useAppStore.getState();
@@ -431,7 +435,7 @@ function markdownComponents(
     }
     const sketchboard = parseSketchboardHref(href);
     if (sketchboard) {
-      return <a href={href} className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline"
+      return <a href={href} data-link-kind="sketchboard" className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline"
         onClick={(event) => {
           event.preventDefault();
           void useAppStore.getState().openWhiteboard(sketchboard);
@@ -454,7 +458,7 @@ function markdownComponents(
           path={path.path}
           location={path.location}
           title={href}
-          className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 py-0.2 text-[12.5px] font-medium text-brand-ink hover:underline"
+          className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 py-0.2 text-sm font-medium text-brand-ink hover:underline"
         >
           <FileCode2 className="h-3 w-3 shrink-0" />
           <span>{children}</span>
@@ -468,11 +472,11 @@ function markdownComponents(
   return {
     p: ({ children }) => <p className="whitespace-pre-wrap">{decorate(children)}</p>,
     h1: ({ children }) => <h1 className="mt-2 text-base font-bold">{decorate(children)}</h1>,
-    h2: ({ children }) => <h2 className="mt-1.5 text-[14.5px] font-semibold">{decorate(children)}</h2>,
-    h3: ({ children }) => <h3 className="mt-1 text-[13.5px] font-semibold text-ink-soft">{decorate(children)}</h3>,
+    h2: ({ children }) => <h2 className="mt-1.5 text-base font-semibold">{decorate(children)}</h2>,
+    h3: ({ children }) => <h3 className="mt-1 text-sm font-semibold text-ink-soft">{decorate(children)}</h3>,
     h4: ({ children }) => <h4 className="mt-1 font-semibold text-ink-soft">{decorate(children)}</h4>,
-    h5: ({ children }) => <h5 className="mt-1 text-[12.5px] font-semibold text-ink-soft">{decorate(children)}</h5>,
-    h6: ({ children }) => <h6 className="mt-1 text-[12px] font-semibold text-ink-soft">{decorate(children)}</h6>,
+    h5: ({ children }) => <h5 className="mt-1 text-sm font-semibold text-ink-soft">{decorate(children)}</h5>,
+    h6: ({ children }) => <h6 className="mt-1 text-xs font-semibold text-ink-soft">{decorate(children)}</h6>,
     strong: ({ children }) => <strong className="font-semibold">{decorate(children)}</strong>,
     em: ({ children }) => <em>{decorate(children)}</em>,
     del: ({ children }) => <del>{decorate(children)}</del>,
@@ -483,17 +487,17 @@ function markdownComponents(
     hr: () => <hr className="my-2 border-line" />,
     a: ({ href, children }) => renderLink(href, children),
     img: ({ src, alt }) => {
-      const path = file && src && relativeDocumentPath(src, file.path);
+      const path = src && (file ? relativeDocumentPath(src, file.path) : extractWorktreeRelativePath(src, projectRoot)?.path);
       const url = path && fileUrl(path);
       return url
-        ? <img src={url + "?preview=true"} alt={alt ?? ""} loading="lazy"
-          referrerPolicy="no-referrer" className="max-w-full rounded-md" />
+        ? <InlineImage images={[{ src: url, preview: url + "?preview=true", name: alt || path }]} loading="lazy"
+          className="max-h-72 max-w-full rounded-md object-contain" />
         : renderLink(src, alt || "Image");
     },
     code: ({ children }) => {
       if (typeof children === "string" && SESSION_ID.test(children)) return <SessionReference id={children} />;
       const linked = typeof children === "string" ? forwarded(children, children) : null;
-      return <code className="rounded-md border border-line bg-elevated px-1.5 py-0.5 font-mono text-[12px] text-brand-ink">{linked ?? children}</code>;
+      return <code className="rounded-md border border-line bg-elevated px-1.5 py-0.5 font-mono text-xs text-brand-ink">{linked ?? children}</code>;
     },
     pre: ({ node, children }) => {
       const code = node?.children[0];
@@ -535,10 +539,10 @@ function decorateText(text: string, skillSlugs: ReadonlySet<string>, forwarded: 
       if (preview) return <span key={index}>{preview}</span>;
       if (SESSION_ID.test(part)) return <SessionReference key={index} id={part} />;
       if (part.startsWith("@")) {
-        return <span key={index} className="inline-block rounded-md bg-brand-soft px-1.5 py-0.2 font-mono text-[12.5px] font-medium text-brand-ink">{part}</span>;
+        return <span key={index} className="inline-block rounded-md bg-brand-soft px-1.5 py-0.2 font-mono text-sm font-medium text-brand-ink">{part}</span>;
       }
       if (skillSlugs.has(part.slice(1).toLowerCase())) {
-        return <span key={index} className="inline-block rounded-md border border-skill/35 bg-skill-soft px-1.5 py-0.2 font-mono text-[12.5px] font-medium text-skill">{part}</span>;
+        return <span key={index} className="inline-block rounded-md border border-skill/35 bg-skill-soft px-1.5 py-0.2 font-mono text-sm font-medium text-skill">{part}</span>;
       }
       return part;
     });

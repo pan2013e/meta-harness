@@ -22,18 +22,11 @@ impl SwitchEngine {
             .await
             .read_owned()
             .await;
-        let cwd = &self.app_paths.workspaces_dir;
-        if tokio::fs::create_dir_all(cwd).await.is_err() {
-            return false;
-        }
-        let Ok((policy, _)) = self
-            .worker_fs_policy_for_checkout("ephemeral", IsolationMode::SharedCwd, cwd, cwd, true)
-            .await
-        else {
+        let Ok((cwd, policy)) = self.harness_scratch(id).await else {
             return false;
         };
         self.supervisor
-            .native_fork_available(adapter, cwd, policy)
+            .native_fork_available(id, adapter, &cwd, policy)
             .await
     }
 

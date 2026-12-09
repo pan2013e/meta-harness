@@ -30,6 +30,15 @@ pub(crate) fn reconcile_interrupted_messages(
     tx: &rusqlite::Transaction<'_>,
 ) -> Result<(usize, usize), StoreError> {
     // Use CASE so malformed legacy metadata never reaches json_extract.
+    tx.execute(
+        "UPDATE messages SET metadata_json = json_set(metadata_json,
+             '$.proposal.decision','failed',
+             '$.proposal.decision_label','The app restarted while applying this request. Check its result before retrying.',
+             '$.proposal.decided_at', ?1)
+         WHERE kind = 'agent_action' AND CASE WHEN json_valid(metadata_json)
+             THEN json_extract(metadata_json, '$.proposal.decision') = 'applying' END",
+        [now_millis()],
+    )?;
     let interrupted = tx.execute(
         "UPDATE messages
          SET metadata_json = json_set(metadata_json, '$.streaming', json('false'),
@@ -480,6 +489,29 @@ impl Store {
             }
         }
         Ok(false)
+    }
+
+    pub fn update_agent_action(
+        &self,
+        session: &str,
+        id: &str,
+        expected: &str,
+        data: Value,
+    ) -> Result<Option<ChatMessage>, StoreError> {
+        let conn = self.conn()?;
+        let changed = conn.execute(
+            "UPDATE messages SET metadata_json = ?4 WHERE session_id = ?1 AND id = ?2
+             AND kind = 'agent_action' AND json_extract(metadata_json, '$.proposal.decision') = ?3
+             AND json_extract(metadata_json, '$.proposal.session_id') = ?1
+             AND json_extract(metadata_json, '$.forked_history') IS NOT 1",
+            params![session, id, expected, serde_json::to_string(&data)?],
+        )?;
+        drop(conn);
+        if changed == 1 {
+            self.get_message(id).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn update_message(

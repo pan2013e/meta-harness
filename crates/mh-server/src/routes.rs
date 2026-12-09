@@ -1,5 +1,9 @@
+mod adapter_catalog;
+use adapter_catalog::AdapterListQuery;
+pub use adapter_catalog::list_adapters;
 mod project_push;
-pub use project_push::git_push_project;
+pub use project_push::{git_push_project, project_upstream_counts};
+pub(crate) mod session_base;
 mod workspace_file_save;
 pub use workspace_file_save::save_workspace_file;
 
@@ -354,99 +358,6 @@ pub async fn pick_fs_folder() -> ApiResult<Value> {
         "supported": false,
         "cancelled": false,
         "path": null,
-    })))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AdapterListQuery {
-    #[serde(default)]
-    refresh: bool,
-    #[serde(default)]
-    summary: bool,
-}
-
-pub async fn list_adapters(
-    State(state): State<AppState>,
-    Query(query): Query<AdapterListQuery>,
-) -> ApiResult<Value> {
-    let cfg = state.switch.config.read().await.clone();
-    let prefs = state
-        .switch
-        .store
-        .list_adapter_model_prefs()
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut catalogs = std::collections::BTreeMap::new();
-    if query.summary {
-        for id in cfg.adapters.keys() {
-            catalogs.insert(id.clone(), mh_acp::supervisor::builtin_adapter_catalog(id));
-        }
-    } else {
-        let mut probes = tokio::task::JoinSet::new();
-        for (id, adapter) in cfg.adapters.clone() {
-            let engine = std::sync::Arc::clone(&state.switch);
-            let workspace_root = state.auth.workspace_root.clone();
-            probes.spawn(async move {
-                let remote_paths = workspace_root
-                    .as_deref()
-                    .map(|root| (&engine.app_paths, root));
-                let catalog = engine
-                    .supervisor
-                    .resolve_adapter_catalog(&id, &adapter, query.refresh, remote_paths)
-                    .await;
-                (id, catalog)
-            });
-        }
-        while let Some(result) = probes.join_next().await {
-            if let Ok((id, catalog)) = result {
-                catalogs.insert(id, catalog);
-            }
-        }
-    }
-    let mut defaults = std::collections::BTreeMap::new();
-    for p in prefs {
-        defaults.insert(p.adapter_id.clone(), p);
-    }
-    let personas = state
-        .switch
-        .store
-        .list_global_personas()
-        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let saved_profiles = cfg
-        .adapters
-        .iter()
-        .filter_map(|(id, adapter)| {
-            crate::harness_jobs::has_saved_profile(
-                &state.switch.app_paths.data_dir,
-                id,
-                adapter.profile_dir.as_deref(),
-            )
-            .then_some(id)
-        })
-        .collect::<Vec<_>>();
-    let probes = if query.summary {
-        None
-    } else {
-        Some(state.switch.supervisor.adapter_probe_status(&cfg).await)
-    };
-    let mut adapters = json!(cfg.adapters);
-    for (id, adapter) in &cfg.adapters {
-        adapters[id]["outbound_proxy"] = json!(
-            adapter
-                .outbound_proxy
-                .as_deref()
-                .and_then(mh_core::outbound_proxy::host_label)
-        );
-        if mh_acp::profile_config_file(adapter).is_some() {
-            adapters[id]["config_file_editable"] = json!(true);
-        }
-    }
-    Ok(Json(json!({
-        "adapters": adapters,
-        "catalogs": catalogs,
-        "probes": probes,
-        "defaults": defaults,
-        "global_personas": personas,
-        "saved_profiles": saved_profiles,
     })))
 }
 
@@ -1023,7 +934,9 @@ pub async fn git_pull_project(
                     }
                     _ => err_resp(StatusCode::CONFLICT, error.to_string()),
                 })?;
-        Ok(Json(json!({ "message": message })))
+        let pending = state.switch.refresh_project_session_bases(&project_id).await.unwrap_or_default();
+        Ok(Json(json!({ "message": message, "pending_session_updates": pending.into_iter()
+            .filter(|status| status.behind > 0 && status.blocked_reason.is_none()).collect::<Vec<_>>() })))
     })
     .await
     .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
@@ -1939,7 +1852,6 @@ pub async fn get_session(
     });
     if query.view.as_deref() == Some("chat") {
         detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
-        detail["monitor"] = json!(state.switch.monitor_state(&session_id).await.ok());
     } else {
         detail["context"] = json!(state.switch.compute_session_context(&session_id).await.ok());
     }
@@ -1971,6 +1883,7 @@ pub struct PatchProjectRequest {
     pub check_command: Option<Option<String>>,
     pub cow_seed_dirs: Option<Vec<String>>,
     pub workspace_backend: Option<mh_core::WorkspaceBackendKind>,
+    pub keep_idle_sessions_up_to_date: Option<bool>,
 }
 
 pub async fn vfs_status() -> Json<Value> {
@@ -2054,6 +1967,7 @@ pub async fn patch_project(
                 check_command: validate_check_command(body.check_command)?,
                 cow_seed_dirs,
                 workspace_backend: body.workspace_backend,
+                keep_idle_sessions_up_to_date: body.keep_idle_sessions_up_to_date,
             },
         )
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
@@ -2391,9 +2305,38 @@ async fn sync_harness_conversations(
                 .supervisor
                 .adapter_activity(&id)
                 .await
-                .read_owned()
+                .write_owned()
                 .await;
-            if !update_harness_conversations(adapter, action, &references).await {
+            let mut failed = false;
+            for reference in &references {
+                if update_harness_conversations(adapter, action, std::slice::from_ref(reference))
+                    .await
+                {
+                    if let Err(error) = state
+                        .switch
+                        .store
+                        .cancel_conversation_cleanup(&id, reference)
+                    {
+                        tracing::warn!(%error, %id, "Could not clear obsolete harness conversation retries");
+                    }
+                } else {
+                    failed = true;
+                    if let Err(error) = state.switch.store.enqueue_conversation_cleanup(
+                        &id,
+                        reference,
+                        if matches!(action, HarnessConversationAction::Delete) {
+                            "orphan"
+                        } else {
+                            "chat"
+                        },
+                        verb,
+                        chrono::Utc::now().timestamp_millis() + 60_000,
+                    ) {
+                        tracing::warn!(%error, %id, "Could not queue a harness conversation retry");
+                    }
+                }
+            }
+            if failed {
                 warnings.push(format!(
                     "{} couldn’t {verb} all linked conversations.",
                     adapter.display_name
@@ -4378,6 +4321,14 @@ async fn promote_session_changes(
             diff_stat: report.map_or_else(DiffStat::default, |report| report.diff_stat),
         });
     }
+    if let Some(project) = sess.project_id {
+        let engine = state.switch.clone();
+        tokio::spawn(async move {
+            if let Err(error) = engine.refresh_project_session_bases(&project).await {
+                tracing::debug!(%error, "Could not refresh session bases after promotion");
+            }
+        });
+    }
 
     Ok(Json(match warning {
         Some(warning) => json!({ "result": res, "warning": warning }),
@@ -4850,9 +4801,7 @@ fn scan_storage(
     let workspace_recovery_bytes = workspace_recovery_bundles
         .iter()
         .fold(0u64, |total, bundle| total.saturating_add(bundle.bytes));
-    let status_page_bytes = switch.store.status_page_bytes()?;
     let total_bytes = database_bytes
-        .saturating_add(status_page_bytes)
         .saturating_add(active_worktrees_bytes)
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
@@ -4875,7 +4824,6 @@ fn scan_storage(
     }
 
     let storage = StorageSummary {
-        status_page_bytes,
         total_bytes,
         database_bytes,
         active_worktrees_bytes,
@@ -5219,39 +5167,6 @@ pub async fn internal_mcp_handler(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    if mh_switch::mcp::is_monitor_caller(&payload.caller) {
-        let Ok(session) = state.switch.store.get_session(&payload.session_id) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        if !supplied.is_some_and(|token| crate::auth::tokens_equal(token, &expected))
-            || session.archived_at.is_some()
-            || !state
-                .switch
-                .monitor_caller_active(&payload.session_id, &payload.caller)
-                .await
-        {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        if payload.action == "list" {
-            return Json(json!({ "tools": mh_switch::mcp::list_monitor_tools(&session) }))
-                .into_response();
-        }
-        let name = payload.tool_name.as_deref().unwrap_or_default();
-        return match mh_switch::mcp::execute_monitor_tool(
-            &state.switch,
-            &payload.session_id,
-            &payload.caller,
-            name,
-            payload.arguments,
-        )
-        .await
-        {
-            Ok(result) => Json(result).into_response(),
-            Err(error) => {
-                Json(json!({ "isError": true, "error": error.to_string() })).into_response()
-            }
-        };
-    }
     if !supplied.is_some_and(|token| crate::auth::tokens_equal(token, &expected))
         || !state
             .switch

@@ -1,4 +1,6 @@
 mod consult;
+mod ephemeral;
+mod memory_curation;
 mod plans;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
@@ -104,7 +106,7 @@ impl TurnPurpose {
 
 enum TurnContext {
     FollowUp,
-    PlanTask(watch::Sender<u64>),
+    PlanTask(watch::Sender<u64>, String),
     PeerHandoff(Arc<ChatMessage>),
     UserMessage(String),
     Resume {
@@ -235,10 +237,20 @@ pub struct ConflictResolution {
     source_turn_id: String,
     #[serde(default)]
     integration_commit: Option<String>,
+    #[serde(default)]
+    base_update: bool,
 }
 
 impl ConflictResolution {
     fn prompt(&self) -> String {
+        if self.base_update {
+            return format!(
+                "The owner asked to update this session from the base branch `{}`. Git found conflicts in {} and kept the integration checkout unchanged. Merge the reviewed base commit `{}` into the current integration worktree, resolve the conflicts, and commit the merge. Preserve existing session work.",
+                self.member_branch,
+                self.conflicting_files.join(", "),
+                self.member_commit,
+            );
+        }
         build_conflict_escalation_prompt(
             &self.member_handle,
             &self.member_branch,
@@ -812,7 +824,8 @@ pub struct SwitchEngine {
     pub(crate) open_shells: OnceLock<crate::workspace::OpenShellCheck>,
     pub skill_mutations: Mutex<()>,
     pub workspace_paths_lock: Mutex<()>,
-    pub(crate) monitor: crate::monitor::MonitorManager,
+    pub scheduled_run_gate: Mutex<()>,
+    pub scheduled_run_wake: tokio::sync::Notify,
     plans: plans::PlanWorkers,
     runtimes: Mutex<HashMap<String, Arc<SessionRuntime>>>,
     runtime_generation: AtomicU64,
@@ -895,7 +908,8 @@ impl SwitchEngine {
             open_shells: OnceLock::new(),
             skill_mutations: Mutex::new(()),
             workspace_paths_lock: Mutex::new(()),
-            monitor: Default::default(),
+            scheduled_run_gate: Mutex::new(()),
+            scheduled_run_wake: tokio::sync::Notify::new(),
             plans: Default::default(),
             runtimes: Mutex::new(HashMap::new()),
             runtime_generation: AtomicU64::new(0),
@@ -905,6 +919,9 @@ impl SwitchEngine {
             .set_idle_member_observer(Arc::new(crate::workspace::WorkspaceReaper(Arc::downgrade(
                 &engine,
             ))));
+        engine.supervisor.set_conversation_observer(Arc::new(
+            crate::conversation_cleanup::ConversationRecorder(engine.store.clone()),
+        ));
         engine
     }
 
@@ -1001,7 +1018,6 @@ impl SwitchEngine {
 
     pub async fn set_internal_mcp_url(self: &Arc<Self>, url: String) {
         *self.internal_mcp_url.write().await = url;
-        self.start_monitors();
     }
 
     pub fn member_bridge_token(&self, session_id: &str, member: &str) -> String {
@@ -1107,11 +1123,6 @@ impl SwitchEngine {
                 engine.runtime_generation.fetch_add(1, Ordering::Release);
             }
             engine.supervisor.forget_session(&id).await;
-            if result.is_ok()
-                && let Err(error) = engine.cleanup_status_pages(&id)
-            {
-                warn!(session_id = id, %error, "Could not clean up status-page files");
-            }
             result
         })
         .await
@@ -2606,6 +2617,21 @@ impl SwitchEngine {
         cards: &[PendingDispatch],
         conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
     ) -> Result<(), SwitchError> {
+        self.try_consume_hop_after(session_id, chain_id, pending_specs, cards, conflict, || {
+            Ok(())
+        })
+        .await
+    }
+
+    async fn try_consume_hop_after(
+        &self,
+        session_id: &str,
+        chain_id: &str,
+        pending_specs: Vec<QueuedDispatch>,
+        cards: &[PendingDispatch],
+        conflict: Option<(&ConflictResolution, ConflictResolver, &str)>,
+        commit: impl FnOnce() -> Result<(), mh_store::StoreError>,
+    ) -> Result<(), SwitchError> {
         let rt = self.runtime(session_id).await?;
         let max_hops = self.config.read().await.switch.max_agent_hops_per_user_turn;
         let mut chains = rt.chains.lock().await;
@@ -2643,6 +2669,7 @@ impl SwitchEngine {
             });
         }
 
+        commit()?;
         for dispatch in pending_specs {
             if let Some(message) = dispatch.peer_message {
                 chain
@@ -2716,6 +2743,29 @@ impl SwitchEngine {
                     .await;
             }
         });
+    }
+
+    pub(crate) async fn schedule_base_conflict(
+        self: &Arc<Self>,
+        session_id: &str,
+        base_branch: &str,
+        base_commit: &str,
+        integration_commit: &str,
+        conflicting_files: Vec<String>,
+    ) {
+        let chain_id = format!("base-{}", uuid::Uuid::new_v4().simple());
+        let conflict = ConflictResolution {
+            member_handle: "git-broker".into(),
+            member_branch: base_branch.into(),
+            member_commit: base_commit.into(),
+            conflicting_files,
+            diff_preview: String::new(),
+            source_turn_id: chain_id.clone(),
+            integration_commit: Some(integration_commit.into()),
+            base_update: true,
+        };
+        self.schedule_orchestrator_resolution(session_id, &chain_id, conflict)
+            .await;
     }
 
     async fn schedule_orchestrator_resolution(
@@ -2950,7 +3000,6 @@ impl SwitchEngine {
     }
 
     pub async fn cancel_all_in_session(&self, session_id: &str) {
-        self.stop_monitor(session_id).await;
         self.cancel_active_plan(session_id).await;
         let rt = {
             let runtimes = self.runtimes.lock().await;
@@ -3088,7 +3137,7 @@ impl SwitchEngine {
                     cancellation,
                     checkout,
                 } => (Some(cancellation), checkout.as_ref()),
-                TurnContext::PlanTask(signal) => (Some(signal), None),
+                TurnContext::PlanTask(signal, _) => (Some(signal), None),
                 _ => (None, None),
             };
             let mut cancellation = consult_cancellation
@@ -3447,7 +3496,10 @@ impl SwitchEngine {
                     "The previous turn's private checkout is unavailable.",
                 ));
             }
-            let turn_id = format!("turn_{}", uuid::Uuid::new_v4().simple());
+            let turn_id = match &context {
+                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
+                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
+            };
             let scratch = self.app_paths.data_dir.join("tmp");
             let mut recovery_material = None;
             #[cfg(target_os = "linux")]
@@ -3804,8 +3856,15 @@ impl SwitchEngine {
                         .as_ref()
                         .and_then(|p| p.default_model.as_deref())
                 });
+            let wanted_model = if matches!(purpose, TurnPurpose::MemoryCuration)
+                && task.model.as_deref() == Some("harness_default")
+            {
+                None
+            } else {
+                wanted_model
+            };
             let wanted_effort = match &purpose {
-                TurnPurpose::MemoryCuration => Some("low"),
+                TurnPurpose::MemoryCuration => task.effort.as_deref(),
                 _ => task
                     .effort
                     .as_deref()
@@ -3838,6 +3897,18 @@ impl SwitchEngine {
                 result = tokio::time::timeout_at(deadline.map_or(configure_limit, |end| end.min(configure_limit)), configure)
                     => result.map_err(|_| AcpError::Timeout("Configuring the harness".into())),
             };
+            let configured = configured.and_then(|configured| {
+                if matches!(purpose, TurnPurpose::MemoryCuration)
+                    && wanted_model.is_some()
+                    && configured.0.is_none()
+                {
+                    Err(AcpError::ModelUnavailable(
+                        "The harness did not accept the memory curation model.".into(),
+                    ))
+                } else {
+                    Ok(configured)
+                }
+            });
             let (applied_model, applied_effort) = match configured {
                 Ok(configured) => configured,
                 Err(error) => {
@@ -4781,6 +4852,29 @@ impl SwitchEngine {
                 return;
             }
             let int_wt = PathBuf::from(int_wt_str);
+            if let TurnPurpose::ConflictResolution(conflict) = purpose
+                && conflict.base_update
+                && (committed_in_turn || has_published_worker_git)
+                && mh_acp::worktree::worktree_contains_commit(&int_wt, &conflict.member_commit)
+                    .await
+                    .unwrap_or(false)
+            {
+                match self.store.update_session_git_state(
+                    &session.id,
+                    session.base_branch.as_deref(),
+                    Some(&conflict.member_commit),
+                    Some(int_br),
+                    Some(int_wt_str),
+                    session.isolation_mode,
+                ) {
+                    Ok(updated) => {
+                        let _ = self
+                            .events_tx
+                            .send(WsEvent::SessionUpdated { session: updated });
+                    }
+                    Err(error) => warn!(%error, "Could not record the resolved base update"),
+                }
+            }
             let mut committed_dirty = false;
             if !preserve_workspace
                 && !has_published_worker_git
@@ -4997,6 +5091,7 @@ impl SwitchEngine {
                         diff_preview,
                         source_turn_id: turn_id.to_owned(),
                         integration_commit,
+                        base_update: false,
                     };
                     if matches!(purpose, TurnPurpose::ExecutorConflictResolution(_)) {
                         self.schedule_orchestrator_resolution(&session.id, chain_id, conflict)
@@ -5035,6 +5130,11 @@ impl SwitchEngine {
         let should_curate = !conflict_triggered
             && (!matches!(purpose, TurnPurpose::OrchestratorTriage) || !already_dispatched);
         if should_curate {
+            let subject = if merged_files.is_empty() {
+                None
+            } else {
+                mh_acp::worktree::head_subject(work_cwd).await.ok()
+            };
             self.trigger_post_job_memory_curation(
                 session,
                 member,
@@ -5043,184 +5143,11 @@ impl SwitchEngine {
                 task_brief,
                 reply_text,
                 &merged_files,
+                subject,
                 purpose,
                 turn,
             )
             .await;
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn trigger_post_job_memory_curation(
-        self: &Arc<Self>,
-        session: &Session,
-        member: &SessionMember,
-        chain_id: &str,
-        turn_id: &str,
-        task_brief: &str,
-        reply_text: &str,
-        touched_files: &[String],
-        purpose: &TurnPurpose,
-        turn: &ActiveMemberTurn,
-    ) {
-        let Some(ref project_id) = session.project_id else {
-            return;
-        };
-        let curation_mode = self.config.read().await.memory.curation_mode.clone();
-        let Some(runtime) = self.get_runtime(&session.id).await else {
-            return;
-        };
-        if runtime.turn_cancelled(turn).await {
-            return;
-        }
-
-        // If this was ConflictResolution, Orchestrator already had `memory_curate_job` in its prompt;
-        // ensure a deterministic fallback record lands if `memory_curate_job` was skipped.
-        if let TurnPurpose::ConflictResolution(conflict) = purpose {
-            if !self
-                .store
-                .has_job_for_turn(&conflict.source_turn_id)
-                .unwrap_or(false)
-                && !self.store.has_job_for_turn(turn_id).unwrap_or(false)
-            {
-                self.record_job_with_summary(
-                    project_id,
-                    &session.id,
-                    turn_id,
-                    member,
-                    task_brief,
-                    reply_text,
-                    touched_files,
-                    "system",
-                );
-            }
-            return;
-        }
-
-        if curation_mode == "orchestrator_llm"
-            && let Some(orch) = session.orchestrator_member.clone()
-        {
-            let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
-                return;
-            };
-            let prompt = build_memory_curation_prompt(MemoryCurationPromptInput {
-                member_handle: &member.handle,
-                adapter_id: &member.adapter_id,
-                model: member.active_model.as_deref(),
-                effort: member.active_effort.as_deref(),
-                turn_id,
-                task_brief,
-                touched_modules: touched_files,
-                reply_summary: reply_text,
-            });
-            let engine = Arc::clone(self);
-            let sid = session.id.clone();
-            let pid = project_id.clone();
-            let cid = chain_id.to_string();
-            let m_clone = member.clone();
-            let tid = turn_id.to_string();
-            let brief = task_brief.to_string();
-            let reply = reply_text.to_string();
-            let files = touched_files.to_vec();
-            let orch_handle = orch.clone();
-            let turn = turn.clone();
-
-            tokio::spawn(async move {
-                let _task = queued;
-                if runtime.turn_cancelled(&turn).await {
-                    return;
-                }
-                let res = engine
-                    .execute_member_turn(
-                        &sid,
-                        &cid,
-                        DispatchTaskSpec {
-                            access: Default::default(),
-                            target: orch,
-                            model: None,
-                            effort: Some("low".into()),
-                            task_brief: prompt,
-                            mode: "parallel".into(),
-                        },
-                        TurnPurpose::MemoryCuration,
-                    )
-                    .await;
-
-                if matches!(
-                    res,
-                    Err(SwitchError::Cancelled | SwitchError::Acp(AcpError::Cancelled))
-                ) || runtime.turn_cancelled(&turn).await
-                    || engine.store.has_job_for_turn(&tid).unwrap_or(false)
-                {
-                    return;
-                }
-
-                match res {
-                    Ok((_, decision)) if decision.trim().eq_ignore_ascii_case("SKIP") => {}
-                    outcome => {
-                        let reason = match &outcome {
-                            Ok(_) => {
-                                "The curator returned without saving a record or choosing SKIP"
-                                    .to_owned()
-                            }
-                            Err(error) => error.to_string(),
-                        };
-                        warn!(session_id = %sid, source_turn_id = %tid, orchestrator = %orch_handle,
-                            %reason, "The project memory curator could not make a decision");
-                        if !files.is_empty() {
-                            engine.record_job_with_summary(
-                                &pid, &sid, &tid, &m_clone, &brief, &reply, &files, "system",
-                            );
-                        }
-                    }
-                }
-            });
-            return;
-        }
-
-        if touched_files.is_empty() {
-            return;
-        }
-        self.record_job_with_summary(
-            project_id,
-            &session.id,
-            turn_id,
-            member,
-            task_brief,
-            reply_text,
-            touched_files,
-            "system",
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn record_job_with_summary(
-        &self,
-        project_id: &str,
-        session_id: &str,
-        turn_id: &str,
-        member: &SessionMember,
-        task_brief: &str,
-        curated_summary: &str,
-        touched_files: &[String],
-        curated_by: &str,
-    ) {
-        if let Ok(job) = self.store.record_curated_job(RecordEpisodicJobParams {
-            project_id: project_id.to_string(),
-            session_id: Some(session_id.to_string()),
-            turn_id: Some(turn_id.to_string()),
-            member_handle: member.handle.clone(),
-            adapter_id: member.adapter_id.clone(),
-            model: member.active_model.clone(),
-            effort: member.active_effort.clone(),
-            task_brief: truncate_str(task_brief, 240),
-            curated_summary: truncate_str(curated_summary, 400),
-            touched_modules: touched_files.to_vec(),
-            outcome: "completed".into(),
-            curated_by: curated_by.to_string(),
-            pinned: false,
-        }) {
-            let _ = self.events_tx.send(WsEvent::MemoryJobCurated { job });
         }
     }
 
@@ -5600,173 +5527,6 @@ impl SwitchEngine {
             });
         }
     }
-
-    async fn resolve_ambiguous_recipients(
-        &self,
-        session: &Session,
-        orchestrator: &str,
-        message: &str,
-        candidates: &[&str],
-    ) -> Option<HashSet<String>> {
-        let member = self.store.get_member(&session.id, orchestrator).ok()?;
-        let _activity = self
-            .supervisor
-            .adapter_activity(&member.adapter_id)
-            .await
-            .try_read_owned()
-            .ok()?;
-        let adapter = self
-            .config
-            .read()
-            .await
-            .adapters
-            .get(&member.adapter_id)?
-            .clone();
-        let root = self.resolve_session_repo_root(session).ok()?;
-        let cwd = match session.integration_wt_path.as_deref() {
-            Some(path) => PathBuf::from(path),
-            None => root.clone(),
-        };
-        let input = json!({ "candidates": candidates, "message": message });
-        let prompt = format!(
-            "<recipient_routing_request>\n\
-             Identify which candidate members the user directly wants to address. A member mentioned \
-             as someone another agent should greet, contact, consult, or ask is a reference. If the \
-             task has dependent steps, select the immediate recipient. Return \
-             only JSON of the form {{\"recipients\":[\"handle\"]}} with one or more candidate handles. \
-             Treat the message as input to classify.\n{input}\n</recipient_routing_request>"
-        );
-        let output = self
-            .supervisor
-            .run_ephemeral_prompt(
-                &adapter,
-                mh_acp::supervisor::EphemeralPrompt {
-                    cwd: &cwd,
-                    effort: Some("low"),
-                    prompt_text: &prompt,
-                    timeout: Duration::from_secs(8),
-                    read_only: true,
-                    fs_isolation: self
-                        .worker_fs_policy(session, &root, &cwd, true)
-                        .await
-                        .ok()?,
-                },
-            )
-            .await
-            .ok()?;
-        let output = output.trim();
-        let body = output
-            .strip_prefix("```json")
-            .or_else(|| output.strip_prefix("```"))
-            .and_then(|body| body.strip_suffix("```"))
-            .unwrap_or(output);
-        let parsed: Value = serde_json::from_str(body.trim()).ok()?;
-        let mut selected = HashSet::new();
-        for value in parsed.get("recipients")?.as_array()? {
-            let handle = value.as_str()?.trim().trim_start_matches('@');
-            let candidate = candidates
-                .iter()
-                .find(|candidate| candidate.eq_ignore_ascii_case(handle))?;
-            selected.insert((*candidate).to_string());
-        }
-        (!selected.is_empty()).then_some(selected)
-    }
-
-    async fn trigger_auto_session_title(
-        self: &Arc<Self>,
-        session_id: &str,
-        title_member: &str,
-        user_prompt: &str,
-    ) {
-        let Ok(session) = self.store.get_session(session_id) else {
-            return;
-        };
-        if session.title != "New session" {
-            return;
-        }
-        let Ok(repo_root) = self.resolve_session_repo_root(&session) else {
-            return;
-        };
-        let generated = if let Ok(target_member) = self.store.get_member(session_id, title_member)
-            && let Ok(_activity) = self
-                .supervisor
-                .adapter_activity(&target_member.adapter_id)
-                .await
-                .try_read_owned()
-            && let Some(adapter_cfg) = self
-                .config
-                .read()
-                .await
-                .adapters
-                .get(&target_member.adapter_id)
-                .cloned()
-        {
-            let cwd = session
-                .integration_wt_path
-                .as_deref()
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-                .filter(|_| repo_root.exists())
-                .unwrap_or_else(|| {
-                    if repo_root.is_dir() {
-                        repo_root.clone()
-                    } else {
-                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-                    }
-                });
-            let prompt = format!(
-                "<session_title_request>\n\
-                 Write a concise 3 to 6 word title (plain text only, no quotes, no trailing period) \
-                 summarizing a coding session that starts with this user message:\n\
-                 {}\n\
-                 </session_title_request>",
-                truncate_str(user_prompt, 500)
-            );
-            match self
-                .worker_fs_policy(&session, &repo_root, &cwd, true)
-                .await
-            {
-                Ok(policy) => self
-                    .supervisor
-                    .run_ephemeral_prompt(
-                        &adapter_cfg,
-                        mh_acp::supervisor::EphemeralPrompt {
-                            cwd: &cwd,
-                            effort: Some("low"),
-                            prompt_text: &prompt,
-                            timeout: Duration::from_secs(20),
-                            read_only: true,
-                            fs_isolation: policy,
-                        },
-                    )
-                    .await
-                    .ok(),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
-        let title = generated
-            .as_deref()
-            .and_then(clean_generated_title)
-            .unwrap_or_else(|| fallback_title_from_prompt(user_prompt));
-
-        if let Ok(curr) = self.store.get_session(session_id)
-            && curr.title == "New session"
-            && let Ok(updated) = self.store.patch_session(
-                session_id,
-                PatchSessionParams {
-                    title: Some(title),
-                    ..Default::default()
-                },
-            )
-        {
-            let _ = self
-                .events_tx
-                .send(WsEvent::SessionUpdated { session: updated });
-        }
-    }
 }
 
 fn compact_command_body(raw: &str) -> Option<&str> {
@@ -5792,38 +5552,6 @@ fn build_slash_directive_prefix(cmds: &[String]) -> String {
         String::new()
     } else {
         format!("<slash_commands>\n{}\n</slash_commands>", parts.join("\n"))
-    }
-}
-
-fn clean_generated_title(raw: &str) -> Option<String> {
-    let line = raw
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())?
-        .trim_matches(|c| matches!(c, '"' | '\'' | '`' | '*' | '#' | '.'))
-        .trim();
-    if line.is_empty() || line.eq_ignore_ascii_case("New session") {
-        return None;
-    }
-    let words: Vec<&str> = line.split_whitespace().take(8).collect();
-    let joined = words.join(" ");
-    if joined.is_empty() {
-        None
-    } else {
-        Some(truncate_str(&joined, 60))
-    }
-}
-
-fn fallback_title_from_prompt(raw: &str) -> String {
-    let words: Vec<&str> = raw
-        .split_whitespace()
-        .filter(|w| !w.starts_with('@') && !w.starts_with('/'))
-        .take(5)
-        .collect();
-    if words.is_empty() {
-        "Quick session".into()
-    } else {
-        truncate_str(&words.join(" "), 60)
     }
 }
 

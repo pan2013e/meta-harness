@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useState } from "react";
 import { api, type HarnessConfigDocument } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
@@ -48,13 +49,13 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
       className="border-t border-line pt-2.5 text-xs"
       contentClassName="mt-2.5 space-y-2"
     >
-      <p className="text-[11px] leading-relaxed text-warn">
+      <p className="text-xs leading-relaxed text-warn">
         Changes affect the active profile. Incorrect settings may prevent the harness from starting or change its permissions, MCP servers, and commands.
       </p>
       {error && <p role="alert" className="break-words text-neg">{error}</p>}
       {file ? (
         <>
-          <label htmlFor={input} className="block select-text break-all font-mono text-[11px] text-ink-muted">{file.path}</label>
+          <label htmlFor={input} className="block select-text break-all font-mono text-xs text-ink-muted">{file.path}</label>
           <textarea
             id={input}
             value={content}
@@ -74,7 +75,7 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
           </button>
         </>
       ) : (
-        !error && <p role="status" className="text-ink-muted">Loading configuration…</p>
+        !error && <LoadingRows label="Loading configuration" rows={4} />
       )}
     </Disclosure>
   );

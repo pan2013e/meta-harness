@@ -149,9 +149,9 @@ export function DiffViewer({
                 )}
                 <span className="truncate">{sec.filename}</span>
               </span>
-              <span className="flex items-center gap-2 font-mono text-[11px] shrink-0">
+              <span className="flex items-center gap-2 font-mono text-xs shrink-0">
                 {sec.binary ? (
-                  <span className="px-1.5 py-0.2 rounded bg-brand-soft text-brand-ink text-[10px]">
+                  <span className="px-1.5 py-0.2 rounded bg-brand-soft text-brand-ink text-2xs">
                     binary
                   </span>
                 ) : (
@@ -164,7 +164,7 @@ export function DiffViewer({
             </button>
 
             {!isClosed && (
-              <div className="overflow-x-auto select-text font-mono text-[11.5px] leading-5 py-1 max-w-full">
+              <div className="overflow-x-auto select-text font-mono text-xs leading-5 py-1 max-w-full">
                 {sec.lines.map((line, li) => {
                   const isHunk = line.startsWith("@@");
                   const isAdd = !sec.binary && line.startsWith("+");

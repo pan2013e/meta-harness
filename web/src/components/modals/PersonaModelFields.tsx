@@ -47,7 +47,7 @@ export function PersonaModelFields({ label, catalog, model, effort, disabled, on
   return (
     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
       <div className="space-y-1">
-        <label htmlFor={modelId} className="block text-[11px] font-medium text-ink-soft">
+        <label htmlFor={modelId} className="block text-xs font-medium text-ink-soft">
           Model
         </label>
         <Select
@@ -68,7 +68,7 @@ export function PersonaModelFields({ label, catalog, model, effort, disabled, on
         />
       </div>
       <div className="space-y-1">
-        <label htmlFor={effortId} className="block text-[11px] font-medium text-ink-soft">
+        <label htmlFor={effortId} className="block text-xs font-medium text-ink-soft">
           Reasoning effort
         </label>
         <Select

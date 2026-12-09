@@ -26,6 +26,7 @@ use mh_switch::SwitchEngine;
 use tokio::sync::oneshot;
 
 mod privilege;
+mod retired_storage;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 
@@ -388,9 +389,13 @@ async fn run(
         _ => None,
     };
 
+    let retired_assets_root = paths.data_dir.clone();
     let database_path = paths.db_path();
     let (store, recovered) = tokio::task::spawn_blocking(move || {
         let store = Store::open(&database_path)?;
+        if let Err(error) = retired_storage::remove_status_pages(&retired_assets_root) {
+            tracing::warn!(%error, "Could not remove retired Status Page files");
+        }
         store.recover_scheduled_runs()?;
         store.pause_interrupted_plans()?;
         let recovered = store.reconcile_startup_state()?;
@@ -473,6 +478,27 @@ async fn run(
     switch.set_internal_mcp_url(internal_mcp_url).await;
     let job_shutdown = tokio_util::sync::CancellationToken::new();
     let mut job_scheduler = mh_server::start_scheduled_jobs(state.clone(), job_shutdown.clone());
+    let mut base_monitor = {
+        let engine = switch.clone();
+        let shutdown = job_shutdown.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = interval.tick() => {
+                        if let Err(error) = engine.poll_session_bases().await {
+                            warn!(%error, "Could not check project base branches");
+                        }
+                        if let Err(error) = engine.retry_harness_conversation_cleanup().await {
+                            warn!(%error, "Could not retry harness conversation cleanup");
+                        }
+                    },
+                }
+            }
+        })
+    };
 
     let scheme = if tls.is_some() { "https" } else { "http" };
     let authority = bind.rsplit_once(':').map_or_else(
@@ -545,6 +571,12 @@ async fn run(
         .is_err()
     {
         job_scheduler.abort();
+    }
+    if tokio::time::timeout(std::time::Duration::from_secs(65), &mut base_monitor)
+        .await
+        .is_err()
+    {
+        base_monitor.abort();
     }
     info!("shutting down ACP child processes...");
     github.shutdown().await;

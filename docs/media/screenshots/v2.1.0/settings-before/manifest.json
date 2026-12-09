@@ -1,0 +1,908 @@
+{
+  "generatedAt": "2026-12-09T13:31:01.257Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/desktop-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/desktop-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "obsidian/mobile-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/desktop-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "tokyo-night/mobile-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/desktop-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "catppuccin/mobile-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/desktop-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1280×800",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-01.png",
+      "title": "Session",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-02.png",
+      "title": "Jobs",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-03.png",
+      "title": "Harnesses & Models",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-04.png",
+      "title": "Global Personas",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-05.png",
+      "title": "Skills",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-06.png",
+      "title": "GitHub",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-07.png",
+      "title": "Network",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-08.png",
+      "title": "Authentication",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-09.png",
+      "title": "Packages",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-10.png",
+      "title": "Appearance",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-11.png",
+      "title": "Notifications",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-12.png",
+      "title": "Storage & Data",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-13.png",
+      "title": "About",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    },
+    {
+      "file": "daylight/mobile-14.png",
+      "title": "Experimental",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Default settings view"
+    }
+  ]
+}

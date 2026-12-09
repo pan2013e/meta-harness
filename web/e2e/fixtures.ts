@@ -18,6 +18,7 @@ export const test = base.extend<{ server: FixtureServer; workspace: Workspace }>
     const child = spawn(executable, ["browser-server"], {
       windowsHide: true,
       detached: process.platform !== "win32",
+      env: { ...process.env, MH_TEST_CONVERSATION_FIXTURES: "1" },
     });
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const failure = new Promise<never>((_, reject) => child.once("error", reject));

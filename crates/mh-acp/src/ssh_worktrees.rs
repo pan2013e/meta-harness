@@ -556,7 +556,8 @@ pub(crate) async fn update_checkout(
     candidate: &str,
     new_head: Option<&str>,
 ) -> Result<(), AcpError> {
-    let repo = registered_repository(root)?;
+    let repo =
+        remote(root).ok_or_else(|| AcpError::Git("The SSH repository is unavailable.".into()))?;
     let git = git(&repo.path);
     let reference = quote(&format!("refs/heads/{branch}"));
     let old = quote(old);
@@ -1106,6 +1107,13 @@ impl RemoteWorktree {
 
     pub(crate) fn has_local_edits(&self) -> bool {
         self.workspace.dirty_paths().iter().any(safe_delta)
+    }
+
+    pub(crate) async fn refresh_after_base_update(&self, revision: &str) -> Result<(), AcpError> {
+        self.workspace
+            .advance(revision, &[])
+            .await
+            .map_err(vfs_error)
     }
 
     pub(crate) async fn commit(

@@ -205,6 +205,7 @@ fn should_forward(
         | WsEvent::MemberStatusChanged { session_id, .. }
         | WsEvent::TrajectoryCounters { session_id, .. }
         | WsEvent::GitBranchUpdated { session_id, .. }
+        | WsEvent::SketchboardPlanUpdated { session_id, .. }
         | WsEvent::GitCheckUpdated { session_id, .. }
         | WsEvent::GitConflictEscalated { session_id, .. }
         | WsEvent::PermissionResolved { session_id, .. } => Some(session_id.as_str()),
@@ -232,12 +233,10 @@ fn should_forward(
         | WsEvent::MemoryFactUpdated { .. }
         | WsEvent::ActivityNotification { .. }
         | WsEvent::ScheduledJobNotification { .. }
-        | WsEvent::StatusPageMonitor { .. }
-        | WsEvent::StatusPageUpdated { .. }
-        | WsEvent::StatusPageAlert { .. }
         | WsEvent::SessionDeleted { .. }
         | WsEvent::ProjectsChanged
-        | WsEvent::SessionUpdated { .. } => None,
+        | WsEvent::SessionUpdated { .. }
+        | WsEvent::SessionBaseStatus { .. } => None,
     };
 
     ev_session.is_none_or(|actual| active_session == Some(actual))

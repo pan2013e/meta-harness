@@ -13,6 +13,8 @@ export function SessionFileLink({ sessionId, path, location, title, className, c
   return (
     <a
       href={sessionFileUrl(sessionId, path)}
+      data-link-kind="file"
+      data-link-path={path}
       title={title ?? path}
       className={className}
       onClick={(event) => {

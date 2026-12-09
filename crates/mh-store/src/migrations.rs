@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 31;
+pub const LATEST_SCHEMA_VERSION: i64 = 39;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -745,6 +745,108 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 32 && latest_version >= 32 {
+        conn.execute_batch(
+            "BEGIN;
+             DROP TABLE status_page_revisions;
+             DROP TABLE status_page_alert_keys;
+             DROP TABLE session_monitors;
+             INSERT INTO schema_migrations (version) VALUES (32);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 33 && latest_version >= 33 {
+        conn.execute_batch(
+            "BEGIN;
+             DROP INDEX idx_job_runs_status;
+             ALTER TABLE scheduled_job_runs RENAME TO scheduled_job_runs_v32;
+             CREATE TABLE scheduled_job_runs (
+                 id TEXT PRIMARY KEY,
+                 job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+                 session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                 scheduled_at INTEGER NOT NULL,
+                 started_at INTEGER,
+                 status TEXT NOT NULL,
+                 detail TEXT,
+                 manual INTEGER NOT NULL DEFAULT 0,
+                 UNIQUE(job_id, scheduled_at, manual)
+             );
+             INSERT INTO scheduled_job_runs (id, job_id, session_id, scheduled_at, started_at, status, detail)
+             SELECT id, job_id, session_id, scheduled_at, started_at, status, detail FROM scheduled_job_runs_v32;
+             DROP TABLE scheduled_job_runs_v32;
+             CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
+             INSERT INTO schema_migrations (version) VALUES (33);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 34 && latest_version >= 34 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE scheduled_jobs ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE scheduled_job_runs ADD COLUMN manual_settings_json TEXT;
+             ALTER TABLE scheduled_job_runs ADD COLUMN finished_at INTEGER;
+             INSERT INTO schema_migrations (version) VALUES (34);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 35 && latest_version >= 35 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE projects ADD COLUMN keep_idle_sessions_up_to_date INTEGER NOT NULL DEFAULT 0;
+             INSERT INTO schema_migrations (version) VALUES (35);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 36 && latest_version >= 36 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE harness_conversation_cleanup (
+                 adapter_id TEXT NOT NULL,
+                 reference TEXT NOT NULL,
+                 kind TEXT NOT NULL CHECK(kind IN ('ephemeral','orphan','chat')),
+                 action TEXT NOT NULL CHECK(action IN ('archive','delete','restore')),
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 last_error TEXT,
+                 next_attempt_at INTEGER NOT NULL,
+                 PRIMARY KEY (adapter_id, reference)
+             );
+             CREATE INDEX harness_conversation_cleanup_due ON harness_conversation_cleanup(next_attempt_at);
+             CREATE TABLE harness_conversation_retention (
+                 adapter_id TEXT PRIMARY KEY, one_off INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO schema_migrations(version) VALUES (36);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 37 && latest_version >= 37 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE suggested_project_facts (
+                 id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 category TEXT COLLATE NOCASE NOT NULL, summary TEXT COLLATE NOCASE NOT NULL, author_id TEXT NOT NULL,
+                 created_at INTEGER NOT NULL,
+                 UNIQUE(project_id, category, summary)
+             );
+             CREATE INDEX suggested_project_facts_project ON suggested_project_facts(project_id, created_at DESC);
+             INSERT INTO schema_migrations (version) VALUES (37);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 38 && latest_version >= 38 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE notification_preferences ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+             INSERT INTO schema_migrations(version) VALUES (38);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 39 && latest_version >= 39 {
+        conn.execute_batch("BEGIN;
+            CREATE TABLE background_task_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), settings_json TEXT NOT NULL);
+            INSERT INTO schema_migrations(version) VALUES (39);
+            COMMIT;")?;
+    }
     Ok(())
 }
 
@@ -753,6 +855,41 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn retired_status_page_tables_are_dropped_without_deleting_sessions() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_migrations_through(&conn, 31).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Chat',1,2);
+             INSERT INTO session_monitors VALUES ('s',1,'{}');
+             INSERT INTO status_page_revisions VALUES ('s',1,100,'{}');
+             INSERT INTO status_page_alert_keys VALUES ('s','alert',1);",
+        )
+        .unwrap();
+        apply_migrations(&conn).unwrap();
+        for table in [
+            "session_monitors",
+            "status_page_revisions",
+            "status_page_alert_keys",
+        ] {
+            let exists = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                    [table],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap();
+            assert!(!exists, "{table}");
+        }
+        assert_eq!(
+            conn.query_row("SELECT title FROM sessions WHERE id = 's'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "Chat"
+        );
+    }
 
     #[test]
     fn scheduled_jobs_upgrade_preserves_existing_sketchboard_plans() {
@@ -923,6 +1060,7 @@ mod tests {
                     check_command: Some(Some("cargo check".into())),
                     cow_seed_dirs: Some(vec!["node_modules".into(), ".venv".into()]),
                     workspace_backend: None,
+                    ..Default::default()
                 },
             )
             .unwrap();

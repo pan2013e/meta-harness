@@ -24,6 +24,8 @@ pub struct Project {
     pub ssh_target: Option<String>,
     #[serde(default)]
     pub ssh_remote_path: Option<String>,
+    #[serde(default)]
+    pub keep_idle_sessions_up_to_date: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +318,7 @@ impl SenderKind {
 pub enum MessageKind {
     Text,
     DispatchCard,
+    AgentAction,
     ConsultThread,
     ActivityPill,
     PermissionCard,
@@ -329,6 +332,7 @@ impl MessageKind {
         match self {
             Self::Text => "text",
             Self::DispatchCard => "dispatch_card",
+            Self::AgentAction => "agent_action",
             Self::ConsultThread => "consult_thread",
             Self::ActivityPill => "activity_pill",
             Self::PermissionCard => "permission_card",
@@ -341,6 +345,7 @@ impl MessageKind {
     pub fn parse(s: &str) -> Self {
         match s {
             "dispatch_card" => Self::DispatchCard,
+            "agent_action" => Self::AgentAction,
             "consult_thread" => Self::ConsultThread,
             "activity_pill" => Self::ActivityPill,
             "permission_card" => Self::PermissionCard,
@@ -574,8 +579,14 @@ pub struct ProjectFact {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotificationPreferences {
+    #[serde(default = "legacy_notifications_enabled")]
+    pub enabled: bool,
     pub approval_requests: bool,
     pub turn_completions: bool,
+}
+
+fn legacy_notifications_enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -642,6 +653,10 @@ pub struct ModelChoiceDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdapterModelCatalog {
     pub adapter_id: String,
+    #[serde(default)]
+    pub live_catalog: bool,
+    #[serde(default)]
+    pub default_model_label: Option<String>,
     pub models: Vec<ConfigOptionChoice>,
     #[serde(default)]
     pub model_details: Vec<ModelChoiceDetail>,
@@ -651,7 +666,6 @@ pub struct AdapterModelCatalog {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StorageSummary {
-    pub status_page_bytes: u64,
     pub total_bytes: u64,
     pub database_bytes: u64,
     pub active_worktrees_bytes: u64,
@@ -752,24 +766,6 @@ pub struct SessionActivity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsEvent {
-    #[serde(rename = "status_page.updated")]
-    StatusPageUpdated {
-        session_id: String,
-        revision: crate::status_page::StatusRevision,
-    },
-    #[serde(rename = "status_page.monitor")]
-    StatusPageMonitor {
-        session_id: String,
-        state: crate::status_page::MonitorState,
-    },
-    #[serde(rename = "status_page.alert")]
-    StatusPageAlert {
-        session_id: String,
-        id: String,
-        severity: crate::status_page::StatusAlertSeverity,
-        title: String,
-        text: String,
-    },
     #[serde(rename = "session.activity_updated")]
     SessionActivityUpdated {
         #[serde(flatten)]
@@ -893,6 +889,13 @@ pub enum WsEvent {
     },
     #[serde(rename = "session.updated")]
     SessionUpdated { session: Session },
+    #[serde(rename = "session.base_status")]
+    SessionBaseStatus { session_id: String, behind: u32 },
+    #[serde(rename = "sketchboard.plan_updated")]
+    SketchboardPlanUpdated {
+        session_id: String,
+        run: Box<crate::sketchboard_plan::PlanRun>,
+    },
     #[serde(rename = "session.deleted")]
     SessionDeleted { session_id: String },
     #[serde(rename = "projects.changed")]

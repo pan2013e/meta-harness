@@ -45,7 +45,7 @@ export function SignIn({ remote, onConnected }: { remote: boolean; onConnected: 
   };
 
   return <main className="sign-in flex min-h-0 flex-1 overflow-auto px-5 py-8">
-    <section className="sign-in-card relative m-auto w-full max-w-[410px] rounded-[10px] border border-line-strong bg-panel p-6 sm:p-9">
+    <section className="sign-in-card relative m-auto w-full max-w-[410px] rounded-lg border border-line-strong bg-panel p-6 sm:p-9">
       <div className="mb-8 flex items-center gap-3">
         <img src="/meta-harness.svg" alt="" className="h-10 w-10" />
         <span className="text-base font-semibold tracking-tight text-ink">Meta-Harness</span>
@@ -77,7 +77,7 @@ export function SignIn({ remote, onConnected }: { remote: boolean; onConnected: 
       </>}
       <form className={passkeys ? "space-y-3" : "mt-7 space-y-3"} onSubmit={e => { e.preventDefault(); void connect("token"); }}>
         {!reconnect && <label className="block text-sm font-medium text-ink-soft">Pairing token
-          <span className="mt-2 flex items-center gap-2 rounded-[10px] border border-line-strong bg-inset px-3 focus-within:border-brand">
+          <span className="mt-2 flex items-center gap-2 rounded-lg border border-line-strong bg-inset px-3 focus-within:border-brand">
             <KeyRound size={16} className="shrink-0 text-ink-muted" aria-hidden="true" />
             <input type="password" aria-label="Remote access token" autoComplete="off" enterKeyHint="go"
               placeholder="Token from the server" value={token} onChange={e => setToken(e.target.value)}

@@ -45,7 +45,19 @@ impl SwitchToolScope {
         {
             return Some("Side chats have read-only tools.");
         }
+        if crate::job_actions::TOOLS.contains(&tool) && !self.has_project_memory {
+            return Some("Scheduled jobs require a project session.");
+        }
         match tool {
+            "session_update_from_base"
+                if !self.is_orchestrator
+                    || !self.has_project_memory
+                    || self.isolation_mode != IsolationMode::WorktreePerMember =>
+            {
+                Some(
+                    "Only the active orchestrator of an isolated project chat can request a base update.",
+                )
+            }
             "orchestrator_dispatch" if !self.is_orchestrator => {
                 Some("Only the session orchestrator can dispatch agents.")
             }
@@ -78,6 +90,7 @@ const SWITCH_TOOL_NAMES: &[&str] = &[
     "chat_send_message",
     "user_ask_question",
     "session_read",
+    "session_update_from_base",
     "peer_consult",
     "trajectory_list",
     "trajectory_read",
@@ -96,126 +109,7 @@ const SWITCH_TOOL_NAMES: &[&str] = &[
 ];
 
 pub fn is_registered_switch_tool(name: &str) -> bool {
-    SWITCH_TOOL_NAMES.contains(&name)
-}
-
-const MONITOR_TOOLS: &[&str] = &[
-    "chat_list_peers",
-    "chat_read_messages",
-    "trajectory_list",
-    "trajectory_read",
-    "whiteboard_list",
-    "whiteboard_read",
-    "memory_recall",
-    "quota_get_status",
-    "status_session_snapshot",
-    "status_page_read",
-    "status_page_publish",
-    "status_alert_user",
-];
-
-pub fn monitor_allows_tool(name: &str) -> bool {
-    MONITOR_TOOLS.contains(&name)
-}
-
-pub fn is_monitor_caller(caller: &str) -> bool {
-    caller.starts_with(crate::monitor::CALLER_PREFIX)
-}
-
-pub fn list_monitor_tools(session: &mh_core::Session) -> Vec<Value> {
-    let mut tools: Vec<_> = list_switch_tools()
-        .into_iter()
-        .filter(|tool| {
-            tool["name"].as_str().is_some_and(|name| {
-                monitor_allows_tool(name)
-                    && (name != "memory_recall" || session.project_id.is_some())
-            })
-        })
-        .collect();
-    tools.extend([
-        json!({
-            "name": "status_session_snapshot",
-            "description": "Read integration HEAD, diff, checks, members, pending requests and hop-pause state.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
-        }),
-        json!({
-            "name": "status_page_read",
-            "description": "Read the current status-page manifest or a single file. Call this first.",
-            "inputSchema": { "type": "object", "properties": { "path": { "type": "string" } }, "additionalProperties": false }
-        }),
-        json!({
-            "name": "status_page_publish",
-            "description": "Publish a static site with index.html and up to 2 MiB of files. Send changed files only or mark unchanged.",
-            "inputSchema": { "type": "object", "properties": {
-                "summary": { "type": "string", "maxLength": 1000 },
-                "files": { "type": "array", "maxItems": 256, "items": {
-                    "type": "object", "properties": {
-                        "path": { "type": "string" }, "content": { "type": "string" },
-                        "encoding": { "enum": ["utf8", "base64"] }
-                    }, "required": ["path", "content"], "additionalProperties": false
-                }},
-                "remove_paths": { "type": "array", "maxItems": 256, "items": { "type": "string" } },
-                "unchanged": { "type": "boolean" }
-            }, "required": ["summary"], "additionalProperties": false }
-        }),
-        json!({
-            "name": "status_alert_user",
-            "description": "Notify the user about an actionable development with a stable dedupe key.",
-            "inputSchema": { "type": "object", "properties": {
-                "severity": { "enum": ["info", "warning", "error"] },
-                "title": { "type": "string", "maxLength": 120 },
-                "message": { "type": "string", "maxLength": 800 },
-                "dedupe_key": { "type": "string" }
-            }, "required": ["severity", "title", "message"], "additionalProperties": false }
-        }),
-    ]);
-    tools
-}
-
-pub async fn execute_monitor_tool(
-    engine: &Arc<SwitchEngine>,
-    id: &str,
-    caller: &str,
-    name: &str,
-    args: Value,
-) -> Result<Value, SwitchError> {
-    if !monitor_allows_tool(name) || !engine.monitor_caller_active(id, caller).await {
-        return Err(SwitchError::Validation(
-            "This tool is unavailable to the progress monitor.".into(),
-        ));
-    }
-    let invalid = |error: serde_json::Error| SwitchError::Validation(error.to_string());
-    match name {
-        "status_session_snapshot" => engine.monitor_snapshot(id).await,
-        "status_page_read" => {
-            let revision = engine.store.status_revision(id, None)?;
-            if let Some(path) = args["path"].as_str() {
-                use base64::{Engine as _, engine::general_purpose::STANDARD};
-                let revision = revision.ok_or_else(|| {
-                    SwitchError::NotFound("No status page has been published.".into())
-                })?;
-                let data = engine.status_file(id, &revision, path)?;
-                return Ok(match String::from_utf8(data) {
-                    Ok(content) => json!({ "path": path, "content": content, "encoding": "utf8" }),
-                    Err(error) => {
-                        json!({ "path": path, "content": STANDARD.encode(error.as_bytes()), "encoding": "base64" })
-                    }
-                });
-            }
-            Ok(json!({ "revision": revision }))
-        }
-        "status_page_publish" => {
-            engine
-                .monitor_publish(id, caller, serde_json::from_value(args).map_err(invalid)?)
-                .await
-        }
-        "status_alert_user" => {
-            engine
-                .monitor_alert(id, caller, serde_json::from_value(args).map_err(invalid)?)
-                .await
-        }
-        _ => execute_mcp_tool(engine, id, caller, name, args).await,
-    }
+    SWITCH_TOOL_NAMES.contains(&name) || crate::job_actions::TOOLS.contains(&name)
 }
 
 pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
@@ -230,7 +124,7 @@ pub fn list_switch_tools_for_scope(scope: SwitchToolScope) -> Vec<Value> {
 }
 
 pub fn list_switch_tools() -> Vec<Value> {
-    vec![
+    let mut tools = vec![
         json!({
             "name": "chat_list_peers",
             "description": "List all session group-chat members, roles, live states, active models, and worktree branches.",
@@ -345,7 +239,7 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "memory_record_fact",
-            "description": "Save a durable project fact. To correct an outdated agent-authored fact, pass its ID and updated_at from memory_recall so the correction replaces it.",
+            "description": "Suggest a durable project fact for owner review. To correct an outdated agent-authored fact, pass its ID and updated_at from memory_recall so the correction replaces it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -449,7 +343,7 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "whiteboard_mutate",
-            "description": "Batch-edit whiteboard cards/arrows (ops: add_node, update_node, delete_node, add_annotation, add_edge, update_edge, delete_edge, auto_arrange). Nodes support kind (note|checklist|code_ref|mermaid|group), title, body, status (draft|agreed|blocked|done), group_id, placement ({group_id,relative_to,position}), checklist, code_ref. Agents cannot edit/delete human-locked cards; use add_annotation or add_edge instead.",
+            "description": "Batch-edit whiteboard cards and arrows. Omit coordinates and dimensions by default; the server sizes from content and places related cards together. Use group_id or placement.relative_to to express placement intent. The result includes final card geometry. Agents cannot edit or delete human-locked cards; add annotations or arrows instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -465,6 +359,7 @@ pub fn list_switch_tools() -> Vec<Value> {
                                     "enum": [
                                         "add_node",
                                         "update_node",
+                                        "fit_node",
                                         "delete_node",
                                         "add_annotation",
                                         "add_edge",
@@ -494,7 +389,12 @@ pub fn list_switch_tools() -> Vec<Value> {
                 "required": ["title"]
             }
         }),
-    ]
+    ];
+    tools.extend(crate::job_actions::tools());
+    tools.push(json!({"name":"session_update_from_base",
+        "description":"Propose an update from the project base branch. The owner must approve after the current turn finishes.",
+        "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+    tools
 }
 
 pub async fn execute_mcp_tool(
@@ -525,6 +425,12 @@ pub async fn execute_mcp_tool(
             | "memory_curate_job"
             | "whiteboard_mutate"
             | "whiteboard_create_board"
+            | "job_create"
+            | "job_update"
+            | "job_delete"
+            | "job_run_now"
+            | "job_cancel_run"
+            | "session_update_from_base"
     ) {
         Some(
             engine
@@ -544,7 +450,22 @@ pub async fn execute_mcp_tool(
         .filter(|_| matches!(tool_name, "peer_consult" | "user_ask_question"))
         .map(|turn| turn.activity.pause());
 
+    if crate::job_actions::TOOLS.contains(&tool_name) {
+        return engine
+            .execute_job_tool(&session, caller, active_turn.as_ref(), tool_name, args)
+            .await;
+    }
+
     match tool_name {
+        "session_update_from_base" => {
+            engine
+                .propose_base_update(
+                    &session,
+                    caller,
+                    active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
+                )
+                .await
+        }
         "chat_list_peers" => {
             let members = engine.store.list_members(&reference_session.id)?;
             let available = engine.available_members(&members).await;
@@ -789,6 +710,19 @@ pub async fn execute_mcp_tool(
                 .get("summary")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| SwitchError::Validation("missing `summary`".into()))?;
+            let turn = active_turn.as_ref().ok_or(SwitchError::Cancelled)?;
+            if args.get("fact_id").is_none() {
+                let category = category.unwrap_or("architecture");
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        engine
+                            .store
+                            .suggest_project_fact(project_id, category, summary, caller)?;
+                        Ok(())
+                    })
+                    .await?;
+                return Ok(json!({"status":"suggested", "summary":summary}));
+            }
             let fact = if let Some(fact_id) = args.get("fact_id").and_then(Value::as_str) {
                 let updated_at = args.get("expected_updated_at").and_then(Value::as_i64)
                     .ok_or_else(|| SwitchError::Validation("Read the fact with memory_recall and supply its updated_at as expected_updated_at.".into()))?;
@@ -801,12 +735,7 @@ pub async fn execute_mcp_tool(
                     updated_at,
                 )?
             } else {
-                engine.store.record_fact(
-                    project_id,
-                    category.unwrap_or("architecture"),
-                    summary,
-                    caller,
-                )?
+                return Err(SwitchError::Validation("Supply a valid fact ID.".into()));
             };
             let _ = engine
                 .events_tx
@@ -980,40 +909,54 @@ pub async fn execute_mcp_tool(
                 )));
             }
 
-            let job = engine.store.record_curated_job(RecordEpisodicJobParams {
-                project_id: project_id.to_owned(),
-                session_id: Some(session_id.to_string()),
-                turn_id,
-                member_handle: member_handle.clone(),
-                adapter_id: member
-                    .as_ref()
-                    .map(|m| m.adapter_id.clone())
-                    .unwrap_or_else(|| member_handle.clone()),
-                model: traj
-                    .as_ref()
-                    .and_then(|t| t.model.clone())
-                    .or_else(|| member.as_ref().and_then(|m| m.active_model.clone())),
-                effort: traj
-                    .as_ref()
-                    .and_then(|t| t.effort.clone())
-                    .or_else(|| member.as_ref().and_then(|m| m.active_effort.clone())),
-                task_brief: truncate_str(&task_brief, 240),
-                curated_summary: truncate_str(&curated_summary, 400),
-                touched_modules,
-                outcome,
-                curated_by: caller.to_string(),
-                pinned: false,
-            })?;
+            let mut job = None;
+            let turn = active_turn.as_ref().ok_or(SwitchError::Cancelled)?;
+            engine
+                .with_active_mcp_turn(session_id, caller, turn, || {
+                    job =
+                        Some(
+                            engine.store.record_curated_job(RecordEpisodicJobParams {
+                                project_id: project_id.to_owned(),
+                                session_id: Some(session_id.to_string()),
+                                turn_id,
+                                member_handle: member_handle.clone(),
+                                adapter_id: member
+                                    .as_ref()
+                                    .map(|m| m.adapter_id.clone())
+                                    .unwrap_or_else(|| member_handle.clone()),
+                                model: traj.as_ref().and_then(|t| t.model.clone()).or_else(|| {
+                                    member.as_ref().and_then(|m| m.active_model.clone())
+                                }),
+                                effort: traj.as_ref().and_then(|t| t.effort.clone()).or_else(
+                                    || member.as_ref().and_then(|m| m.active_effort.clone()),
+                                ),
+                                task_brief: truncate_str(&task_brief, 240),
+                                curated_summary: truncate_str(&curated_summary, 400),
+                                touched_modules: touched_modules
+                                    .into_iter()
+                                    .filter(|module| !module.trim().is_empty())
+                                    .take(8)
+                                    .collect(),
+                                outcome,
+                                curated_by: caller.to_string(),
+                                pinned: false,
+                            })?,
+                        );
 
-            if let Some(fact_text) = args.get("project_fact").and_then(|v| v.as_str())
-                && !fact_text.trim().is_empty()
-                && let Ok(fact) =
-                    engine
-                        .store
-                        .record_fact(project_id, "ownership", fact_text, caller)
-            {
-                let _ = engine.events_tx.send(WsEvent::MemoryFactUpdated { fact });
-            }
+                    if let Some(fact_text) = args.get("project_fact").and_then(|v| v.as_str())
+                        && !fact_text.trim().is_empty()
+                    {
+                        engine.store.suggest_project_fact(
+                            project_id,
+                            "ownership",
+                            fact_text,
+                            caller,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await?;
+            let job = job.ok_or(SwitchError::Cancelled)?;
 
             let _ = engine
                 .events_tx
@@ -1154,6 +1097,9 @@ pub async fn execute_mcp_tool(
                 .await?;
 
             let outcome = outcome_slot.ok_or(SwitchError::Cancelled)?;
+            let geometry = outcome.board.document.nodes.iter().filter(|node| {
+                outcome.added_node_ids.contains(&node.id) || outcome.updated_node_ids.contains(&node.id)
+            }).map(|node| json!({"id":node.id,"x":node.x,"y":node.y,"w":node.w,"h":node.h,"size_locked":node.size_locked})).collect::<Vec<_>>();
             Ok(json!({
                 "board_id": outcome.board.summary.id,
                 "revision": outcome.board.summary.revision,
@@ -1162,6 +1108,7 @@ pub async fn execute_mcp_tool(
                 "updated_nodes": outcome.updated_node_ids,
                 "deleted_nodes": outcome.deleted_node_ids,
                 "added_edges": outcome.added_edge_ids,
+                "geometry": geometry,
             }))
         }
         "whiteboard_create_board" => {
@@ -1539,7 +1486,13 @@ mod tests {
             .iter()
             .filter_map(|tool| tool["name"].as_str())
             .collect();
-        assert_eq!(catalog_names.len(), SWITCH_TOOL_NAMES.len());
+        let registered = SWITCH_TOOL_NAMES
+            .iter()
+            .chain(crate::job_actions::TOOLS)
+            .copied()
+            .collect::<HashSet<_>>();
+        assert_eq!(catalog_names, registered);
+        assert_eq!(catalog_names.len(), tools.len());
         for name in &catalog_names {
             assert!(is_registered_switch_tool(name), "missing {name}");
         }

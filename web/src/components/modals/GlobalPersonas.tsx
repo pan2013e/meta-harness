@@ -1,7 +1,9 @@
+import { EmptyState } from "../common/EmptyState";
+import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useId, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Trash2, UserRound } from "lucide-react";
 import { api } from "../../api/client";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import type { GlobalPersona } from "../../types/api";
@@ -87,8 +89,8 @@ export function GlobalPersonas() {
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
       <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="whitespace-nowrap text-[15px] font-semibold leading-tight tracking-tight text-ink">
-            Global Personas
+          <h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink">
+            Personas
           </h2>
           <HelpBubble topic="Global personas">
             New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
@@ -106,13 +108,13 @@ export function GlobalPersonas() {
           onSubmit={(event) => { event.preventDefault(); void save(); }}>
           <div className="grid gap-2.5 sm:grid-cols-3">
             <label className="block space-y-1">
-              <span className="block text-[11px] font-medium text-ink-soft">Handle</span>
+              <span className="block text-xs font-medium text-ink-soft">Handle</span>
               <input className="mh-input font-mono" placeholder="@reviewer" required maxLength={49}
                 value={editor.persona.handle} disabled={!editor.creating || saving}
                 onChange={(event) => updateEditor({ handle: event.target.value })} />
             </label>
             <div className="space-y-1">
-              <label htmlFor={harnessId} className="block text-[11px] font-medium text-ink-soft">Harness</label>
+              <label htmlFor={harnessId} className="block text-xs font-medium text-ink-soft">Harness</label>
               <Select
                 id={harnessId}
                 value={editor.persona.adapter_id}
@@ -127,7 +129,7 @@ export function GlobalPersonas() {
               />
             </div>
             <label className="block space-y-1">
-              <span className="block text-[11px] font-medium text-ink-soft">Display name</span>
+              <span className="block text-xs font-medium text-ink-soft">Display name</span>
               <input className="mh-input" value={editor.persona.display_name} maxLength={128}
                 disabled={saving} onChange={(event) => updateEditor({ display_name: event.target.value })} />
             </label>
@@ -135,12 +137,15 @@ export function GlobalPersonas() {
           <PersonaModelFields label="Global persona" catalog={adapterCatalogs[editor.persona.adapter_id]}
             model={editor.persona.active_model} effort={editor.persona.active_effort}
             onChange={updateEditor} disabled={saving} />
+          <AdvancedSettings section="persona-editor" count={2} changed={Number(!!editor.persona.persona_prompt) + Number(!!editor.persona.read_only || !!editor.persona.read_only_paths?.length || !!editor.persona.writable_paths?.length)}
+            reset={() => updateEditor({ persona_prompt: "", read_only: false, read_only_paths: [], writable_paths: [] })}>
           <label className="block space-y-1">
-            <span className="block text-[11px] font-medium text-ink-soft">Instructions</span>
+            <span className="block text-xs font-medium text-ink-soft">Instructions</span>
             <textarea className="mh-textarea" rows={3} value={editor.persona.persona_prompt} maxLength={16000}
               disabled={saving} onChange={(event) => updateEditor({ persona_prompt: event.target.value })} />
           </label>
           <AccessScopeFields value={editor.persona} onChange={updateEditor} disabled={saving} />
+          </AdvancedSettings>
           <div className="flex justify-end gap-2 pt-1">
             <button type="button" className={actionClass} onClick={() => setEditor(null)} disabled={saving}>Cancel</button>
             <button type="submit" className="mh-btn-primary"
@@ -173,7 +178,12 @@ export function GlobalPersonas() {
                 <button type="button" aria-label={"Delete global persona @" + persona.handle} disabled={saving}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg"
                   onClick={() => void run(async () => {
-                    if (!window.confirm(`Delete global persona @${persona.handle}?`)) return;
+                    if (!await confirm({
+                      title: `Delete global persona @${persona.handle}?`,
+                      body: "Remove this template from Global Personas.",
+                      confirmLabel: "Delete persona",
+                      tone: "danger",
+                    })) return;
                     await deleteGlobalPersona(persona.handle);
                     if (editor?.persona.handle === persona.handle) setEditor(null);
                   })}>
@@ -189,7 +199,8 @@ export function GlobalPersonas() {
           </article>
         );
       })}
-      {!globalPersonas.length && !editor && <p className="rounded-[10px] border border-line bg-inset/40 p-4 text-center text-ink-muted">No global personas yet.</p>}
+      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No global personas yet" hint="Create a persona to reuse its settings across chats." />}
     </section>
   );
 }
+import { AdvancedSettings } from "../common/AdvancedSettings";

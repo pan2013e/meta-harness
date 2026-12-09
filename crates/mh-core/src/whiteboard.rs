@@ -184,6 +184,8 @@ pub struct WhiteboardNode {
     pub author_id: String,
     #[serde(default)]
     pub locked: bool,
+    #[serde(default)]
+    pub size_locked: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -209,6 +211,8 @@ pub struct WhiteboardDocument {
     pub nodes: Vec<WhiteboardNode>,
     #[serde(default)]
     pub edges: Vec<WhiteboardEdge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_layout_anchor: Option<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -316,6 +320,9 @@ pub enum WhiteboardMutationOp {
         locked: Option<bool>,
     },
     DeleteNode {
+        id: String,
+    },
+    FitNode {
         id: String,
     },
     AddAnnotation {

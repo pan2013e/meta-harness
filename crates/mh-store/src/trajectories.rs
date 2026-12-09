@@ -281,7 +281,7 @@ impl Store {
                         diff_stat_json, started_at, finished_at
                  FROM turn_trajectories
                  WHERE session_id = ?1 AND member_handle = ?2
-                 ORDER BY started_at DESC
+                 ORDER BY started_at DESC, rowid DESC
                  LIMIT ?3",
             )?;
             let rows = stmt.query_map(params![session_id, handle, limit_i], map_trajectory_row)?;
@@ -293,7 +293,7 @@ impl Store {
                         diff_stat_json, started_at, finished_at
                  FROM turn_trajectories
                  WHERE session_id = ?1
-                 ORDER BY started_at DESC
+                 ORDER BY started_at DESC, rowid DESC
                  LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![session_id, limit_i], map_trajectory_row)?;

@@ -1,3 +1,5 @@
+import { AdvancedSettings } from "../common/AdvancedSettings";
+import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Github, RefreshCw } from "lucide-react";
 import { api, ApiError } from "../../api/client";
@@ -169,7 +171,7 @@ export function GitHubSettings() {
   const canConnect = settings?.status === "signed_out" || settings?.status === "unavailable";
   const agentAccessEnabled = settings?.agents.enabled ?? false;
   const locked = loading || busy !== null || Boolean(job) || Boolean(confirmation);
-  const status = loading ? "Checking GitHub CLI…" : connected ? `Signed in as ${settings.login ?? "a GitHub account"}`
+  const status = connected ? `Signed in as ${settings.login ?? "a GitHub account"}`
     : settings?.status === "missing" ? "GitHub CLI is missing on the backend. Install gh and refresh."
       : settings?.status === "signed_out" ? "GitHub CLI is signed out. Connect to browse your repositories."
         : settings?.status === "unavailable"
@@ -192,13 +194,14 @@ export function GitHubSettings() {
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="settings-heading">GitHub CLI account</h3>
               {statusBadge && (
-                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${statusBadge.cls}`}>
+                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${statusBadge.cls}`}>
                   {statusBadge.label}
                 </span>
               )}
               <HelpBubble topic="GitHub CLI account">{CREDENTIAL_DETAILS}</HelpBubble>
             </div>
-            <p className={`break-words text-xs ${connected ? "text-ink" : "text-ink-soft"}`} role="status">{status}</p>
+            {loading && !settings ? <LoadingRows label="Checking GitHub CLI" rows={2} />
+              : <p className={`break-words text-xs ${connected ? "text-ink" : "text-ink-soft"}`} role="status">{status}</p>}
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -251,11 +254,11 @@ export function GitHubSettings() {
             <div className="space-y-1.5">
               {[SWITCH_COMMAND, LOGOUT_COMMAND].map((command) => (
                 <div key={command} className="flex items-center justify-between gap-2 rounded-md border border-line bg-inset px-2.5 py-1.5">
-                  <code className="min-w-0 overflow-x-auto whitespace-nowrap select-text font-mono text-[11.5px] text-ink-soft">{command}</code>
+                  <code className="min-w-0 overflow-x-auto whitespace-nowrap select-text font-mono text-xs text-ink-soft">{command}</code>
                   <button
                     type="button"
                     aria-label={`Copy ${command}`}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
                     onClick={() => void copyPlainText(command).then(() => setNotice("Command copied.")).catch(() => setError("Could not copy the command."))}
                   >
                     <Copy className="h-3 w-3" aria-hidden="true" />
@@ -269,35 +272,7 @@ export function GitHubSettings() {
       )}
     </section>
 
-    <section className="overflow-hidden rounded-[10px] border border-line bg-elevated/50 divide-y divide-line">
-      <div>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex items-center gap-1">
-              <h3 className="settings-heading">Git HTTPS credential helpers</h3>
-              <HelpBubble topic="Git HTTPS credential helpers">
-                Configures GitHub CLI as the global HTTPS credential helper for GitHub and Gist for the backend OS user. Other Git commands run by that user are affected too.
-              </HelpBubble>
-            </div>
-            <p className="text-xs text-ink-muted">Use GitHub CLI as the global HTTPS credential helper for GitHub and Gist.</p>
-          </div>
-          {confirmation !== "setup" && (
-            <button type="button" className="settings-button shrink-0" disabled={!connected || locked} onClick={() => { setNotice(""); setConfirmation("setup"); }}>
-              {busy === "setup" ? "Configuring…" : "Configure Git HTTPS"}
-            </button>
-          )}
-        </div>
-        {confirmation === "setup" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-inset/65 px-3.5 py-2.5 text-xs">
-            <span className="text-ink-soft">Applies globally for the backend OS user and affects other Git commands.</span>
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-              <button type="button" className="settings-button" onClick={() => setConfirmation(null)}>Cancel</button>
-              <button type="button" className="mh-btn-primary" onClick={() => void apply()}>Apply Git HTTPS helpers</button>
-            </div>
-          </div>
-        )}
-      </div>
-
+    <section className="overflow-hidden rounded-lg border border-line bg-elevated/50 divide-y divide-line">
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">
@@ -366,6 +341,36 @@ export function GitHubSettings() {
       </div>
     </section>
 
+    <AdvancedSettings section="github" count={1} reveal={confirmation === "setup"}>
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex items-center gap-1">
+              <h3 className="settings-heading">Git HTTPS credential helpers</h3>
+              <HelpBubble topic="Git HTTPS credential helpers">
+                Configures GitHub CLI as the global HTTPS credential helper for GitHub and Gist for the backend OS user. Other Git commands run by that user are affected too.
+              </HelpBubble>
+            </div>
+            <p className="text-xs text-ink-muted">Use GitHub CLI as the global HTTPS credential helper for GitHub and Gist.</p>
+          </div>
+          {confirmation !== "setup" && (
+            <button type="button" className="settings-button shrink-0" disabled={!connected || locked} onClick={() => { setNotice(""); setConfirmation("setup"); }}>
+              {busy === "setup" ? "Configuring…" : "Configure Git HTTPS"}
+            </button>
+          )}
+        </div>
+        {confirmation === "setup" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-inset/65 px-3.5 py-2.5 text-xs">
+            <span className="text-ink-soft">Applies globally for the backend OS user and affects other Git commands.</span>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <button type="button" className="settings-button" onClick={() => setConfirmation(null)}>Cancel</button>
+              <button type="button" className="mh-btn-primary" onClick={() => void apply()}>Apply Git HTTPS helpers</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+    </AdvancedSettings>
     {notice && (
       <p role="status" className="flex items-center gap-2 rounded-lg border border-pos/30 bg-pos-soft/60 px-3 py-2 text-xs text-pos">
         <Check className="h-4 w-4 shrink-0" aria-hidden="true" />

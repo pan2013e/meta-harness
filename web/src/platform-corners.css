@@ -1,0 +1,57 @@
+:root {
+  --corner-detail: 4px;
+  --corner-control: 6px;
+  --corner-card: 10px;
+  --corner-menu: 12px;
+  --corner-dialog: 12px;
+  --corner-sheet: 12px;
+  --corner-composer: var(--corner-card);
+  --corner-composer-action: var(--corner-composer);
+  --corner-message: var(--corner-card);
+  --corner-code: var(--corner-card);
+}
+
+:root[data-platform="windows"] {
+  --corner-detail: 4px;
+  --corner-control: 4px;
+  --corner-card: 8px;
+  --corner-menu: 8px;
+  --corner-dialog: 8px;
+  --corner-sheet: 8px;
+}
+
+:root[data-platform="macos"] {
+  --corner-detail: 4px;
+  --corner-control: 6px;
+  --corner-card: 10px;
+  --corner-menu: 12px;
+  --corner-dialog: 16px;
+  --corner-sheet: 16px;
+}
+
+:root[data-platform="linux"] {
+  --corner-detail: 4px;
+  --corner-control: 6px;
+  --corner-card: 12px;
+  --corner-menu: 12px;
+  --corner-dialog: 18px;
+  --corner-sheet: 18px;
+}
+
+:root[data-platform="ios"] {
+  --corner-detail: 4px;
+  --corner-control: 8px;
+  --corner-card: 12px;
+  --corner-menu: 14px;
+  --corner-dialog: 14px;
+  --corner-sheet: 24px;
+}
+
+:root[data-platform="android"] {
+  --corner-detail: 4px;
+  --corner-control: 8px;
+  --corner-card: 12px;
+  --corner-menu: 16px;
+  --corner-dialog: 28px;
+  --corner-sheet: 28px;
+}

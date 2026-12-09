@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -21,6 +22,7 @@ import { MessageRow, PermissionInlineCard } from "./MessageRow";
 import { TurnActivityTimeline } from "./TurnActivityTimeline";
 
 const ChatSearch = lazy(() => import("./ChatSearch").then(({ ChatSearch }) => ({ default: ChatSearch })));
+const SessionBaseBanner = lazy(() => import("./SessionBaseBanner").then(({ SessionBaseBanner }) => ({ default: SessionBaseBanner })));
 
 const NO_CONSULT_REPLIES: ChatMessage[] = [];
 const NO_NOTES: string[] = [];
@@ -55,7 +57,7 @@ function SessionLoadingSkeleton() {
         <div className="h-3 w-[48%] rounded-full bg-line" />
       </div>
       <div aria-hidden="true" className="px-4 pb-4 pt-2 sm:px-6">
-        <div className="mx-auto max-w-[52rem] rounded-[10px] border border-line bg-panel p-3">
+        <div className="mx-auto max-w-[52rem] rounded-lg border border-line bg-panel p-3">
           <div className="h-12 px-1 pt-1">
             <div className="h-2.5 w-2/5 max-w-44 rounded-full bg-line" />
           </div>
@@ -360,7 +362,7 @@ export function ChatPane() {
                     </span>
                     {activeProject && (
                       <span
-                        className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${
+                        className={`text-2xs font-mono px-1.5 py-0.2 rounded ${
                           activeProject.is_git_repo
                             ? "bg-pos-soft text-pos"
                             : "bg-warn-soft text-warn"
@@ -392,7 +394,7 @@ export function ChatPane() {
                           }`}
                         >
                           <span className="truncate">Quick Sessions</span>
-                          <span className="font-mono text-[10px] text-ink-muted">
+                          <span className="font-mono text-2xs text-ink-muted">
                             standalone
                           </span>
                         </button>
@@ -411,7 +413,7 @@ export function ChatPane() {
                             }`}
                           >
                             <span className="truncate">{p.name}</span>
-                            <span className="font-mono text-[10px] text-ink-muted">
+                            <span className="font-mono text-2xs text-ink-muted">
                               {p.is_git_repo ? "git" : "shared"}
                             </span>
                           </button>
@@ -494,6 +496,11 @@ export function ChatPane() {
             onSelect={(result) => chatStore.setState({ messageJump: {
               sessionId: result.session_id, messageId: result.message_id, seq: result.seq,
             } })} /></Suspense>}
+          {activeSession.project_id && activeSession.base_branch && !activeSession.archived_at &&
+            !activeSession.side_chat_parent_id && <Suspense fallback={null}>
+              <SessionBaseBanner key={activeSession.id} sessionId={activeSession.id} baseline={activeSession.base_commit_sha}
+                busy={Object.values(memberStatuses).some(member => !!member.turnId)} />
+            </Suspense>}
           {/* Virtualized Message Stream */}
           <div
             ref={parentRef}
@@ -584,20 +591,10 @@ export function ChatPane() {
                   {hopPaused.pending_targets.map((t) => `@${t}`).join(", ")})
                 </span>
                 <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void continueHopChain(hopPaused.chain_id)}
-                    className="px-3 py-1 rounded-lg bg-amber-500 text-zinc-950 font-semibold"
-                  >
+                  <Button variant="primary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>
                     Continue (+{activeSession?.max_hops ?? 6} hops)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void stopAll()}
-                    className="px-3 py-1 rounded-lg bg-elevated border border-line text-ink"
-                  >
-                    Stop
-                  </button>
+                  </Button>
+                  <Button size="sm" onClick={() => void stopAll()}>Stop</Button>
                 </div>
               </div>
             </div>

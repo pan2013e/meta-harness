@@ -11,7 +11,6 @@ pub mod paths;
 pub mod process;
 pub mod scoped_file;
 pub mod skills;
-pub mod status_page;
 pub mod tokens;
 pub mod trajectory_activity;
 pub mod whiteboard;

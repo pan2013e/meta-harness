@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { User } from "lucide-react";
 import type { MemberStatus, QuotaSnapshot, ThemeId } from "../../types/api";
 
@@ -5,37 +6,31 @@ export const THEMES: Array<{
   id: ThemeId;
   label: string;
   desc: string;
-  swatch: [string, string, string];
 }> = [
   {
     id: "system",
-    label: "Follow System",
+    label: "Follow system",
     desc: "Match your device’s appearance",
-    swatch: ["#090b10", "#ffffff", "#6366f1"],
   },
   {
     id: "obsidian",
     label: "Obsidian Studio",
     desc: "Deep slate & indigo",
-    swatch: ["#090b10", "#151b26", "#6366f1"],
   },
   {
     id: "tokyo-night",
     label: "Tokyo Night",
     desc: "Storm midnight blue",
-    swatch: ["#161722", "#222639", "#7aa2f7"],
   },
   {
     id: "catppuccin",
     label: "Catppuccin Mocha",
     desc: "Warm espresso & mauve",
-    swatch: ["#181825", "#28283c", "#cba6f7"],
   },
   {
     id: "daylight",
     label: "Paper Daylight",
     desc: "Crisp high-contrast light",
-    swatch: ["#f4f6f9", "#ffffff", "#4f46e5"],
   },
 ];
 
@@ -52,24 +47,12 @@ export function HarnessAvatar({
   isUser?: boolean;
   size?: "sm" | "md";
 }) {
-  const dim = size === "sm" ? "w-6 h-6 text-[10px]" : "w-8 h-8 text-xs";
+  const dim = size === "sm" ? "w-6 h-6 text-2xs" : "w-8 h-8 text-xs";
   const ring = accentColor ?? "#6366f1";
   const mono = isUser
     ? null
     : handle.replace(/^@/, "").slice(0, 2).toUpperCase();
 
-  const dotColor =
-    status === "thinking" || status === "running_tool" || status === "spawning"
-      ? "bg-amber-400 animate-pulse"
-      : status === "consulting"
-        ? "bg-violet-400 animate-pulse"
-        : status === "waiting_permission"
-          ? "bg-rose-500"
-          : status === "idle"
-            ? "bg-emerald-400"
-            : status === "error"
-              ? "bg-red-500"
-              : null;
 
   return (
     <div className="relative shrink-0">
@@ -91,43 +74,35 @@ export function HarnessAvatar({
       >
         {isUser ? <User className="w-4 h-4" /> : mono}
       </div>
-      {dotColor && (
-        <span
-          className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-panel ${dotColor}`}
-        />
+      {status && status !== "hibernated" && (
+        <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-panel p-0.5">
+          <StatusDot status={status} iconOnly />
+        </span>
       )}
     </div>
   );
 }
 
-export function StatusDot({ status }: { status?: MemberStatus }) {
-  const s = status ?? "hibernated";
-  const color =
-    s === "thinking" || s === "running_tool" || s === "spawning"
-      ? "bg-amber-400 animate-pulse"
-      : s === "consulting"
-        ? "bg-violet-400 animate-pulse"
-        : s === "waiting_permission"
-          ? "bg-rose-500 animate-ping"
-          : s === "idle"
-            ? "bg-emerald-400"
-            : s === "error"
-              ? "bg-red-500"
-              : "bg-ink-muted/60";
+const memberStatus: Record<MemberStatus, { label: string; mark: string }> = {
+  hibernated: { label: "Standby", mark: "bg-ink-muted" },
+  spawning: { label: "Starting", mark: "bg-skill motion-safe:animate-pulse" },
+  idle: { label: "Idle", mark: "bg-pos" },
+  thinking: { label: "Thinking", mark: "bg-skill motion-safe:animate-pulse" },
+  running_tool: { label: "Running tool", mark: "bg-skill motion-safe:animate-pulse" },
+  consulting: { label: "Consulting", mark: "bg-skill motion-safe:animate-pulse" },
+  waiting_permission: { label: "Waiting for you", mark: "border-2 border-warn bg-panel" },
+  error: { label: "Error", mark: "bg-neg" },
+};
 
-  const label =
-    s === "hibernated"
-      ? "Standby"
-      : s === "running_tool"
-        ? "Running tool"
-        : s === "waiting_permission"
-          ? "Needs approval"
-          : s.charAt(0).toUpperCase() + s.slice(1);
-
+export function StatusDot({ status = "hibernated", iconOnly = false }: {
+  status?: MemberStatus;
+  iconOnly?: boolean;
+}) {
+  const { label, mark } = memberStatus[status];
   return (
-    <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
-      <span className={`h-1.5 w-1.5 rounded-full ${color}`} />
-      <span>{label}</span>
+    <span className="inline-flex items-center gap-2 text-xs text-ink-muted">
+      <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${mark}`} />
+      <span className={iconOnly ? "sr-only" : undefined}>{label}</span>
     </span>
   );
 }
@@ -161,50 +136,25 @@ export function QuotaMeter({
 }) {
   const unavailable = !rateLimited && pct === null;
   const val = rateLimited ? 0 : unavailable ? 0 : Math.max(0, Math.min(100, pct ?? 0));
-  const barColor = rateLimited
-    ? "bg-neg"
-    : val > 50
-      ? "bg-pos"
-      : val > 15
-        ? "bg-warn"
-        : "bg-neg";
-
+  const barColor = val > 50 ? "bg-pos" : val >= 20 ? "bg-warn" : "bg-neg";
   const countdown = formatResetCountdown(resetsAt);
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-[10px]">
-        <span className="text-ink-soft font-medium">{label}</span>
-        <div className="flex items-center gap-1.5">
-          {countdown && pct !== null && (
-            <span className="text-ink-muted font-mono">
-              ↻ {countdown}
-            </span>
-          )}
-          <span
-            className={
-              rateLimited || (pct !== null && val <= 0.5)
-                ? "text-neg font-semibold font-mono"
-                : unavailable
-                  ? "text-ink-muted font-mono"
-                  : "text-ink font-mono font-medium"
-            }
-          >
-            {rateLimited
-              ? "429 COOLDOWN"
-              : unavailable
-                ? "n/a"
-                : `${Math.round(val)}%`}
-          </span>
-        </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_3.5rem] items-baseline gap-2 text-xs">
+        <Tooltip text={label} className="min-w-0">
+          <span className="truncate text-ink-soft">{label}</span>
+        </Tooltip>
+        <span className="whitespace-nowrap text-ink-muted tabular-nums">
+          {countdown && pct !== null ? `↻ ${countdown}` : ""}
+        </span>
+        <span className="whitespace-nowrap text-right font-medium text-ink tabular-nums">
+          {unavailable ? "—" : `${Math.round(val)}%`}
+        </span>
       </div>
-      <div className="h-1.5 w-full rounded-full bg-inset overflow-hidden border border-line/60">
-        {!unavailable && (
-          <div
-            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-            style={{ width: `${val}%` }}
-          />
-        )}
+      <div className="h-1 w-full overflow-hidden rounded-full bg-inset">
+        {!unavailable && <div className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-150 ${barColor}`}
+          style={{ width: `${val}%` }} />}
       </div>
     </div>
   );
@@ -225,7 +175,7 @@ export function QuotaSnapshotSummary({
             ? [
                 {
                   id: "5h",
-                  label: "5h",
+                  label: "5-hour",
                   remaining_pct: quota.window_5h_remaining_pct,
                   resets_at: quota.window_5h_resets_at,
                   window_mins: 300,
@@ -250,7 +200,7 @@ export function QuotaSnapshotSummary({
   return (
     <div className="space-y-1.5">
       {isCooldown && windows.length === 0 && (
-        <QuotaMeter label="Limit" pct={0} rateLimited resetsAt={quota.rate_limited_until} />
+        <QuotaMeter label="Paused" pct={0} rateLimited resetsAt={quota.rate_limited_until} />
       )}
 
       {windows.map((w) => (
@@ -264,13 +214,13 @@ export function QuotaSnapshotSummary({
       ))}
 
       {quota.shared_profile_usage && (
-        <p className="text-[10px] leading-snug text-ink-muted">
+        <p className="text-2xs leading-snug text-ink-muted">
           Shared CLI usage may differ from this private profile.
         </p>
       )}
 
       {windows.length === 0 && !isCooldown && (
-        <div className="text-[10px] text-ink-muted flex items-center justify-between gap-2 py-0.5">
+        <div className="text-2xs text-ink-muted flex items-center justify-between gap-2 py-0.5">
           <span className={compact ? "truncate" : "break-words"} title={quota.status_note ?? undefined}>
             {quota.status_note ?? "Quota unavailable"}
           </span>
@@ -278,7 +228,7 @@ export function QuotaSnapshotSummary({
       )}
 
       {!compact && (quota.status_note || quota.credits_label) && windows.length > 0 && (
-        <div className="flex items-center justify-between gap-2 text-[10px] text-ink-muted pt-0.5">
+        <div className="flex items-center justify-between gap-2 text-2xs text-ink-muted pt-0.5">
           {quota.status_note && <span className="min-w-0 break-words">{quota.status_note}</span>}
           {quota.credits_label && (
             <span className="font-mono text-ink-soft shrink-0">

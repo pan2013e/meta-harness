@@ -1,9 +1,14 @@
+import { MemoryJobCard } from "./MemoryJobCard";
+import { MemorySuggestions, useMemorySuggestions } from "./MemorySuggestions";
+import { Button } from "../common/Button";
+import { Checkbox, Select } from "../common/FormControls";
+import { confirm } from "../common/confirm";
 import { SessionReference } from "../common/SessionReference";
 import { ModalDialog } from "./ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Brain, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { Brain, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { ProjectFact } from "../../types/api";
@@ -48,10 +53,35 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const [factCategory, setFactCategory] = useState("architecture");
   const [editingFact, setEditingFact] = useState<ProjectFact | null>(null);
   const [savingFact, setSavingFact] = useState(false);
+  const { suggestions, setSuggestions } = useMemorySuggestions(activeProjectId);
+  const [tab, setTab] = useState<"jobs" | "facts" | "suggested">("facts");
+  const [member, setMember] = useState("");
+  const [age, setAge] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [deleting, setDeleting] = useState(false);
+  const cutoff = age ? Date.now() - Number(age) * 86_400_000 : 0;
+  const visibleJobs = memoryJobs.filter(job => (!member || job.member_handle === member) && job.created_at >= cutoff);
+  const members = [...new Set(memoryJobs.map(job => job.member_handle))].sort();
+  const removeJobs = async () => {
+    if (!selected.length || deleting) return;
+    const jobs = visibleJobs.filter(job => selected.includes(job.id));
+    if (!jobs.length || !await confirm({ title: `Delete ${jobs.length} ${jobs.length === 1 ? "job record" : "job records"}?`,
+      body: "This removes the selected entries from Project Memory.", confirmLabel: "Delete records", tone: "danger" })) return;
+    setDeleting(true);
+    try {
+      const results = await Promise.allSettled(jobs.map(job => api.deleteJob(job.id)));
+      for (const result of results) if (result.status === "rejected") reportInAppError(result.reason);
+      setSelected([]);
+      await refreshMemory();
+    } finally { setDeleting(false); }
+  };
 
   useEffect(() => {
     setEditingFact(null);
     setNewFact("");
+    setSelected([]);
+    setMember("");
+    setAge("");
   }, [activeProjectId]);
 
   const saveFact = async () => {
@@ -76,7 +106,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
-    <ModalDialog label={"Project Memory"} className="w-[calc(100%-2rem)] max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+    <ModalDialog label="Project Memory" className=" max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         <header className="px-5 py-4 border-b border-line bg-elevated/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -111,101 +141,58 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
             />
           </div>
 
-          {/* Completed Episodic Jobs */}
-          <section className="space-y-2.5">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="Project memory sections">
+            <Button aria-pressed={tab === "jobs"} onClick={() => setTab("jobs")}>Jobs</Button>
+            <Button aria-pressed={tab === "facts"} onClick={() => setTab("facts")}>Facts</Button>
+            <Button aria-pressed={tab === "suggested"} onClick={() => setTab("suggested")}>Suggested{suggestions?.length ? ` (${suggestions.length})` : ""}</Button>
+          </div>
+          {tab === "suggested" && <MemorySuggestions suggestions={suggestions} onDecide={async (fact, accept, summary) => {
+            await api.decideProjectFact(fact.project_id, fact.id, accept, summary);
+            setSuggestions(current => current?.filter(item => item.id !== fact.id));
+            if (accept) await refreshMemory();
+          }} />}
+
+          {tab === "jobs" && <section className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select ariaLabel="Filter jobs by member" value={member} onChange={setMember}
+                options={[{ value: "", label: "All members" }, ...members.map(value => ({ value, label: `@${value}` }))]} />
+              <Select ariaLabel="Filter jobs by date" value={age} onChange={setAge}
+                options={[{ value: "", label: "Any time" }, { value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "90", label: "Last 90 days" }]} />
+              {selected.length > 0 && <Button variant="danger" disabled={deleting} onClick={() => void removeJobs()}>Delete selected</Button>}
+            </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-[11px] uppercase tracking-wider text-ink-muted font-semibold">
-                Recent Jobs
+              <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
+                Recent jobs
               </h3>
-              <span className="text-[11px] text-ink-muted font-mono">
-                {memoryJobs.length} recorded
+              <span className="text-xs text-ink-muted font-mono">
+                {visibleJobs.length} recorded
               </span>
             </div>
 
             {query && !matches ? (
-              <p role="status" className="py-2 text-ink-muted">Searching project memory...</p>
-            ) : memoryJobs.length === 0 ? (
+              <p role="status" className="py-2 text-ink-muted">Searching project memory…</p>
+            ) : visibleJobs.length === 0 ? (
               <div className="rounded-xl border border-line bg-inset/60 p-4 text-center text-ink-muted">
                 {matches?.failed ? "Could not search project memory." : query ? "No matching jobs." : "No curated jobs yet."}
               </div>
             ) : (
               <div className="space-y-2">
-                {memoryJobs.map((j) => (
-                  <div
-                    key={j.id}
-                    className="rounded-xl border border-line bg-inset p-3.5 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-brand-ink">
-                          @{j.member_handle}
-                        </span>
-                        {j.model && (
-                          <span className="font-mono text-[10.5px] px-1.5 py-0.2 rounded bg-elevated border border-line text-ink-soft">
-                            {j.model}{j.effort ? ` · ${j.effort}` : ""}
-                          </span>
-                        )}
-                        <span className="text-[10.5px] text-ink-muted">
-                          curated by {j.curated_by}
-                        </span>
-                        {j.outcome && <span className="rounded bg-elevated px-1.5 text-xs text-ink-soft">{j.outcome}</span>}
-                        {j.session_id && <SessionReference id={j.session_id} />}
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[10px] font-mono text-ink-muted">
-                          {new Date(j.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
-                        </span>
-                        <button
-                          type="button"
-                          title={j.pinned ? "Unpin job" : "Pin job"}
-                          aria-label={j.pinned ? "Unpin job" : "Pin job"}
-                          onClick={() => void api.pinJob(j.id, !j.pinned)
-                            .then(() => refreshMemory()).catch(reportInAppError)}
-                          className={`p-1 rounded hover:bg-hover ${
-                            j.pinned ? "text-warn" : "text-ink-muted hover:text-ink"
-                          }`}
-                        >
-                          <Pin className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Delete job entry"
-                          aria-label="Delete job entry"
-                          onClick={() => {
-                            if (window.confirm("Delete this memory entry?")) {
-                              void api.deleteJob(j.id).then(() => refreshMemory()).catch(reportInAppError);
-                            }
-                          }}
-                          className="p-1 rounded text-ink-muted hover:text-neg hover:bg-hover"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="select-text text-ink leading-relaxed">{j.curated_summary}</p>
-
-                    {j.touched_modules.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {j.touched_modules.map((mod) => (
-                          <span
-                            key={mod}
-                            className="px-1.5 py-0.5 rounded bg-elevated border border-line select-text font-mono text-[10.5px] text-ink-soft"
-                          >
-                            {mod}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                {visibleJobs.map((job) => (
+                  <div className="flex items-start gap-2" key={job.id}>
+                    <Checkbox ariaLabel={`Select ${job.curated_summary}`} checked={selected.includes(job.id)}
+                      onChange={checked => setSelected(ids => checked ? [...ids, job.id] : ids.filter(id => id !== job.id))} />
+                    <div className="min-w-0 flex-1"><MemoryJobCard job={job}
+                    sessionLink={job.session_id ? <SessionReference id={job.session_id} /> : undefined}
+                    onChanged={() => void refreshMemory()} /></div>
                   </div>
                 ))}
               </div>
             )}
-          </section>
+          </section>}
 
           {/* Pinned Facts */}
-          <section className="space-y-2.5 pt-3 border-t border-line">
-            <h3 className="text-[11px] uppercase tracking-wider text-ink-muted font-semibold">
+          {tab === "facts" && <section className="space-y-2.5 pt-3 border-t border-line">
+            <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
               Pinned Architecture & Rules
             </h3>
 
@@ -222,7 +209,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       key={val}
                       type="button"
                       onClick={() => setFactCategory(val)}
-                      className={`px-2 py-0.5 rounded-md border text-[11px] transition-colors ${
+                      className={`px-2 py-0.5 rounded-md border text-xs transition-colors ${
                         factCategory === val
                           ? "bg-brand-soft border-brand text-brand-ink font-medium"
                           : "bg-inset border-line text-ink-muted hover:text-ink"
@@ -264,7 +251,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                   className="rounded-xl border border-line bg-inset p-3 flex items-start justify-between gap-2"
                 >
                   <div className="space-y-1">
-                    <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
+                    <span className="text-2xs uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
                       {f.category}
                     </span>
                     <span className="select-text text-ink">{f.summary}</span>
@@ -279,6 +266,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       aria-label="Delete fact"
                       disabled={savingFact}
                       onClick={async () => {
+                        if (!await confirm({ title: "Delete this fact?", body: "This removes the fact from Project Memory.", confirmLabel: "Delete fact", tone: "danger" })) return;
                         try {
                           await api.deleteFact(activeProjectId, f.id);
                           if (editingFact?.id === f.id) { setEditingFact(null); setNewFact(""); }
@@ -296,7 +284,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                 </div>
               ))}
             </div>
-          </section>
+          </section>}
         </div> : (
           <p className="p-5 text-sm text-ink-muted">
             Open a project to view its saved jobs and pinned notes.

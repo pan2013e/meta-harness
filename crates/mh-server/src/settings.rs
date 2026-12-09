@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use mh_core::{AppConfig, GlobalPersona, NotificationPreferences};
+use mh_core::{AppConfig, BackgroundTaskSettings, GlobalPersona, NotificationPreferences};
 use mh_store::{StoreError, settings::AppPreferences};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -15,8 +15,8 @@ use crate::{
     routes::{ApiResult, err_resp},
 };
 
+// Ignore retired settings in older exports while validating the supported fields.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SettingsFile {
     version: u32,
     preferences: AppPreferences,
@@ -61,6 +61,45 @@ pub async fn save_notification_preferences(
         .set_notification_preferences(prefs)
         .map_err(store_error)?;
     Ok(Json(prefs))
+}
+
+pub async fn background_tasks(State(state): State<AppState>) -> ApiResult<BackgroundTaskSettings> {
+    state
+        .switch
+        .background_task_settings()
+        .await
+        .map(Json)
+        .map_err(store_error)
+}
+
+pub async fn save_background_tasks(
+    State(state): State<AppState>,
+    Json(settings): Json<BackgroundTaskSettings>,
+) -> ApiResult<BackgroundTaskSettings> {
+    validate_background_tasks(&settings).map_err(invalid)?;
+    state
+        .switch
+        .store
+        .set_background_task_settings(&settings)
+        .map_err(store_error)?;
+    Ok(Json(settings))
+}
+
+fn validate_background_tasks(settings: &BackgroundTaskSettings) -> Result<(), &'static str> {
+    let models = &settings.utility_models;
+    for rule in [&models.titles, &models.memory_curation, &models.routing] {
+        if !valid_text(&rule.model, 256)
+            || !valid_text(&rule.effort, 64)
+            || rule.overrides.len() > 64
+            || rule
+                .overrides
+                .iter()
+                .any(|(adapter, model)| !valid_text(adapter, 128) || !valid_text(model, 256))
+        {
+            return Err("The settings contain an invalid background model or effort.");
+        }
+    }
+    Ok(())
 }
 
 pub async fn import_settings(
@@ -234,6 +273,9 @@ impl SettingsFile {
         if self.version != 1 {
             return Err("This settings file version is unsupported.");
         }
+        if let Some(settings) = &self.preferences.background_tasks {
+            validate_background_tasks(settings)?;
+        }
         if self.theme.as_deref().is_some_and(|theme| {
             !matches!(
                 theme,
@@ -275,5 +317,33 @@ impl SettingsFile {
             normalize_choice(&mut pref.plan_label, 128)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retired_settings_tests {
+    use super::*;
+
+    #[test]
+    fn settings_backups_ignore_retired_keys() {
+        let file: SettingsFile = serde_json::from_value(json!({
+            "version": 1,
+            "theme": "daylight",
+            "status_page": {"enabled": true},
+            "preferences": {
+                "global_personas": [],
+                "adapter_defaults": [],
+                "quota_preferences": [],
+                "session_monitors": [{"enabled": true}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(file.theme.as_deref(), Some("daylight"));
+        assert!(
+            serde_json::to_value(file)
+                .unwrap()
+                .get("status_page")
+                .is_none()
+        );
     }
 }

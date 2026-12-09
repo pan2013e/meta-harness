@@ -34,6 +34,7 @@ describe("GitHub settings", () => {
     fireEvent.click(screen.getByRole("button", { name: "Switch or sign out" }));
     expect(screen.getByText("gh auth switch --hostname github.com")).toBeTruthy();
     expect(screen.getByText("gh auth logout --hostname github.com")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
     expect(screen.getByText(/global HTTPS credential helper for GitHub and Gist/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Configure Git HTTPS" }));
     expect(setup).not.toHaveBeenCalled();

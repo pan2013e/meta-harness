@@ -1,3 +1,4 @@
+import { confirm } from "../components/common/confirm";
 import type { SessionActivity } from "../types/api";
 import { create } from "zustand";
 import { api, WsHubClient, type ChatSnapshot, type WorkspaceBootstrap } from "../api/client";
@@ -34,8 +35,6 @@ import type {
   SkillSummary,
   StorageCleanupResult,
   StorageSummary,
-  MonitorState,
-  StatusRevision,
   ThemeId,
   TrajectoryEvent,
   TurnTrajectory,
@@ -65,7 +64,7 @@ function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly Tra
   return [...events.values()].sort((a, b) => a.id - b.id);
 }
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
+export type SettingsSection = "experimental" | "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
 export interface ComposerDraft {
   text: string;
@@ -225,6 +224,8 @@ interface HopPausedBanner {
 }
 
 interface AppState {
+  sketchboardPlanRuns: Record<string, import("../types/api").SketchboardPlanRun>;
+  sessionBaseBehind: Record<string, number>;
   remoteAccess: boolean;
   previewPortRanges: PreviewPortRange[];
   authRequired: boolean;
@@ -248,8 +249,6 @@ interface AppState {
   importModalOpen: boolean;
   diffModalOpen: boolean;
   workspaceTabs: WorkspaceTab[];
-  monitors: Record<string, MonitorState>;
-  statusUpdates: Record<string, StatusRevision>;
   activeTabId: string | null;
   pickingFolder: boolean;
   quotasRefreshing: boolean;
@@ -345,8 +344,6 @@ interface AppState {
   openPortPreviewTab: (sessionId: string, port: number, path: string) => void;
   openShellTab: () => void;
   openWhiteboardTab: (boardId?: string) => Promise<void>;
-  openStatusTab: (preferSplit?: boolean) => void;
-  loadMonitor: (sessionId: string, signal?: AbortSignal) => Promise<void>;
   openWhiteboard: (opts?: { boardId?: string; focusNodeIds?: string[]; preferSplit?: boolean }) => Promise<void>;
   toggleWhiteboardWorkspace: () => Promise<void>;
   setWhiteboardSplitOpen: (open: boolean) => void;
@@ -436,6 +433,7 @@ interface AppState {
   refreshHarnessProbes: () => Promise<void>;
   refreshGitStatus: () => Promise<void>;
   refreshQuotasLive: () => Promise<void>;
+  retryAdapterCatalogs: () => Promise<void>;
   handleWsEvent: (ev: WsEvent) => void;
 }
 
@@ -484,7 +482,6 @@ export interface FileLocation { startLine: number; endLine?: number; column?: nu
 
 export type WorkspaceTab =
   | { kind: "session"; id: string; sessionId: string; projectId: string | null; title: string }
-  | { kind: "status"; id: string; sessionId: string; projectId: string | null; title: string }
   | { kind: "diff"; id: string; sessionId: string; projectId: string | null; title: string }
   | { kind: "file"; id: string; sessionId: string | null; projectId: string | null; path: string; title: string; location?: FileLocation; dirty?: boolean }
   | { kind: "port"; id: string; sessionId: string; port: number; path: string; title: string }
@@ -784,8 +781,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
     const removed = new Set([id, ...state.workspaceTabs.flatMap((tab) =>
       tab.kind === "side" && tab.sessionId === id ? [tab.sideId] : [])]);
     set({ sessions: state.sessions.filter(s => s.id !== id), workspaceTabs: tabs, composerDrafts, questionDrafts,
-      monitors: Object.fromEntries(Object.entries(state.monitors).filter(([id]) => !removed.has(id))),
-      statusUpdates: Object.fromEntries(Object.entries(state.statusUpdates).filter(([id]) => !removed.has(id))),
       sessionActivity: Object.fromEntries(Object.entries(state.sessionActivity).filter(([id]) => !removed.has(id))),
       seenMessageSeq: Object.fromEntries(Object.entries(state.seenMessageSeq).filter(([id]) => !removed.has(id))),
       ...(state.splitWorkspaceTabId && !tabs.some((tab) => tab.id === state.splitWorkspaceTabId) ? { splitWorkspaceTabId: null } : {}),
@@ -867,8 +862,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
     settingsSection: "harnesses",
     memoryModalOpen: false,
     importModalOpen: false,
-    monitors: {},
-    statusUpdates: {},
     diffModalOpen: false,
     workspaceTabs: [],
     activeTabId: null,
@@ -878,7 +871,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     pickingFolder: false,
     quotasRefreshing: false,
     pendingPermissionPolicy: "approve_for_me",
-    notificationPreferences: { approval_requests: false, turn_completions: false },
+    notificationPreferences: { enabled: false, approval_requests: false, turn_completions: false },
 
     adapters: {},
     adapterCatalogs: {},
@@ -912,6 +905,8 @@ export const createAppStore = () => create<AppState>((set, get) => {
     members: [],
     memberOptions: {},
     memberStatuses: {},
+    sessionBaseBehind: {},
+    sketchboardPlanRuns: {},
     permissionRules: [],
     pendingPermissions: [],
     sessionDiff: null,
@@ -991,21 +986,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
     setFolderModalOpen: (open, mode = "open") => set({ folderModalOpen: open, projectPickerMode: mode }),
     setSettingsOpen: (open) => set({ settingsOpen: open }),
     setImportModalOpen: (open) => set({ importModalOpen: open }),
-    loadMonitor: async (sessionId, signal) => {
-      const before = get().monitors[sessionId];
-      const monitor = await api.getMonitor(sessionId, signal);
-      if (!signal?.aborted && before === get().monitors[sessionId]) {
-        set((state) => ({ monitors: { ...state.monitors, [sessionId]: monitor } }));
-      }
-    },
-    openStatusTab: (preferSplit = false) => {
-      const session = get().activeSession;
-      if (!session || session.side_chat_parent_id) return;
-      const id = `status:${session.id}`;
-      const split = preferSplit && window.innerWidth >= 1024;
-      showTab({ kind: "status", id, title: "Status Page", projectId: session.project_id, sessionId: session.id }, !split);
-      if (split) get().setWorkspaceSplit(id);
-    },
     setSettingsSection: (section) => set({ settingsSection: section }),
     setMemoryModalOpen: (open) => set({ memoryModalOpen: open }),
     setDiffModalOpen: (open) => {
@@ -1338,7 +1318,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (tab.kind === "session") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
         else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);
-      } else if (tab.kind === "diff" || tab.kind === "status") {
+      } else if (tab.kind === "diff") {
         if (get().activeProjectId !== tab.projectId) await get().selectProject(tab.projectId, tab.sessionId);
         else if (get().activeSession?.id !== tab.sessionId) await get().selectSession(tab.sessionId);
         if (activation === tabActivation && get().activeSession?.id === tab.sessionId &&
@@ -1372,16 +1352,22 @@ export const createAppStore = () => create<AppState>((set, get) => {
     setWorkspaceSplit: (tabId) => {
       if (!tabId) { set({ splitWorkspaceTabId: null }); return; }
       const tab = get().workspaceTabs.find((candidate) => candidate.id === tabId);
-      if (!tab || (tab.kind !== "shell" && tab.kind !== "side" && tab.kind !== "diff" && tab.kind !== "status") || window.innerWidth < 1024) return;
+      if (!tab || (tab.kind !== "shell" && tab.kind !== "side" && tab.kind !== "diff") || window.innerWidth < 1024) return;
       set({ splitWorkspaceTabId: tabId, whiteboardSplitOpen: false });
       void get().openSessionTab(tab.sessionId);
     },
-    closeTab: (tabId) => {
+    closeTab: async (tabId) => {
+      const candidate = get().workspaceTabs.find(({ id }) => id === tabId);
+      if (candidate?.kind === "file" && candidate.dirty && !await confirm({
+        title: `Discard unsaved changes to ${candidate.title}?`,
+        body: "Closing this tab clears the unsaved draft.",
+        confirmLabel: "Discard changes",
+        tone: "danger",
+      })) return;
       const { workspaceTabs, activeTabId } = get();
       const index = workspaceTabs.findIndex(({ id }) => id === tabId);
       if (index < 0) return;
       const tab = workspaceTabs[index];
-      if (tab.kind === "file" && tab.dirty && !window.confirm(`Discard unsaved changes to ${tab.title}?`)) return;
       if (tab.kind === "draft") {
         const key = composerDraftKey(undefined, tab.projectId);
         const draft = get().composerDrafts[key];
@@ -1516,7 +1502,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
             set({
               authenticated: false, authRequired: true, previewPortRanges: [], wsClient: null,
               projects: [], activeProjectId: null, sessions: [], deletingSessionIds: [],
-              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {}, seenMessageSeq: {}, monitors: {}, statusUpdates: {},
+              workspaceTabs: [], activeTabId: null, splitWorkspaceTabId: null, messageJump: null, sessionActivity: {}, seenMessageSeq: {},
               whiteboards: [], activeWhiteboard: null, whiteboardRevisions: [],
               whiteboardLoading: false, whiteboardSplitOpen: false,
               whiteboardHighlightedNodeIds: [], whiteboardFocusRequest: null,
@@ -1706,7 +1692,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
       sessionLoad = load;
       get().wsClient?.setSession(sessionId);
       try {
-        const monitorBefore = get().monitors[sessionId];
         const detail = preload ?? await api.getSession(sessionId, signal);
         if (request !== sessionRequest) return;
         const messages = detail.messages ?? (await api.listMessages(sessionId)).messages;
@@ -1730,8 +1715,6 @@ export const createAppStore = () => create<AppState>((set, get) => {
         );
         set({
           activeSession: detail.session,
-          ...(detail.monitor && get().monitors[sessionId] === monitorBefore
-            ? { monitors: { ...get().monitors, [sessionId]: detail.monitor } } : {}),
           seenMessageSeq: { ...get().seenMessageSeq, [sessionId]: Math.max(get().seenMessageSeq[sessionId] ?? 0, latest?.seq ?? 0) },
           sessionLoading: null,
           workspaceLoadError: null,
@@ -2227,7 +2210,28 @@ export const createAppStore = () => create<AppState>((set, get) => {
       set({ gitStatus: { git_available, git_version: git_version ?? null, ...(git_inconclusive && { git_inconclusive: true }) } });
     },
 
+    retryAdapterCatalogs: async () => {
+      if (get().quotasRefreshing) return;
+      const request = ++catalogRequest;
+      set({ quotasRefreshing: true });
+      try {
+        const { adapters, catalogs, probes, saved_profiles } = await api.listAdapters(true);
+        if (request !== catalogRequest) return;
+        set({
+          adapters,
+          adapterCatalogs: catalogs ?? get().adapterCatalogs,
+          probes: probes ?? get().probes,
+          savedProfiles: saved_profiles ?? get().savedProfiles,
+        });
+      } catch (error) {
+        reportInAppError(error);
+      } finally {
+        if (request === catalogRequest) set({ quotasRefreshing: false });
+      }
+    },
+
     refreshQuotasLive: async () => {
+      if (get().quotasRefreshing) return;
       const request = ++catalogRequest;
       set({ quotasRefreshing: true });
       try {
@@ -2274,26 +2278,11 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (ev.type === "projects.changed") { void refreshProjects().catch(reportError); return; }
       if (ev.type === "session.deleted") { ++sessionsRevision; dropSession(ev.session_id); return; }
       if (ev.type === "session.updated") ++sessionsRevision;
-      if (ev.type === "status_page.monitor") {
-        set((state) => ({ monitors: { ...state.monitors, [ev.session_id]: ev.state } }));
-        return;
-      }
-      if (ev.type === "status_page.updated") {
-        set((state) => ({ statusUpdates: { ...state.statusUpdates, [ev.session_id]: ev.revision } }));
-        return;
-      }
-      if (ev.type === "status_page.alert") {
-        const text = `${ev.title} · ${ev.text}`;
-        const open = () => void get().openNotificationSession(ev.session_id).catch(reportError);
-        notifyInApp(text, ev.severity, { label: "Open chat", run: open });
-        void showNotification(text.slice(0, 200), ev.id, { sessionId: ev.session_id, open }).catch(() => undefined);
-        return;
-      }
       if (ev.type === "scheduled_job.notification") {
         const state = get();
         if (state.remoteAccess) return;
         const prefs = state.notificationPreferences;
-        const enabled = ev.kind === "needs_approval" ? prefs.approval_requests : prefs.turn_completions;
+        const enabled = prefs.enabled !== false && (ev.kind === "needs_approval" ? prefs.approval_requests : prefs.turn_completions);
         if (enabled) {
           const status = { needs_review: "is ready for review", needs_approval: "needs approval",
             failed: "failed or timed out", skipped: "was skipped" };
@@ -2308,7 +2297,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (ev.type === "activity.notification") {
         const { notificationPreferences: prefs, activeTabId } = get();
         const approval = ev.kind === "approval_required";
-        const enabled = approval ? prefs.approval_requests : prefs.turn_completions;
+        const enabled = prefs.enabled !== false && (approval ? prefs.approval_requests : prefs.turn_completions);
         const viewingSession = activeTabId === `session:${ev.session_id}` && document.visibilityState === "visible" && document.hasFocus();
         if (enabled && !viewingSession) {
           const status = approval ? "is waiting for approval" : ev.kind === "turn_failed" ? "could not finish a turn" : "finished a turn";
@@ -2558,6 +2547,16 @@ export const createAppStore = () => create<AppState>((set, get) => {
         }
         case "session.roster_changed": {
           if (activeSid === ev.session_id) void get().selectSession(ev.session_id);
+          break;
+        }
+        case "sketchboard.plan_updated": {
+          set(state => ({ sketchboardPlanRuns: { ...state.sketchboardPlanRuns, [ev.session_id]: ev.run } }));
+          break;
+        }
+        case "session.base_status": {
+          set((state) => state.sessionBaseBehind[ev.session_id] === ev.behind ? state : ({
+            sessionBaseBehind: { ...state.sessionBaseBehind, [ev.session_id]: ev.behind },
+          }));
           break;
         }
         case "session.updated": {

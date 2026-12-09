@@ -25,36 +25,14 @@ interface TerminalTab {
   cwd?: string;
 }
 
-function getXtermTheme(theme: ThemeId) {
-  if (theme === "daylight") {
-    return {
-      background: "#f8fafc",
-      foreground: "#0f172a",
-      cursor: "#4338ca",
-      selectionBackground: "rgba(79, 70, 229, 0.22)",
-    };
-  }
-  if (theme === "tokyo-night") {
-    return {
-      background: "#12131c",
-      foreground: "#c8d3f5",
-      cursor: "#7aa2f7",
-      selectionBackground: "rgba(122, 162, 247, 0.26)",
-    };
-  }
-  if (theme === "catppuccin") {
-    return {
-      background: "#11111b",
-      foreground: "#cdd6f4",
-      cursor: "#cba6f7",
-      selectionBackground: "rgba(203, 166, 247, 0.24)",
-    };
-  }
+function getXtermTheme(doc: Document) {
+  const theme = doc.defaultView?.getComputedStyle(doc.documentElement);
+  const read = (name: string) => theme?.getPropertyValue(name).trim() || undefined;
   return {
-    background: "#06080c",
-    foreground: "#e2e8f0",
-    cursor: "#818cf8",
-    selectionBackground: "rgba(99, 102, 241, 0.28)",
+    background: read("--mh-terminal-bg"),
+    foreground: read("--mh-ink"),
+    cursor: read("--mh-brand-ink"),
+    selectionBackground: read("--mh-terminal-selection"),
   };
 }
 
@@ -87,9 +65,9 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
   const [hasSelection, setHasSelection] = useState(false);
   const [clipboard, setClipboard] = useState<{ kind: "copy"; text: string } | { kind: "paste"; text: string; socket: WebSocket } | null>(null);
   const { openMenu, contextMenu } = useContextMenu("Terminal actions");
-  const latest = useRef({ theme, active, touchKeyboard, onStatusChange, onCwdChange });
-  latest.current = { theme, active, touchKeyboard, onStatusChange, onCwdChange };
-  useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(theme); }, [theme]);
+  const latest = useRef({ active, touchKeyboard, onStatusChange, onCwdChange });
+  latest.current = { active, touchKeyboard, onStatusChange, onCwdChange };
+  useEffect(() => { if (termRef.current) termRef.current.options.theme = getXtermTheme(termRef.current.element?.ownerDocument ?? document); }, [theme]);
   useEffect(() => { termRef.current?.textarea?.setAttribute("inputmode", touchKeyboard ? "none" : "text"); }, [touchKeyboard]);
 
   const canType = tab.status === "open" && rendered;
@@ -258,7 +236,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           fontSize: window.matchMedia?.("(max-width: 639px)").matches ? 14 : 12.5,
           lineHeight: 1.32, scrollback: 5000, convertEol: false,
           fontFamily: '"JetBrains Mono Variable", "Cascadia Mono", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-          theme: getXtermTheme(latest.current.theme),
+          theme: getXtermTheme(host.ownerDocument),
         });
         termRef.current = term = terminal;
         const fit = new FitAddon();
@@ -450,7 +428,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
     {(!rendered || tab.status === "connecting") && tab.status !== "closed" && !failure && <div className="pointer-events-none absolute inset-x-3 top-10 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
     {active && contextMenu}
     {active && clipboard && <ModalDialog label={clipboard.kind === "copy" ? "Copy terminal text" : "Paste terminal text"}
-      className="max-w-md overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
+      className="max-w-md overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
       <form className="space-y-3 p-4" method="dialog" onSubmit={() => {
         if (clipboard.kind === "paste") paste(clipboard.text, clipboard.socket);
         setClipboard(null);
@@ -462,7 +440,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
             onFocus={event => { if (clipboard.kind === "copy") event.currentTarget.select(); }}
             onChange={event => setClipboard({ ...clipboard, text: event.target.value })} />
         </label>
-        <div className="flex justify-end gap-2">
+        <div className="dialog-actions flex justify-end gap-2">
           {clipboard.kind === "paste" && <button type="button" className="settings-button" onClick={() => setClipboard(null)}>Cancel</button>}
           <button className="settings-button" disabled={clipboard.kind === "paste" && !clipboard.text}>
             {clipboard.kind === "copy" ? "Done" : "Paste into terminal"}
@@ -549,7 +527,7 @@ export const WebShellPane = memo(function WebShellPane({
       className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
       {rename && <ModalDialog label="Rename terminal tab" onClose={() => setRename(null)}
-        className="max-w-sm overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl">
+        className="max-w-sm overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl">
         <form className="space-y-3 p-4" onSubmit={(event) => {
           event.preventDefault();
           const label = rename.label.trim();
@@ -561,7 +539,7 @@ export const WebShellPane = memo(function WebShellPane({
             <input autoFocus maxLength={60} className="mh-input" value={rename.label}
               onChange={(event) => setRename({ ...rename, label: event.currentTarget.value })} />
           </label>
-          <div className="flex justify-end">
+          <div className="dialog-actions flex justify-end">
             <button type="submit" className="mh-btn-primary" disabled={!rename.label.trim()}>Save name</button>
           </div>
         </form>
@@ -580,7 +558,7 @@ export const WebShellPane = memo(function WebShellPane({
                     event.preventDefault();
                     closeTab(tab.id);
                   }}
-                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-[11px] font-mono transition-colors sm:gap-1 sm:px-2 ${
+                  className={`inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 text-xs font-mono transition-colors sm:gap-1 sm:px-2 ${
                     isActive
                       ? "bg-brand-soft border-brand/35 text-brand-ink font-medium"
                       : "bg-panel border-line text-ink-muted hover:text-ink"
@@ -636,14 +614,14 @@ export const WebShellPane = memo(function WebShellPane({
                   className="fixed inset-0 z-20"
                   onClick={() => setNewMenuOpen(false)}
                 />
-                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-[10px] border border-line-strong bg-panel p-1 text-xs shadow-xl">
-                  <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
+                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-xl">
+                  <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
                     Launch terminal in
                   </div>
                   <button
                     type="button"
                     onClick={() => addTab(null, workspaceLabel)}
-                    className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-hover"
+                    className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink hover:bg-hover"
                   >
                     {workspaceLabel}
                   </button>
@@ -651,7 +629,7 @@ export const WebShellPane = memo(function WebShellPane({
                     <button
                       type="button"
                       onClick={() => addTab({ projectCheckout: true }, "Project checkout")}
-                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-hover"
+                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink hover:bg-hover"
                     >
                       Project checkout
                     </button>
@@ -661,7 +639,7 @@ export const WebShellPane = memo(function WebShellPane({
                       key={m.handle}
                       type="button"
                       onClick={() => addTab({ member: m.handle }, `@${m.handle}`)}
-                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink-soft hover:bg-hover"
+                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink-soft hover:bg-hover"
                     >
                       @{m.handle}
                     </button>
@@ -674,7 +652,7 @@ export const WebShellPane = memo(function WebShellPane({
 
         <div className="flex shrink-0 items-center gap-1">
           <span
-            className="hidden max-w-[160px] truncate font-mono text-[10.5px] text-ink-muted 2xl:inline"
+            className="hidden max-w-[160px] truncate font-mono text-xs text-ink-muted 2xl:inline"
             title={targetLabel}
           >
             {workspacePathLabel(targetLabel)}

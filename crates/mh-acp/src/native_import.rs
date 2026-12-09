@@ -153,6 +153,10 @@ fn visit(
             continue;
         };
         let session = &mut transcript.session;
+        session.size_bytes = std::fs::symlink_metadata(&path)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+            .map_or(0, |metadata| metadata.len());
         if let Some(title) = names
             .get(&session.native_id)
             .filter(|name| !name.trim().is_empty())
@@ -304,6 +308,7 @@ impl Parser {
                     updated_at: 0,
                     message_count: 0,
                     step_count: 0,
+                    size_bytes: 0,
                 },
                 entries: Vec::new(),
             },

@@ -129,6 +129,23 @@ impl SwitchEngine {
         })
     }
 
+    pub(crate) async fn harness_scratch(
+        &self,
+        adapter_id: &str,
+    ) -> Result<(std::path::PathBuf, Option<mh_acp::FsIsolationPolicy>), SwitchError> {
+        let cwd = self
+            .app_paths
+            .harness_scratch_dir(adapter_id)
+            .map_err(mh_acp::AcpError::from)?;
+        let (mut policy, _) = self
+            .worker_fs_policy_for_checkout("ephemeral", IsolationMode::SharedCwd, &cwd, &cwd, true)
+            .await?;
+        if let Some(policy) = &mut policy {
+            policy.harness_scratch = Some(cwd.clone());
+        }
+        Ok((cwd, policy))
+    }
+
     pub(crate) async fn worker_fs_policy(
         &self,
         session: &Session,
@@ -191,6 +208,8 @@ impl SwitchEngine {
             github: None,
             tool_cache: None,
             git_common_dir: None,
+            harness_home: None,
+            harness_scratch: None,
             allowed_profile_dir: None,
             ssh_config_dir: None,
             data_dir: self.app_paths.data_dir.clone(),

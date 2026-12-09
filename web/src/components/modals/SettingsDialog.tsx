@@ -1,34 +1,25 @@
+import { IconButton } from "../common/IconButton";
+import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
-  Bell,
-  CalendarClock,
+  ArrowLeft,
   Check,
   ChevronRight,
   Crown,
-  Github,
-  Globe,
-  HardDrive,
-  Info,
-  KeyRound,
   Keyboard,
-  Package,
-  Palette,
   Plus,
   RefreshCw,
-  Sliders,
-  Sparkles,
-  Terminal,
   Trash2,
   UserPlus,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
-import type { DarkThemeId, SessionMember } from "../../types/api";
-import { chatAdapterAvailable, DEFAULT_EDITOR_FONT_SIZE, useAppStore, type SettingsSection } from "../../store/useAppStore";
+import type { DarkThemeId, SessionMember, ThemeId } from "../../types/api";
+import { chatAdapterAvailable, DEFAULT_EDITOR_FONT_SIZE, useAppStore } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { Disclosure, Select, Switch } from "../common/FormControls";
@@ -38,10 +29,14 @@ import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
 import { MemberAccessEditor } from "../common/AccessScopeFields";
+import { SettingsNavigation, settingsSectionLabel } from "./SettingsNavigation";
 import { SettingsBackup } from "./SettingsBackup";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
 import { ProblemReport } from "./ProblemReport";
+import { ExperimentalSettings } from "./ExperimentalSettings";
+import { Badge } from "../common/Badge";
+import { HarnessModelDefaults } from "./HarnessModelDefaults";
 import { NotificationSettings } from "./NotificationSettings";
 import { AuthenticationSettings } from "./AuthenticationSettings";
 import { PackagesSettings } from "./PackagesSettings";
@@ -49,43 +44,13 @@ import { NetworkSettings } from "./NetworkSettings";
 import { GitHubSettings } from "./GitHubSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
-import { JobsSettings } from "./JobsSettings";
+import { LoadingRows } from "../common/LoadingRows";
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { version } from "../../../package.json";
 
-type SectionItem = readonly [SettingsSection, string, typeof X];
-
-const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[] }> = [
-  {
-    label: "Workspace",
-    items: [
-      ["session", "Session", Sliders],
-      ["jobs", "Jobs", CalendarClock],
-      ["harnesses", "Harnesses & Models", Terminal],
-      ["personas", "Global Personas", UserPlus],
-      ["skills", "Skills", Sparkles],
-    ],
-  },
-  {
-    label: "Integrations",
-    items: [
-      ["github", "GitHub", Github],
-      ["network", "Network", Globe],
-      ["authentication", "Authentication", KeyRound],
-      ["packages", "Packages", Package],
-    ],
-  },
-  {
-    label: "Application",
-    items: [
-      ["appearance", "Appearance", Palette],
-      ["notifications", "Notifications", Bell],
-      ["storage", "Storage & Data", HardDrive],
-      ["about", "About", Info],
-    ],
-  },
-];
-
-const allSections: readonly SectionItem[] = sectionGroups.flatMap((group) => group.items);
+const JobsSettings = lazy(() => import("./JobsSettings").then(module => ({ default: module.JobsSettings })));
+const BackgroundTaskSettings = lazy(() => import("./BackgroundTaskSettings").then(module => ({ default: module.BackgroundTaskSettings })));
+const HarnessConversations = lazy(() => import("./HarnessConversations").then(module => ({ default: module.HarnessConversations })));
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -101,15 +66,13 @@ function formatBytes(bytes: number): string {
 
 export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
   const remote = useAppStore((state) => state.remoteAccess);
-  const visibleGroups = sectionGroups.map((group) => ({
-    ...group,
-    items: group.items.filter(([id]) => remote || (id !== "authentication" && id !== "packages")),
-  }));
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const page = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [mobileDetail, setMobileDetail] = useState(false);
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
@@ -156,6 +119,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     savedProfiles,
     quotasRefreshing,
     refreshQuotasLive,
+    retryAdapterCatalogs,
+    loadingModels,
     updateAdapterDefaults,
     updateMemberConfig,
     activeProjectId,
@@ -184,6 +149,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     savedProfiles: state.savedProfiles,
     quotasRefreshing: state.quotasRefreshing,
     refreshQuotasLive: state.refreshQuotasLive,
+    retryAdapterCatalogs: state.retryAdapterCatalogs,
+    loadingModels: state.startupTasks.includes("models"),
     updateAdapterDefaults: state.updateAdapterDefaults,
     updateMemberConfig: state.updateMemberConfig,
     activeProjectId: state.activeProjectId,
@@ -383,70 +350,45 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-[10px] border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-lg border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
-          <div>
-            <h1 id="settings-title" className="text-lg font-semibold leading-tight tracking-tight text-ink">
-              Settings
+          <div className="flex min-w-0 items-center gap-2">
+            {mobileDetail && <div className="sm:hidden">
+              <IconButton icon={ArrowLeft} label="Back to Settings sections" onClick={() => {
+                setMobileDetail(false);
+                requestAnimationFrame(() => sectionNav.current
+                  ?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
+              }} />
+            </div>}
+            <h1 id="settings-title" ref={heading} tabIndex={-1}
+              className="truncate text-lg font-semibold leading-tight text-ink outline-none">
+              <span className={mobileDetail ? "hidden sm:inline" : undefined}>Settings</span>
+              {mobileDetail && <span className="sm:hidden">{settingsSectionLabel(section)}</span>}
             </h1>
           </div>
-          <button
-            type="button"
-            aria-label="Close settings"
-            onClick={closeSettings}
-            className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
-          >
-            <X size={16} />
-          </button>
+          <IconButton label="Close settings" icon={X} onClick={closeSettings} />
         </header>
 
         {/* 2-Column Body */}
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
-          <nav
-            ref={sectionNav}
-            aria-label="Settings sections"
-            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-2.5 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
-          >
-            {visibleGroups.map((group, groupIndex) => (
-              <div key={group.label} className={groupIndex > 0 ? "flex gap-1 sm:block sm:mt-2" : "flex gap-1 sm:block"}>
-                <div className="hidden sm:block settings-group-label">{group.label}</div>
-                <div className="flex sm:flex-col gap-0.5">
-                  {group.items.map(([id, label, Icon]) => {
-                    const active = section === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => { setShowLicenses(false); setSection(id); }}
-                        className={`relative inline-flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium shrink-0 text-left transition-colors ${
-                          active
-                            ? "bg-brand-soft/80 text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-full sm:before:bg-brand"
-                            : "text-ink-soft hover:bg-hover hover:text-ink"
-                        }`}
-                      >
-                        <Icon size={14} className="shrink-0" />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </nav>
+          <SettingsNavigation navRef={sectionNav} remote={remote} section={section} mobileDetail={mobileDetail}
+            onSelect={(id) => { setShowLicenses(false); setSection(id); setMobileDetail(true); }} />
 
-          <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-4 sm:px-6 sm:py-5">
+          <div ref={page} className={`${mobileDetail ? "block" : "hidden sm:block"} flex-1 min-w-0 overflow-y-auto bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
-              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-4 border-b border-line pb-3">
+              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 border-b border-line pb-3 ${
+                section === "session" && activeSession ? "" : "hidden sm:block"
+              }`}>
               <div className="flex items-center gap-1">
-                <h2 className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
-                  {allSections.find(([id]) => id === section)?.[1]}
+                <h2 className="hidden text-base font-semibold leading-tight tracking-tight text-ink sm:block">
+                  {settingsSectionLabel(section)}
                 </h2>
               </div>
               {section === "session" && activeSession && <p className="mt-0.5 truncate text-xs text-ink-muted">{activeSession.title}</p>}
             </header>}
+            {section === "experimental" && <ExperimentalSettings />}
             {section === "notifications" && <NotificationSettings />}
             {remote && section === "authentication" && <AuthenticationSettings />}
             {remote && section === "packages" && <PackagesSettings />}
@@ -506,7 +448,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               </section>
             ))}
 
-            {section === "jobs" && <JobsSettings key={activeProjectId ?? "no-project"} project={activeProjectId} remote={remote} />}
+            {section === "jobs" && <Suspense fallback={<LoadingRows label="Loading scheduled jobs" />}>
+              <JobsSettings key={activeProjectId ?? "no-project"} project={activeProjectId} remote={remote} />
+            </Suspense>}
 
             {section === "storage" && (
               <div className="space-y-4 text-xs">
@@ -531,16 +475,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                 {storageSummary ? (
                   <>
-                    <div className="rounded-[10px] border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
+                    <div className="rounded-lg border border-line bg-elevated/55 p-4 flex items-center justify-between gap-4">
                       <div>
-                        <div className="text-[11px] text-ink-muted">
+                        <div className="text-xs text-ink-muted">
                           Total Meta-Harness Storage
                         </div>
                         <div className="text-xl font-semibold font-mono text-ink mt-0.5">
                           {formatBytes(storageSummary.total_bytes)}
                         </div>
                       </div>
-                      <div className="text-right font-mono text-[10.5px] text-ink-muted space-y-0.5 min-w-0">
+                      <div className="text-right font-mono text-xs text-ink-muted space-y-0.5 min-w-0">
                         <div className="truncate" title={storageSummary.data_dir}>
                           Data: {storageSummary.data_dir}
                         </div>
@@ -553,37 +497,53 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     {storageSummary.accounting_incomplete && (
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
+                      <button
+                        type="button"
+                        disabled={storageLoading}
+                        onClick={async () => {
+                          if (await confirm({ title: "Clean up caches and orphan directories?", body: "Eligible temporary files will be removed. Active workspaces, chats, and recovery bundles are kept.", confirmLabel: "Clean up", tone: "default" })) void handleCleanup("clear_caches");
+                        }}
+                        className="settings-button"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
+                        <span>Clean up</span>
+                      </button>
+
+                    </div>
+                    <AdvancedSettings section="storage" count={4}>
+                  <section aria-label="Harness conversations" className="settings-card space-y-2">
+                    <h3 className="settings-heading">Harness conversations</h3>
+                    <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                      {Object.entries(adapters).filter(([, adapter]) => adapter.enabled).map(([id, adapter]) =>
+                        <HarnessConversations key={id} adapter={id} name={adapter.display_name} showName />)}
+                    </Suspense>
+                  </section>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">SQLite Database &amp; WAL</div>
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">SQLite Database &amp; WAL</div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.database_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">Status Page revisions</div>
-                        <div className="font-mono text-sm font-semibold text-ink mt-0.5">
-                          {formatBytes(storageSummary.status_page_bytes ?? 0)}
-                        </div>
-                      </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">
                           Active project sessions ({storageSummary.active_worktrees_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.active_worktrees_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">
                           Standalone Sessions ({storageSummary.standalone_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                           {formatBytes(storageSummary.standalone_workspaces_bytes)}
                         </div>
                       </div>
-                      <div className="rounded-[10px] border border-line bg-inset p-3">
-                        <div className="text-ink-muted text-[11px]">
+                      <div className="rounded-lg border border-line bg-inset p-3">
+                        <div className="text-ink-muted text-xs">
                           Archived Sessions ({storageSummary.archived_sessions_count})
                         </div>
                         <div className="font-mono text-sm font-semibold text-ink mt-0.5">
@@ -591,8 +551,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       </div>
                       {(storageSummary.recovered_workspace_bytes ?? 0) > 0 && (
-                        <div className="rounded-[10px] border border-line bg-inset p-3 sm:col-span-2">
-                          <div className="text-ink-muted text-[11px]">Recovered workspaces</div>
+                        <div className="rounded-lg border border-line bg-inset p-3 sm:col-span-2">
+                          <div className="text-ink-muted text-xs">Recovered workspaces</div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                             {formatBytes(storageSummary.recovered_workspace_bytes ?? 0)}
                           </div>
@@ -600,9 +560,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       )}
                       {!!storageSummary.workspace_recovery_bundles?.length && (
-                        <div className="space-y-2 rounded-[10px] border border-line bg-inset p-3 sm:col-span-2">
+                        <div className="space-y-2 rounded-lg border border-line bg-inset p-3 sm:col-span-2">
                           <div>
-                            <div className="text-ink-muted text-[11px]">Private session recovery bundles</div>
+                            <div className="text-ink-muted text-xs">Private session recovery bundles</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-ink">
                               {formatBytes(storageSummary.workspace_recovery_bytes ?? 0)}
                             </div>
@@ -615,7 +575,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               <div className="flex items-center justify-between gap-2">
                                 <div className="min-w-0">
                                   <div className="truncate text-xs font-medium">{bundle.id} · {formatBytes(bundle.bytes)}</div>
-                                  <div className="select-text break-all font-mono text-[11px] text-ink-muted">{bundle.path}</div>
+                                  <div className="select-text break-all font-mono text-xs text-ink-muted">{bundle.path}</div>
                                 </div>
                                 {confirmRecovery !== bundle.id && (
                                   <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
@@ -637,9 +597,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           ))}
                         </div>
                       )}
-                      <div className="rounded-[10px] border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
+                      <div className="rounded-lg border border-line bg-inset p-3 sm:col-span-2 flex items-center justify-between gap-2">
                         <div>
-                          <div className="text-ink-muted text-[11px]">
+                          <div className="text-ink-muted text-xs">
                             Caches &amp; Orphan Directories ({storageSummary.orphan_dirs_count})
                           </div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
@@ -652,24 +612,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           )}
                         </div>
                         {storageSummary.blob_cache_bytes != null && <div className="text-right">
-                          <div className="text-ink-muted text-[11px]">Git Blob Cache</div>
+                          <div className="text-ink-muted text-xs">Git Blob Cache</div>
                           <div className="font-mono text-sm font-semibold text-ink mt-0.5">
                             {formatBytes(storageSummary.blob_cache_bytes)}
                           </div>
                         </div>}
                       </div>
                     </div>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
-                      <button
-                        type="button"
-                        disabled={storageLoading}
-                        onClick={() => void handleCleanup("clear_caches")}
-                        className="settings-button"
-                      >
-                        <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
-                        <span>Clear Caches &amp; Orphans</span>
-                      </button>
 
                       <button
                         type="button"
@@ -684,9 +633,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           Delete Archived Sessions ({storageSummary.archived_sessions_count})
                         </span>
                       </button>
-                    </div>
                     {confirmArchivedDelete && (
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-neg/30 bg-neg-soft p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neg/30 bg-neg-soft p-3">
                         <p>Permanently delete the archived sessions and their linked conversations in supported harnesses?</p>
                         <div className="flex gap-2">
                           <button type="button" onClick={() => setConfirmArchivedDelete(false)} className="settings-button">Cancel</button>
@@ -704,9 +652,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       </div>
                     )}
+                    </AdvancedSettings>
                   </>
                 ) : (
-                  <div className="rounded-[10px] border border-line bg-inset p-6 text-center text-ink-muted">
+                  <div className="rounded-lg border border-line bg-inset p-6 text-center text-ink-muted">
                     {storageLoading ? "Calculating storage usage…" : "No storage summary available."}
                   </div>
                 )}
@@ -724,13 +673,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               <div className="space-y-4">
                 <div className="settings-card space-y-3">
                   <h2 className="settings-heading">
-                    Workspace Theme
+                    Color theme
                   </h2>
                   <div className="grid gap-2.5 sm:grid-cols-2" aria-label="Color theme">
                     {THEMES.map((choice) => {
-                      const swatch = choice.id === "system"
-                        ? [selectedDarkTheme.swatch[0], "#ffffff", selectedDarkTheme.swatch[2]]
-                        : choice.swatch;
                       const desc = choice.id === "system"
                         ? `Light: Paper Daylight · Dark: ${selectedDarkTheme.label}`
                         : choice.desc;
@@ -740,27 +686,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         type="button"
                         aria-pressed={theme === choice.id}
                         onClick={() => setTheme(choice.id)}
-                        className={`flex items-center gap-3 rounded-[10px] border p-3 text-left transition-colors ${
+                        className={`flex items-center gap-3 rounded-lg border p-3 text-left transition-colors ${
                           theme === choice.id
                             ? "border-brand/55 bg-brand-soft"
                             : "border-line bg-elevated hover:bg-hover"
                         }`}
                       >
-                        <span
-                          aria-hidden="true"
-                          className="flex h-9 w-12 shrink-0 overflow-hidden rounded-md border border-line"
-                        >
-                          {swatch.map((color, idx) => (
-                            <span
-                              key={`${color}-${idx}`}
-                              className="flex-1"
-                              style={{ background: color }}
-                            />
-                          ))}
-                        </span>
+                        <ThemeSwatch choice={choice.id} systemDarkTheme={selectedDarkTheme.id} />
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-medium">{choice.label}</div>
-                          <div className="text-[11px] text-ink-muted">{desc}</div>
+                          <div className="text-xs text-ink-muted">{desc}</div>
                         </div>
                         {theme === choice.id && (
                           <Check size={15} className="text-brand-ink shrink-0" />
@@ -773,13 +708,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     <div className="space-y-2 border-t border-line/70 pt-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-medium text-ink">
-                          Dark theme for Follow System
+                          Dark theme when following system
                         </span>
-                        <span className="text-[11px] text-ink-muted">
+                        <span className="text-xs text-ink-muted">
                           Light mode uses Paper Daylight
                         </span>
                       </div>
-                      <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Follow System dark theme">
+                      <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Follow system dark theme">
                         {darkThemeOptions.map((option) => (
                           <button
                             key={option.id}
@@ -792,18 +727,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 : "border-line bg-elevated hover:bg-hover"
                             }`}
                           >
-                            <span
-                              aria-hidden="true"
-                              className="flex h-6 w-8 shrink-0 overflow-hidden rounded border border-line"
-                            >
-                              {option.swatch.map((color, idx) => (
-                                <span
-                                  key={`${color}-${idx}`}
-                                  className="flex-1"
-                                  style={{ background: color }}
-                                />
-                              ))}
-                            </span>
+                            <ThemeSwatch choice={option.id} compact />
                             <span className="min-w-0 flex-1 truncate text-xs font-medium">{option.label}</span>
                             {systemDarkTheme === option.id && (
                               <Check size={13} className="text-brand-ink shrink-0" />
@@ -869,7 +793,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </span>
                       </div>
                     </div>
-                    <p className="text-[11px] text-ink-muted">
+                    <p className="text-xs text-ink-muted">
                       Applies immediately to the Monaco file editor and diff viewer.
                     </p>
                     <pre
@@ -884,7 +808,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         <label htmlFor="editor-auto-save" className="text-xs font-medium text-ink">
                           Auto-save edited files
                         </label>
-                        <p className="text-[11px] text-ink-muted">
+                        <p className="text-xs text-ink-muted">
                           Automatically save changes after a short pause while editing files.
                         </p>
                       </div>
@@ -917,12 +841,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       size={13}
                       className={quotasRefreshing ? "motion-safe:animate-spin" : ""}
                     />
-                    {quotasRefreshing ? "Refreshing…" : "Refresh Models & Quotas"}
+                    {quotasRefreshing ? "Refreshing…" : "Refresh models and quotas"}
                   </button>
                 </div>
 
                 {installedProbes.length === 0 ? (
-                  <div className="rounded-[10px] border border-line bg-inset p-4 text-xs text-ink-muted">
+                  <div className="rounded-lg border border-line bg-inset p-4 text-xs text-ink-muted">
                     No installed CLI harnesses were detected on PATH. Expand &ldquo;Not installed&rdquo; below to see setup instructions.
                   </div>
                 ) : (
@@ -939,25 +863,6 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       adapter?.timezone ? `TZ ${adapter.timezone}` : null,
                       adapter?.locale ? `Locale ${adapter.locale}` : null,
                     ].filter((part): part is string => Boolean(part));
-                    const modelDetails =
-                      catalog?.model_details && catalog.model_details.length > 0
-                        ? catalog.model_details
-                        : (catalog?.models ?? []).map((m) => ({
-                            value: m.value,
-                            label: m.label,
-                            description: "",
-                            is_default: false,
-                            default_effort: null,
-                            supported_efforts: catalog?.efforts ?? [],
-                          }));
-                    const activeDetail = modelDetails.find(
-                      (m) => m.value === (pref?.default_model ?? "")
-                    );
-                    const efforts =
-                      activeDetail && activeDetail.supported_efforts.length > 0
-                        ? activeDetail.supported_efforts
-                        : catalog?.efforts ?? [];
-
                     return (
                       <section
                         key={probe.adapter_id}
@@ -973,7 +878,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <div className="flex items-center gap-2 flex-wrap">
                               <h3 className="text-sm font-semibold">{probe.display_name}</h3>
                               {quota?.plan_label && (
-                                <span className="rounded-md bg-inset border border-line px-1.5 py-0.5 text-[10px] font-mono text-ink-soft">
+                                <span className="rounded-md bg-inset border border-line px-1.5 py-0.5 text-2xs font-mono text-ink-soft">
                                   {quota.plan_label}
                                 </span>
                               )}
@@ -981,33 +886,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <p className="mt-0.5 text-xs text-ink-muted">
                               {probe.auth_hint}
                             </p>
-                            {adapters[probe.adapter_id]?.profile_dir && (
-                              <p className="mt-1 truncate text-[11px] text-ink-muted" title={adapters[probe.adapter_id].profile_dir ?? undefined}>
-                                Separate profile · {adapters[probe.adapter_id].profile_dir}
-                              </p>
-                            )}
-                            {identityDetails.length > 0 && (
-                              <p
-                                className="mt-1 truncate text-[11px] text-ink-muted"
-                                title={identityDetails.join(" · ")}
-                              >
-                                {identityDetails.join(" · ")}
-                              </p>
-                            )}
-                            {probe.resolved_command && (
-                              <p
-                                className="mt-1 truncate font-mono text-[11px] text-ink-muted"
-                                title={probe.resolved_command}
-                              >
-                                {probe.resolved_command}
-                              </p>
-                            )}
                           </div>
-                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
-                            needsSignIn ? "bg-warn-soft text-warn" : probe.auth_detected ? "bg-pos-soft text-pos" : "bg-inset text-ink-muted"
-                          }`}>
-                            {needsSignIn ? "Require sign-in" : probe.auth_detected ? "Available" : "Sign-in unverified"}
-                          </span>
+                          <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
+                            {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
+                          </Badge>
                         </div>
                         <HarnessMaintenance
                           adapterId={probe.adapter_id}
@@ -1017,71 +899,42 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           offersSignIn={["codex_local", "claude_local"].includes(adapter?.quota_provider ?? "") || isAntigravityCli}
                         />
 
-                        {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
-
-                        {quota && (
-                          <div className="border-t border-line pt-3">
-                            <QuotaSnapshotSummary quota={quota} />
-                            <QuotaControls key={probe.adapter_id} quota={quota} />
-                          </div>
-                        )}
-                        {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
-
-                        <div className="grid grid-cols-1 gap-3 border-t border-line pt-3 text-xs sm:grid-cols-2">
-                          <div className="space-y-1">
-                            <span className="block text-[11px] font-medium text-ink-soft">
-                              Default Model
-                            </span>
-                            <Select
-                              ariaLabel={`${probe.display_name} default model`}
-                              value={pref?.default_model ?? ""}
-                              disabled={saving !== null}
-                              className="font-mono"
-                              options={[
-                                { value: "", label: "Harness Default" },
-                                ...(pref?.default_model && !modelDetails.some((m) => m.value === pref.default_model)
-                                  ? [{ value: pref.default_model, label: pref.default_model }]
-                                  : []),
-                                ...modelDetails.map((m) => ({ value: m.value, label: m.label })),
-                              ]}
-                              onChange={(next) => {
-                                const nextModel = next || null;
-                                const nextDetail = modelDetails.find((m) => m.value === nextModel);
-                                const allowed =
-                                  nextDetail && nextDetail.supported_efforts.length > 0
-                                    ? nextDetail.supported_efforts
-                                    : catalog?.efforts ?? [];
-                                const curEff = pref?.default_effort ?? null;
-                                const validEff =
-                                  curEff === null || allowed.some((x) => x.value === curEff);
-                                void handleDefaultChange(probe.adapter_id, {
-                                  default_model: nextModel,
-                                  ...(validEff ? {} : { default_effort: null }),
-                                });
-                              }}
-                            />
-                          </div>
-
-                          <div className="space-y-1">
-                            <span className="block text-[11px] font-medium text-ink-soft">
-                              Default Reasoning Effort
-                            </span>
-                            <Select
-                              ariaLabel={`${probe.display_name} default effort`}
-                              value={pref?.default_effort ?? ""}
-                              disabled={saving !== null}
-                              options={[
-                                { value: "", label: "Harness Default" },
-                                ...efforts.map((eff) => ({ value: eff.value, label: eff.label })),
-                              ]}
-                              onChange={(next) =>
-                                void handleDefaultChange(probe.adapter_id, {
-                                  default_effort: next || null,
-                                })
-                              }
-                            />
-                          </div>
-                        </div>
+                        {quota && <QuotaSnapshotSummary quota={quota} />}
+                        <HarnessModelDefaults
+                          name={probe.display_name}
+                          catalog={catalog}
+                          preferences={pref}
+                          saving={saving !== null}
+                          loading={loadingModels}
+                          retrying={quotasRefreshing}
+                          onRetry={() => void retryAdapterCatalogs()}
+                          onChange={(values) => void handleDefaultChange(probe.adapter_id, values)}
+                        />
+                        <AdvancedSettings section={`harness.${probe.adapter_id}`} count={4} changed={Number(!!adapter?.profile_dir)}>
+                            {adapter?.profile_dir && <ProfilePath path={adapter.profile_dir} />}
+                            {identityDetails.length > 0 && (
+                              <p
+                                className="mt-1 truncate text-xs text-ink-muted"
+                                title={identityDetails.join(" · ")}
+                              >
+                                {identityDetails.join(" · ")}
+                              </p>
+                            )}
+                            {probe.resolved_command && (
+                              <p
+                                className="mt-1 truncate font-mono text-xs text-ink-muted"
+                                title={probe.resolved_command}
+                              >
+                                {probe.resolved_command}
+                              </p>
+                            )}
+                          {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
+                          {adapter?.enabled && <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                            <HarnessConversations adapter={probe.adapter_id} name={adapter.display_name} />
+                          </Suspense>}
+                          {quota && <QuotaControls key={probe.adapter_id} quota={quota} />}
+                          {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
+                        </AdvancedSettings>
                       </section>
                     );
                   })
@@ -1106,7 +959,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         {uninstalledProbes.map((probe) => (
                           <div
                             key={probe.adapter_id}
-                            className="space-y-2 rounded-[10px] border border-line bg-inset/60 p-3 text-xs"
+                            className="space-y-2 rounded-lg border border-line bg-inset/60 p-3 text-xs"
                           >
                             <div className="flex items-start justify-between gap-3">
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -1119,12 +972,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 <div className="font-semibold text-ink">
                                   {probe.display_name}
                                 </div>
-                                <p className="text-[11px] text-ink-muted mt-0.5">
+                                <p className="text-xs text-ink-muted mt-0.5">
                                   {probe.auth_hint}
                                 </p>
                               </div>
                             </div>
-                            <span className="rounded-full bg-elevated px-2 py-0.5 text-[10.5px] text-ink-muted shrink-0">
+                            <span className="rounded-full bg-elevated px-2 py-0.5 text-xs text-ink-muted shrink-0">
                               Not Installed
                             </span>
                             </div>
@@ -1135,6 +988,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     )}
                   </div>
                 )}
+                <Suspense fallback={<LoadingRows label="Loading background settings" rows={1} />}>
+                  <BackgroundTaskSettings catalogs={adapterCatalogs} />
+                </Suspense>
               </div>
             )}
 
@@ -1142,7 +998,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "session" && (
               <div className="space-y-5 text-xs">
                 {!activeSession ? (
-                  <div className="rounded-[10px] border border-line bg-inset/60 p-6 text-center text-ink-muted">
+                  <div className="rounded-lg border border-line bg-inset/60 p-6 text-center text-ink-muted">
                     Start or select a session to configure its Orchestrator, custom personas, and permission rules.
                   </div>
                 ) : (
@@ -1175,7 +1031,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                   <span className="text-ink-muted">({m.adapter_id})</span>
                                 </div>
                                 {m.persona_prompt && (
-                                  <p className="text-[11px] text-ink-muted truncate mt-0.5">
+                                  <p className="text-xs text-ink-muted truncate mt-0.5">
                                     {m.persona_prompt}
                                   </p>
                                 )}
@@ -1187,7 +1043,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 onClick={() => void updateSession((id) => api.patchSession(id, {
                                   orchestrator_member: isOrch ? null : m.handle,
                                 }))}
-                                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] shrink-0 transition-colors ${
+                                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs shrink-0 transition-colors ${
                                   isOrch
                                     ? "bg-warn-soft border-warn/40 text-warn font-medium"
                                     : "bg-elevated border-line text-ink-soft hover:text-ink"
@@ -1198,8 +1054,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               </button>
                               {(m.handle !== m.adapter_id || Boolean(m.persona_prompt)) && (
                                 <button type="button" aria-label={"Remove persona @" + m.handle}
-                                  disabled={saving !== null} onClick={() => {
-                                    if (window.confirm(`Remove @${m.handle} from this session?`)) void removePersona(m.handle);
+                                  disabled={saving !== null} onClick={async () => {
+                                    if (await confirm({
+                                      title: `Remove @${m.handle} from this session?`,
+                                      body: "The member will leave the session and its checkout will be cleaned up.",
+                                      confirmLabel: "Remove member",
+                                      tone: "danger",
+                                    })) void removePersona(m.handle);
                                   }}
                                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg">
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -1209,9 +1070,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               <PersonaModelFields label={"@" + m.handle} catalog={adapterCatalogs[m.adapter_id]}
                                 model={m.active_model} effort={m.active_effort} disabled={saving !== null}
                                 onChange={(values) => void changePersona(m.handle, values)} />
+                              <AdvancedSettings label="More" section={`member.${activeSession.id}.${m.handle}`} count={2}>
                               <MemberIdentityEditor sessionId={activeSession.id} member={m} />
                               <MemberAccessEditor access={m} disabled={saving !== null}
                                 onSave={(access) => updateMemberConfig(m.handle, access)} />
+                              </AdvancedSettings>
                             </div>
                           );
                         })}
@@ -1226,7 +1089,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           </div>
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                             <label className="block space-y-1">
-                              <span className="block text-[11px] font-medium text-ink-soft">Handle</span>
+                              <span className="block text-xs font-medium text-ink-soft">Handle</span>
                               <input
                                 type="text"
                                 value={personaHandle}
@@ -1236,7 +1099,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               />
                             </label>
                             <div className="space-y-1">
-                              <span className="block text-[11px] font-medium text-ink-soft">Harness</span>
+                              <span className="block text-xs font-medium text-ink-soft">Harness</span>
                               <Select
                                 ariaLabel="Persona adapter"
                                 value={personaAdapter}
@@ -1248,7 +1111,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               />
                             </div>
                             <label className="block space-y-1">
-                              <span className="block text-[11px] font-medium text-ink-soft">Display name</span>
+                              <span className="block text-xs font-medium text-ink-soft">Display name</span>
                               <input
                                 type="text"
                                 value={personaName}
@@ -1263,7 +1126,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             disabled={saving !== null}
                             onChange={(values) => setPersonaOptions((previous) => ({ ...previous, ...values }))} />
                           <label className="block space-y-1">
-                            <span className="block text-[11px] font-medium text-ink-soft">System guidance</span>
+                            <span className="block text-xs font-medium text-ink-soft">System guidance</span>
                             <textarea
                               rows={3}
                               aria-label="Persona guidance"
@@ -1288,13 +1151,19 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       )}
                     </section>}
 
+                    <SessionBehaviorSettings advanced key={activeSession.id} session={activeSession} hops={maxHops ?? activeSession.max_hops}
+                      onHopsChange={(value) => {
+                        const draft = { id: activeSession.id, value };
+                        setHopDraft(draft);
+                        window.clearTimeout(hopTimer.current);
+                        hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
+                      }} />
                       {permissionRules.length > 0 && (
-                        <section className="space-y-2">
-                          <h3 className="settings-heading">Approved commands</h3>
+                        <AdvancedSettings section="approved-commands" label="Approved commands" count={permissionRules.length}>
                           {permissionRules.map((r) => (
                             <div
                               key={r.id}
-                              className="flex items-center justify-between px-3 py-1.5 rounded-md bg-inset border border-line font-mono text-[11px] text-ink-soft"
+                              className="flex items-center justify-between px-3 py-1.5 rounded-md bg-inset border border-line font-mono text-xs text-ink-soft"
                             >
                               <span className="min-w-0 break-all">
                                 {r.tool_kind}: {r.pattern}
@@ -1309,7 +1178,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               </button>
                             </div>
                           ))}
-                        </section>
+                        </AdvancedSettings>
                       )}
                   </>
                 )}
@@ -1319,6 +1188,31 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
         </div>
       </div>
     </ModalDialog>
+  );
+}
+
+function ProfilePath({ path }: { path: string }) {
+  const boundary = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  return (
+    <p className="mt-1 flex min-w-0 text-xs text-ink-muted" title={path}>
+      <span className="truncate">{path.slice(0, boundary)}</span>
+      <span className="max-w-full shrink-0 truncate">{path.slice(boundary)}</span>
+    </p>
+  );
+}
+
+function ThemeSwatch({ choice, systemDarkTheme = "obsidian", compact }: {
+  choice: ThemeId;
+  systemDarkTheme?: DarkThemeId;
+  compact?: boolean;
+}) {
+  return (
+    <span aria-hidden="true" data-theme={choice === "system" ? systemDarkTheme : choice}
+      className={`flex shrink-0 overflow-hidden rounded-md border border-line ${compact ? "h-6 w-8" : "h-9 w-12"}`}>
+      <span className="flex-1 bg-[var(--mh-app)]" />
+      <span data-theme={choice === "system" ? "daylight" : undefined} className="flex-1 bg-[var(--mh-elevated)]" />
+      <span className="flex-1 bg-[var(--mh-brand)]" />
+    </span>
   );
 }
 
@@ -1349,19 +1243,19 @@ function QuotaControls({ quota }: { quota: import("../../types/api").QuotaSnapsh
       void save({ manual_5h_pct: shortWindow ? Number(shortWindow) : null, manual_weekly_pct: week ? Number(week) : null });
     }}>
       <label className="space-y-1">
-        <span className="block text-[11px] text-ink-muted">5-hour remaining</span>
+        <span className="block text-xs text-ink-muted">5-hour remaining</span>
         <div className="relative flex items-center">
           <input type="number" min="0" max="100" step="any" value={shortWindow} className="mh-input w-24 pr-6 font-mono"
             onChange={(event) => setShortWindow(event.currentTarget.value)} />
-          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-[11px] text-ink-muted">%</span>
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-xs text-ink-muted">%</span>
         </div>
       </label>
       <label className="space-y-1">
-        <span className="block text-[11px] text-ink-muted">Weekly remaining</span>
+        <span className="block text-xs text-ink-muted">Weekly remaining</span>
         <div className="relative flex items-center">
           <input type="number" min="0" max="100" step="any" value={week} className="mh-input w-24 pr-6 font-mono"
             onChange={(event) => setWeek(event.currentTarget.value)} />
-          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-[11px] text-ink-muted">%</span>
+          <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-xs text-ink-muted">%</span>
         </div>
       </label>
       <button type="submit" className="settings-button" disabled={saving}>Save calibration</button>
@@ -1426,12 +1320,12 @@ function MemberIdentityEditor({ sessionId, member }: { sessionId: string; member
     >
       <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label className="block space-y-1">
-          <span className="block text-[11px] font-medium text-ink-soft">Display name for @{member.handle}</span>
+          <span className="block text-xs font-medium text-ink-soft">Display name for @{member.handle}</span>
           <input required maxLength={128} className="mh-input" value={name}
             onChange={(event) => setName(event.currentTarget.value)} disabled={saving} />
         </label>
         <label className="block space-y-1">
-          <span className="block text-[11px] font-medium text-ink-soft">Guidance for @{member.handle}</span>
+          <span className="block text-xs font-medium text-ink-soft">Guidance for @{member.handle}</span>
           <textarea rows={3} maxLength={16000} className="mh-textarea" value={guidance}
             onChange={(event) => setGuidance(event.currentTarget.value)} disabled={saving} />
         </label>

@@ -12,41 +12,104 @@ impl Store {
         settings: ScheduledJobSettings,
         now: DateTime<Utc>,
     ) -> Result<ScheduledJob, StoreError> {
-        let next_at = settings
+        self.save_scheduled_job_if_current(project_id, id, settings, now, None)
+    }
+
+    pub fn save_scheduled_job_if_current(
+        &self,
+        project_id: &str,
+        id: Option<&str>,
+        mut settings: ScheduledJobSettings,
+        now: DateTime<Utc>,
+        expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledJob, StoreError> {
+        settings
+            .schedule
+            .normalize()
+            .map_err(|error| StoreError::Validation(error.to_string()))?;
+        let mut next_at = settings
             .schedule
             .next_after(now)
             .map_err(|error| StoreError::Validation(error.to_string()))?;
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut updated_at = now.timestamp_millis();
         let id = if let Some(id) = id {
-            let rows = conn.execute(
-                "UPDATE scheduled_jobs SET enabled = ?3, next_at = ?4, settings_json = ?5 WHERE project_id = ?1 AND id = ?2",
-                params![project_id, id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?],
+            let existing = tx
+                .query_row(
+                    "SELECT id, project_id, next_at, settings_json, updated_at, enabled
+                 FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2",
+                    params![project_id, id],
+                    read_job_for_owner,
+                )
+                .optional()?
+                .ok_or_else(|| StoreError::NotFound("Scheduled job not found.".into()))?;
+            if expected_updated_at.is_some_and(|expected| expected != existing.updated_at) {
+                return Err(StoreError::Conflict(
+                    "The job changed. Open it again before saving.".into(),
+                ));
+            }
+            if existing.settings.schedule.cron == settings.schedule.cron
+                && existing.settings.schedule.time_zone == settings.schedule.time_zone
+                && existing.settings.enabled == settings.enabled
+            {
+                next_at = existing.next_at;
+            }
+            updated_at = updated_at.max(existing.updated_at.saturating_add(1));
+            tx.execute(
+                "UPDATE scheduled_jobs SET enabled = ?3, next_at = ?4, settings_json = ?5, updated_at = ?6
+                 WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?, updated_at],
             )?;
-            if rows == 0 {
-                return Err(StoreError::NotFound("Scheduled job not found.".into()));
+            if !settings.enabled {
+                tx.execute(
+                    "UPDATE scheduled_job_runs SET status = 'cancelled', detail = 'The job was disabled.', finished_at = ?2
+                     WHERE job_id = ?1 AND status IN ('queued', 'waiting_for_quota')",
+                    params![id, now.timestamp()],
+                )?;
             }
             id.to_owned()
         } else {
             let id = format!("scheduled_{}", uuid::Uuid::new_v4().simple());
-            conn.execute(
-                "INSERT INTO scheduled_jobs(id, project_id, enabled, next_at, settings_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, project_id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?],
+            tx.execute(
+                "INSERT INTO scheduled_jobs(id, project_id, enabled, next_at, settings_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, project_id, settings.enabled, next_at.timestamp(), serde_json::to_string(&settings)?, updated_at],
             )?;
             id
         };
+        tx.commit()?;
         Ok(ScheduledJob {
             id,
-            project_id: project_id.to_owned(),
+            project_id: project_id.into(),
             settings,
             next_at,
+            updated_at,
+            problem: None,
         })
+    }
+
+    pub fn get_scheduled_job(
+        &self,
+        project_id: &str,
+        id: &str,
+    ) -> Result<ScheduledJob, StoreError> {
+        self.conn()?
+            .query_row(
+                "SELECT id, project_id, next_at, settings_json, updated_at, enabled FROM scheduled_jobs
+             WHERE project_id = ?1 AND id = ?2",
+                params![project_id, id],
+                read_job_for_owner,
+            )
+            .optional()?
+            .ok_or_else(|| StoreError::NotFound("Scheduled job not found.".into()))
     }
 
     pub fn scheduled_jobs(&self, project_id: &str) -> Result<Vec<ScheduledJob>, StoreError> {
         let conn = self.conn()?;
-        let mut query = conn.prepare("SELECT id, project_id, next_at, settings_json FROM scheduled_jobs WHERE project_id = ?1 ORDER BY rowid")?;
+        let mut query = conn.prepare("SELECT id, project_id, next_at, settings_json, updated_at, enabled FROM scheduled_jobs WHERE project_id = ?1 ORDER BY rowid")?;
         Ok(query
-            .query_map([project_id], read_job)?
+            .query_map([project_id], read_job_for_owner)?
             .collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -57,7 +120,7 @@ impl Store {
     ) -> Result<Vec<ScheduledJobRun>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
-            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail
+            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail, r.finished_at
              FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
              WHERE j.project_id = ?1 AND j.id = ?2 ORDER BY CASE WHEN r.status IN ('queued', 'waiting_for_quota', 'running', 'needs_review')
                            THEN 0 ELSE 1 END, r.scheduled_at DESC LIMIT 100",
@@ -81,17 +144,144 @@ impl Store {
         Ok(())
     }
 
+    pub fn enqueue_manual_job_run(
+        &self,
+        project: &str,
+        job: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ScheduledJobRun, StoreError> {
+        self.enqueue_manual_job_run_if_current(project, job, now, None)
+    }
+
+    pub fn enqueue_manual_job_run_if_current(
+        &self,
+        project: &str,
+        job: &str,
+        now: DateTime<Utc>,
+        expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledJobRun, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (settings, updated_at): (String, i64) = tx.query_row(
+            "SELECT settings_json, updated_at FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2",
+            params![project, job], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or_else(|| StoreError::NotFound("No such scheduled job.".into()))?;
+        if expected_updated_at.is_some_and(|expected| expected != updated_at) {
+            return Err(StoreError::Conflict(
+                "The job changed after this run was requested.".into(),
+            ));
+        }
+        let parsed: ScheduledJobSettings = serde_json::from_str(&settings).map_err(|_| {
+            StoreError::Validation("Repair this job’s settings before running it.".into())
+        })?;
+        parsed
+            .schedule
+            .next_after(now)
+            .map_err(|error| StoreError::Validation(error.to_string()))?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_job_runs WHERE job_id = ?1
+             AND status IN ('queued', 'waiting_for_quota', 'running', 'needs_review'))",
+            [job],
+            |row| row.get(0),
+        )? {
+            return Err(StoreError::Conflict(
+                "This job has an active run or a run awaiting review.".into(),
+            ));
+        }
+        let id = format!("run_{}", uuid::Uuid::new_v4().simple());
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO scheduled_job_runs (id, job_id, scheduled_at, status, manual, manual_settings_json)
+             VALUES (?1, ?2, ?3, 'queued', 1, ?4)",
+            params![id, job, now.timestamp(), settings],
+        )?;
+        if inserted == 0 {
+            return Err(StoreError::Conflict(
+                "This job already started a manual run in the current second. Retry shortly."
+                    .into(),
+            ));
+        }
+        let run = tx.query_row(
+            "SELECT id, job_id, session_id, scheduled_at, started_at, status, detail, finished_at
+             FROM scheduled_job_runs WHERE id = ?1",
+            [&id],
+            read_run,
+        )?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    pub fn cancel_scheduled_run(
+        &self,
+        project: &str,
+        job: &str,
+        id: &str,
+    ) -> Result<ScheduledJobRun, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run = tx.query_row(
+            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail, r.finished_at
+             FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
+             WHERE r.id = ?1 AND j.id = ?2 AND j.project_id = ?3",
+            params![id, job, project], read_run,
+        ).optional()?.ok_or_else(|| StoreError::NotFound("No such scheduled run.".into()))?;
+        match run.status {
+            JobRunStatus::Cancelled => return Ok(run),
+            JobRunStatus::Queued | JobRunStatus::WaitingForQuota | JobRunStatus::Running => {}
+            _ => return Err(StoreError::Conflict("This run has already ended.".into())),
+        }
+        let detail = "Cancelled by the owner.";
+        tx.execute(
+            "UPDATE scheduled_job_runs SET status = 'cancelled', detail = ?2, finished_at = unixepoch() WHERE id = ?1",
+            params![id, detail],
+        )?;
+        tx.commit()?;
+        Ok(ScheduledJobRun {
+            status: JobRunStatus::Cancelled,
+            finished_at: Some(Utc::now()),
+            detail: Some(detail.into()),
+            ..run
+        })
+    }
+
+    pub fn scheduled_run_is_running(&self, id: &str) -> Result<bool, StoreError> {
+        self.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_job_runs WHERE id = ?1 AND status = 'running')",
+            [id], |row| row.get(0),
+        ).map_err(Into::into)
+    }
+
+    pub fn link_scheduled_run_session(&self, id: &str, session: &str) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE scheduled_job_runs SET session_id = ?2 WHERE id = ?1 AND status IN ('running', 'cancelled')",
+            params![id, session],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_scheduled_review_detail(&self, id: &str, detail: &str) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE scheduled_job_runs SET detail = ?2 WHERE id = ?1 AND status IN ('needs_review', 'completed')",
+            params![id, detail],
+        )?;
+        Ok(())
+    }
+
     pub fn runnable_jobs(&self) -> Result<Vec<(ScheduledJob, String)>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
-            "SELECT j.id, j.project_id, j.next_at, j.settings_json, r.id
+            "SELECT j.id, j.project_id, j.next_at, COALESCE(r.manual_settings_json, j.settings_json), j.updated_at, r.id
              FROM scheduled_jobs j JOIN scheduled_job_runs r ON r.job_id = j.id
-             WHERE j.enabled = 1 AND r.status IN ('queued', 'waiting_for_quota')
+             WHERE (j.enabled = 1 OR r.manual = 1) AND r.status IN ('queued', 'waiting_for_quota')
              ORDER BY r.scheduled_at",
         )?;
-        Ok(query
-            .query_map([], |row| Ok((read_job(row)?, row.get(4)?)))?
-            .collect::<Result<Vec<_>, _>>()?)
+        let mut rows = query.query([])?;
+        let mut runnable = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Ok(job) = read_job(row) {
+                runnable.push((job, row.get(5)?));
+            }
+        }
+        Ok(runnable)
     }
 
     pub fn claim_scheduled_run(
@@ -100,12 +290,28 @@ impl Store {
         settings: &ScheduledJobSettings,
         now: DateTime<Utc>,
     ) -> Result<bool, StoreError> {
-        Ok(self.conn()?.execute(
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let saved: Option<String> = tx.query_row(
+            "SELECT COALESCE(r.manual_settings_json, j.settings_json) FROM scheduled_job_runs r
+             JOIN scheduled_jobs j ON r.job_id = j.id WHERE r.id = ?1 AND (j.enabled = 1 OR r.manual = 1)",
+            [id], |row| row.get(0),
+        ).optional()?;
+        if saved
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .as_ref()
+            != Some(settings)
+        {
+            return Ok(false);
+        }
+        let claimed = tx.execute(
             "UPDATE scheduled_job_runs SET status = 'running', started_at = ?2, detail = NULL
-             WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota')
-             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND enabled = 1 AND settings_json = ?3)",
-            params![id, now.timestamp(), serde_json::to_string(settings)?],
-        )? == 1)
+             WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota')",
+            params![id, now.timestamp()],
+        )? == 1;
+        tx.commit()?;
+        Ok(claimed)
     }
 
     pub fn update_scheduled_run(
@@ -114,16 +320,17 @@ impl Store {
         status: JobRunStatus,
         session_id: Option<&str>,
         detail: Option<&str>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
-            "UPDATE scheduled_job_runs SET status = ?2, session_id = COALESCE(?3, session_id), detail = ?4
+        let changed = tx.execute(
+            "UPDATE scheduled_job_runs SET status = ?2, session_id = COALESCE(?3, session_id), detail = ?4,
+                 finished_at = CASE WHEN ?2 IN ('queued', 'waiting_for_quota', 'running') THEN NULL ELSE unixepoch() END
              WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota', 'running')",
             params![id, status.as_str(), session_id, detail],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     pub fn review_scheduled_run(
@@ -147,7 +354,7 @@ impl Store {
 
     pub fn recover_scheduled_runs(&self) -> Result<(), StoreError> {
         self.conn()?.execute(
-            "UPDATE scheduled_job_runs SET status = 'failed', detail = 'The backend restarted while this run was in progress.'
+            "UPDATE scheduled_job_runs SET status = 'failed', finished_at = unixepoch(), detail = 'The backend restarted while this run was in progress.'
              WHERE status = 'running'",
             [],
         )?;
@@ -162,23 +369,74 @@ impl Store {
     ) -> Result<Vec<(String, String)>, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut skipped = Vec::new();
+        let pending = {
+            let mut query = tx.prepare(
+                "SELECT j.id, j.project_id, r.id, r.scheduled_at, COALESCE(r.manual_settings_json, j.settings_json), j.enabled, r.manual
+                 FROM scheduled_job_runs r JOIN scheduled_jobs j ON r.job_id = j.id
+                 WHERE r.status IN ('queued', 'waiting_for_quota')",
+            )?;
+            query
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        timestamp(row.get(3)?, 3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, bool>(5)?,
+                        row.get::<_, bool>(6)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for (job, project, run, scheduled_at, json, enabled, manual) in pending {
+            let settings = serde_json::from_str::<ScheduledJobSettings>(&json);
+            let (status, detail) = match settings {
+                Err(_) => ("failed", "The job settings could not be read."),
+                Ok(_) if !enabled && !manual => ("cancelled", "The job was disabled."),
+                Ok(settings) if settings.schedule.catch_up_expired(scheduled_at, now) => (
+                    "skipped",
+                    "Missed the catch-up window while waiting to run.",
+                ),
+                _ => continue,
+            };
+            tx.execute(
+                    "UPDATE scheduled_job_runs SET status = ?2, detail = ?3, finished_at = ?4 WHERE id = ?1",
+                    params![run, status, detail, now.timestamp()],
+                )?;
+            if status == "skipped" {
+                skipped.push((project, job));
+            }
+        }
         let due = {
             let mut query = tx.prepare(
-                "SELECT id, project_id, next_at, settings_json FROM scheduled_jobs
+                "SELECT id, project_id, next_at, settings_json, updated_at FROM scheduled_jobs
                  WHERE enabled = 1 AND next_at <= ?1 ORDER BY next_at LIMIT 100",
             )?;
             query
-                .query_map([now.timestamp()], read_job)?
+                .query_map([now.timestamp()], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(2)?,
+                        read_job(row),
+                    ))
+                })?
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let mut skipped = Vec::new();
-        for job in due {
-            let Some(occurrence) = job
-                .settings
-                .schedule
-                .due(job.next_at, now)
-                .map_err(|error| StoreError::Validation(error.to_string()))?
-            else {
+        for (id, next_at, job) in due {
+            let scheduled = job
+                .as_ref()
+                .ok()
+                .and_then(|job| job.settings.schedule.due(job.next_at, now).ok().flatten());
+            let (Ok(job), Some(occurrence)) = (job, scheduled) else {
+                tx.execute("UPDATE scheduled_jobs SET enabled = 0 WHERE id = ?1", [&id])?;
+                tx.execute(
+                    "INSERT INTO scheduled_job_runs(id, job_id, scheduled_at, status, detail, finished_at)
+                     VALUES (?1, ?2, ?3, 'failed', 'The job was disabled because its saved schedule or settings could not be read.', ?4)
+                     ON CONFLICT(job_id, scheduled_at, manual) DO UPDATE SET detail = excluded.detail",
+                    params![format!("run_{}", uuid::Uuid::new_v4().simple()), id, next_at, now.timestamp()],
+                )?;
                 continue;
             };
             let previous: Option<String> = tx.query_row(
@@ -236,7 +494,27 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<ScheduledJob> {
         project_id: row.get(1)?,
         next_at: timestamp(row.get(2)?, 2)?,
         settings,
+        updated_at: row.get(4)?,
+        problem: None,
     })
+}
+
+fn read_job_for_owner(row: &Row<'_>) -> rusqlite::Result<ScheduledJob> {
+    let enabled: bool = row.get(5)?;
+    let mut job = match read_job(row) {
+        Ok(job) => job,
+        Err(rusqlite::Error::FromSqlConversionFailure(..)) => ScheduledJob {
+            id: row.get(0)?, project_id: row.get(1)?, next_at: timestamp(row.get(2)?, 2)?, updated_at: row.get(4)?,
+            settings: serde_json::from_value(serde_json::json!({
+                "title": "Unreadable job", "instruction": "", "enabled": false,
+                "schedule": {"cron": "0 9 * * *", "time_zone": "UTC"}, "target": {"kind": "orchestrator"}
+            })).expect("the recovery job settings use the current schema"),
+            problem: Some("Saved job settings are unreadable. Edit or delete this job.".into()),
+        },
+        Err(error) => return Err(error),
+    };
+    job.settings.enabled = enabled && job.problem.is_none();
+    Ok(job)
 }
 
 fn read_run(row: &Row<'_>) -> rusqlite::Result<ScheduledJobRun> {
@@ -255,6 +533,10 @@ fn read_run(row: &Row<'_>) -> rusqlite::Result<ScheduledJobRun> {
             .transpose()?,
         status,
         detail: row.get(6)?,
+        finished_at: row
+            .get::<_, Option<i64>>(7)?
+            .map(|seconds| timestamp(seconds, 7))
+            .transpose()?,
     })
 }
 
@@ -263,6 +545,142 @@ mod tests {
     use super::*;
     use chrono::TimeDelta;
     use mh_core::job_schedule::{JobSchedule, ScheduledJobTarget};
+
+    fn job_settings(title: &str, catch_up_minutes: u32) -> ScheduledJobSettings {
+        ScheduledJobSettings {
+            title: title.into(),
+            instruction: "Check the project.".into(),
+            enabled: true,
+            schedule: JobSchedule {
+                descriptor: None,
+                cron: "* * * * *".into(),
+                time_zone: "UTC".into(),
+                catch_up_minutes,
+            },
+            target: ScheduledJobTarget::Orchestrator,
+            approval_timeout_minutes: 480,
+            max_run_minutes: 120,
+            quota_reserve_percent: Default::default(),
+            draft_pull_request: false,
+            fetch_and_fast_forward: false,
+        }
+    }
+
+    #[test]
+    fn overdue_quota_wait_expires_and_disabling_cancels_pending_runs() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store
+            .upsert_project("Scheduled", "/scheduled", true)
+            .unwrap();
+        let now = DateTime::from_timestamp(1_797_000_000, 0).unwrap();
+        let mut job = store
+            .save_scheduled_job(&project.id, None, job_settings("Quota", 1), now)
+            .unwrap();
+        store.enqueue_due_jobs(job.next_at).unwrap();
+        let old = store
+            .scheduled_job_runs(&project.id, &job.id)
+            .unwrap()
+            .remove(0);
+        store
+            .update_scheduled_run(&old.id, JobRunStatus::WaitingForQuota, None, None)
+            .unwrap();
+        let next = job.next_at + TimeDelta::minutes(1);
+        store.enqueue_due_jobs(next).unwrap();
+        let runs = store.scheduled_job_runs(&project.id, &job.id).unwrap();
+        assert_eq!(runs[0].status, JobRunStatus::Queued);
+        assert_eq!(runs[1].status, JobRunStatus::Skipped);
+        assert!(runs[1].finished_at.is_some());
+        job.settings.enabled = false;
+        let disabled = store
+            .save_scheduled_job(&project.id, Some(&job.id), job.settings, next)
+            .unwrap();
+        assert!(store.runnable_jobs().unwrap().is_empty());
+        assert_eq!(
+            store.scheduled_job_runs(&project.id, &job.id).unwrap()[0].status,
+            JobRunStatus::Cancelled
+        );
+        let mut enabled = disabled.settings;
+        enabled.enabled = true;
+        store
+            .save_scheduled_job(&project.id, Some(&job.id), enabled, next)
+            .unwrap();
+        assert!(store.runnable_jobs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_invalid_job_does_not_block_other_jobs_or_legacy_claims() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store
+            .upsert_project("Scheduled", "/scheduled", true)
+            .unwrap();
+        let now = DateTime::from_timestamp(1_797_000_000, 0).unwrap();
+        let bad = store
+            .save_scheduled_job(&project.id, None, job_settings("Broken", 360), now)
+            .unwrap();
+        let good = store
+            .save_scheduled_job(&project.id, None, job_settings("Healthy", 360), now)
+            .unwrap();
+        {
+            let conn = store.conn().unwrap();
+            conn.execute("UPDATE scheduled_jobs SET settings_json = json_set(settings_json, '$.schedule.time_zone', 'No/Such_Zone') WHERE id = ?1", [&bad.id]).unwrap();
+            conn.execute("UPDATE scheduled_jobs SET settings_json = json_remove(settings_json, '$.max_run_minutes') WHERE id = ?1", [&good.id]).unwrap();
+        }
+        store.enqueue_due_jobs(good.next_at).unwrap();
+        assert!(
+            !store
+                .get_scheduled_job(&project.id, &bad.id)
+                .unwrap()
+                .settings
+                .enabled
+        );
+        assert_eq!(
+            store.scheduled_job_runs(&project.id, &bad.id).unwrap()[0].status,
+            JobRunStatus::Failed
+        );
+        let (job, run) = store.runnable_jobs().unwrap().pop().unwrap();
+        assert_eq!(job.id, good.id);
+        assert_eq!(job.settings.max_run_minutes, 120);
+        assert!(store.claim_scheduled_run(&run, &job.settings, now).unwrap());
+    }
+
+    #[test]
+    fn corrupt_settings_stay_visible_and_can_be_repaired() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store
+            .upsert_project("Scheduled", "/scheduled", true)
+            .unwrap();
+        let now = DateTime::from_timestamp(1_797_000_000, 0).unwrap();
+        let job = store
+            .save_scheduled_job(&project.id, None, job_settings("Broken", 360), now)
+            .unwrap();
+        store
+            .conn()
+            .unwrap()
+            .execute(
+                "UPDATE scheduled_jobs SET settings_json = 'invalid' WHERE id = ?1",
+                [&job.id],
+            )
+            .unwrap();
+        store.enqueue_due_jobs(job.next_at).unwrap();
+        let broken = store.scheduled_jobs(&project.id).unwrap().pop().unwrap();
+        assert!(broken.problem.is_some());
+        assert!(!broken.settings.enabled);
+        assert!(
+            store
+                .enqueue_manual_job_run(&project.id, &job.id, now)
+                .is_err()
+        );
+        let repaired = store
+            .save_scheduled_job(
+                &project.id,
+                Some(&job.id),
+                job_settings("Repaired", 360),
+                now,
+            )
+            .unwrap();
+        assert!(repaired.problem.is_none());
+        assert!(repaired.settings.enabled);
+    }
 
     #[test]
     fn repeated_due_checks_respect_a_busy_previous_run() {
@@ -280,12 +698,14 @@ mod tests {
                     instruction: "Check the project.".into(),
                     enabled: true,
                     schedule: JobSchedule {
+                        descriptor: None,
                         cron: "* * * * *".into(),
                         time_zone: "UTC".into(),
                         catch_up_minutes: 360,
                     },
                     target: ScheduledJobTarget::Orchestrator,
                     approval_timeout_minutes: 480,
+                    max_run_minutes: 120,
                     quota_reserve_percent: Default::default(),
                     draft_pull_request: false,
                     fetch_and_fast_forward: false,

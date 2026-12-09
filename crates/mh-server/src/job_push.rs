@@ -102,9 +102,43 @@ pub(crate) async fn send_snoozed(state: &AppState) {
     if let Ok(reminders) = state.switch.store.due_job_push(now()) {
         for (login, message) in reminders {
             if let Ok(input) = serde_json::from_str::<NotificationRequest>(&message) {
+                if !is_current_reminder(state, &input).await {
+                    continue;
+                }
                 send_to(state, &input.notice(), Some(&login)).await;
             }
         }
+    }
+}
+
+async fn is_current_reminder(state: &AppState, input: &NotificationRequest) -> bool {
+    match input.kind {
+        JobEventKind::NeedsApproval => {
+            let (Some(session), Some(request)) = (&input.session_id, &input.permission_request_id)
+            else {
+                return false;
+            };
+            state
+                .switch
+                .list_pending_permissions(session)
+                .await
+                .iter()
+                .any(|permission| &permission.request_id == request)
+        }
+        JobEventKind::NeedsReview => {
+            let Ok(runs) = state
+                .switch
+                .store
+                .scheduled_job_runs(&input.project_id, &input.job_id)
+            else {
+                return false;
+            };
+            runs.iter().any(|run| {
+                run.status == mh_core::job_schedule::JobRunStatus::NeedsReview
+                    && run.session_id == input.session_id
+            })
+        }
+        _ => true,
     }
 }
 
@@ -112,6 +146,8 @@ pub(crate) async fn send_snoozed(state: &AppState) {
 pub struct DeviceSettings {
     subscription: webpush::Subscription,
     events: Vec<JobEventKind>,
+    #[serde(default)]
+    added_at: Option<u64>,
 }
 
 fn now() -> u64 {
@@ -140,6 +176,12 @@ pub async fn status(
 ) -> ApiResult<Value> {
     interactive_device(&state, &login)?;
     let key = push_key(&state).map_err(unavailable)?;
+    let any_devices = !state
+        .switch
+        .store
+        .job_push_devices(now())
+        .map_err(unavailable)?
+        .is_empty();
     let settings: Option<DeviceSettings> = state
         .switch
         .store
@@ -150,7 +192,8 @@ pub async fn status(
         .transpose()
         .map_err(unavailable)?;
     Ok(Json(
-        json!({"public_key":key.public_key(), "events":settings.map(|setting| setting.events)}),
+        json!({"public_key":key.public_key(), "events":settings.as_ref().map(|setting| &setting.events),
+            "added_at":settings.and_then(|setting| setting.added_at), "any_devices":any_devices}),
     ))
 }
 
@@ -159,7 +202,7 @@ pub async fn save(
     Extension(login): Extension<SessionAccess>,
     headers: HeaderMap,
     uri: Uri,
-    Json(input): Json<DeviceSettings>,
+    Json(mut input): Json<DeviceSettings>,
 ) -> ApiResult<Value> {
     interactive_device(&state, &login)?;
     if input.subscription.endpoint.len() > 4096
@@ -174,6 +217,18 @@ pub async fn save(
     }
     let authority = authority_from(&uri, &headers)
         .ok_or_else(|| err_resp(StatusCode::BAD_REQUEST, "The workspace origin is missing."))?;
+    input.added_at = Some(
+        state
+            .switch
+            .store
+            .job_push_device(login.binding(), now())
+            .map_err(unavailable)?
+            .as_deref()
+            .and_then(|data| serde_json::from_str::<DeviceSettings>(data).ok())
+            .filter(|previous| previous.subscription.endpoint == input.subscription.endpoint)
+            .and_then(|previous| previous.added_at)
+            .unwrap_or_else(now),
+    );
     let encoded = serde_json::to_string(&input).map_err(unavailable)?;
     state
         .switch
@@ -185,7 +240,62 @@ pub async fn save(
             &encoded,
         )
         .map_err(unavailable)?;
-    Ok(Json(json!({"enabled":true})))
+    Ok(Json(json!({"enabled":true,"added_at":input.added_at})))
+}
+
+pub async fn test_push(
+    State(state): State<AppState>,
+    Extension(login): Extension<SessionAccess>,
+) -> ApiResult<Value> {
+    interactive_device(&state, &login)?;
+    let settings: DeviceSettings = state
+        .switch
+        .store
+        .job_push_device(login.binding(), now())
+        .map_err(unavailable)?
+        .as_deref()
+        .ok_or_else(|| {
+            err_resp(
+                StatusCode::CONFLICT,
+                "Enable mobile push on this device first.",
+            )
+        })
+        .and_then(|data| serde_json::from_str(data).map_err(unavailable))?;
+    if !supported_endpoint(&settings.subscription.endpoint) {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "This browser push subscription is unsupported.",
+        ));
+    }
+    let key = push_key(&state).map_err(unavailable)?;
+    let push = webpush::Client::new(key, "https://github.com/pan2013e/meta-harness")
+        .map_err(unavailable)?;
+    let payload =
+        serde_json::to_vec(&json!({"kind":"test", "job_id":"test"})).map_err(unavailable)?;
+    let request = push
+        .request(&settings.subscription, &payload)
+        .map_err(unavailable)?;
+    let request = reqwest::Request::try_from(request).map_err(unavailable)?;
+    let client = mh_acp::platform::outbound_http_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(unavailable)?;
+    let reply = client.execute(request).await.map_err(unavailable)?;
+    if matches!(reply.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
+        state
+            .switch
+            .store
+            .delete_job_push_device(login.binding())
+            .map_err(unavailable)?;
+    }
+    if !reply.status().is_success() {
+        return Err(err_resp(
+            StatusCode::BAD_GATEWAY,
+            "The push service did not accept the test notification.",
+        ));
+    }
+    Ok(Json(json!({"sent":true})))
 }
 
 pub async fn remove(

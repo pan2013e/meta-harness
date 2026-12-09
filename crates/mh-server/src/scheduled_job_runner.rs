@@ -24,7 +24,12 @@ pub fn start_scheduler(state: AppState, shutdown: CancellationToken) -> JoinHand
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = interval.tick() => {
+                _ = async {
+                    tokio::select! {
+                        _ = interval.tick() => {},
+                        _ = state.switch.scheduled_run_wake.notified() => {},
+                    }
+                } => {
                     if let Err(error) = tick(&state, &shutdown, &mut workers).await {
                         tracing::warn!(%error, "Could not schedule due jobs");
                     }
@@ -84,7 +89,7 @@ async fn tick(
                         None,
                         Some(&message),
                     ) {
-                        Ok(()) => notify(
+                        Ok(true) => notify(
                             &state,
                             JobEventKind::Failed,
                             job.project_id,
@@ -92,6 +97,7 @@ async fn tick(
                             session,
                             None,
                         ),
+                        Ok(false) => {}
                         Err(error) => {
                             tracing::warn!(%error, "Could not record scheduled job failure")
                         }
@@ -104,13 +110,16 @@ async fn tick(
 }
 
 async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
+    if matches!(job.settings.target, ScheduledJobTarget::MemoryTidy) {
+        return true;
+    }
     let adapters = state.switch.config.read().await.adapters.clone();
     for (id, &reserve) in &job.settings.quota_reserve_percent {
         if reserve == 0 {
             continue;
         }
         let Some(adapter) = adapters.get(id) else {
-            return false;
+            continue;
         };
         let quota = state
             .switch
@@ -122,9 +131,8 @@ async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
             .iter()
             .map(|window| window.remaining_pct)
             .chain(quota.window_5h_remaining_pct)
-            .chain(quota.weekly_remaining_pct)
-            .peekable();
-        if windows.peek().is_none() || windows.any(|remaining| remaining <= f32::from(reserve)) {
+            .chain(quota.weekly_remaining_pct);
+        if windows.any(|remaining| remaining <= f32::from(reserve)) {
             return false;
         }
     }
@@ -133,7 +141,7 @@ async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
 
 fn roster(state: &AppState, job: &ScheduledJob) -> Result<Option<CreateMemberInput>, String> {
     let member = match &job.settings.target {
-        ScheduledJobTarget::Orchestrator => return Ok(None),
+        ScheduledJobTarget::Orchestrator | ScheduledJobTarget::MemoryTidy => return Ok(None),
         ScheduledJobTarget::Adapter { adapter_id } => CreateMemberInput {
             handle: adapter_id.clone(),
             adapter_id: adapter_id.clone(),
@@ -174,6 +182,8 @@ async fn run_job(
     id: &str,
     shutdown: &CancellationToken,
 ) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(u64::from(job.settings.max_run_minutes) * 60);
     let project = state
         .switch
         .store
@@ -181,6 +191,49 @@ async fn run_job(
         .map_err(display)?;
     if !project.is_git_repo {
         return Err("Scheduled work requires a Git project.".into());
+    }
+    if !state
+        .switch
+        .store
+        .scheduled_run_is_running(id)
+        .map_err(display)?
+    {
+        return Ok(());
+    }
+    if matches!(job.settings.target, ScheduledJobTarget::MemoryTidy) {
+        let _gate = state.switch.scheduled_run_gate.lock().await;
+        if shutdown.is_cancelled() {
+            state
+                .switch
+                .store
+                .update_scheduled_run(
+                    id,
+                    JobRunStatus::Cancelled,
+                    None,
+                    Some("The app is shutting down."),
+                )
+                .map_err(display)?;
+        } else if state
+            .switch
+            .store
+            .scheduled_run_is_running(id)
+            .map_err(display)?
+        {
+            let (removed, duplicates) = state
+                .switch
+                .store
+                .consolidate_project_memory(&job.project_id, chrono::Utc::now().timestamp_millis())
+                .map_err(display)?;
+            let detail = format!(
+                "Removed {removed} old or duplicate entries, including {duplicates} duplicates."
+            );
+            state
+                .switch
+                .store
+                .update_scheduled_run(id, JobRunStatus::Completed, None, Some(&detail))
+                .map_err(display)?;
+        }
+        return Ok(());
     }
     let mut warning = if job.settings.fetch_and_fast_forward {
         let root = state
@@ -201,6 +254,14 @@ async fn run_job(
     };
     if shutdown.is_cancelled() {
         return Err("The scheduler stopped before creating the session.".into());
+    }
+    if !state
+        .switch
+        .store
+        .scheduled_run_is_running(id)
+        .map_err(display)?
+    {
+        return Ok(());
     }
     let member = roster(state, job)?;
     let recipient = member.as_ref().map(|member| member.handle.clone());
@@ -225,11 +286,20 @@ async fn run_job(
             .to_owned()
     })?;
     let session: Session = serde_json::from_value(created.0["session"].clone()).map_err(display)?;
+    let gate = state.switch.scheduled_run_gate.lock().await;
     state
         .switch
         .store
-        .update_scheduled_run(id, JobRunStatus::Running, Some(&session.id), None)
+        .link_scheduled_run_session(id, &session.id)
         .map_err(display)?;
+    if !state
+        .switch
+        .store
+        .scheduled_run_is_running(id)
+        .map_err(display)?
+    {
+        return Ok(());
+    }
     if shutdown.is_cancelled() {
         return Err("The scheduler stopped after creating the review session.".into());
     }
@@ -243,37 +313,66 @@ async fn run_job(
         .handle_user_message(&session.id, instruction)
         .await
         .map_err(display)?;
+    drop(gate);
     let status = wait_for_turns(
         state,
         job,
         &session,
         job.settings.approval_timeout_minutes,
+        id,
         shutdown,
+        deadline,
     )
     .await?;
-    if status == JobRunStatus::NeedsReview {
+    if status == JobRunStatus::Cancelled {
+        return Ok(());
+    }
+    if status == JobRunStatus::TimedOut {
+        state.switch.cancel_all_in_session(&session.id).await;
+        warning = Some(
+            if tokio::time::Instant::now() >= deadline {
+                "The run exceeded its maximum duration."
+            } else {
+                "The run timed out waiting for approval."
+            }
+            .into(),
+        );
+    } else if status == JobRunStatus::NeedsReview {
         verify_integration(state, &session).await?;
-        if job.settings.draft_pull_request {
-            let root = state
-                .switch
-                .project_workspace_root(&project)
-                .map_err(display)?;
-            let draft = tokio::select! {
-                _ = shutdown.cancelled() => Err("The scheduler stopped before creating the draft.".into()),
-                draft = crate::github::open_scheduled_draft(state, &root, &session, id) => draft,
-            };
-            let note = match draft {
-                Ok(url) => format!("Draft PR: {url}"),
-                Err(error) => error,
-            };
-            warning = Some(warning.map_or(note.clone(), |existing| format!("{existing} {note}")));
+    }
+    {
+        let _gate = state.switch.scheduled_run_gate.lock().await;
+        if !state
+            .switch
+            .store
+            .update_scheduled_run(id, status, None, warning.as_deref())
+            .map_err(display)?
+        {
+            return Ok(());
         }
     }
-    state
-        .switch
-        .store
-        .update_scheduled_run(id, status, None, warning.as_deref())
-        .map_err(display)?;
+    if status == JobRunStatus::NeedsReview && job.settings.draft_pull_request {
+        let root = state
+            .switch
+            .project_workspace_root(&project)
+            .map_err(display)?;
+        let draft = tokio::select! {
+            _ = shutdown.cancelled() => Err("The scheduler stopped before creating the draft.".into()),
+            draft = crate::github::open_scheduled_draft(state, &root, &session, id) => draft,
+        };
+        let note = match draft {
+            Ok(url) => format!("Draft PR: {url}"),
+            Err(error) => error,
+        };
+        let detail = warning
+            .take()
+            .map_or(note.clone(), |existing| format!("{existing} {note}"));
+        state
+            .switch
+            .store
+            .record_scheduled_review_detail(id, &detail)
+            .map_err(display)?;
+    }
     let event = if status == JobRunStatus::NeedsReview {
         JobEventKind::NeedsReview
     } else {
@@ -331,14 +430,25 @@ async fn wait_for_turns(
     job: &ScheduledJob,
     session: &Session,
     approval_minutes: u32,
+    run_id: &str,
     shutdown: &CancellationToken,
+    deadline: tokio::time::Instant,
 ) -> Result<JobRunStatus, String> {
     let mut deadlines = HashMap::new();
     let timeout = Duration::from_secs(u64::from(approval_minutes) * 60);
     let started = Instant::now();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     loop {
+        if !state
+            .switch
+            .store
+            .scheduled_run_is_running(run_id)
+            .map_err(display)?
+        {
+            return Ok(JobRunStatus::Cancelled);
+        }
         tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return Ok(JobRunStatus::TimedOut),
             _ = shutdown.cancelled() => {
                 state.switch.cancel_all_in_session(&session.id).await;
                 return Err("The scheduler stopped this run.".into());
@@ -391,6 +501,11 @@ async fn wait_for_turns(
             .store
             .list_trajectories(&session.id, None, 200)
             .map_err(display)?;
+        let mut seen = std::collections::HashSet::new();
+        let turns: Vec<_> = turns
+            .iter()
+            .filter(|turn| seen.insert(&turn.member_handle))
+            .collect();
         if turns
             .iter()
             .any(|turn| matches!(turn.status, TurnStatus::Failed | TurnStatus::Cancelled))

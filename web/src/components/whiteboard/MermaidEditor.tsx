@@ -64,7 +64,7 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
     <ModalDialog
       label="Edit Mermaid diagram"
       onClose={onClose}
-      className="max-h-[88dvh] max-w-4xl overflow-y-auto rounded-[10px] border border-line-strong bg-panel shadow-2xl"
+      className="max-h-[88dvh] max-w-4xl overflow-y-auto rounded-lg border border-line-strong bg-panel shadow-2xl"
     >
       <div className="grid gap-4 p-4">
         <h2 className="text-sm font-semibold tracking-tight text-ink">Edit diagram</h2>
@@ -73,9 +73,9 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
           <input className="mh-input" value={title} onChange={(event) => onTitle(event.target.value)} />
         </label>
         {direction && (
-          <div className="flex flex-wrap items-end gap-2 rounded-[10px] border border-line bg-elevated/40 p-2.5">
+          <div className="flex flex-wrap items-end gap-2 rounded-lg border border-line bg-elevated/40 p-2.5">
             <div className="grid min-w-36 gap-1 text-xs">
-              <label htmlFor={dirId} className="text-[11px] font-medium text-ink-soft">Direction</label>
+              <label htmlFor={dirId} className="text-xs font-medium text-ink-soft">Direction</label>
               <Select
                 id={dirId}
                 size="sm"
@@ -85,7 +85,7 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
               />
             </div>
             <label className="grid gap-1 text-xs">
-              <span className="text-[11px] font-medium text-ink-soft">New node label</span>
+              <span className="text-xs font-medium text-ink-soft">New node label</span>
               <input
                 className="mh-input h-7 text-xs"
                 value={label}
@@ -95,11 +95,11 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
             </label>
             <button type="button" className="settings-button h-7" disabled={!label.trim()} onClick={add}>Add node</button>
             <div className="grid min-w-32 gap-1 text-xs">
-              <label htmlFor={fromId} className="text-[11px] font-medium text-ink-soft">From</label>
+              <label htmlFor={fromId} className="text-xs font-medium text-ink-soft">From</label>
               <Select id={fromId} size="sm" value={from} options={nodeOptions} onChange={setFrom} />
             </div>
             <div className="grid min-w-32 gap-1 text-xs">
-              <label htmlFor={toId} className="text-[11px] font-medium text-ink-soft">To</label>
+              <label htmlFor={toId} className="text-xs font-medium text-ink-soft">To</label>
               <Select id={toId} size="sm" value={to} options={nodeOptions} onChange={setTo} />
             </div>
             <button
@@ -114,7 +114,7 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
         )}
         <div className="grid min-h-52 gap-3 md:grid-cols-2">
           <label className="flex min-w-0 flex-col gap-1 text-xs">
-            <span className="text-[11px] font-medium text-ink-soft">Mermaid source</span>
+            <span className="text-xs font-medium text-ink-soft">Mermaid source</span>
             <textarea
               value={source}
               onChange={(event) => onSource(event.target.value)}
@@ -122,11 +122,11 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
             />
           </label>
           <div className="min-w-0 space-y-1 text-xs">
-            <span className="block text-[11px] font-medium text-ink-soft">Preview</span>
+            <span className="block text-xs font-medium text-ink-soft">Preview</span>
             <MermaidDiagram code={preview} className="min-h-40" />
           </div>
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="dialog-actions flex justify-end gap-2">
           <button type="button" className="settings-button" onClick={onClose}>Cancel</button>
           <button type="button" className="mh-btn-primary" disabled={saving} onClick={() => void save()}>Save diagram</button>
         </div>

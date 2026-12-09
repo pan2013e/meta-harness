@@ -38,7 +38,7 @@ export function UserQuestionCard({ message }: { message: ChatMessage }) {
 
   return (
     <article className="mx-auto max-w-[50rem] px-4 py-2 sm:px-6">
-      <div className="space-y-3 rounded-[10px] border border-brand/25 bg-panel px-4 py-3 text-sm">
+      <div className="space-y-3 rounded-lg border border-brand/25 bg-panel px-4 py-3 text-sm">
         <header className="flex items-center gap-2 text-xs font-semibold text-brand-ink">
           <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 shrink-0" />
           @{message.sender_id} asks

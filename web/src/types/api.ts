@@ -40,6 +40,7 @@ export type SenderKind = "user" | "member" | "orchestrator" | "system";
 export type MessageKind =
   | "text"
   | "dispatch_card"
+  | "agent_action"
   | "consult_thread"
   | "activity_pill"
   | "permission_card"
@@ -59,6 +60,7 @@ export type TrajectoryEventKind =
 export type PromoteMode = "merge" | "squash" | "patch";
 
 export interface Project {
+  keep_idle_sessions_up_to_date?: boolean;
   in_recents?: boolean;
   id: string;
   name: string;
@@ -320,6 +322,8 @@ export interface ModelChoiceDetail {
 }
 
 export interface AdapterModelCatalog {
+  live_catalog?: boolean;
+  default_model_label?: string | null;
   adapter_id: string;
   models: ConfigOptionChoice[];
   model_details?: ModelChoiceDetail[];
@@ -328,7 +332,6 @@ export interface AdapterModelCatalog {
 }
 
 export interface StorageSummary {
-  status_page_bytes?: number;
   total_bytes: number;
   database_bytes: number;
   active_worktrees_bytes: number;
@@ -401,6 +404,7 @@ export interface SettingsFile {
     global_personas: GlobalPersona[];
     adapter_defaults: AdapterModelPref[];
     notifications?: NotificationPreferences;
+    background_tasks?: BackgroundTaskSettings;
     quota_preferences: Array<{
       adapter_id: string;
       plan_label: string | null;
@@ -513,8 +517,15 @@ export interface ProjectFact {
 }
 
 export interface NotificationPreferences {
+  enabled?: boolean;
   approval_requests: boolean;
   turn_completions: boolean;
+}
+
+export interface UtilityModelRule { model: string; effort: string; overrides: Record<string, string> }
+export interface BackgroundTaskSettings {
+  automatic_memory: boolean;
+  utility_models: Record<"titles" | "memory_curation" | "routing", UtilityModelRule>;
 }
 
 export type ActivityNotificationKind = "approval_required" | "turn_completed" | "turn_failed";
@@ -598,9 +609,6 @@ export interface SessionActivity {
 }
 
 export type WsEvent =
-  | { type: "status_page.monitor"; session_id: string; state: MonitorState }
-  | { type: "status_page.updated"; session_id: string; revision: StatusRevision }
-  | { type: "status_page.alert"; session_id: string; id: string; title: string; text: string; severity: "info" | "warning" | "error" }
   | ({ type: "session.activity_updated" } & SessionActivity)
   | { type: "chat.message_created"; message: ChatMessage }
   | {
@@ -684,6 +692,8 @@ export type WsEvent =
   | { type: "scheduled_job.notification"; id: string; job_id: string; project_id: string; session_id: string | null; kind: JobPushEvent }
   | { type: "activity.notification"; id: string; session_id: string; member_handle: string; kind: ActivityNotificationKind }
   | { type: "session.updated"; session: Session }
+  | { type: "session.base_status"; session_id: string; behind: number }
+  | { type: "sketchboard.plan_updated"; session_id: string; run: SketchboardPlanRun }
   | { type: "session.deleted"; session_id: string }
   | { type: "projects.changed" }
   | { type: "session.roster_changed"; session_id: string }
@@ -749,6 +759,7 @@ export interface WhiteboardCodeRef {
 export interface WhiteboardNode {
   id: string;
   kind: WhiteboardNodeKind;
+  size_locked?: boolean;
   title: string;
   body: string;
   status?: WhiteboardCardStatus | null;
@@ -854,6 +865,7 @@ export type WhiteboardMutationOp =
       locked?: boolean;
     }
   | { op: "delete_node"; id: string }
+  | { op: "fit_node"; id: string }
   | { op: "add_annotation"; node_id: string; text: string }
   | {
       op: "add_edge";
@@ -894,41 +906,78 @@ export interface NativeImportPreview {
 
 export type NativeImportTarget = { kind: "auto" | "quick" } | { kind: "project"; project_id: string };
 
-export interface MonitorConfig {
-  enabled: boolean;
-  adapter_id: string;
-  model: string | null;
-  reasoning_effort: string | null;
-  custom_instructions: string | null;
-  cooldown_secs: number;
-  heartbeat_secs: number;
+export type ScheduledJobTarget = { kind: "orchestrator" }
+  | { kind: "memory_tidy" }
+  | { kind: "adapter"; adapter_id: string }
+  | { kind: "persona"; handle: string };
+
+export type JobFrequency = "hourly" | "daily" | "weekdays" | "weekly" | "monthly";
+export type JobWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+
+export interface ScheduleDescriptor {
+  frequency: JobFrequency;
+  time: string;
+  days?: JobWeekday[];
+  day_of_month?: number | "last";
+  time_zone: string;
 }
 
-export interface MonitorState {
-  config: MonitorConfig;
-  phase: "idle" | "updating" | "paused" | "error";
+export interface JobSchedule {
+  cron: string;
+  time_zone: string;
+  catch_up_minutes: number;
+  descriptor?: ScheduleDescriptor | null;
+}
+
+export interface SessionBaseStatus {
+  session_id: string;
+  base_branch: string;
+  baseline_sha: string;
+  base_head_sha: string;
+  behind: number;
+  ahead: number;
+  can_fast_forward: boolean;
+  commit_subjects: string[];
+  blocked_reason: string | null;
+}
+
+export interface HarnessConversation {
+  id: string;
+  title: string;
+  kind: "active" | "archived" | "orphan" | "ephemeral" | "external";
+  session_id: string | null;
+  chat_title: string | null;
+  updated_at: number | null;
+  size: number | null;
   error: string | null;
 }
 
-export interface StatusRevision {
-  revision: number;
-  summary: string;
-  created_at: number;
-  files: { path: string; bytes: number; binary: boolean }[];
-  bytes: number;
+export interface HarnessConversationPage {
+  conversations: HarnessConversation[];
+  counts: Partial<Record<HarnessConversation["kind"], number>>;
+  total_size: number;
+  next_cursor: string | null;
+  can_archive: boolean;
+  default_profile: boolean;
+  listing_error: string | null;
+  retention: { one_off: boolean };
 }
 
-export type ScheduledJobTarget = { kind: "orchestrator" }
-  | { kind: "adapter"; adapter_id: string }
-  | { kind: "persona"; handle: string };
+export interface SchedulePreview {
+  cron: string;
+  description: string;
+  next_runs: string[];
+  descriptor: ScheduleDescriptor | null;
+}
 
 export interface ScheduledJobSettings {
   title: string;
   instruction: string;
-  schedule: { cron: string; time_zone: string; catch_up_minutes: number };
+  schedule: JobSchedule;
   enabled: boolean;
   target: ScheduledJobTarget;
   approval_timeout_minutes: number;
+  max_run_minutes: number;
   quota_reserve_percent?: Record<string, number>;
   fetch_and_fast_forward: boolean;
   draft_pull_request?: boolean;
@@ -939,6 +988,10 @@ export interface ScheduledJob {
   project_id: string;
   settings: ScheduledJobSettings;
   next_at: string;
+  preview?: SchedulePreview | null;
+  last_run?: ScheduledJobRun | null;
+  updated_at?: number;
+  problem?: string;
 }
 
 export interface ScheduledJobRun {
@@ -947,8 +1000,9 @@ export interface ScheduledJobRun {
   session_id: string | null;
   scheduled_at: string;
   started_at: string | null;
-  status: "queued" | "waiting_for_quota" | "running" | "needs_review" | "completed" | "failed" | "timed_out" | "skipped";
+  status: "queued" | "waiting_for_quota" | "running" | "needs_review" | "completed" | "failed" | "timed_out" | "cancelled" | "skipped";
   detail: string | null;
+  finished_at?: string | null;
 }
 
 export type JobPushEvent = "needs_review" | "needs_approval" | "failed" | "skipped";
@@ -974,7 +1028,7 @@ export interface SketchboardPlanTask {
   title: string;
   dependencies: string[];
   estimated_input_tokens: number;
-  status: "pending" | "running" | "done" | "failed" | "blocked" | "skipped";
+  status: "pending" | "running" | "done" | "failed" | "interrupted" | "blocked" | "skipped";
   assignee: string | null;
   turn_id: string | null;
   outcome: string | null;

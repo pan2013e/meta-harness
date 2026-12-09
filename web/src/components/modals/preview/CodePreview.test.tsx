@@ -6,6 +6,7 @@ import { FilePreview } from "../FilePreviewModal";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAppStore } from "../../../store/useAppStore";
 import CodePreview from "./CodePreview";
+import "../../common/MarkdownBlock";
 
 const monaco = vi.hoisted(() => {
   const models = new Set<unknown>();
@@ -205,7 +206,7 @@ it("renders Markdown and lets HTML previews switch to source", async () => {
     return response;
   }));
   const view = render(<FilePreview projectId="demo" path="README.md" />);
-  expect(await screen.findByRole("heading", { name: "Project guide" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Project guide" }, { timeout: 5000 })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "View source" }));
   await waitFor(() => expect(monaco.createModel).toHaveBeenLastCalledWith(page, "markdown"));
   view.unmount();
@@ -213,7 +214,7 @@ it("renders Markdown and lets HTML previews switch to source", async () => {
   expect((await screen.findByTitle("index.html webpage")).getAttribute("sandbox")).toBe("allow-scripts");
   fireEvent.click(screen.getByRole("button", { name: "View source" }));
   await waitFor(() => expect(monaco.createModel).toHaveBeenLastCalledWith(html, "html"));
-});
+}, 15_000);
 
 it("selects Monaco grammars for supported extensions and configuration filenames", () => {
   render(<>

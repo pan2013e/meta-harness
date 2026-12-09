@@ -1,4 +1,5 @@
 const titles = {
+  test: "Meta-Harness mobile push test",
   needs_review: "Scheduled job ready for review",
   needs_approval: "Scheduled job needs approval",
   failed: "Scheduled job failed",
@@ -12,7 +13,7 @@ self.addEventListener("push", event => {
     event.waitUntil(self.registration.showNotification(titles[data.kind], {
       data,
       tag: `scheduled-${data.job_id}-${data.kind}`,
-      actions: [{ action: "dismiss", title: "Dismiss" }, { action: "snooze", title: "Snooze 1h" }],
+      actions: data.kind === "test" ? [] : [{ action: "dismiss", title: "Dismiss" }, { action: "snooze", title: "Snooze 1h" }],
     }));
   } catch {
     // Ignore malformed envelopes.

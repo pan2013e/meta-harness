@@ -1,3 +1,5 @@
+import { AdvancedSettings } from "../common/AdvancedSettings";
+import { LoadingRows } from "../common/LoadingRows";
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useId, useRef, useState } from "react";
@@ -55,6 +57,7 @@ export function SkillsSettings() {
   const headingId = useId();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(() => localStorage.getItem("mh.settings.advanced.skills") === "true");
   const [installMode, setInstallMode] = useState<"none" | "git" | "custom">("none");
   const [gitUrl, setGitUrl] = useState("");
   const [gitSubpath, setGitSubpath] = useState("");
@@ -242,7 +245,7 @@ export function SkillsSettings() {
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
       <header className="flex items-center justify-between gap-3 border-b border-line pb-3">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="text-[15px] font-semibold leading-tight tracking-tight text-ink">Skills</h2>
+          <h2 id={headingId} className="text-base font-semibold leading-tight tracking-tight text-ink">Skills</h2>
           <HelpBubble topic="Skills">
             Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
           </HelpBubble>
@@ -257,6 +260,208 @@ export function SkillsSettings() {
           <span>Refresh</span>
         </button>
       </header>
+      <button type="button" className={actionClass} onClick={() => setInstallOpen(true)}>Install or create a skill</button>
+      {/* Skill List */}
+      <div className="space-y-2.5">
+        {skills.map((skill) => {
+          const badge = sourceLabel(skill.source);
+          const isExpanded = expandedId === skill.id;
+          const isProject = skill.source === "project";
+          const canDelete = !isProject && skill.source !== "builtin";
+          return (
+            <article
+              key={`${skill.source}:${skill.id}`}
+              className="settings-card space-y-2"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-semibold text-sm text-ink">{skill.name}</h3>
+                    <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-xs font-semibold text-skill">
+                      /{skill.id}
+                    </span>
+                    <span className={`rounded-full border px-2 py-0.2 text-2xs font-medium ${badge.cls}`}>
+                      {badge.text}
+                    </span>
+                    {skill.builtin_modified && (
+                      <span className="rounded-full border border-warn/30 bg-warn-soft px-2 py-0.2 text-2xs font-medium text-warn">
+                        Modified
+                      </span>
+                    )}
+                  </div>
+                  <p className="select-text text-ink-soft leading-relaxed">{skill.description}</p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
+                    <span>
+                      {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
+                    </span>
+                    {skill.origin && skill.origin !== "embedded" && (
+                      <span className="truncate max-w-sm select-text font-mono" title={skill.origin}>
+                        {skill.origin}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={skill.enabled}
+                    aria-label={`Enable skill ${skill.name}`}
+                    disabled={busy}
+                    onClick={() => void runAction(() => toggleSkill(skill.id, !skill.enabled))}
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                      skill.enabled
+                        ? "bg-brand border-brand"
+                        : "bg-inset border-line-strong"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                        skill.enabled ? "translate-x-4" : "translate-x-0.5"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line/70">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => toggleExpand(skill)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink hover:underline"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isExpanded ? "Hide Files" : "Inspect / Edit Files"}</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  {skill.source === "git" && skill.origin && <button type="button" className={actionClass} disabled={busy}
+                    onClick={() => void checkGitUpdate(skill.id)}>Check for updates</button>}
+                  {skill.source === "builtin" && skill.builtin_modified && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleResetBuiltin(skill.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-inset px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Reset to Built-in</span>
+                    </button>
+                  )}
+
+                  {canDelete &&
+                    (confirmUninstallId === skill.id ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmUninstallId(null)}
+                          className="rounded px-2 py-0.5 text-xs text-ink-muted hover:bg-hover"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUninstall(skill.id)}
+                          className="rounded bg-neg px-2 py-0.5 text-xs font-medium text-white"
+                        >
+                          Confirm Uninstall
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Uninstall skill ${skill.name}`}
+                        disabled={busy}
+                        onClick={() => setConfirmUninstallId(skill.id)}
+                        className="inline-flex items-center gap-1 rounded-lg p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    ))}
+                </div>
+              </div>
+              {gitUpdate?.id === skill.id && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-2">
+                  <p role="status" className="flex-1 text-ink-soft">{gitUpdate.update.local_changes
+                    ? "The Git source differs. Updating will replace the installed files and any local edits."
+                    : "A newer package is available from Git."}</p>
+                  <button type="button" className={actionClass} disabled={busy} onClick={() => setGitUpdate(null)}>Cancel</button>
+                  <button type="button" className={actionClass} disabled={busy || (isExpanded && !!detail && draftContent !== detail.content)} onClick={() => void applyGitUpdate(skill, gitUpdate.update)}>Update skill</button>
+                </div>
+              )}
+
+              {isExpanded && (
+                <div className="settings-card space-y-3">
+                  <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
+                    {skill.files.map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void openDetailFile(skill, f)}
+                        className={`rounded-md px-2 py-1 font-mono text-xs transition-colors ${
+                          detail?.file_path === f
+                            ? "bg-brand-soft text-brand-ink font-semibold"
+                            : "text-ink-muted hover:bg-hover hover:text-ink"
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+
+                  {detailLoading ? (
+                    <div className="rounded-lg border border-line bg-app p-3">
+                      <LoadingRows label="Loading file" rows={6} />
+                    </div>
+                  ) : detail && detail.skill.id === skill.id ? (
+                    <>
+                      <textarea
+                        rows={11}
+                        readOnly={isProject || busy}
+                        value={draftContent}
+                        onChange={(e) => setDraftContent(e.target.value)}
+                        className="w-full rounded-lg border border-line bg-app p-2.5 font-mono text-xs text-ink leading-relaxed focus:outline-none focus:border-brand"
+                      />
+                      {!isProject && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate select-text font-mono text-2xs text-ink-muted">
+                            {detail.skill.skill_dir}/{detail.file_path}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy || draftContent === detail.content}
+                            onClick={() => void handleSaveContent()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1 font-medium text-white disabled:opacity-40"
+                          >
+                            <Save className="h-3 w-3" />
+                            <span>Save</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </article>
+          );
+        })}
+
+        {!skills.length && !skillsLoading && (
+          <p className="rounded-xl border border-line bg-inset p-4 text-center text-ink-muted">
+            No skills found.
+          </p>
+        )}
+      </div>
+
+      <AdvancedSettings section="skills" count={3} open={installOpen} onOpenChange={setInstallOpen}>
       {skillsDir && (
         <p className="min-w-0 text-ink-muted">
           Global directory: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code>
@@ -308,7 +513,7 @@ export function SkillsSettings() {
           <div className="font-medium text-ink">Install from Git / GitHub Repository</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <label className="sm:col-span-2 space-y-1">
-              <span className="text-[11px] text-ink-soft">Repository URL or owner/repo</span>
+              <span className="text-xs text-ink-soft">Repository URL or owner/repo</span>
               <input
                 type="text"
                 required
@@ -320,7 +525,7 @@ export function SkillsSettings() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-ink-soft">Subpath (optional)</span>
+              <span className="text-xs text-ink-soft">Subpath (optional)</span>
               <input
                 type="text"
                 disabled={busy}
@@ -364,7 +569,7 @@ export function SkillsSettings() {
           <div className="font-medium text-ink">Create Custom Skill</div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <label className="space-y-1">
-              <span className="text-[11px] text-ink-soft">Display Name</span>
+              <span className="text-xs text-ink-soft">Display Name</span>
               <input
                 type="text"
                 required
@@ -376,7 +581,7 @@ export function SkillsSettings() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-[11px] text-ink-soft">Slash Command Slug (optional)</span>
+              <span className="text-xs text-ink-soft">Slash Command Slug (optional)</span>
               <input
                 type="text"
                 disabled={busy}
@@ -388,7 +593,7 @@ export function SkillsSettings() {
             </label>
           </div>
           <label className="block space-y-1">
-            <span className="text-[11px] text-ink-soft">
+            <span className="text-xs text-ink-soft">
               Description (guides agents on when to activate)
             </span>
             <input
@@ -402,13 +607,13 @@ export function SkillsSettings() {
             />
           </label>
           <label className="block space-y-1">
-            <span className="text-[11px] text-ink-soft">SKILL.md Instructions</span>
+            <span className="text-xs text-ink-soft">SKILL.md Instructions</span>
             <textarea
               rows={6}
               disabled={busy}
               value={customBody}
               onChange={(e) => setCustomBody(e.target.value)}
-              className={`${fieldClass} font-mono text-[11px]`}
+              className={`${fieldClass} font-mono text-xs`}
             />
           </label>
           <div className="flex justify-end gap-2">
@@ -432,204 +637,7 @@ export function SkillsSettings() {
         </form>
       )}
 
-      {/* Skill List */}
-      <div className="space-y-2.5">
-        {skills.map((skill) => {
-          const badge = sourceLabel(skill.source);
-          const isExpanded = expandedId === skill.id;
-          const isProject = skill.source === "project";
-          const canDelete = !isProject && skill.source !== "builtin";
-          return (
-            <article
-              key={`${skill.source}:${skill.id}`}
-              className="settings-card space-y-2"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="font-semibold text-sm text-ink">{skill.name}</h3>
-                    <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-[11px] font-semibold text-skill">
-                      /{skill.id}
-                    </span>
-                    <span className={`rounded-full border px-2 py-0.2 text-[10px] font-medium ${badge.cls}`}>
-                      {badge.text}
-                    </span>
-                    {skill.builtin_modified && (
-                      <span className="rounded-full border border-warn/30 bg-warn-soft px-2 py-0.2 text-[10px] font-medium text-warn">
-                        Modified
-                      </span>
-                    )}
-                  </div>
-                  <p className="select-text text-ink-soft leading-relaxed">{skill.description}</p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-ink-muted">
-                    <span>
-                      {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
-                    </span>
-                    {skill.origin && skill.origin !== "embedded" && (
-                      <span className="truncate max-w-sm select-text font-mono" title={skill.origin}>
-                        {skill.origin}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={skill.enabled}
-                    aria-label={`Enable skill ${skill.name}`}
-                    disabled={busy}
-                    onClick={() => void runAction(() => toggleSkill(skill.id, !skill.enabled))}
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                      skill.enabled
-                        ? "bg-brand border-brand"
-                        : "bg-inset border-line-strong"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                        skill.enabled ? "translate-x-4" : "translate-x-0.5"
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line/70">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => toggleExpand(skill)}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-brand-ink hover:underline"
-                >
-                  {isExpanded ? (
-                    <ChevronDown className="h-3.5 w-3.5" />
-                  ) : (
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  )}
-                  <span>{isExpanded ? "Hide Files" : "Inspect / Edit Files"}</span>
-                </button>
-
-                <div className="flex items-center gap-2">
-                  {skill.source === "git" && skill.origin && <button type="button" className={actionClass} disabled={busy}
-                    onClick={() => void checkGitUpdate(skill.id)}>Check for updates</button>}
-                  {skill.source === "builtin" && skill.builtin_modified && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleResetBuiltin(skill.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-inset px-2 py-1 text-[11px] text-ink-soft hover:bg-hover hover:text-ink"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      <span>Reset to Built-in</span>
-                    </button>
-                  )}
-
-                  {canDelete &&
-                    (confirmUninstallId === skill.id ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setConfirmUninstallId(null)}
-                          className="rounded px-2 py-0.5 text-[11px] text-ink-muted hover:bg-hover"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleUninstall(skill.id)}
-                          className="rounded bg-neg px-2 py-0.5 text-[11px] font-medium text-white"
-                        >
-                          Confirm Uninstall
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={`Uninstall skill ${skill.name}`}
-                        disabled={busy}
-                        onClick={() => setConfirmUninstallId(skill.id)}
-                        className="inline-flex items-center gap-1 rounded-lg p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    ))}
-                </div>
-              </div>
-              {gitUpdate?.id === skill.id && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-2">
-                  <p role="status" className="flex-1 text-ink-soft">{gitUpdate.update.local_changes
-                    ? "The Git source differs. Updating will replace the installed files and any local edits."
-                    : "A newer package is available from Git."}</p>
-                  <button type="button" className={actionClass} disabled={busy} onClick={() => setGitUpdate(null)}>Cancel</button>
-                  <button type="button" className={actionClass} disabled={busy || (isExpanded && !!detail && draftContent !== detail.content)} onClick={() => void applyGitUpdate(skill, gitUpdate.update)}>Update skill</button>
-                </div>
-              )}
-
-              {isExpanded && (
-                <div className="settings-card space-y-3">
-                  <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
-                    {skill.files.map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void openDetailFile(skill, f)}
-                        className={`rounded-md px-2 py-1 font-mono text-[10.5px] transition-colors ${
-                          detail?.file_path === f
-                            ? "bg-brand-soft text-brand-ink font-semibold"
-                            : "text-ink-muted hover:bg-hover hover:text-ink"
-                        }`}
-                      >
-                        {f}
-                      </button>
-                    ))}
-                  </div>
-
-                  {detailLoading ? (
-                    <div className="py-6 text-center text-ink-muted">Loading file…</div>
-                  ) : detail && detail.skill.id === skill.id ? (
-                    <>
-                      <textarea
-                        rows={11}
-                        readOnly={isProject || busy}
-                        value={draftContent}
-                        onChange={(e) => setDraftContent(e.target.value)}
-                        className="w-full rounded-lg border border-line bg-app p-2.5 font-mono text-[11px] text-ink leading-relaxed focus:outline-none focus:border-brand"
-                      />
-                      {!isProject && (
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate select-text font-mono text-[10px] text-ink-muted">
-                            {detail.skill.skill_dir}/{detail.file_path}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={busy || draftContent === detail.content}
-                            onClick={() => void handleSaveContent()}
-                            className="inline-flex items-center gap-1 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1 font-medium text-white disabled:opacity-40"
-                          >
-                            <Save className="h-3 w-3" />
-                            <span>Save</span>
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  ) : null}
-                </div>
-              )}
-            </article>
-          );
-        })}
-
-        {!skills.length && !skillsLoading && (
-          <p className="rounded-xl border border-line bg-inset p-4 text-center text-ink-muted">
-            No skills found.
-          </p>
-        )}
-      </div>
-
+      </AdvancedSettings>
       {folderPickerOpen && (
         <FolderPickerModal
           purpose="skill"

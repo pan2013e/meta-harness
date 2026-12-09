@@ -54,6 +54,7 @@ pub enum PlanTaskStatus {
     Running,
     Done,
     Failed,
+    Interrupted,
     Blocked,
     Skipped,
 }
@@ -64,7 +65,10 @@ impl PlanTaskStatus {
     }
 
     pub fn locks_card(self) -> bool {
-        matches!(self, Self::Running | Self::Done | Self::Failed)
+        matches!(
+            self,
+            Self::Running | Self::Done | Self::Failed | Self::Interrupted
+        )
     }
 }
 
@@ -125,7 +129,12 @@ impl PlanRun {
             ) {
                 let blocked = task.spec.dependencies.iter().any(|id| {
                     statuses.get(id).is_none_or(|status| {
-                        matches!(status, PlanTaskStatus::Failed | PlanTaskStatus::Blocked)
+                        matches!(
+                            status,
+                            PlanTaskStatus::Failed
+                                | PlanTaskStatus::Interrupted
+                                | PlanTaskStatus::Blocked
+                        )
                     })
                 });
                 task.status = if blocked {
@@ -179,7 +188,8 @@ pub fn preview(
             matches!(
                 node.kind,
                 WhiteboardNodeKind::Note | WhiteboardNodeKind::Checklist
-            )
+            ) && node.status != Some(crate::WhiteboardCardStatus::Done)
+                && (node.checklist.is_empty() || node.checklist.iter().any(|item| !item.done))
         })
     };
     let (selected, group_id): (BTreeSet<_>, _) = match selection {

@@ -86,6 +86,54 @@ fn mock_adapter_config() -> AdapterConfig {
     }
 }
 
+#[derive(Default)]
+struct EphemeralConversationLog(std::sync::Mutex<Vec<(String, String)>>);
+
+impl mh_acp::supervisor::OneOffConversationObserver for EphemeralConversationLog {
+    fn created(&self, _: &str, conversation: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(("created".into(), conversation.into()));
+    }
+
+    fn cleaned(&self, _: &str, conversation: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(("cleaned".into(), conversation.into()));
+    }
+}
+
+#[tokio::test]
+async fn one_off_prompt_records_and_deletes_its_native_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let supervisor = AcpSupervisor::new(300);
+    let log = Arc::new(EphemeralConversationLog::default());
+    supervisor.set_conversation_observer(log.clone());
+    supervisor
+        .run_ephemeral_prompt(
+            &mock_adapter_config(),
+            EphemeralPrompt {
+                model: None,
+                adapter_id: "mock",
+                cwd: tmp.path(),
+                effort: None,
+                prompt_text: "Review fixture",
+                timeout: Duration::from_secs(10),
+                read_only: true,
+                fs_isolation: None,
+            },
+        )
+        .await
+        .unwrap();
+    let events = log.0.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].0, "created");
+    assert_eq!(events[1].0, "cleaned");
+    assert_eq!(events[0].1, events[1].1);
+}
+
 #[tokio::test]
 async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -96,6 +144,8 @@ async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
             .run_ephemeral_prompt(
                 &adapter,
                 EphemeralPrompt {
+                    model: None,
+                    adapter_id: "mock",
                     cwd: tmp.path(),
                     effort: None,
                     prompt_text: &format!("[MOCK:WRITE path=\"{file}\" content=\"test\"]"),
@@ -115,15 +165,21 @@ async fn claude_catalog_uses_acp_model_choices_and_falls_back_when_unavailable()
     let tmp = tempfile::tempdir().unwrap();
     let supervisor = AcpSupervisor::new(300);
     let profile = tmp.path().join("separate-claude");
+    let paths = mh_core::AppPaths {
+        config_dir: tmp.path().join("config"),
+        data_dir: tmp.path().join("data"),
+        workspaces_dir: tmp.path().join("workspaces"),
+    };
     let mut adapter = AdapterConfig {
         quota_provider: "claude_local".into(),
         profile_dir: Some(profile.clone()),
         ..mock_adapter_config()
     };
     let catalog = supervisor
-        .resolve_adapter_catalog("claude", &adapter, false, None)
+        .resolve_adapter_catalog("claude", &adapter, false, &paths, None)
         .await;
     assert!(profile.is_dir());
+    assert!(catalog.live_catalog);
     assert_eq!(
         catalog
             .models
@@ -140,11 +196,16 @@ async fn claude_catalog_uses_acp_model_choices_and_falls_back_when_unavailable()
         .extra_env
         .insert("MH_TEST_OMIT_MODELS_FOR".into(), "session/new".into());
     let refreshed = supervisor
-        .resolve_adapter_catalog("claude", &adapter, true, None)
+        .resolve_adapter_catalog("claude", &adapter, true, &paths, None)
         .await;
+    assert!(!refreshed.live_catalog);
     assert_eq!(
-        refreshed.models[0].value,
-        mh_acp::supervisor::builtin_adapter_catalog("claude").models[0].value,
+        refreshed
+            .models
+            .iter()
+            .map(|choice| choice.value.as_str())
+            .collect::<Vec<_>>(),
+        ["opus", "sonnet", "haiku", "fable"],
     );
 }
 
@@ -171,8 +232,13 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
     let before = supervisor.adapter_probe_status(&config).await;
     assert!(before[0].installed);
     assert!(!before[0].auth_detected);
+    let paths = mh_core::AppPaths {
+        config_dir: tmp.path().join("config"),
+        data_dir: tmp.path().join("data"),
+        workspaces_dir: tmp.path().join("workspaces"),
+    };
     supervisor
-        .resolve_adapter_catalog("antigravity", &adapter, true, None)
+        .resolve_adapter_catalog("antigravity", &adapter, true, &paths, None)
         .await;
     let verified = supervisor.adapter_probe_status(&config).await;
     assert!(verified[0].auth_detected, "{:?}", verified[0]);

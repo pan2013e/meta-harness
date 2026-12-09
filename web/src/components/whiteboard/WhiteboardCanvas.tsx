@@ -1,4 +1,5 @@
 import type { SketchboardPlanTask } from "../../types/api";
+import { Button } from "../common/Button";
 import {
   useCallback,
   useEffect,
@@ -116,6 +117,9 @@ function bestEdgeGeometry(from: WhiteboardNode, to: WhiteboardNode) {
 export function WhiteboardCanvas({
   board,
   planTasks,
+  previewCardIds = [],
+  onSelectCard,
+  onPlanTaskAction,
   sessionId,
   canPromoteToFact,
   members,
@@ -133,6 +137,9 @@ export function WhiteboardCanvas({
 }: {
   board: WhiteboardDetail;
   planTasks?: SketchboardPlanTask[];
+  previewCardIds?: string[];
+  onSelectCard?: (id: string | null) => void;
+  onPlanTaskAction?: (action: "retry" | "skip", card: string, assignee?: string) => void;
   sessionId: string | null;
   canPromoteToFact: boolean;
   members: SessionMember[];
@@ -153,6 +160,15 @@ export function WhiteboardCanvas({
   const [{ pan, zoom }, setCamera] = useState({ pan: { x: 32, y: 32 }, zoom: 1 });
   const setPan = useCallback((value: { x: number; y: number }) => setCamera((camera) => ({ ...camera, pan: value })), []);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const seenNodes = useRef<{ board: string; ids: Set<string> }>({ board: board.id, ids: new Set(board.document.nodes.map(node => node.id)) });
+  const [newAgentCards, setNewAgentCards] = useState<string[]>([]);
+  useEffect(() => {
+    const previous = seenNodes.current;
+    seenNodes.current = { board: board.id, ids: new Set(board.document.nodes.map(node => node.id)) };
+    if (previous.board !== board.id) { setNewAgentCards([]); return; }
+    const added = board.document.nodes.filter(node => node.author_kind === "agent" && !previous.ids.has(node.id)).map(node => node.id);
+    if (added.length) setNewAgentCards(added);
+  }, [board.id, board.document.nodes]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [editingEdge, setEditingEdge] = useState<{ id: string; label: string; direction: WhiteboardEdgeDirection } | null>(null);
   const [spacePressed, setSpacePressed] = useState(false);
@@ -778,7 +794,7 @@ export function WhiteboardCanvas({
           {edgesWithGeom.map(({ edge, path }) => {
             const isSelected = selectedEdgeId === edge.id;
             return (
-              <g key={edge.id} data-wb-edge-id={edge.id} className={isSelected ? "text-brand-ink" : "text-ink-muted"}>
+              <g key={edge.id} data-wb-edge-id={edge.id} className={isSelected || (previewCardIds.includes(edge.from_node_id) && previewCardIds.includes(edge.to_node_id)) ? "text-brand-ink" : "text-ink-muted"}>
                 <path
                   d={path}
                   fill="none"
@@ -846,7 +862,7 @@ export function WhiteboardCanvas({
                       }
                       if (e.key === "Escape") setEditingEdge(null);
                     }}
-                    className="w-28 rounded border border-line bg-inset px-1.5 py-0.5 text-[11px] text-ink focus:outline-none focus:ring-1 focus:ring-brand"
+                    className="w-28 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
                   />
                   <button
                     type="button"
@@ -888,7 +904,7 @@ export function WhiteboardCanvas({
                     setSelectedEdgeId(edge.id);
                     setEditingEdge({ id: edge.id, label: edge.label, direction: edge.direction });
                   }}
-                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-sm ${
+                  className={`rounded-full border px-2 py-0.5 text-2xs font-medium shadow-sm ${
                     isSelected
                       ? "border-brand bg-brand-soft text-brand-ink"
                       : "border-line bg-panel text-ink-soft hover:border-line-strong"
@@ -905,11 +921,14 @@ export function WhiteboardCanvas({
         {orderedNodes.map((node) => (
           <WhiteboardCard
             planTask={planTasks?.find(task => task.card_id === node.id)}
+            recentlyAdded={newAgentCards.includes(node.id)}
+            onPlanTaskAction={onPlanTaskAction}
+            planOrder={previewCardIds.indexOf(node.id) + 1 || undefined}
             key={node.id}
             node={node}
             selected={selectedNodeId === node.id}
             highlighted={highlightedNodeIds.includes(node.id)}
-            dimmed={cleanSearch.length > 0 && !matchesSearch(node)}
+            dimmed={(cleanSearch.length > 0 && !matchesSearch(node)) || (previewCardIds.length > 0 && !previewCardIds.includes(node.id))}
             zoom={zoom}
             sessionId={sessionId}
             canPromoteToFact={canPromoteToFact}
@@ -919,6 +938,7 @@ export function WhiteboardCanvas({
               setSelectedEdgeId(null);
               setEditingEdge(null);
               setSelectedNodeId(node.id);
+              onSelectCard?.(node.id);
             }}
             onStartDrag={(e) => handleStartNodeDrag(node, e)}
             onStartResize={(e) => handleStartResize(node, e)}
@@ -933,6 +953,11 @@ export function WhiteboardCanvas({
           />
         ))}
       </div>
+
+      {newAgentCards.length > 0 && <Button size="sm" className="absolute bottom-3 right-3 z-30"
+        onClick={() => { fitNodes(nodes.filter(node => newAgentCards.includes(node.id))); setNewAgentCards([]); }}>
+        Jump to new cards
+      </Button>}
 
       {/* Empty Canvas Welcome */}
       {nodes.length === 0 && (
@@ -965,7 +990,7 @@ export function WhiteboardCanvas({
                 <GitBranch className="h-3.5 w-3.5 text-skill" /> Add Diagram
               </button>
             </div>
-            <p className="mt-3 text-[11px] text-ink-muted">
+            <p className="mt-3 text-xs text-ink-muted">
               Tip: Double-click anywhere to drop a card · Drag card ports to draw arrows
             </p>
           </div>
@@ -1039,7 +1064,7 @@ export function WhiteboardCanvas({
           type="button"
           title="Reset zoom to 100%"
           onClick={() => zoomAroundCenter(() => 1)}
-          className="min-w-10 rounded-full px-1.5 py-0.5 text-center font-mono text-[11px] text-ink-soft hover:bg-hover"
+          className="min-w-10 rounded-full px-1.5 py-0.5 text-center font-mono text-xs text-ink-soft hover:bg-hover"
         >
           {Math.round(zoom * 100)}%
         </button>

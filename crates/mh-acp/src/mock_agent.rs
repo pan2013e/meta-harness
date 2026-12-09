@@ -75,14 +75,47 @@ pub async fn run_mock_acp_agent_stdio(supports_fork: bool) {
                             "result": {
                                 "protocolVersion": 1,
                                 "agentInfo": { "name": "mock-acp-agent", "version": "0.1.0" },
-                                "agentCapabilities": { "loadSession": true, "sessionCapabilities": if supports_fork {json!({"fork":{}})} else {json!({})}, "promptCapabilities": { "image": true } }
+                                "agentCapabilities": { "loadSession": true, "sessionCapabilities": if supports_fork {json!({"fork":{},"list":{},"archive":{}})} else {json!({"list":{},"archive":{}})}, "promptCapabilities": { "image": true } }
                             }
                         }),
                     )
                     .await;
                 }
             }
+            "session/list" | "thread/list" => {
+                let listed = [
+                    json!({"id":"fixture-external", "sessionId":"fixture-external", "title":"Outside fixture conversation", "size":524288}),
+                ];
+                if let Some(id) = id {
+                    write_json(&stdout, json!({"jsonrpc":"2.0","id":id,"result":{"data": listed,"sessions":listed}})).await;
+                }
+            }
+            "session/delete" | "thread/delete" | "session/archive" | "thread/archive"
+            | "session/unarchive" | "thread/unarchive" => {
+                let conversation = params["sessionId"]
+                    .as_str()
+                    .or_else(|| params["threadId"].as_str());
+                if conversation.is_some()
+                    && let Some(id) = id
+                {
+                    write_json(&stdout, json!({"jsonrpc":"2.0","id":id,"result":{}})).await;
+                }
+            }
             "session/new" | "session/load" | "session/fork" => {
+                if let Some(dir) = std::env::var_os("MH_TEST_REQUIRE_NEW_TEMP_DIR")
+                    && let Some(id) = &id
+                    && let Err(error) = tokio::fs::create_dir(dir).await
+                {
+                    eprintln!("mock ACP could not create its new temporary directory: {error}");
+                    write_json(
+                        &stdout,
+                        json!({"jsonrpc":"2.0", "id":id, "error":{
+                            "code": -32603, "message": format!("Temporary directory unavailable: {error}")
+                        }}),
+                    )
+                    .await;
+                    continue;
+                }
                 let cwd = params
                     .get("cwd")
                     .and_then(|v| v.as_str())

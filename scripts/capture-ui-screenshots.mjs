@@ -81,6 +81,7 @@ async function startFixtureServer(executable) {
     cwd: root,
     windowsHide: true,
     detached: process.platform !== "win32",
+    env: { ...process.env, ...(process.env.MH_SCREENSHOT_CONVERSATIONS ? { MH_TEST_CONVERSATION_FIXTURES: "1" } : {}) },
   });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
@@ -152,6 +153,294 @@ async function apiJson(baseUrl, path, init = {}) {
     throw new Error(`${init.method ?? "GET"} ${path} failed (${response.status}): ${await response.text()}`);
   }
   return response.json();
+}
+
+async function captureBaseUpdate(page, take, mobile) {
+  await page.getByRole("textbox", { name: "Message group chat" }).waitFor();
+  const banner = page.getByRole("region", { name: "Base branch update" });
+  await banner.waitFor();
+  await banner.getByRole("button", { name: "View commits" }).click();
+  await take(page, mobile ? "32-mobile-base-update.png" : "31-base-update.png", "Session base update",
+    "Workspace", mobile ? "390×844" : "1440×900", "Review the new base commits before updating the integration worktree.");
+}
+
+async function captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, includeMobile) {
+  runCommand("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@local", "commit", "--allow-empty", "-m", "Refresh the project README"], workspace.project.root_path);
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      await captureBaseUpdate(page, take, mobile);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureConversationTheme(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const desktopPlatform = process.env.MH_SCREENSHOT_DESKTOP_PLATFORM;
+  const desktopIdentity = {
+    windows: ["Win32", "Windows NT 10.0; Win64; x64"],
+    macos: ["MacIntel", "Macintosh; Intel Mac OS X 10_15_7"],
+    linux: ["Linux x86_64", "X11; Linux x86_64"],
+  }[desktopPlatform];
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices[process.env.MH_SCREENSHOT_CONVERSATIONS === "android" ? "Pixel 7" : "iPhone 15"],
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      if (!mobile && desktopIdentity) {
+        await context.addInitScript(([platform, identity]) => {
+          Object.defineProperty(navigator, "platform", { get: () => platform });
+          Object.defineProperty(navigator, "userAgentData", { get: () => undefined });
+          Object.defineProperty(navigator, "userAgent", { get: () => `Mozilla/5.0 (${identity})` });
+        }, desktopIdentity);
+      }
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Storage & Data", exact: true }).click();
+      await page.getByRole("button", { name: /^Advanced ·/ }).click();
+      await page.getByRole("button", { name: "Manage Claude conversations" }).click();
+      const manager = page.getByRole("dialog", { name: "Claude conversations and storage" });
+      await manager.getByRole("switch", { name: "Show conversations from outside Meta-Harness" }).check();
+      await manager.getByText("Outside fixture conversation").waitFor();
+      await take(page, mobile ? "34-mobile-conversations.png" : "33-conversations.png", "Harness conversation storage",
+        "Settings", mobile ? "390×844" : "1440×900", "Review owned conversations and identify protected outside history.");
+      await manager.getByRole("button", { name: /Clean up orphaned and one-off/ }).click();
+      await page.getByRole("dialog", { name: "Delete 2 conversations?" }).waitFor();
+      await take(page, mobile ? "36-mobile-conversation-confirmation.png" : "35-conversation-confirmation.png",
+        "Conversation cleanup confirmation", "Settings", mobile ? "390×844" : "1440×900",
+        "Confirm the cleanup in a centered popup over the conversation manager.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureMemoryReview(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const args = JSON.stringify({ category: "convention", summary: "Run the project checks before promotion" });
+  await apiJson(baseUrl, `/api/sessions/${workspace.primary.id}/messages`, { method: "POST",
+    body: JSON.stringify({ content: `@codex [MOCK:MCP tool="memory_record_fact" args=${args}]` }) });
+  const suggestionsPath = `/api/projects/${workspace.project.id}/memory/suggestions`;
+  const deadline = Date.now() + 15_000;
+  while (!(await apiJson(baseUrl, suggestionsPath)).length) {
+    if (Date.now() >= deadline) throw new Error("The mock agent did not record a suggested fact.");
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      await page.getByRole("button", { name: "Memory", exact: true }).click();
+      const memory = page.getByRole("dialog", { name: "Project Memory" });
+      await memory.getByRole("button", { name: /Suggested \([1-9]/ }).click();
+      await memory.getByText("Run the project checks before promotion", { exact: true }).waitFor();
+      await take(page, mobile ? "38-mobile-memory-review.png" : "37-memory-review.png", "Suggested Project Memory fact",
+        "Workspace", mobile ? "390×844" : "1440×900", "Edit, accept or dismiss an agent's suggested fact.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function capturePlanReview(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const { whiteboards } = await apiJson(baseUrl, `/api/projects/${workspace.project.id}/whiteboards`);
+  const board = whiteboards[0];
+  await apiJson(baseUrl, `/api/whiteboards/${board.id}/mutate`, { method: "POST", body: JSON.stringify({
+    expected_revision: board.revision, ops: [
+      { op: "add_node", id: "review-phase", kind: "group", title: "Prepare the release" },
+      { op: "add_node", id: "review-check", kind: "checklist", title: "Run workspace checks", group_id: "review-phase", checklist: [{ text: "Run unit tests" }, { text: "Check formatting" }] },
+      { op: "add_node", id: "review-docs", kind: "note", title: "Review the changelog", group_id: "review-phase", body: "Check the release notes after the workspace checks pass." },
+      { op: "add_edge", from_node_id: "review-check", to_node_id: "review-docs" },
+    ],
+  }) });
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Experimental", exact: true }).click();
+      await page.getByRole("switch", { name: "Run Sketchboard cards as a plan" }).check();
+      await page.getByRole("button", { name: "Close settings" }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      await page.getByRole("button", { name: "Sketchboard", exact: true }).click();
+      if (mobile) {
+        await page.getByRole("button", { name: "More Sketchboard actions" }).click();
+        await page.getByRole("menuitem", { name: "Run as plan" }).click();
+      } else await page.getByRole("button", { name: "Run as plan", exact: true }).click();
+      const plan = page.getByRole("dialog", { name: "Sketchboard plan preview" });
+      await plan.getByRole("button", { name: "Run 2 tasks" }).waitFor();
+      await take(page, mobile ? "40-mobile-plan-review.png" : "39-plan-review.png", "Sketchboard plan preview", "Workspace",
+        mobile ? "390×844" : "1440×900", "Preview dependency order, assignments and task count.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureChatSurfaces(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices[process.env.MH_SCREENSHOT_CHAT_SURFACES === "android" ? "Pixel 7" : "iPhone 15"],
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      await page.getByRole("textbox", { name: "Message group chat" }).waitFor();
+      await sendPrompt(page, "Keep the composer and code example on the same corner scale.\n\n```ts\nconst check = 'ready';\n```");
+      await page.getByRole("article", { name: "Your message" }).locator(".rounded-message .rounded-code")
+        .filter({ hasText: "const check = 'ready'" }).last().waitFor();
+      await take(page, mobile ? "42-mobile-chat-surfaces.png" : "41-chat-surfaces.png", "Chat and composer surfaces", "Workspace",
+        mobile ? "390×844" : "1440×900", "Chat bubbles, code blocks, and composer actions use the platform corner scale.");
+      const model = page.getByRole("button", { name: "Model and reasoning effort" });
+      if (await model.isEnabled()) await model.click();
+      if (await page.locator(".composer-field .rounded-menu").filter({ visible: true }).count()) {
+        await take(page, mobile ? "44-mobile-composer-menu.png" : "43-composer-menu.png", "Composer model menu", "Workspace",
+          mobile ? "390×844" : "1440×900", "The composer dropdown uses the same menu radius as other dropdowns.");
+      }
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureNotifications(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => {
+        localStorage.setItem("mh_theme", value);
+        Object.defineProperty(window, "Notification", { value: class { static permission = "granted"; }, configurable: true });
+        Object.defineProperty(window, "PushManager", { value: class {}, configurable: true });
+      }, theme);
+      await context.route("**/api/settings/notifications", route => route.fulfill({ json: {
+        enabled: true, approval_requests: true, turn_completions: true,
+      } }));
+      await context.route("**/api/job-push", route => route.fulfill({ json: {
+        public_key: "fixture", events: ["needs_review", "needs_approval", "failed"], any_devices: true,
+        added_at: Math.floor(new Date("2026-12-08T12:00:00Z").getTime() / 1000),
+      } }));
+      await context.route("**/api/auth/status*", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, remote: true } });
+      });
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Notifications", exact: true }).click();
+      await page.getByRole("region", { name: "This browser" }).waitFor();
+      await page.getByRole("switch", { name: "Mobile push notifications", checked: true }).waitFor();
+      await take(page, mobile ? "46-mobile-notifications.png" : "45-notifications.png", "Notification settings", "Settings",
+        mobile ? "390×844" : "1440×900", "Separate alert settings, status, and test actions for each channel.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureChatMedia(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      const viewport = mobile ? "390×844" : "1440×900";
+      const note = "[Project reference](https://example.test/workspace-guide)";
+      const composer = page.getByRole("textbox", { name: "Message group chat" });
+      await composer.fill(note);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      const link = page.getByRole("link", { name: "Project reference", exact: true }).last();
+      await link.waitFor();
+      if (mobile) await link.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 100, clientY: 300 });
+      else await link.click({ button: "right" });
+      await page.getByRole("menu", { name: "Link actions", exact: true }).waitFor();
+      await take(page, mobile ? "48-mobile-link-actions.png" : "47-link-actions.png", "Chat link actions", "Chat & Files", viewport, "Open the link or copy its address or text.");
+      await page.keyboard.press("Escape");
+      await page.locator('input[type="file"]').first().setInputFiles([
+        { name: "Workspace guide.png", mimeType: "image/png", buffer: await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 900;
+          canvas.height = 560;
+          const context = canvas.getContext("2d");
+          context.fillStyle = "#151b34";
+          context.fillRect(0, 0, 900, 560);
+          context.fillStyle = "#ecb475";
+          context.font = "600 52px system-ui";
+          context.fillText("Workspace review", 80, 140);
+          context.fillStyle = "#dddff0";
+          context.font = "28px system-ui";
+          ["Check the changes", "Run the project checks", "Review before promoting"].forEach((line, index) => {
+            context.fillText(line, 80, 238 + index * 70);
+          });
+          return canvas.toDataURL("image/png").split(",")[1];
+        }).then(data => Buffer.from(data, "base64")) },
+      ]);
+      await page.getByRole("button", { name: "View image: Workspace guide.png" }).click();
+      const viewer = page.getByRole("dialog", { name: "Image viewer" });
+      await viewer.getByText(/900 × 560/).waitFor();
+      await take(page, mobile ? "50-mobile-image-viewer.png" : "49-image-viewer.png", "Chat image viewer", "Chat & Files", viewport, "Full-resolution attachment preview with zoom, fit, copy, and download.");
+    } finally {
+      await context.close();
+    }
+  }
 }
 
 async function seedWorkspace(baseUrl, projectPath) {
@@ -288,7 +577,7 @@ async function selectSidebarProject(sidebar, projectName) {
   await sidebar.getByRole("button", { name: projectName, exact: false }).first().click();
 }
 
-async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile) {
+async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile, devices) {
   const prefix = multiTheme ? `${theme}/` : "";
   const themeDir = multiTheme ? join(outDir, theme) : outDir;
   mkdirSync(themeDir, { recursive: true });
@@ -301,9 +590,37 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   const shots = [];
   const take = async (page, filename, title, category, viewport, description) => {
     const target = join(themeDir, filename);
-    await page.screenshot({ path: target });
+    await page.screenshot({ path: target, animations: "disabled" });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
   };
+  if (process.env.MH_SCREENSHOT_BASE_UPDATE) {
+    await captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, includeMobile);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_CONVERSATIONS) {
+    await captureConversationTheme(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_MEMORY_REVIEW) {
+    await captureMemoryReview(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_PLAN_REVIEW) {
+    await capturePlanReview(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_CHAT_SURFACES) {
+    await captureChatSurfaces(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_NOTIFICATIONS) {
+    await captureNotifications(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_CHAT_MEDIA) {
+    await captureChatMedia(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
 
   // --- Desktop Captures (1440x900 @2x) ---
   const desktopContext = await browser.newContext({
@@ -547,6 +864,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Fuzzy workspace file opener (Ctrl+P).",
     );
     await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Quick Open" }).waitFor({ state: "hidden" });
 
     // 13. Command Palette (Ctrl+K)
     await page.keyboard.press("Control+k");
@@ -620,13 +938,13 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default Model / Effort dropdowns.",
     );
 
-    // 18. Settings -> Global Personas
-    await settingsDialog.getByRole("button", { name: "Global Personas", exact: true }).click();
+    // 18. Settings -> Personas
+    await settingsDialog.getByRole("button", { name: "Personas", exact: true }).click();
     await page.waitForTimeout(200);
     await take(
       page,
       "18-settings-personas.png",
-      "Settings — Global Personas",
+      "Settings — Personas",
       "Settings",
       "1440×900",
       "Reusable persona templates across sessions and projects.",
@@ -668,6 +986,23 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "1440×900",
       "Workspace footprint metrics and cache/archive cleanup actions.",
     );
+
+    await settingsDialog.getByRole("button", { name: "Jobs", exact: true }).click();
+    const newJob = settingsDialog.getByRole("button", { name: "New job", exact: true });
+    await newJob.or(settingsDialog.getByRole("combobox", { name: "Scheduled job", exact: true })).waitFor();
+    if (await newJob.isVisible()) {
+      await newJob.click();
+      const editor = page.getByRole("dialog", { name: "New scheduled job" });
+      await editor.getByRole("textbox", { name: "What should happen?" }).fill("Review dependency updates");
+      await editor.getByRole("button", { name: "Weekdays", exact: true }).click();
+      await editor.getByText(/^Every weekday/).waitFor();
+      await take(page, "27-settings-job-editor.png", "Settings — Scheduled job editor", "Settings", "1440×900",
+        "A weekday job with the next three run times shown before saving.");
+      await editor.getByRole("button", { name: "Create job", exact: true }).click();
+      await settingsDialog.getByRole("heading", { name: "Review dependency updates" }).waitFor();
+    }
+    await take(page, "28-settings-jobs.png", "Settings — Scheduled jobs", "Settings", "1440×900",
+      "Controls for scheduling a project job and reviewing its runs.");
 
     // 22. Keyboard Shortcuts Cheatsheet
     await settingsDialog.getByRole("button", { name: "About", exact: true }).click();
@@ -764,8 +1099,24 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "Mobile Settings — Session",
         "Mobile",
         "390×844",
-        "Settings modal at mobile width with horizontal section strip and full-width controls.",
+        "Settings detail view with full-width controls and a back button.",
       );
+      await mobilePage.getByRole("button", { name: "Back to Settings sections" }).click();
+      const mobileSettings = mobilePage.getByRole("dialog", { name: "Settings", exact: true });
+      await mobileSettings.getByRole("button", { name: "Jobs", exact: true }).click();
+      const mobileNewJob = mobileSettings.getByRole("button", { name: "New job", exact: true });
+      await mobileNewJob.or(mobileSettings.getByRole("combobox", { name: "Scheduled job", exact: true })).waitFor();
+      await take(mobilePage, "29-mobile-settings-jobs.png", "Mobile Settings — Scheduled jobs", "Mobile", "390×844",
+        "Scheduled jobs in the mobile Settings detail view.");
+      if (await mobileNewJob.isVisible()) {
+        await mobileNewJob.click();
+        const editor = mobilePage.getByRole("dialog", { name: "New scheduled job" });
+        await editor.getByRole("textbox", { name: "What should happen?" }).fill("Review dependency updates");
+        await editor.getByRole("button", { name: "Weekdays", exact: true }).click();
+        await editor.getByText(/^Every weekday/).waitFor();
+        await take(mobilePage, "30-mobile-settings-job-editor.png", "Mobile Settings — Scheduled job editor",
+          "Mobile", "390×844", "The job editor sheet with a schedule preview and actions in the footer.");
+      }
     } finally {
       await mobileContext.close();
     }
@@ -932,10 +1283,10 @@ async function main() {
     }
   }
 
-  const server = await startFixtureServer(executable);
   let browser;
+  let server;
   const onSignal = () => {
-    void Promise.resolve(browser?.close()).finally(() => server.stop()).finally(() => process.exit(1));
+    void Promise.resolve(browser?.close()).finally(() => server?.stop()).finally(() => process.exit(1));
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
@@ -943,14 +1294,16 @@ async function main() {
   try {
     const launched = await launchBrowser(playwright, args.browser);
     browser = launched.browser;
-    console.log(`Capturing screenshots using ${launched.name} against ${server.url}...`);
-
-    const workspace = await seedWorkspace(server.url, server.projectPath);
+    console.log(`Capturing screenshots using ${launched.name}...`);
     const screenshots = [];
     for (const theme of themes) {
-      console.log(`  Theme: ${theme}`);
-      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile);
+      server = await startFixtureServer(executable);
+      console.log(`  Theme: ${theme} (${server.url})`);
+      const workspace = await seedWorkspace(server.url, server.projectPath);
+      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile, playwright.devices);
       screenshots.push(...captured);
+      await server.stop();
+      server = undefined;
     }
 
     const manifest = {
@@ -966,7 +1319,7 @@ async function main() {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
     await browser?.close().catch(() => {});
-    await server.stop().catch(() => {});
+    await server?.stop().catch(() => {});
   }
 }
 

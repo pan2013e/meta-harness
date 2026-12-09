@@ -138,6 +138,12 @@ A second fixture had 12,000 tracked files totaling 111.4 MiB. One clean integrat
 
 ---
 
+### Updating from the project base
+
+`GET /api/sessions/{id}/base-status` reports the recorded baseline, current base head, commit counts, and recent subjects. `POST /api/sessions/{id}/update-from-base` requires the observed `expected_base_head`. The broker reserves the integration and member checkouts under the session lifecycle lock, verifies the base again, and fast-forwards or merges the integration branch without rebasing it. The recorded baseline advances only after integration contains the reviewed base commit. Clean member worktrees sync from integration, while dirty ones retry on turn start. SSH linked worktrees update through the SSH checkout broker.
+
+The broker publishes `session.base_status` for sidebar counts and refreshes after Git pull, promotion, and on a periodic check. With the project’s **Keep idle sessions up to date** setting on, it can only fast-forward a clean session without session commits. An orchestrator’s update request requires a separate owner decision even when this setting is on.
+
 ## 3. ACP Client Lifecycle & Worktree-Smart Permissions (`mh-acp`)
 
 ### 3.1 Lazy Spawning, Hibernation & Cross-Platform Process Supervision
@@ -184,11 +190,29 @@ Native approval settings are applied per persona before the next turn starts. Co
 
 For container-hosted local Git worktrees, the public session branch names remain available as aliases. The broker manages the backing branch under `mh/<session_id>/worktrees/<role>/head`. A writable worker uses a [private Git view](adr/0001-private-worker-git-state.md) and requires Git's `files` ref backend. The broker checks checkout identity, verifies the sealed result, imports accepted objects, and advances the expected ref. Interrupted state stays available for explicit Resume. Post-merge checks use private Git state and publish only their check results. See [remote deployment](REMOTE.md) for the filesystem grants and shared-folder limitations.
 
+In remote containers, workers use a writable synthetic HOME under `<data>/harness-homes/<adapter>/`, including their XDG config, cache, data, and state directories. The selected harness profile remains an explicit grant. For the default Claude Code profile, the worker sets `CLAUDE_CONFIG_DIR` to the real Claude profile and keeps the worker's state file there.
+
+`/tmp` and `/var/tmp` are shared across sessions. Configure project roots, app data and profiles outside both directories. A worker refuses to start when a protected path overlaps either directory. Workers can use shared memory at `/dev/shm`, terminal I/O at `/dev/tty`, and their own UID's runtime directory when present.
+
+Brokered reads include sibling worktrees of the same repository. Treat untracked files in those worktrees, including local environment files, as visible to other agents on the same repository. Worktree writes remain scoped to the assigned checkout. Other repositories and private service data remain outside the worker grants.
+
+The Claude model probe starts in `<data>/harness-scratch/<adapter>/`. The adapter API's catalog sets `live_catalog` when a probe supplied choices. Built-in choices set it to false, including a summary-only API request. Claude uses `opus`, `sonnet`, `haiku`, and `fable` when discovery fails. The backend logs the probe error and available stderr.
+
 Permission cards use the adapter's ACP options and disappear when resolved. A saved command pattern is scoped to the session. The broker selects one-time ACP approval for registered embedded-switch tools for every active session persona in every mode. Dispatch confirmation and the switch's routing and authorization checks still apply.
 
 Read-only turns cannot launch arbitrary brokered terminals. In local workspaces, read-only side chats allow an inspected set of read-only commands (`mh-acp::read_only_command`: allowlisted Git inspection subcommands, `rg`, `find`, `ls`, `grep`, `head`, `wc`, etc.), validating every stage of pipes and command chains and blocking redirection or background execution; kernel-isolated Docker side chats open their read-only workspace without taking a rollback snapshot. For path-scoped turns, the broker checks all affected entries on moves and deletions, including the link's own location for a symbolic link. A command outside the assigned checkout cannot use Full access to override these restrictions.
 
 ---
+
+### Harness conversation lifecycle
+
+Disposable utility runs and catalog probes use stable harness scratch directories. New native conversation IDs are recorded before the utility prompt completes. The supervisor attempts native deletion on the current connection and clears the cleanup record on success. A retry worker uses the same profile reference and obtains exclusive access to the adapter before running a queued operation. Failed archive, restore, or delete requests retry with backoff, and exhausted retries remain visible in Settings.
+
+Owners can list and manage conversations through `/api/adapters/{id}/conversations`, `/conversations/actions`, and `/conversations/retention`. The inventory uses the harness’s list method and can fall back to scanning a separate profile created by Meta-Harness. Actions require a linked conversation or a durable cleanup record. Outside conversations can be viewed on the default profile and remain protected from mutations.
+
+Popup dialogs and confirmations center within the visible viewport and keep their edges inside the mobile safe area. The Conversations manager and scheduled job editor declare a bottom sheet presentation on mobile. Confirmations opened over a sheet remain centered. Centered dialog actions use the dialog radius. Buttons and selectors in side panels and mobile sheets use the platform control radius.
+
+Advanced settings remember their open state per section in the browser and mount their controls when expanded. Chat link actions reuse the workspace navigation of the underlying link. Inline workspace and attached images open in a full-window viewer, using the original image URL when a smaller preview was displayed.
 
 ## 4. Network Switch, Parallel Routing & Inter-Harness Tools (`mh-switch`)
 
@@ -231,6 +255,10 @@ The canonical tool schemas are declared in [mh-switch's MCP implementation](../c
 | `models_list_catalog` | Orchestrator | Returns live ACP `configOptions` (`models`, `efforts`) + adapter capability metadata. |
 | `orchestrator_dispatch` | Orchestrator | Takes `rationale` and a `dispatches` array. Each task requires `target` and `task_brief` and accepts `model`, `effort`, `mode`, and optional access restrictions. The dispatch appears in chat. |
 | `memory_curate_job` | Orchestrator in a project session | Saves a curated `EpisodicJob` record and accepts an optional `project_fact` string. |
+| `job_list`, `job_get` | Project session | Lists upcoming scheduled jobs and reads their latest results and run history. |
+| `job_create`, `job_update`, `job_run_now` | Active turns in a project session | Proposes a job, changes its settings, or requests an immediate run. New jobs, substantive edits, and immediate runs require the owner to approve a chat card. |
+| `job_delete`, `job_cancel_run` | Active turns in a project session | Deletes a job without active or unreviewed work, or cancels a queued or active run in the current project. |
+| `session_update_from_base` | Active orchestrator in an isolated project chat | Requests an owner decision on a pinned base commit through an AgentActionCard. |
 | `whiteboard_list` | All | Lists non-archived whiteboards for the current project or Quick Session with revision and card counts. |
 | `whiteboard_read` | All | Reads a whiteboard (defaults to the active board at summary detail without layout coordinates) and advances the member's revision cursor. |
 | `whiteboard_mutate` | Active chat turns | Batch-creates, updates, connects, annotates, or arranges whiteboard cards with optimistic revision checks and human-card lock protection, recording a clickable update in the agent trajectory. |
@@ -259,6 +287,7 @@ When an unmentioned user prompt arrives:
 ---
 
 ## 6. Curated Episodic Memory & SQLite Schema (`mh-store`)
+Deterministic fallback records use the task brief, the Git commit subject when available, and up to eight module directories. The curator keeps durable decisions, conventions, ownership, and rationale. New agent facts enter the Suggested inbox, where the owner can accept, edit, or dismiss them. Search ranks matching jobs by text relevance, recency, and pinning. The owner can opt in to a scheduled Memory tidy job that removes exact duplicates and stale unpinned job records and suggests recurring curated findings for review.
 
 ### 6.1 Orchestrator LLM Memory Curation Pass
 To keep memory high-signal without low-level clutter:
@@ -396,6 +425,12 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 
 ### 7.3 Workspace UI
 
+The Files toolbar groups upstream actions under **Git**. Counts compare the primary checkout with the local upstream tracking reference. The comparison runs without fetching. On touch screens, hold a file, chat, message, or Sketchboard card to open its context menu. Moving more than 10 pixels or scrolling cancels the hold. Mobile Settings opens a section list and then a detail view. The mobile Sketchboard header keeps its board switcher, session focus, and actions menu on one row.
+
+The composer labels both subscription and context meters with what remains. The context meter also shows the amount used. Harness model preferences show the adapter-reported default when available. If discovery returned a built-in catalog, Settings explains the fallback and can retry model discovery.
+
+Use the shared action buttons, status badges, and confirmation dialogs. Text uses the theme's five steps (10, 12, 13, 15, and 18 px). Use 6 px corners for controls, 10 px for cards and menus, and pill corners for badges. Use all four theme palettes for surface, text, action, and status roles. Use an informational pulse for ongoing work and a static outlined marker for permission requests, with a text status. Use sentence case and the single-character ellipsis. On touch screens, context menus are bottom sheets with 44 px rows.
+
 - The left sidebar lists projects, Quick Sessions, active sessions, and archived sessions. Opening an archived chat shows its transcript with a restore action. `Ctrl+B` collapses it. Session deletion uses an in-app confirmation dialog. Archive, restore, and deletion (including archived-session cleanup) act on linked conversations in their original profiles through Codex App Server and compatible Claude Code ACP versions. Claude adapters that advertise the AIR archive extension use its archived-title convention. Antigravity archive and restore retain the native conversation. Deletion uses exact linked UUIDs in the recorded profile and checks which conversations remain. Other harnesses without supported lifecycle operations keep their own histories and the UI reports this.
 - The project picker removes a folder from recents with `DELETE /api/projects/{id}/recent`. Reopening the folder restores its original project and transcripts. Connected browsers receive session and project changes and reconcile their lists on reconnect. Navigation, scroll position and unsent input belong to each browser.
 - A session's context menu offers **Export JSON**, **Export Markdown**, and **Copy Session ID**. The JSON export includes the transcript, trajectories, and chat images. Pasting a session ID into the composer displays the referenced session's title while the message retains the raw ID. Clicking the reference in the timeline opens that session. The switch's `session_read` tool allows transcript reads when the user shares an ID in the requesting chat. `trajectory_read` stays scoped to the requesting session.
@@ -411,17 +446,13 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 - The composer and dialogs fit the visible viewport as the mobile keyboard opens. Focused text fields scroll into view when the keyboard covers them.
 - The authenticated startup response includes the initial project and chat snapshot. Recent chats can display an in-memory transcript during revalidation. The composer shows a pending send immediately while workspace setup and routing finish.
 
-#### Native session import and progress monitoring
+#### Native session import
 
 `GET /api/import/sessions` discovers readable local transcripts in the built-in adapters' active profiles. It supports `adapter`, `profile=default|separate`, `q`, and `include_managed=true`. Codex uses rollout JSONL, Claude Code uses project JSONL, and Antigravity CLI uses readable trajectory logs and the workspace history index when present. Files over 64 MiB and sessions without a readable transcript are excluded. `GET /api/import/sessions/{adapter}/{native_id}/preview` returns recent messages and checks ACP's advertised fork capability without loading the source conversation.
 
 `POST /api/import/sessions` provisions the target with the normal workspace flow. The source reference in `native_session_imports` controls discovery and is never used for native lifecycle operations. The new session, message and trajectory rows, optional fork link, and source cursor are committed together. Forking uses ACP `session/fork` and rejects a returned source ID. Failures create a fresh context and add a chat notice. An imported Git-backed project chat always provisions a dedicated integration checkout.
 
 `GET/PUT /api/sessions/{id}/monitor` reads or saves opt-in monitor settings. `POST /api/sessions/{id}/monitor/refresh` queues a run immediately. The switch schedules a separate, read-only ACP client using the integration checkout, without a roster row, chat reply, routing chain, or worktree of its own. The default cooldown is 60 seconds and the default active-turn heartbeat is 300 seconds. Cancellation invalidates the monitor bridge caller before signalling ACP. Monitor preferences persist across server restarts and archives.
-
-The monitor's bridge allows session, trajectory, Sketchboard, memory and quota inspection plus `status_session_snapshot`, `status_page_read`, `status_page_publish`, and `status_alert_user`. Publish accepts portable relative paths with UTF-8 or base64 file contents, plus optional removals. It requires `index.html` and caps the full snapshot at 2 MiB. Revisions are staged privately, renamed into `<MH_DATA_DIR>/status-pages/<session_id>/rev_<n>/`, and then registered in SQLite. The switch retains the latest 50 revisions and reconciles unpublished or expired directories on startup. Accepted revisions and deduplicated alerts stream as `status_page.updated` and `status_page.alert`.
-
-`GET /api/sessions/{id}/status-page/revisions` returns the history. The `open` and `export` endpoints accept an optional `revision` query parameter. `open` issues a signed grant bound to the login, session, revision, and request authority. `/status-preview/{session_id}/{grant}/{*path}` serves only files in that revision with sandbox and content restrictions. The preview allows local styles, scripts, and relative assets. Its content policy blocks network connections, forms and nested frames. Export embeds text assets in HTML and uses ZIP for sites with binary assets. Status Page files count toward `GET /api/storage` and are removed when the session is deleted.
 
 ### 7.4 Build and versioning
 
@@ -485,22 +516,32 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
 
 ## 8. Scheduled Background Jobs and Push Approvals
 
+The Notifications settings group browser and desktop alerts separately from scheduled-job mobile push. The browser master preference preserves saved event choices. Mobile push status returns the enrollment time for the current signed-in device. `POST /api/job-push/test` sends only to that device and is independent of event subscriptions.
+
+Queued and quota-waiting runs expire at the catch-up deadline. Disabling a job cancels pending runs, and a malformed schedule is disabled independently of other jobs. Runs default to a 120-minute limit, with a separate approval timeout. A plan paused by an interruption preserves task and turn IDs and requires explicit retry or skip for an interrupted card. Snoozed approval and review reminders are checked against current state before delivery.
+
+Background tasks choose the newest advertised model in the configured small-model family, with built-in and harness-default fallbacks. Owner overrides are stored in SQLite, included in Settings backups, and take effect on the next background task. App config values provide defaults for installations with no saved override.
+
 [ADR 0002](adr/0002-scheduled-jobs-and-web-push.md) records the design decisions.
 
 ### 8.1 Job definitions
 
 - The owner creates a job in a project's **Jobs** panel or with the `/schedule` composer command (for example `/schedule weekly mon 03:00 @codex bump dependencies and run tests`). Jobs are stored in SQLite with the other project settings and can be changed through the authenticated API.
 - A job records:
-  - a cron-style schedule and an explicit IANA time zone (the browser's zone at creation by default);
+  - a five-field cron schedule, an explicit IANA time zone (the browser's zone by default), and a structured schedule descriptor when the cron can be represented as hourly, daily, weekdays, weekly, or monthly;
   - a target, either a pinned session member or persona, or the orchestrator, which routes as usual;
   - the instruction;
   - an approval timeout (8 hours by default);
   - an optional `git fetch` with fast-forward of the base branch;
   - an optional draft PR.
-- Only schedules can trigger a job in this version. There are no GitHub or webhook triggers.
+- The authenticated owner can queue a manual run with `POST /api/projects/{id}/jobs/{job_id}/run`. Manual runs can run a paused job, respect quota and active-run limits, and leave the next scheduled occurrence intact.
+- `POST /api/jobs/schedule-preview` validates the schedule and returns its description and next three occurrences. Existing custom cron schedules open in Advanced options.
+- Project chats expose `job_list`, `job_get`, `job_create`, `job_update`, `job_delete`, `job_run_now`, and `job_cancel_run` according to the member's active tool scope. Creation and substantive edits are inactive proposals until an authenticated owner approves their chat card. Agent requests to run immediately also require approval. `POST /api/sessions/{id}/job-actions/{action_id}/decision` accepts one owner decision for the originating session, and edits and run requests check the job generation at approval time.
 - The job's time zone affects only when it runs. It is separate from the proxy-matched prompt `<client_time_zone>` and worker `TZ` ([Proxy-matched prompt and worker timezones](REMOTE.md#proxy-matched-prompt-and-worker-timezones)).
 
 ### 8.2 Run lifecycle
+
+The owner can cancel an active run through `POST /api/projects/{id}/jobs/{job_id}/runs/{run_id}/cancel`. Cancellation fences the launch and signals any associated session. Its workspace stays available for review.
 
 1. **Due check.** If the previous run of the same job is still active or awaiting review, the new run is skipped, the skip is recorded, and the `skipped` event is sent.
 2. **Quota reserve.** The run starts only while every adapter it needs has remaining quota above the owner's per-adapter reserve, using the live probes and shared pools from §5.1. Otherwise it waits until the next quota window resets, then checks again.
@@ -531,6 +572,8 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 
 ## 9. Sketchboard Plan Execution
 
+The board estimates agent card geometry from title, body, and checklist content. Explicit dimensions lock the size until an owner chooses **Fit to content**. Batches use a saved activity anchor and dependency-aware placement. The mutation response includes final geometry for changed cards. Preview highlights the selected execution order and excludes completed cards. It opens as a side panel on desktop and a bottom sheet on mobile. `sketchboard.plan_updated` broadcasts run and task state changes to clients.
+
 [ADR 0003](adr/0003-sketchboard-plan-execution.md) records the design decisions.
 
 ### 9.1 Plan model
@@ -542,6 +585,8 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 - **Statuses.** Card statuses gain `running` and `failed`, alongside `draft`, `agreed`, `blocked` and `done`.
 
 ### 9.2 Starting a run
+
+The browser shows plan execution after the user enables **Run Sketchboard cards as a plan** in **Settings → Application → Experimental**. The preference defaults to off and is stored in that browser. Starting or resuming a plan still needs the existing explicit confirmation.
 
 1. **Run plan** on a group card or selection opens a preview listing:
    - the tasks in dependency order;

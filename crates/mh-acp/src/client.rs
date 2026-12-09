@@ -623,18 +623,6 @@ impl AcpClient {
         Ok(())
     }
 
-    pub(crate) async fn apply_monitor_read_only_mode(&self) -> Result<(), AcpError> {
-        if self.is_agy {
-            self.apply_approval_mode(
-                "antigravity_native",
-                PermissionPolicy::RequireApproval,
-                true,
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
     pub async fn current_model_and_effort(&self) -> (Option<String>, Option<String>) {
         let options = self.config_options.read().await;
         let model = find_option_by_category_or_id(&options, &["model"], &["model"]);
@@ -880,7 +868,7 @@ impl AcpClient {
             .join("\n")
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
+    pub(crate) async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
         // Apply setter results on the reader so a later notification cannot be
         // overwritten by an earlier response handled on a different task.
         let config_change = if method == "session/set_config_option"

@@ -14,7 +14,6 @@ const WebShellPane = lazy(() => loadWebShell().then((m) => ({ default: m.WebShel
 const loadSideChats = () => import("../chat/SideChatPane");
 const SideChatPane = lazy(() => loadSideChats().then((m) => ({ default: m.SideChatPane })));
 const SideChatsMenu = lazy(() => loadSideChats().then((m) => ({ default: m.SideChatsMenu })));
-const StatusPagePane = lazy(() => import("../status/StatusPagePane").then((m) => ({ default: m.StatusPagePane })));
 
 const warmTerminal = () => { void loadWebShell().then((m) => m.preloadTerminal()).catch(() => undefined); };
 const TAB_ICONS = { diff: GitMerge, session: MessageSquare, draft: MessageSquare, file: FileCode2, port: Globe, shell: Terminal, whiteboard: LayoutTemplate, side: MessageCircle, status: Activity };
@@ -157,12 +156,7 @@ export function WorkspaceTabs({ children, navigation }: {
     toggleSidebar: state.toggleSidebar,
   })));
   const active = tabs.find(({ id }) => id === activeId);
-  const statusSessionId = activeSession?.side_chat_parent_id ? undefined : activeSession?.id;
-  const monitor = useAppStore((state) => statusSessionId ? state.monitors[statusSessionId] : undefined);
-  const openStatus = () => useAppStore.getState().openStatusTab(true);
-  const monitorDot = monitor?.config.enabled && monitor.phase !== "paused"
-    ? <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${monitor.phase === "updating" ? "bg-warn animate-pulse" : monitor.phase === "error" ? "bg-neg" : "bg-pos"}`} />
-    : null;
+
   const [portRefresh, setPortRefresh] = useState<{ id: string; request: number } | null>(null);
   const [wideViewport, setWideViewport] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
   const [compactHeader, setCompactHeader] = useState(() => (typeof window !== "undefined" ? window.innerWidth < 640 : false));
@@ -171,6 +165,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const selectedTab = useRef<HTMLButtonElement>(null);
+  const tabStrip = useRef<HTMLElement>(null);
   useEffect(() => {
     const onResize = () => {
       const compact = window.innerWidth < 640;
@@ -199,26 +194,42 @@ export function WorkspaceTabs({ children, navigation }: {
     };
   }, [mobileActionsOpen]);
   useEffect(() => {
-    const tab = selectedTab.current;
-    const strip = tab?.closest("nav");
-    if (!tab || !strip) return;
-    const visible = strip.getBoundingClientRect();
-    const bounds = tab.getBoundingClientRect();
-    const dx = bounds.left < visible.left ? bounds.left - visible.left : Math.max(0, bounds.right - visible.right);
-    if (dx) strip.scrollLeft += dx;
-  }, [active?.id]);
+    const strip = tabStrip.current;
+    if (!strip) return;
+    const update = () => {
+      strip.dataset.fadeStart = String(strip.scrollLeft > 1);
+      strip.dataset.fadeEnd = String(strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1);
+    };
+    const revealSelected = () => {
+      const tab = selectedTab.current;
+      if (tab) {
+        const visible = strip.getBoundingClientRect();
+        const bounds = tab.getBoundingClientRect();
+        const left = visible.left + (strip.scrollLeft > 1 ? 12 : 0);
+        const right = visible.right - (strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1 ? 12 : 0);
+        const dx = bounds.left < left ? bounds.left - left : Math.max(0, bounds.right - right);
+        if (dx) strip.scrollLeft += dx;
+      }
+      update();
+    };
+    revealSelected();
+    strip.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(revealSelected);
+    observer?.observe(strip);
+    return () => { strip.removeEventListener("scroll", update); observer?.disconnect(); };
+  }, [active?.id, tabs.length]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
   const availableUpdate = useAppStore((state) => state.availableUpdate);
   const showWhiteboardButton = activeProjectId != null || activeSession != null;
   const whiteboardCardCount = activeWhiteboard?.node_count ?? whiteboards[0]?.node_count ?? 0;
   const splitTab = tabs.find((tab) => tab.id === splitWorkspaceTabId);
   const showExternalSplit = chatVisible && wideViewport && splitTab != null
-    && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff" || splitTab.kind === "status") && splitTab.sessionId === activeSession?.id;
+    && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff") && splitTab.sessionId === activeSession?.id;
   const showBoardSplit = chatVisible && whiteboardSplitOpen && wideViewport && showWhiteboardButton;
   const showSplit = showExternalSplit || showBoardSplit;
   useEffect(() => {
     if (wideViewport || !chatVisible) return;
-    if (splitTab && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff" || splitTab.kind === "status") && splitTab.sessionId === activeSession?.id) {
+    if (splitTab && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff") && splitTab.sessionId === activeSession?.id) {
       setWorkspaceSplit(null);
       void activateTab(splitTab.id);
     } else if (whiteboardSplitOpen && showWhiteboardButton) {
@@ -251,11 +262,11 @@ export function WorkspaceTabs({ children, navigation }: {
 
   const returnToSessionChat = () => {
     if (!active) return;
-    if (active.kind === "shell" || active.kind === "side" || active.kind === "diff" || active.kind === "status") void returnToChat(active);
+    if (active.kind === "shell" || active.kind === "side" || active.kind === "diff") void returnToChat(active);
     else if (activeSession) void useAppStore.getState().openSessionTab(activeSession.id);
     else useAppStore.getState().startSessionDraft();
   };
-  const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard" || active?.kind === "status";
+  const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard";
   const hasFoldedMobileActions = Boolean(
     availableUpdate ||
     (chatVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
@@ -270,7 +281,7 @@ export function WorkspaceTabs({ children, navigation }: {
           <PanelLeftOpen className="h-4 w-4" />
         </button>
       )}
-      <nav aria-label="Open tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
+      <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
           <h2 className="shrink-0 truncate px-2 text-xs font-medium text-ink-muted">
             {pendingTitle ?? activeSession?.title ?? projectName ?? "Quick Sessions"}
@@ -316,7 +327,7 @@ export function WorkspaceTabs({ children, navigation }: {
           {chatVisible && <>
             {orchestrator && !sessionLoading && (
               <span title={`Orchestrator @${orchestrator.handle}`}
-                className="hidden items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn lg:inline-flex">
+                className="hidden items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn lg:inline-flex">
                 <Crown className="h-3 w-3" />@{orchestrator.handle}
               </span>
             )}
@@ -336,7 +347,7 @@ export function WorkspaceTabs({ children, navigation }: {
             {projectName && (
               <button type="button" aria-label="Memory" title="Project Memory" className={actionClass} onClick={() => setMemoryModalOpen(true)}>
                 <Brain className="h-3.5 w-3.5" /><span className="hidden md:inline">Memory</span>
-                {memoryCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{memoryCount}</span>}
+                {memoryCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{memoryCount}</span>}
               </button>
             )}
             {showWhiteboardButton && (
@@ -344,12 +355,7 @@ export function WorkspaceTabs({ children, navigation }: {
                 className={`${actionClass} ${showBoardSplit ? "bg-brand-soft text-brand-ink" : ""}`}
                 onClick={() => void toggleWhiteboardWorkspace()}>
                 <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
-                {whiteboardCardCount > 0 && <span className="hidden font-mono text-[10px] text-ink-muted lg:inline">{whiteboardCardCount}</span>}
-              </button>
-            )}
-            {statusSessionId && !sessionLoading && (
-              <button type="button" className={actionClass} aria-label="Status Page" title="Status Page" onClick={openStatus}>
-                <Activity className="h-3.5 w-3.5" /><span className="hidden md:inline">Status Page</span>{monitorDot}
+                {whiteboardCardCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{whiteboardCardCount}</span>}
               </button>
             )}
           </>}
@@ -425,11 +431,11 @@ export function WorkspaceTabs({ children, navigation }: {
               role="region"
               aria-label="Workspace actions menu"
               data-header-menu=""
-              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-[10px] border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
+              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
               {chatVisible && <>
                 {orchestrator && !sessionLoading && (
-                  <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] text-ink-muted">
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-ink-muted">
                     <span className="flex items-center gap-1.5 text-warn"><Crown className="h-3 w-3" />@{orchestrator.handle}</span>
                     <span>Orchestrator</span>
                   </div>
@@ -442,7 +448,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); setDiffModalOpen(true); }}
                   >
                     <span className="flex items-center gap-2 font-medium"><GitMerge className="h-3.5 w-3.5" />{activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}</span>
-                    <span className="font-mono text-[11px]">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
+                    <span className="font-mono text-xs">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
                   </button>
                 )}
                 {activeSession && activeSession.archived_at == null && !sessionLoading && (
@@ -463,7 +469,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); setMemoryModalOpen(true); }}
                   >
                     <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5" />Memory</span>
-                    {memoryCount > 0 && <span className="font-mono text-[11px] text-ink-muted">{memoryCount}</span>}
+                    {memoryCount > 0 && <span className="font-mono text-xs text-ink-muted">{memoryCount}</span>}
                   </button>
                 )}
                 {showWhiteboardButton && (
@@ -475,14 +481,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); void toggleWhiteboardWorkspace(); }}
                   >
                     <span className="flex items-center gap-2"><LayoutTemplate className="h-3.5 w-3.5" />Sketchboard</span>
-                    {whiteboardCardCount > 0 && <span className="font-mono text-[11px] text-ink-muted">{whiteboardCardCount}</span>}
-                  </button>
-                )}
-                {statusSessionId && !sessionLoading && (
-                  <button type="button" aria-label="Status Page"
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
-                    onClick={() => { setMobileActionsOpen(false); openStatus(); }}>
-                    <span className="flex items-center gap-2"><Activity className="h-3.5 w-3.5" />Status Page</span>{monitorDot}
+                    {whiteboardCardCount > 0 && <span className="font-mono text-xs text-ink-muted">{whiteboardCardCount}</span>}
                   </button>
                 )}
                 {activeSession && !sessionLoading && (
@@ -573,7 +572,7 @@ export function WorkspaceTabs({ children, navigation }: {
       return (
         <section key={tab.id} hidden={!visible} style={docked ? { width: `${whiteboardSplitWidthPct}%` } : undefined}
           className={docked ? "flex min-h-0 min-w-[320px] shrink-0 flex-col border-l border-line" : visible ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-          {docked && tab.kind !== "status" && <div className="flex items-center justify-between gap-2 border-b border-line px-2 py-1">
+          {docked && <div className="flex items-center justify-between gap-2 border-b border-line px-2 py-1">
             <span className="min-w-0 truncate text-xs text-ink-soft">{tab.title}{tab.kind === "file" && tab.dirty ? " •" : ""}</span>
             <div className="flex shrink-0 gap-1">
               <button type="button" className={actionClass} onClick={() => { setWorkspaceSplit(null); void activateTab(tab.id); }}>Full tab</button>
@@ -585,15 +584,6 @@ export function WorkspaceTabs({ children, navigation }: {
             <Suspense fallback={<p className="p-3 text-xs">Loading review…</p>}><DockedDiffReview docked visible={visible} onClose={() => closeTab(tab.id)} /></Suspense>}
           {tab.kind === "file" && <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading preview…</p>}>
             <FilePreview sessionId={tab.sessionId} projectId={tab.projectId} path={tab.path} location={tab.location} />
-          </Suspense>}
-          {tab.kind === "status" && <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading Status Page…</p>}>
-            <StatusPagePane sessionId={tab.sessionId} visible={visible} docked={docked}
-              editable={activeSession?.id === tab.sessionId && activeSession.archived_at == null}
-              onSplit={wideViewport ? () => {
-                if (docked) { setWorkspaceSplit(null); void activateTab(tab.id); }
-                else setWorkspaceSplit(tab.id);
-              } : undefined}
-              onClose={() => closeTab(tab.id)} />
           </Suspense>}
           {tab.kind === "whiteboard" && (
             <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading Sketchboard…</div>}>

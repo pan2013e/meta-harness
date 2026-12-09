@@ -1,3 +1,4 @@
+import { InlineImage } from "../common/InlineImage";
 import { parseScheduleCommand } from "../../scheduleCommand";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
@@ -32,6 +33,7 @@ import type {
 } from "../../types/api";
 import { HarnessAvatar, QuotaSnapshotSummary } from "../common/Badges";
 import { HelpBubble } from "../common/HelpBubble";
+import { Tooltip } from "../common/Tooltip";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { markdownSketchboardLink } from "../../sketchboardLinks";
 import { selectionRangeWithin } from "../../desktop";
@@ -766,7 +768,8 @@ export const Composer = memo(function Composer({
   const contextSegments = useMemo(() => activeContextBreakdown ? contextUsageSegments(activeContextBreakdown, draftTokens) : [], [activeContextBreakdown, draftTokens]);
   const estimatedContextTotal = contextSegments.reduce((sum, segment) => sum + segment.tokens, 0);
   const contextTotalWithDraft = reportedUsage ? activeContextBreakdown.used_tokens + draftTokens : estimatedContextTotal;
-  const contextPct = Math.min(100, (contextTotalWithDraft / contextWindow) * 100);
+  const remainingContext = Math.max(0, 100 - (contextTotalWithDraft / contextWindow) * 100);
+  const contextLeft = formatPercent(Math.floor(remainingContext));
   const quotaIds = [...new Set(recipients.map((member) => member.adapter_id))];
   const reportedRemaining = quotaIds.map((id) => quotaRemaining(quotas[id])).filter((value): value is number => value !== null);
   const remainingQuota = reportedRemaining.length ? Math.min(...reportedRemaining) : null;
@@ -955,8 +958,8 @@ export const Composer = memo(function Composer({
       <div className="relative mx-auto max-w-[52rem] @container">
         {/* Autocomplete Dropdown (@mentions or /slash commands) */}
         {candidates.length > 0 && (
-          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
-            <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
+          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
+            <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
               Route target<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
             {candidates.map((c, idx) => (
@@ -978,10 +981,10 @@ export const Composer = memo(function Composer({
                     @{c.handle}
                   </span>
                 </span>
-                <span className="flex items-center gap-1.5 text-[11px] text-ink-muted shrink-0">
+                <span className="flex items-center gap-1.5 text-xs text-ink-muted shrink-0">
                   <span className="truncate max-w-[100px]">{c.desc}</span>
                   {c.pctLabel && (
-                    <span className="px-1.5 py-0.2 rounded bg-inset border border-line font-mono text-[10px]">
+                    <span className="px-1.5 py-0.2 rounded bg-inset border border-line font-mono text-2xs">
                       {c.pctLabel}
                     </span>
                   )}
@@ -992,8 +995,8 @@ export const Composer = memo(function Composer({
         )}
 
         {slashCandidates.length > 0 && (
-          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 max-w-full overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-1 shadow-xl">
-            <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
+          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 max-w-full overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
+            <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
               Commands &amp; Skills<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
             {slashCandidates.map((item, idx) => (
@@ -1020,13 +1023,13 @@ export const Composer = memo(function Composer({
                 >
                   /{item.command}
                 </span>
-                <span className="text-[11px] text-ink-muted truncate">{item.desc}</span>
+                <span className="text-xs text-ink-muted truncate">{item.desc}</span>
               </button>
             ))}
           </div>
         )}
 
-        <div className="composer-field space-y-2 rounded-[10px] border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand/60">
+        <div className="composer-field space-y-2 border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand/60">
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
               {quotes.map((quote, index) => quote.href ? (
@@ -1039,7 +1042,7 @@ export const Composer = memo(function Composer({
                 </span>
               ) : (
                 <figure key={quote.id} className="min-w-0 rounded-md border border-l-2 border-line border-l-brand/65 bg-elevated/60 px-3 py-2">
-                  <figcaption className="flex items-center gap-1.5 text-[11px] font-semibold text-ink-soft">
+                  <figcaption className="flex items-center gap-1.5 text-xs font-semibold text-ink-soft">
                     <Quote aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
                     <span className="min-w-0 flex-1 truncate">Quoted from {quote.author === "You" ? "you" : quote.author}</span>
                     <button type="button" aria-label={`Remove quote ${index + 1} from ${quote.author}`} title="Remove quote"
@@ -1057,7 +1060,7 @@ export const Composer = memo(function Composer({
               ))}
             </section>
           )}
-          {fileQuery !== null && fileHints.length > 0 && <div className="max-h-36 overflow-y-auto rounded border border-line bg-elevated p-1" aria-label="Workspace file suggestions">
+          {fileQuery !== null && fileHints.length > 0 && <div className="max-h-36 overflow-y-auto rounded-menu border border-line bg-elevated p-1" aria-label="Workspace file suggestions">
             {fileHints.map((path) => <button key={path} type="button" className="block w-full truncate rounded px-2 py-1 text-left font-mono text-xs hover:bg-hover"
               onClick={() => {
                 if (!fileMatch) return;
@@ -1163,7 +1166,10 @@ export const Composer = memo(function Composer({
             <div className="flex flex-wrap gap-2" aria-label="Attachments">
               {images.map(({ file, url }, index) => (
                 <div key={url} className="relative rounded-md border border-line bg-inset">
-                  {IMAGE_TYPES.includes(file.type) ? <img src={url} alt={file.name || `Image ${index + 1}`} className="h-16 w-20 rounded-md object-contain" />
+                  {IMAGE_TYPES.includes(file.type) ? <InlineImage index={images.slice(0, index).filter(item => IMAGE_TYPES.includes(item.file.type)).length}
+                    images={images.filter(item => IMAGE_TYPES.includes(item.file.type)).map((item, position) => ({
+                      src: item.url, name: item.file.name || `Image ${position + 1}`, bytes: item.file.size,
+                    }))} className="h-16 w-20 rounded-md object-contain" />
                     : <span className="block max-w-52 truncate px-2 py-2 pr-7 text-xs" title={file.name}>{file.name}</span>}
                   <button type="button" aria-label={IMAGE_TYPES.includes(file.type) ? `Remove image ${index + 1}` : `Remove ${file.name}`} disabled={sending}
                     className="absolute right-0.5 top-0.5 rounded bg-app/90 p-1 text-ink hover:bg-hover"
@@ -1179,7 +1185,7 @@ export const Composer = memo(function Composer({
           )}
 
           <div className="composer-toolbar relative flex flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-line pt-2">
-            <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-[11px]">
+            <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-xs">
               {(availableMembers.length > 0 || (sideChat && sideChatAgent && sideChatAgent.choices.length > 0)) && (
                 <div className="@min-[48rem]:relative">
                   <button
@@ -1238,7 +1244,7 @@ export const Composer = memo(function Composer({
                             modelButtonRef.current?.focus();
                           }
                         }}
-                        className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-full rounded-[10px] border border-line-strong bg-panel text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none"
+                        className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-full rounded-menu border border-line-strong bg-panel text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none"
                       >
                         {sideChat && sideChatAgent && sideChatAgent.choices.length > 0 && (
                           <div className="border-b border-line px-3 pt-3 pb-2.5">
@@ -1258,7 +1264,7 @@ export const Composer = memo(function Composer({
                                     aria-pressed={active}
                                     disabled={sideChatAgent.disabled}
                                     onClick={() => { if (!active) void sideChatAgent.onSwitch(member.handle); }}
-                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] transition-colors disabled:opacity-50 ${
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors disabled:opacity-50 ${
                                       active
                                         ? "border-brand/50 bg-brand-soft font-medium text-brand-ink"
                                         : "border-line bg-inset text-ink-soft hover:bg-hover hover:text-ink"
@@ -1277,7 +1283,7 @@ export const Composer = memo(function Composer({
                             <div className="flex items-center justify-between gap-3 px-3 pt-3 pb-2">
                               <span className="font-semibold text-ink">Model</span>
                               {recipients.length === 1 && !(sideChat && sideChatAgent && sideChatAgent.choices.length > 0) && (
-                                <span className="truncate font-mono text-[11px] text-ink-muted">
+                                <span className="truncate font-mono text-xs text-ink-muted">
                                   @{recipient.handle}
                                 </span>
                               )}
@@ -1373,7 +1379,7 @@ export const Composer = memo(function Composer({
                                     className="mt-1.5 block h-5 w-full cursor-pointer rounded accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
                                   />
                                   {openModelDraft.effort && (
-                                    <button type="button" className="text-[10px] text-ink-muted hover:text-brand-ink"
+                                    <button type="button" className="text-2xs text-ink-muted hover:text-brand-ink"
                                       onClick={() => editModelSettings({ ...openModelDraft, effort: null })}>
                                       Reset to default
                                     </button>
@@ -1407,8 +1413,8 @@ export const Composer = memo(function Composer({
                   const rect = anchor.getBoundingClientRect();
                   options.openMenu({ anchor, x: rect.left, y: rect.top }, [
                     ...(sideChat ? [] : [{ label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) }]),
-                    ...(quotaIds.length ? [{ label: "Subscription usage", icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
-                    ...(activeContextBreakdown ? [{ label: "Context · " + formatPercent(contextPct), icon: Gauge, action: () => setContextOpen(true) }] : []),
+                    ...(quotaIds.length ? [{ label: remainingQuota === null ? "Plan usage unavailable" : `Plan ${formatPercent(remainingQuota)} left`, icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
+                    ...(activeContextBreakdown ? [{ label: `Context ${contextLeft} left · ${formatCompactTokens(contextTotalWithDraft)} used`, icon: Gauge, action: () => setContextOpen(true) }] : []),
                   ]);
                 }}><SlidersHorizontal size={17} /></button>
 
@@ -1416,7 +1422,7 @@ export const Composer = memo(function Composer({
               {sideChat && (
                 <span
                   title="Read-only workspace"
-                  className="inline-flex h-7 shrink-0 items-center rounded-md border border-line bg-inset px-2 text-[11px] font-medium text-ink-muted"
+                  className="inline-flex h-7 shrink-0 items-center rounded-md border border-line bg-inset px-2 text-xs font-medium text-ink-muted"
                 >
                   Read-only
                 </span>
@@ -1446,8 +1452,8 @@ export const Composer = memo(function Composer({
                       className="fixed inset-0 z-20"
                       onClick={() => setPermOpen(false)}
                     />
-                    <div className="absolute bottom-full left-0 mb-1.5 w-60 max-w-full rounded-[10px] border border-line-strong bg-panel shadow-xl p-1 z-30 space-y-0.5 text-xs whitespace-normal @min-[48rem]:max-w-none">
-                      <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider font-semibold text-ink-muted">
+                    <div className="absolute bottom-full left-0 mb-1.5 w-60 max-w-full rounded-menu border border-line-strong bg-panel shadow-xl p-1 z-30 space-y-0.5 text-xs whitespace-normal @min-[48rem]:max-w-none">
+                      <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
                         Approval Mode
                       </div>
                       {APPROVAL_MODES.map(({ value, label, description, Icon, color }) => (
@@ -1471,7 +1477,7 @@ export const Composer = memo(function Composer({
                               <Check className="w-3 h-3 text-brand-ink" />
                             )}
                           </div>
-                          <div className="text-[10.5px] text-ink-muted">{description}</div>
+                          <div className="text-xs text-ink-muted">{description}</div>
                         </button>
                       ))}
                     </div>
@@ -1484,33 +1490,34 @@ export const Composer = memo(function Composer({
             <div className="composer-actions ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 whitespace-nowrap">
               {quotaIds.length > 0 && (
                 <div className="composer-secondary @min-[48rem]:relative">
+                  <Tooltip className="composer-meter" text="Subscription plan remaining for the active harnesses">
                   <button
                     type="button"
                     aria-label={remainingQuota === null ? "Subscription usage" : `Subscription usage: ${formatPercent(remainingQuota)} remaining`}
                     aria-expanded={quotaOpen}
-                    title={remainingQuota === null ? "Subscription usage unavailable" : `${formatPercent(remainingQuota)} of subscription remaining`}
                     onClick={() => {
                       const next = !quotaOpen;
                       closeAllMenus();
                       setQuotaOpen(next);
                     }}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-[11px] text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-xs text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
                   >
                     {remainingQuota === null
                       ? <CircleGauge className="h-[15px] w-[15px]" />
-                      : <ContextRing pct={remainingQuota} accent="var(--mh-pos)" mode="remaining" />}
-                    <span>{remainingQuota === null ? "—" : formatPercent(remainingQuota)}</span>
+                      : <ContextRing pct={remainingQuota} />}
+                    <span>{remainingQuota === null ? "Plan —" : `Plan ${formatPercent(remainingQuota)} left`}</span>
                   </button>
+                  </Tooltip>
                   {quotaOpen && (
                     <>
                       <div className="fixed inset-0 z-20" onClick={closeAllMenus} />
-                      <div className="absolute bottom-full right-0 z-30 mb-2 w-64 max-w-full max-h-64 space-y-3 overflow-y-auto rounded-[10px] border border-line-strong bg-panel p-3 text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none">
+                      <div className="absolute bottom-full right-0 z-30 mb-2 w-64 max-w-full max-h-64 space-y-3 overflow-y-auto rounded-menu border border-line-strong bg-panel p-3 text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none">
                         <h3 className="font-semibold text-ink">Subscription usage</h3>
                         {quotaIds.map((id) => (
                           <div key={id} className="space-y-1.5">
                             <p className="font-medium text-ink-soft">{adapters[id]?.display_name ?? id}</p>
                             {quotas[id] ? <QuotaSnapshotSummary quota={quotas[id]} compact /> : (
-                              <p className="text-[10px] text-ink-muted">Usage unavailable</p>
+                              <p className="text-2xs text-ink-muted">Usage unavailable</p>
                             )}
                           </div>
                         ))}
@@ -1522,6 +1529,7 @@ export const Composer = memo(function Composer({
               {/* Context Usage Ring & Composition Popover (anchored inward right-0) */}
               {activeContextBreakdown && (
                 <div className="composer-secondary @min-[48rem]:relative">
+                  <Tooltip className="composer-meter" text="Space left in the model’s context window">
                   <button
                     type="button"
                     aria-label="Context usage"
@@ -1531,13 +1539,12 @@ export const Composer = memo(function Composer({
                       closeAllMenus();
                       setContextOpen(next);
                     }}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-[11px] text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-xs text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
                   >
-                    <ContextRing pct={contextPct} />
-                    <span>
-                      {formatPercent(contextPct)} · {formatCompactTokens(contextTotalWithDraft)}
-                    </span>
+                    <ContextRing pct={remainingContext} />
+                    <span>Context {contextLeft} left · {formatCompactTokens(contextTotalWithDraft)} used</span>
                   </button>
+                  </Tooltip>
 
                   {contextOpen && (
                     <>
@@ -1545,7 +1552,7 @@ export const Composer = memo(function Composer({
                         className="fixed inset-0 z-20"
                         onClick={() => setContextOpen(false)}
                       />
-                      <div className="absolute bottom-full right-0 mb-2 w-80 max-w-full rounded-[10px] border border-line-strong bg-panel shadow-xl p-3.5 z-30 space-y-3 text-xs whitespace-normal @min-[48rem]:max-w-none">
+                      <div className="absolute bottom-full right-0 mb-2 w-80 max-w-full rounded-menu border border-line-strong bg-panel shadow-xl p-3.5 z-30 space-y-3 text-xs whitespace-normal @min-[48rem]:max-w-none">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 font-semibold text-ink">
                             <Gauge className="w-3.5 h-3.5 text-brand-ink" />
@@ -1557,7 +1564,7 @@ export const Composer = memo(function Composer({
                               )}
                             </HelpBubble>
                           </div>
-                          <span className="font-mono text-[10.5px] text-ink-muted">
+                          <span className="font-mono text-xs text-ink-muted">
                             {formatCompactTokens(reportedUsage ? activeContextBreakdown.used_tokens : contextTotalWithDraft)} /{" "}
                             {formatCompactTokens(contextWindow)}
                           </span>
@@ -1570,7 +1577,7 @@ export const Composer = memo(function Composer({
                                 key={m.handle}
                                 type="button"
                                 onClick={() => setContextMemberHandle(m.handle)}
-                                className={`px-2 py-0.5 rounded-md font-mono text-[10.5px] border ${
+                                className={`px-2 py-0.5 rounded-md font-mono text-xs border ${
                                   activeContextBreakdown.handle === m.handle
                                     ? "bg-brand-soft border-brand/40 text-brand-ink"
                                     : "bg-inset border-line text-ink-muted hover:text-ink"
@@ -1629,7 +1636,7 @@ export const Composer = memo(function Composer({
               >
                 {sending ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <Send aria-hidden="true" className="h-3.5 w-3.5" />}
                 <span className="max-sm:hidden">{sending ? "Sending…" : "Send"}</span>
-                <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-[10px] opacity-80 font-mono">
+                <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-2xs opacity-80 font-mono">
                   <CornerDownLeft className="w-2.5 h-2.5" />
                 </kbd>
               </button>
@@ -1641,22 +1648,12 @@ export const Composer = memo(function Composer({
   );
 });
 
-function ContextRing({
-  pct,
-  accent = "var(--mh-brand)",
-  mode = "used",
-}: {
-  pct: number;
-  accent?: string;
-  mode?: "used" | "remaining";
-}) {
+function ContextRing({ pct }: { pct: number }) {
   const clamped = Math.max(0, Math.min(100, pct));
   const r = 5.5;
   const circ = 2 * Math.PI * r;
   const offset = circ - (clamped / 100) * circ;
-  const stroke = mode === "remaining"
-    ? (clamped > 50 ? accent : clamped > 15 ? "var(--mh-warn)" : "var(--mh-neg)")
-    : (clamped >= 85 ? "var(--mh-neg)" : clamped >= 60 ? "var(--mh-warn)" : accent);
+  const stroke = clamped > 50 ? "var(--mh-pos)" : clamped >= 20 ? "var(--mh-warn)" : "var(--mh-neg)";
   return (
     <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <circle
@@ -1689,26 +1686,26 @@ function contextUsageSegments(breakdown: MemberContextBreakdown, draftTokens: nu
     {
       label: "System & Persona",
       tokens: breakdown.system_and_persona_tokens,
-      color: "bg-indigo-500",
+      color: "bg-brand",
     },
     {
       label: "Memory & Telemetry",
       tokens: breakdown.memory_and_telemetry_tokens,
-      color: "bg-amber-500",
+      color: "bg-warn",
     },
     {
       label: "Chat History",
       tokens: breakdown.chat_history_tokens,
-      color: "bg-emerald-500",
+      color: "bg-pos",
     },
     {
       label: "Tool & Turn Output",
       tokens: breakdown.agent_and_tool_tokens,
-      color: "bg-sky-500",
+      color: "bg-skill",
     },
   ];
   if (breakdown.meta_harness_tokens) {
-    segments.splice(1, 0, { label: "Meta-Harness", tokens: breakdown.meta_harness_tokens, color: "bg-violet-400" });
+    segments.splice(1, 0, { label: "Meta-Harness", tokens: breakdown.meta_harness_tokens, color: "bg-ink-muted" });
   }
   if (breakdown.is_exact) {
     const remaining = breakdown.used_tokens - segments.reduce((sum, segment) => sum + segment.tokens, 0);
@@ -1751,7 +1748,7 @@ function ContextBreakdownBar({
         })}
       </div>
 
-      <div className="space-y-1 text-[11px]">
+      <div className="space-y-1 text-xs">
         {segments.map((s) => (
           <div key={s.label} className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2 text-ink-soft">

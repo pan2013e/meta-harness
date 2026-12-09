@@ -94,7 +94,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog label="Command palette" className="max-w-xl overflow-hidden rounded-[10px] border border-line-strong bg-panel shadow-2xl" onClose={onClose}>
+    <ModalDialog label="Command palette" className="max-w-xl overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl" onClose={onClose}>
       <div className="relative flex items-center border-b border-line bg-panel px-3">
         <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-ink-muted" />
         <input
@@ -140,7 +140,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
               {command.kbd ? (
                 <kbd className="mh-kbd shrink-0">{command.kbd}</kbd>
               ) : (
-                command.detail && <span className="shrink-0 text-[11px] text-ink-muted">{command.detail}</span>
+                command.detail && <span className="shrink-0 text-xs text-ink-muted">{command.detail}</span>
               )}
             </button>
           </li>

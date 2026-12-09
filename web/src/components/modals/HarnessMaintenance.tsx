@@ -135,7 +135,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
               {profile || hasSavedProfile ? "Sign in to separate profile" : "Create profile & sign in"}
             </button>
             {signInMenu && offersDeviceCode && (
-              <div className="absolute left-0 z-10 mt-1 w-max min-w-full space-y-0.5 rounded-lg border border-line bg-panel p-1 shadow-xl">
+              <div className="absolute left-0 z-10 mt-1 w-max min-w-full space-y-0.5 rounded-menu border border-line bg-panel p-1 shadow-xl">
                 <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
                   onClick={() => void start("sign_in")}>Sign in with browser</button>
                 <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
@@ -170,7 +170,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
             <p className="text-ink-soft">{operation.accepts_input
               ? "Finish Google sign-in, then paste the authorization code or the full Antigravity callback URL."
               : "Verifying sign-in…"}</p>
-          ) : output.trim() && <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-[11px] text-ink-soft">{output}</pre>}
+          ) : output.trim() && <pre className="max-h-36 overflow-auto whitespace-pre-wrap break-all text-xs text-ink-soft">{output}</pre>}
           {running && operation.accepts_input && (
             <div className="flex gap-2">
               <input

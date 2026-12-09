@@ -245,7 +245,7 @@ export function Select({
   };
 
   const activeOptionId = open && activeIndex >= 0 ? `${generatedId}-opt-${activeIndex}` : undefined;
-  const sizeClass = size === "sm" ? "h-7 px-2 text-[11.5px]" : "h-8 px-2.5 text-xs";
+  const sizeClass = size === "sm" ? "h-7 px-2 text-xs" : "h-8 px-2.5 text-xs";
 
   return (
     <>
@@ -404,11 +404,11 @@ export function Checkbox({
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         onChange={(event) => onChange(event.currentTarget.checked)}
-        className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer appearance-none rounded-[4px] opacity-0 disabled:cursor-not-allowed"
+        className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer appearance-none rounded-sm opacity-0 disabled:cursor-not-allowed"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none flex h-4 w-4 items-center justify-center rounded-[4px] border border-line-strong bg-inset text-transparent transition-colors peer-hover:border-ink-muted peer-checked:border-brand peer-checked:bg-brand peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-ink peer-disabled:opacity-45"
+        className="pointer-events-none flex h-4 w-4 items-center justify-center rounded-sm border border-line-strong bg-inset text-transparent transition-colors peer-hover:border-ink-muted peer-checked:border-brand peer-checked:bg-brand peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-ink peer-disabled:opacity-45"
       >
         <Check className="h-3 w-3" strokeWidth={3} />
       </span>
@@ -461,7 +461,7 @@ export function SearchInput({
         autoFocus={autoFocus}
         onKeyDown={onKeyDown}
         onChange={(event) => onChange(event.currentTarget.value)}
-        className={`mh-input pl-8 ${value ? "pr-7" : "pr-2.5"} ${size === "sm" ? "h-7 text-[11.5px]" : ""} ${inputClassName ?? ""}`}
+        className={`mh-input pl-8 ${value ? "pr-7" : "pr-2.5"} ${size === "sm" ? "h-7 text-xs" : ""} ${inputClassName ?? ""}`}
       />
       {value && (
         <button
@@ -482,6 +482,7 @@ export function SearchInput({
 
 export interface DisclosureProps {
   label: ReactNode;
+  ariaLabel?: string;
   defaultOpen?: boolean;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -493,6 +494,7 @@ export interface DisclosureProps {
 
 export function Disclosure({
   label,
+  ariaLabel,
   defaultOpen = false,
   open: controlledOpen,
   onOpenChange,
@@ -514,6 +516,7 @@ export function Disclosure({
     <div className={className}>
       <button
         type="button"
+        aria-label={ariaLabel}
         aria-expanded={isOpen}
         aria-controls={isOpen ? contentId : undefined}
         onClick={toggle}

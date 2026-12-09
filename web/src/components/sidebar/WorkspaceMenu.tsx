@@ -1,3 +1,5 @@
+import { Badge } from "../common/Badge";
+import { Button } from "../common/Button";
 import { useEffect, useRef, useState } from "react";
 import { ChevronsUpDown, CircleUserRound, LogOut, Settings2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -37,17 +39,22 @@ export function WorkspaceMenu() {
       <div className="min-h-0 space-y-3 overflow-auto overscroll-contain border-b border-line px-2.5 py-2.5">
         <h2 className="text-xs font-semibold text-ink-soft">Subscription usage</h2>
         {rows.length ? rows.map(q => <div key={q.adapter_id}>
-          <p className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 text-xs font-medium">
+          <p className="mb-1 flex flex-wrap items-baseline justify-between gap-2 text-sm font-medium">
             {adapters[q.adapter_id]?.display_name ?? probes.find(p => p.adapter_id === q.adapter_id)?.display_name ?? q.adapter_id}
-            {q.plan_label && <span className="font-normal text-ink-muted">{q.plan_label}</span>}
+            {q.plan_label && <Badge>{q.plan_label}</Badge>}
           </p>
           <QuotaSnapshotSummary compact quota={q} />
         </div>) : <p className="text-xs text-ink-muted">No usage reported yet.</p>}
+        {rows.length > 0 && <p className="text-xs text-ink-muted">Shows what’s left in each window</p>}
       </div>
-      <button ref={firstAction} className="workspace-menu-action" onClick={() => { setOpen(false); settings(true); }}><Settings2 size={16} />Settings</button>
-      {remote && <button className="workspace-menu-action" disabled={busy} onClick={() => {
-        setBusy(true); void api.logout().then(() => window.location.reload()).catch(e => { reportInAppError(e); setBusy(false); });
-      }}><LogOut size={16} />Log out</button>}
+      <Button ref={firstAction} variant="ghost" icon={Settings2} className="justify-start"
+        onClick={() => { setOpen(false); settings(true); }}>Settings</Button>
+      {remote && <div className="border-t border-line pt-1">
+        <Button variant="ghost" icon={LogOut} loading={busy} className="w-full justify-start hover:text-neg"
+          onClick={() => {
+            setBusy(true); void api.logout().then(() => window.location.reload()).catch(e => { reportInAppError(e); setBusy(false); });
+          }}>Log out</Button>
+      </div>}
     </div>}
     <button ref={trigger} aria-label="Usage and settings" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}
       className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover aria-expanded:bg-hover">

@@ -1,3 +1,5 @@
+import { IconButton } from "../common/IconButton";
+import { LongPressArea } from "../common/LongPressArea";
 import { Button } from "../common/Button";
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
 import { saveGeneratedFile } from "../common/FileDownload";
@@ -9,7 +11,9 @@ import {
   ArchiveRestore,
   Check,
   ChevronRight,
+  ChevronDown,
   ChevronsUpDown,
+  FileInput,
   Copy,
   Download,
   FolderGit2,
@@ -36,7 +40,7 @@ import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useProjectPush } from "../../projectPush";
 import type { Session } from "../../types/api";
-import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
+import { ContextMenu, contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 
 const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
 
@@ -111,6 +115,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const deleteDialog = useRef<HTMLDialogElement>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
+  const { openMenu: openNewChatMenu, contextMenu: newChatMenu } = useContextMenu("New chat options");
   const [contextMenu, setContextMenu] = useState<{
     sessionId: string;
     location: MenuLocation;
@@ -281,16 +286,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 </button>
               </>
             )}
-            <button
-              type="button"
-              disabled={pickingFolder}
-              aria-busy={pickingFolder || undefined}
-              onClick={() => void openProjectWithNativeOrModal()}
-              className="settings-button h-7 shrink-0 gap-1 px-2 text-xs"
-            >
-              {pickingFolder ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink motion-safe:animate-spin" /> : <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 text-brand-ink" />}
-              <span>Open</span>
-            </button>
+            <Button size="sm" icon={FolderOpen} loading={pickingFolder} onClick={() => void openProjectWithNativeOrModal()}>
+              Open
+            </Button>
           </div>
         </div>
 
@@ -419,6 +417,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         ? <Suspense fallback={<p role="status" className="p-3 text-xs text-ink-muted">Loading files…</p>}>
           <FileTreePane key={`${fileTarget.kind}:${fileTarget.id}`} target={fileTarget} onNavigate={onNavigate}
             filterRef={filterInput}
+            projectId={activeProject?.is_git_repo ? activeProject.id : undefined}
             writable={fileTarget.kind === "session" && !fileSession?.side_chat_parent_id && activeProject?.kind !== "ssh"}
             pull={activeProject?.is_git_repo && activeProject.kind !== "ssh"
               ? { pending: pullingProject, run: () => pullProject(activeProject.id) } : undefined}
@@ -438,28 +437,28 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             onChange={setSessionFilter}
             className="min-w-0 flex-1"
           />
-          <button
-            type="button"
-            title="New session"
-            onClick={() => { startSessionDraft(); onNavigate?.(); }}
-            className="settings-button h-7 shrink-0 gap-1 px-2 text-xs"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5 text-brand-ink" />
-            <span>New</span>
-          </button>
-          <button type="button" title="Import harness session" aria-label="Import harness session"
-            className="mh-btn-ghost h-7 shrink-0 px-2"
-            onClick={() => { useAppStore.getState().setImportModalOpen(true); onNavigate?.(); }}>
-            <Download className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button size="sm" icon={MessageSquarePlus}
+              onClick={() => { startSessionDraft(); onNavigate?.(); }}>New</Button>
+            <IconButton size="sm" icon={ChevronDown} label="New chat options" aria-haspopup="menu"
+              onClick={(event) => openNewChatMenu(contextMenuLocation(event, event.currentTarget), [
+                { label: "New chat", icon: MessageSquarePlus, action: () => { startSessionDraft(); onNavigate?.(); } },
+                { label: "Import harness session", icon: FileInput, action: () => {
+                  useAppStore.getState().setImportModalOpen(true);
+                  onNavigate?.();
+                }},
+              ])} />
+          </div>
+          {newChatMenu}
         </div>
         <div className="space-y-0.5">
           {activeSessions.map((s) => {
             const active = s.id === selectedSessionId;
             const isEditing = editingSessionId === s.id;
             return (
-              <div
+              <LongPressArea
                 key={s.id}
+                onHold={(location) => { if (!isEditing) setContextMenu({ sessionId: s.id, location }); }}
                 onClick={() => {
                   if (!isEditing) {
                     void selectSession(s.id);
@@ -510,7 +509,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     <MoreHorizontal className="w-3.5 h-3.5" />
                   </button>
                 )}
-              </div>
+              </LongPressArea>
             );
           })}
           {activeSessions.length === 0 && (

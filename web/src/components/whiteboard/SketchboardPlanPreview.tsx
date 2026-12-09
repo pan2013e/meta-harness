@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { SessionMember, SketchboardPlanControl, SketchboardPlanPreview as Preview, SketchboardPlanRun, SketchboardPlanSelection, WhiteboardDetail } from "../../types/api";
 import { Checkbox, Select } from "../common/FormControls";
 import { ModalDialog } from "../modals/ModalDialog";
 import { TurnActivityTimeline } from "../chat/TurnActivityTimeline";
 
-export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange }: { sessionId: string; board: WhiteboardDetail; members: SessionMember[]; onPlanChange: (plan: SketchboardPlanRun | null) => void }) {
+export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange, openRequest }: {
+  sessionId: string; board: WhiteboardDetail; members: SessionMember[];
+  onPlanChange: (plan: SketchboardPlanRun | null) => void;
+  openRequest: number;
+}) {
   const [plan, setPlan] = useState<SketchboardPlanRun | null>(null);
   useEffect(() => onPlanChange(plan), [plan, onPlanChange]);
   const [busy, setBusy] = useState(false);
@@ -14,6 +18,13 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const groups = board.document.nodes.filter(node => node.kind === "group");
   const [open, setOpen] = useState(false);
+  const previousOpenRequest = useRef(openRequest);
+  useEffect(() => {
+    if (previousOpenRequest.current !== openRequest) {
+      previousOpenRequest.current = openRequest;
+      if (plan?.status !== "running" && plan?.status !== "paused") setOpen(true);
+    }
+  }, [openRequest, plan?.status]);
   const [selection, setSelection] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState("");
@@ -74,8 +85,8 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
     estimatedByAdapter.set(adapter, (estimatedByAdapter.get(adapter) ?? 0) + task.estimated_input_tokens);
   }
   return (
-    <div className="border-b border-line px-3 py-1">
-      <button type="button" className="settings-button" disabled={active} onClick={() => setOpen(true)}>Preview plan</button>
+    <div className={`${plan?.board_id === board.id ? "" : "hidden sm:block "}border-b border-line px-3 py-1`}>
+      <button type="button" className="settings-button max-sm:hidden" disabled={active} onClick={() => setOpen(true)}>Preview plan</button>
       {plan?.board_id === board.id && (
         <div className="space-y-1 py-1 text-xs">
           <div className="flex flex-wrap items-center gap-2">

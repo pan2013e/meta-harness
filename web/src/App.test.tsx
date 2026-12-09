@@ -642,23 +642,25 @@ describe("Opening project folders", () => {
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     const pull = vi.spyOn(api, "gitPullProject").mockResolvedValueOnce({ message: "Updated main to its upstream." })
       .mockRejectedValueOnce(new Error("Set an upstream for main before pulling."));
+    vi.spyOn(api, "projectUpstream").mockResolvedValue({ upstream: { ahead: 0, behind: 2 } });
     vi.spyOn(api, "projectDirectory").mockResolvedValue({ entries: [] });
     render(<Sidebar />);
     expect(screen.queryByRole("button", { name: "Pull from upstream" })).toBeNull();
     const files = screen.getByRole("button", { name: "Files" });
     fireEvent.click(files);
-    const toolbarButton = await screen.findByRole<HTMLButtonElement>("button", { name: "Pull from upstream" });
+    const toolbarButton = await screen.findByRole<HTMLButtonElement>("button", { name: /^Git$/ });
     toolbarButton.focus();
     fireEvent.keyDown(toolbarButton, { key: "f", ctrlKey: true });
     expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: "Filter workspace files" }));
-    const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "Pull from upstream" });
     fireEvent.click(toolbarButton);
-    expect(button().disabled).toBe(true);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pull from upstream/ }));
+    expect(toolbarButton.disabled).toBe(true);
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Updated main to its upstream.", severity: "success" }),
     ));
     expect(pull).toHaveBeenCalledWith(project.id);
-    fireEvent.click(button());
+    fireEvent.click(toolbarButton);
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Pull from upstream/ }));
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Set an upstream for main before pulling.", severity: "error" }),
     ));
@@ -668,10 +670,12 @@ describe("Opening project folders", () => {
     const project = { id: "demo", name: "Demo", root_path: "/workspace/demo", is_git_repo: true, created_at: 0, last_opened_at: 1 };
     useAppStore.setState({ activeProjectId: project.id, projects: [project] });
     const push = vi.spyOn(api, "gitPushProject").mockResolvedValue({ message: "Pushed main to origin/main." });
+    vi.spyOn(api, "projectUpstream").mockResolvedValue({ upstream: { ahead: 2, behind: 0 } });
     vi.spyOn(api, "projectDirectory").mockResolvedValue({ entries: [] });
     render(<Sidebar />);
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Push to upstream" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Git$/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^Push to upstream/ }));
     await waitFor(() => expect(useInAppNotifications.getState().items).toContainEqual(
       expect.objectContaining({ message: "Pushed main to origin/main.", severity: "success" }),
     ));
@@ -2536,10 +2540,10 @@ describe("UI primitives", () => {
     expect(screen.getByText("72%")).toBeTruthy();
 
     rerender(<QuotaMeter label="Weekly" pct={null} />);
-    expect(screen.getByText("n/a")).toBeTruthy();
+    expect(screen.getByText("—")).toBeTruthy();
 
     rerender(<QuotaMeter label="5h" pct={0} rateLimited />);
-    expect(screen.getByText("429 COOLDOWN")).toBeTruthy();
+    expect(screen.getAllByText("0%").length).toBeGreaterThan(0);
   });
 
   it("renders unified diffs grouped by file and binary notices", () => {

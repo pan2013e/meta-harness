@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useId, useRef, useState } from "react";
@@ -589,7 +590,9 @@ export function SkillsSettings() {
                   </div>
 
                   {detailLoading ? (
-                    <div className="py-6 text-center text-ink-muted">Loading file…</div>
+                    <div className="rounded-lg border border-line bg-app p-3">
+                      <LoadingRows label="Loading file" rows={6} />
+                    </div>
                   ) : detail && detail.skill.id === skill.id ? (
                     <>
                       <textarea

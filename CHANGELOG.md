@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Simplify mobile Settings and Sketchboard navigation, group Git upstream actions and counts in the Files toolbar, and add touch hold actions.
+- Align quota usage rows and shorten Project Memory entries with expandable summaries and paths.
+
 ### Removed
 
 - Retire Status Page and the background progress monitor. The upgrade backs up the database before removing the feature’s tables and stored pages.

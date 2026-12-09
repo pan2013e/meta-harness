@@ -1,9 +1,12 @@
-import { useEffect, useState, type MouseEvent, type RefObject } from "react";
-import { ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, Loader2, Pencil, RefreshCw, Trash2, Upload } from "lucide-react";
+import { useEffect, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, GitBranch, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { api, projectFileUrl, sessionFileUrl, type WorkspaceFileEntry, type WorkspaceTreeOperation } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { SearchInput } from "../common/FormControls";
-import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { Button } from "../common/Button";
+import { IconButton } from "../common/IconButton";
+import { useLongPress } from "../common/useLongPress";
+import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { ModalDialog } from "../modals/ModalDialog";
 import { copyPlainText } from "../../desktop";
 import { reportInAppError } from "../../inAppNotifications";
@@ -20,11 +23,12 @@ export type FileTreeTarget = { kind: "session"; id: string } | { kind: "project"
 
 type FileAction = { operation: WorkspaceTreeOperation["operation"]; path: string; directory: boolean };
 
-export function FileTreePane({ target, onNavigate, filterRef, pull, push, writable }: {
+export function FileTreePane({ target, onNavigate, filterRef, pull, push, writable, projectId }: {
   target: FileTreeTarget;
   onNavigate?: () => void;
   filterRef?: RefObject<HTMLInputElement | null>;
   writable?: boolean;
+  projectId?: string;
   pull?: { pending: boolean; run: () => Promise<boolean> };
   push?: { pending: boolean; run: () => Promise<void> };
 }) {
@@ -33,6 +37,17 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
   const [paths, setPaths] = useState<string[]>([]);
   const [filterError, setFilterError] = useState(false);
   const { openMenu, contextMenu } = useContextMenu("Workspace files");
+  const { openMenu: openGitMenu, contextMenu: gitMenu } = useContextMenu("Git");
+  const [upstream, setUpstream] = useState<{ ahead: number; behind: number } | null>(null);
+  useEffect(() => {
+    setUpstream(null);
+    if (!projectId) return;
+    const controller = new AbortController();
+    void api.projectUpstream(projectId, controller.signal).then(({ upstream }) => {
+      if (!controller.signal.aborted) setUpstream(upstream);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [projectId, revision, pull?.pending, push?.pending]);
   const [action, setAction] = useState<FileAction | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -51,12 +66,15 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
     setAction({ operation, path, directory });
   };
   const showMenu = (event: MouseEvent<HTMLElement>, path: string, directory: boolean) => {
-    if (!path && !writable) return;
     event.preventDefault();
     event.stopPropagation();
+    showMenuAt(contextMenuLocation(event, event.currentTarget), path, directory);
+  };
+  const showMenuAt = (location: MenuLocation, path: string, directory: boolean) => {
+    if (!path && !writable) return;
     const parent = directory ? path : path.slice(0, Math.max(0, path.lastIndexOf("/")));
     const url = target.kind === "session" ? sessionFileUrl(target.id, path) : projectFileUrl(target.id, path);
-    openMenu(contextMenuLocation(event, event.currentTarget), [
+    openMenu(location, [
       ...(path && !directory ? [
         { label: "Open", icon: File, action: () => openFile(path) },
         { label: "Download", icon: Download, href: url, download: baseName(path) },
@@ -137,62 +155,45 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
         if (event.target instanceof Element && event.target.closest("input,button,[role=menuitem]")) return;
         showMenu(event, "", true);
       }}>
-      <div className="flex items-center gap-1.5">
-        <SearchInput
-          size="sm"
-          inputRef={filterRef}
-          ariaLabel="Filter workspace files"
-          placeholder="Filter files"
-          value={filter}
-          onChange={setFilter}
-          className="min-w-0 flex-1"
-        />
-        {writable && <button type="button" className="settings-button h-7 w-7 shrink-0 px-0"
-          title="New file or folder" aria-label="New file or folder" aria-haspopup="menu"
-          onClick={(event) => showMenu(event, "", true)}>
-          <FilePlus2 size={13} />
-        </button>}
-        {pull && <button type="button" className="settings-button h-7 w-7 shrink-0 px-0"
-          title="Pull from upstream" aria-label="Pull from upstream" disabled={pull.pending}
-          aria-busy={pull.pending || undefined}
-          onClick={() => void pull.run().then((changed) => { if (changed) setRevision((value) => value + 1); })}>
-          {pull.pending ? <Loader2 size={13} className="motion-safe:animate-spin" /> : <Download size={13} />}
-        </button>}
-        {push && <button type="button" className="settings-button h-7 w-7 shrink-0 px-0"
-          title="Push to upstream" aria-label="Push to upstream" disabled={push.pending}
-          aria-busy={push.pending || undefined}
-          onClick={() => void push.run()}>
-          {push.pending ? <Loader2 size={13} className="motion-safe:animate-spin" /> : <Upload size={13} />}
-        </button>}
-        <button
-          type="button"
-          className="settings-button h-7 w-7 shrink-0 px-0"
-          aria-label="Refresh files"
-          title="Refresh files"
-          onClick={() => setRevision((value) => value + 1)}
-        >
-          <RefreshCw size={13} />
-        </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <SearchInput size="sm" inputRef={filterRef} ariaLabel="Filter workspace files"
+          placeholder="Filter files" value={filter} onChange={setFilter}
+          className="min-w-40 flex-1 max-[359px]:basis-full" />
+        <div className="ml-auto flex items-center gap-2">
+          {writable && <IconButton size="sm" icon={FilePlus2} label="New file or folder" aria-haspopup="menu"
+            onClick={(event) => showMenu(event, "", true)} />}
+          <IconButton size="sm" icon={RefreshCw} label="Refresh files" onClick={() => setRevision((value) => value + 1)} />
+          {(pull || push) && <Button size="sm" icon={GitBranch} aria-haspopup="menu" loading={pull?.pending || push?.pending}
+            onClick={(event) => openGitMenu(contextMenuLocation(event, event.currentTarget), [
+              ...(pull ? [{
+                label: upstream ? `Pull from upstream · ${upstream.behind} behind` : "Pull from upstream",
+                icon: ArrowDown,
+                action: () => void pull.run().then((changed) => { if (changed) setRevision((value) => value + 1); }),
+              }] : []),
+              ...(push ? [{
+                label: upstream ? `Push to upstream · ${upstream.ahead} ahead` : "Push to upstream",
+                icon: ArrowUp, action: () => void push.run(),
+              }] : []),
+            ])}>
+            Git
+            <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+          </Button>}
+        </div>
       </div>
+      {gitMenu}
       {filter.trim() ? (
         <ul className="space-y-0.5">
           {paths.map((path) => (
             <li key={path}>
-              <button
-                type="button"
-                className="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-xs text-ink-soft transition-colors hover:bg-hover hover:text-ink"
-                title={path}
-                onClick={() => openFile(path)}
-                onContextMenu={(event) => showMenu(event, path, false)}
-              >
-                {path}
-              </button>
+              <FileRow path={path} onOpen={() => openFile(path)} onMenu={(location) => showMenuAt(location, path, false)}>
+                <span className="truncate">{path}</span>
+              </FileRow>
             </li>
           ))}
           {filterError && <li role="alert" className="px-2 py-1 text-xs text-ink-muted">Could not filter files.</li>}
         </ul>
       ) : (
-        <Directory revision={revision} target={target} path="" onOpen={openFile} onMenu={showMenu} />
+        <Directory revision={revision} target={target} path="" onOpen={openFile} onMenu={showMenuAt} />
       )}
       {contextMenu}
       {action && <ModalDialog label={action.operation === "delete" ? "Delete workspace entry" : "Name workspace entry"}
@@ -220,12 +221,40 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
   );
 }
 
+function FileRow({ path, expanded, onOpen, onMenu, children }: {
+  path: string;
+  expanded?: boolean;
+  onOpen: () => void;
+  onMenu: (location: MenuLocation) => void;
+  children: ReactNode;
+}) {
+  const press = useLongPress(onMenu);
+  const handleMenu = (event: MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onMenu(contextMenuLocation(event, event.currentTarget));
+  };
+  return (
+    <div className="flex min-w-0 items-center gap-1">
+      <Button {...press} variant="ghost" size="sm" onClick={onOpen} onContextMenu={handleMenu}
+        title={path} aria-expanded={expanded}
+        className="touch-context-row min-w-0 flex-1 justify-start gap-1 px-1.5 text-left">
+        {children}
+      </Button>
+      <span className="pointer-fine:hidden">
+        <IconButton size="sm" icon={MoreHorizontal} label={`File options for ${path}`}
+          aria-haspopup="menu" onClick={handleMenu} />
+      </span>
+    </div>
+  );
+}
+
 function Directory({ target, path, revision, onOpen, onMenu }: {
   target: FileTreeTarget;
   path: string;
   revision: number;
   onOpen: (path: string) => void;
-  onMenu: (event: MouseEvent<HTMLElement>, path: string, directory: boolean) => void;
+  onMenu: (location: MenuLocation, path: string, directory: boolean) => void;
 }) {
   const [entries, setEntries] = useState<WorkspaceFileEntry[]>();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -256,13 +285,9 @@ function Directory({ target, path, revision, onOpen, onMenu }: {
         const open = expanded.has(entry.path);
         return (
           <li key={entry.path}>
-            <button
-              type="button"
-              onContextMenu={(event) => onMenu(event, entry.path, isFolder)}
-              title={entry.path}
-              aria-expanded={isFolder ? open : undefined}
-              className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-ink-soft transition-colors hover:bg-hover hover:text-ink"
-              onClick={() => {
+            <FileRow path={entry.path} expanded={isFolder ? open : undefined}
+              onMenu={(location) => onMenu(location, entry.path, isFolder)}
+              onOpen={() => {
                 if (!isFolder) { onOpen(entry.path); return; }
                 setExpanded((previous) => {
                   const next = new Set(previous);
@@ -289,7 +314,7 @@ function Directory({ target, path, revision, onOpen, onMenu }: {
                   {entry.git_status}
                 </span>
               )}
-            </button>
+            </FileRow>
             {open && <Directory target={target} path={entry.path} revision={revision} onOpen={onOpen} onMenu={onMenu} />}
           </li>
         );

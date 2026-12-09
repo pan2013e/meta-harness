@@ -4,7 +4,8 @@ import { openWorkspace, test } from "./fixtures";
 test("imports a native history into a new project chat", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
-  await page.getByRole("button", { name: "Import harness session", exact: true }).click();
+  await page.getByRole("button", { name: "New chat options", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Import harness session", exact: true }).click();
   const modal = page.getByRole("dialog", { name: "Import harness session" });
   await expect(modal.getByText("1 sessions found")).toBeVisible();
   await modal.getByRole("button", { name: /Review the native fixture/ }).click();

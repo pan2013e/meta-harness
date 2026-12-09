@@ -302,7 +302,15 @@ pub(crate) fn quota_windows(text: &str) -> Vec<QuotaWindow> {
                 .filter(|timestamp| *timestamp > 0);
             Some(QuotaWindow {
                 id: format!("{group}/{minutes}"),
-                label: format!("{group} · {kind}"),
+                label: format!(
+                    "{} · {}",
+                    if kind == "5h" { "5-hour" } else { kind },
+                    match group {
+                        "Gemini Models" => "Gemini models",
+                        "Claude and GPT models" => "Claude & GPT models",
+                        _ => group,
+                    }
+                ),
                 remaining_pct,
                 resets_at,
                 window_mins: Some(minutes),

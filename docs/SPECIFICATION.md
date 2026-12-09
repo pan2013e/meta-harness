@@ -404,6 +404,8 @@ With `embedded=true`, the authenticated port-open endpoint returns a JSON `statu
 
 ### 7.3 Workspace UI
 
+The Files toolbar groups upstream actions under **Git**. Counts compare the primary checkout with the local upstream tracking reference. The comparison runs without fetching. On touch screens, hold a file, chat, message, or Sketchboard card to open its context menu. Moving more than 10 pixels or scrolling cancels the hold. Mobile Settings opens a section list and then a detail view. The mobile Sketchboard header keeps its board switcher, session focus, and actions menu on one row.
+
 The composer labels both subscription and context meters with what remains. The context meter also shows the amount used. Harness model preferences show the adapter-reported default when available. If discovery returned a built-in catalog, Settings explains the fallback and can retry model discovery.
 
 Use the shared action buttons, status badges, and confirmation dialogs. Text uses the theme's five steps (10, 12, 13, 15, and 18 px). Use 6 px corners for controls, 10 px for cards and menus, and pill corners for badges. Use all four theme palettes for surface, text, action, and status roles. Use an informational pulse for ongoing work and a static outlined marker for permission requests, with a text status. Use sentence case and the single-character ellipsis. On touch screens, context menus are bottom sheets with 44 px rows.

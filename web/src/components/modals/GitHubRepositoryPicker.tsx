@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useState } from "react";
 import { Check, Lock, Search } from "lucide-react";
 import { api } from "../../api/client";
@@ -71,7 +72,7 @@ export function GitHubRepositoryPicker({ selected, onSelect }: {
     <p role="alert">Could not check GitHub access.</p>
     <button type="button" className="settings-button" onClick={() => reloadAccount((count) => count + 1)}>Retry GitHub</button>
   </div>;
-  if (!account) return <p role="status" className="text-ink-muted">Checking GitHub CLI…</p>;
+  if (!account) return <LoadingRows label="Checking GitHub CLI" rows={3} />;
   if (account.status !== "connected") return <div className="space-y-2 text-ink-muted">
     <p>{account.status === "missing" ? "Install GitHub CLI on the backend to browse repositories."
       : account.status === "unavailable" ? "GitHub CLI couldn't verify the backend account. Reconnect to browse your repositories."

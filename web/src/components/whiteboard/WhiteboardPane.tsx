@@ -65,6 +65,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   })));
 
   const plansEnabled = useExperimentalSettings((state) => state.sketchboardPlans);
+  const [planPreviewRequest, requestPlanPreview] = useState(0);
   const [plan, setPlan] = useState<SketchboardPlanRun | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionsLoading, setRevisionsLoading] = useState(false);
@@ -86,6 +87,8 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   }, [boardId, activeWhiteboard, whiteboards.length, activeProjectId, activeSession, loadWhiteboards]);
 
   const board = !boardId || activeWhiteboard?.id === boardId ? activeWhiteboard : null;
+  const canPreviewPlan = plansEnabled && activeSession && !activeSession.archived_at &&
+    !activeSession.side_chat_parent_id && activeSession.isolation_mode !== "shared_cwd";
   const currentStacks = board ? (undoStacks[board.id] ?? { undo: [], redo: [] }) : { undo: [], redo: [] };
 
   const handleCreateBoard = async (title: string) => {
@@ -289,6 +292,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
             reportInAppError(err);
           }
         }}
+        onFitBoard={() => requestFit((value) => value + 1)}
         onSearchChange={setSearchQuery}
         onUndo={() => void handleUndo()}
         onRedo={() => void handleRedo()}
@@ -309,12 +313,14 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           }
         }}
         onCloseSplit={mode === "split" ? () => setWhiteboardSplitOpen(false) : undefined}
+        onRunPlan={canPreviewPlan && board?.document.nodes.some((node) => node.kind === "note" || node.kind === "checklist")
+          ? () => requestPlanPreview((value) => value + 1) : undefined}
       />
 
-      {plansEnabled && board && activeSession && !activeSession.archived_at && !activeSession.side_chat_parent_id &&
-        activeSession.isolation_mode !== "shared_cwd" && (
-          <SketchboardPlanPreview key={activeSession.id + board.id} sessionId={activeSession.id} board={board} members={members} onPlanChange={setPlan} />
-        )}
+      {canPreviewPlan && board && activeSession && (
+        <SketchboardPlanPreview key={activeSession.id + board.id} sessionId={activeSession.id}
+          board={board} members={members} onPlanChange={setPlan} openRequest={planPreviewRequest} />
+      )}
 
       {whiteboardLoading && !board ? (
         <div className="flex flex-1 items-center justify-center gap-2 text-xs text-ink-muted">

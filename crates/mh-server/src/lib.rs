@@ -329,6 +329,10 @@ pub fn build_router(state: AppState) -> Router {
             post(routes::git_push_project),
         )
         .route(
+            "/api/projects/{id}/git-upstream",
+            get(routes::project_upstream_counts),
+        )
+        .route(
             "/api/projects/{id}/sessions",
             get(routes::list_sessions).post(routes::create_session),
         )

@@ -1,3 +1,8 @@
+import { Button } from "../common/Button";
+import { IconButton } from "../common/IconButton";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { ModalDialog } from "../modals/ModalDialog";
+import { MoreHorizontal, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   Archive,
@@ -44,6 +49,7 @@ export function WhiteboardToolbar({
   onArchiveBoard,
   onDeleteBoard,
   onFocusForSession,
+  onFitBoard,
   onSearchChange,
   onUndo,
   onRedo,
@@ -56,6 +62,7 @@ export function WhiteboardToolbar({
   onQuote,
   onToggleSplit,
   onCloseSplit,
+  onRunPlan,
 }: {
   boards: WhiteboardSummary[];
   activeBoard: WhiteboardDetail | null;
@@ -76,6 +83,7 @@ export function WhiteboardToolbar({
   onArchiveBoard: (boardId: string, archived: boolean) => Promise<void>;
   onDeleteBoard: (boardId: string) => Promise<void>;
   onFocusForSession: (boardId: string | null) => Promise<void>;
+  onFitBoard: () => void;
   onSearchChange: (q: string) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -88,6 +96,7 @@ export function WhiteboardToolbar({
   onQuote: () => void;
   onToggleSplit: () => void;
   onCloseSplit?: () => void;
+  onRunPlan?: () => void;
 }) {
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [creatingTitle, setCreatingTitle] = useState("");
@@ -96,6 +105,8 @@ export function WhiteboardToolbar({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [mobileHistory, setMobileHistory] = useState(false);
+  const { openMenu, contextMenu } = useContextMenu("Sketchboard actions");
   const boardMenu = useRef<HTMLDivElement>(null);
   const historyMenu = useRef<HTMLDivElement>(null);
   const exportMenu = useRef<HTMLDivElement>(null);
@@ -128,10 +139,11 @@ export function WhiteboardToolbar({
   const isSessionFocused = Boolean(activeBoard && sessionActiveBoardId === activeBoard.id);
 
   return (
-    <div className="sketchboard-toolbar relative z-30 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-line bg-panel px-2 py-1.5">
+    <div role="toolbar" aria-label="Sketchboard tools"
+      className="sketchboard-toolbar relative z-30 flex flex-nowrap items-center justify-between gap-2 border-b border-line bg-panel px-2 py-1 max-sm:h-12 sm:flex-wrap">
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Board selector dropdown */}
-        <div className="relative" ref={boardMenu}>
+        <div className="relative min-w-0" ref={boardMenu}>
           <button
             type="button"
             aria-expanded={boardMenuOpen}
@@ -140,7 +152,7 @@ export function WhiteboardToolbar({
               setHistoryOpen(false);
               setExportOpen(false);
             }}
-            className="inline-flex h-7 max-w-52 items-center gap-1.5 rounded-md border border-line bg-elevated px-2.5 text-xs font-medium text-ink transition-colors hover:border-line-strong hover:bg-hover"
+            className="inline-flex h-7 max-w-52 items-center gap-2 rounded-md border border-line bg-elevated px-2 text-xs font-medium text-ink hover:border-line-strong hover:bg-hover max-sm:min-h-10 max-sm:max-w-[53vw]"
           >
             <span className="truncate">{activeBoard ? sketchboardTitle(activeBoard.title) : "Select Sketchboard"}</span>
             {activeBoard && (
@@ -303,26 +315,13 @@ export function WhiteboardToolbar({
           )}
         </div>
 
-        {/* Session Focus Toggle */}
         {hasActiveSession && activeBoard && activeBoard.archived_at == null && (
-          <button
-            type="button"
-            onClick={() => void onFocusForSession(isSessionFocused ? null : activeBoard.id)}
-            title={
-              isSessionFocused
-                ? "Focused as this session's active board for agents (click to clear)"
-                : "Set as this session's active board for agents"
-            }
-            className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
-              isSessionFocused
-                ? "border-brand/40 bg-brand-soft text-brand-ink"
-                : "border-line bg-elevated text-ink-muted hover:bg-hover hover:text-ink"
-            }`}
-          >
-            <Pin className="h-3 w-3" />
-            <span className="sketchboard-label">{isSessionFocused ? "Session active" : "Focus"}</span>
-          </button>
+          <Button size="sm" icon={Pin} aria-pressed={isSessionFocused} className="hidden sm:inline-flex"
+            onClick={() => void onFocusForSession(isSessionFocused ? null : activeBoard.id)}>
+            {isSessionFocused ? "Focused" : "Focus"}
+          </Button>
         )}
+        {activeBoard && <Button size="sm" className="min-h-10 sm:hidden" onClick={onFitBoard}>Focus</Button>}
 
         {/* Quick Search */}
         <div className="sketchboard-label">
@@ -337,8 +336,32 @@ export function WhiteboardToolbar({
         </div>
       </div>
 
-      {/* Right Action Bar */}
-      <div className="flex items-center gap-1">
+      <div className="sm:hidden">
+        <IconButton icon={MoreHorizontal} label="More Sketchboard actions" aria-haspopup="menu"
+          onClick={(event) => openMenu(contextMenuLocation(event, event.currentTarget), [
+            { label: "Undo", icon: Undo2, disabled: !canUndo, action: onUndo },
+            { label: "Redo", icon: Redo2, disabled: !canRedo, action: onRedo },
+            { label: "Arrange", icon: LayoutGrid, disabled: !activeBoard, action: onAutoArrange },
+            { label: "History", icon: History, disabled: !activeBoard, action: () => { setMobileHistory(true); onOpenHistory(); } },
+            { label: "Export Markdown", icon: Download, disabled: !activeBoard, action: () => onExportDownload("markdown") },
+            { label: "Copy board link", icon: Link2, disabled: !activeBoard, action: onCopyLink },
+            ...(hasActiveSession && activeBoard && activeBoard.archived_at == null ? [{
+              label: isSessionFocused ? "Unpin board from session" : "Pin board to session", icon: Pin,
+              action: () => void onFocusForSession(isSessionFocused ? null : activeBoard.id),
+            }] : []),
+            ...(onRunPlan ? [{ label: "Run as plan", icon: Play, action: onRunPlan }] : []),
+          ])} />
+      </div>
+      {contextMenu}
+      {mobileHistory && activeBoard && (
+        <ModalDialog label="Sketchboard history" className="max-w-lg rounded-xl border border-line bg-panel"
+          onClose={() => setMobileHistory(false)}>
+          <HistoryPopover revisions={revisions} currentRevision={activeBoard.revision} loading={revisionsLoading}
+            floating={false} onRestore={onRestoreRevision} onClose={() => setMobileHistory(false)} />
+        </ModalDialog>
+      )}
+      {/* Desktop action bar */}
+      <div className="hidden items-center gap-1 sm:flex">
         <button
           type="button"
           aria-label="Undo"

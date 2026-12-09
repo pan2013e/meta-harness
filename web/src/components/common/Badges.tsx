@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { User } from "lucide-react";
 import type { MemberStatus, QuotaSnapshot, ThemeId } from "../../types/api";
 
@@ -135,50 +136,25 @@ export function QuotaMeter({
 }) {
   const unavailable = !rateLimited && pct === null;
   const val = rateLimited ? 0 : unavailable ? 0 : Math.max(0, Math.min(100, pct ?? 0));
-  const barColor = rateLimited
-    ? "bg-neg"
-    : val > 50
-      ? "bg-pos"
-      : val > 15
-        ? "bg-warn"
-        : "bg-neg";
-
+  const barColor = val > 50 ? "bg-pos" : val >= 20 ? "bg-warn" : "bg-neg";
   const countdown = formatResetCountdown(resetsAt);
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-2xs">
-        <span className="text-ink-soft font-medium">{label}</span>
-        <div className="flex items-center gap-1.5">
-          {countdown && pct !== null && (
-            <span className="text-ink-muted font-mono">
-              ↻ {countdown}
-            </span>
-          )}
-          <span
-            className={
-              rateLimited || (pct !== null && val <= 0.5)
-                ? "text-neg font-semibold font-mono"
-                : unavailable
-                  ? "text-ink-muted font-mono"
-                  : "text-ink font-mono font-medium"
-            }
-          >
-            {rateLimited
-              ? "429 COOLDOWN"
-              : unavailable
-                ? "n/a"
-                : `${Math.round(val)}%`}
-          </span>
-        </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_3.5rem] items-baseline gap-2 text-xs">
+        <Tooltip text={label} className="min-w-0">
+          <span className="truncate text-ink-soft">{label}</span>
+        </Tooltip>
+        <span className="whitespace-nowrap text-ink-muted tabular-nums">
+          {countdown && pct !== null ? `↻ ${countdown}` : ""}
+        </span>
+        <span className="whitespace-nowrap text-right font-medium text-ink tabular-nums">
+          {unavailable ? "—" : `${Math.round(val)}%`}
+        </span>
       </div>
-      <div className="h-1.5 w-full rounded-full bg-inset overflow-hidden border border-line/60">
-        {!unavailable && (
-          <div
-            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-            style={{ width: `${val}%` }}
-          />
-        )}
+      <div className="h-1 w-full overflow-hidden rounded-full bg-inset">
+        {!unavailable && <div className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-150 ${barColor}`}
+          style={{ width: `${val}%` }} />}
       </div>
     </div>
   );
@@ -199,7 +175,7 @@ export function QuotaSnapshotSummary({
             ? [
                 {
                   id: "5h",
-                  label: "5h",
+                  label: "5-hour",
                   remaining_pct: quota.window_5h_remaining_pct,
                   resets_at: quota.window_5h_resets_at,
                   window_mins: 300,
@@ -224,7 +200,7 @@ export function QuotaSnapshotSummary({
   return (
     <div className="space-y-1.5">
       {isCooldown && windows.length === 0 && (
-        <QuotaMeter label="Limit" pct={0} rateLimited resetsAt={quota.rate_limited_until} />
+        <QuotaMeter label="Paused" pct={0} rateLimited resetsAt={quota.rate_limited_until} />
       )}
 
       {windows.map((w) => (

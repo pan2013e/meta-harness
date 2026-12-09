@@ -1,3 +1,5 @@
+import { IconButton } from "../common/IconButton";
+import { LongPressArea } from "../common/LongPressArea";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { ModelLabel } from "../common/ModelLabel";
@@ -16,6 +18,7 @@ import {
   GitCommitHorizontal,
   GitFork,
   LayoutTemplate,
+  MoreHorizontal,
   Play,
   Quote,
   Reply,
@@ -29,7 +32,7 @@ import { copyPlainText, selectionRangeWithin } from "../../desktop";
 import type { ChatMessage, DispatchTaskSpec, PendingPermissionView } from "../../types/api";
 import { HarnessAvatar } from "../common/Badges";
 import { MarkdownBlock } from "../common/MarkdownBlock";
-import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
@@ -137,18 +140,28 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const consultExpanded = useChatStore((state) => state.expandedTurnSteps[consultKey] === true);
   const setExpanded = useChatStore((state) => state.setTurnStepsExpanded);
   const { openMenu, contextMenu } = useContextMenu("Message actions");
+  const openContentMenu = (location: MenuLocation, source = message, text = source.content) => {
+    if (!text.trim()) return;
+    const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
+    openMenu(location, [
+      { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
+      ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
+    ]);
+  };
   const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>, source: ChatMessage = message) => {
     const selection = selectionRangeWithin(event.currentTarget);
     if (!selection || selection.collapsed) return;
     const text = event.currentTarget.ownerDocument.getSelection()?.toString() ?? "";
     if (!text.trim()) return;
     event.preventDefault();
-    const author = source.sender_kind === "user" ? "You" : `@${source.sender_id}`;
-    openMenu(contextMenuLocation(event, event.currentTarget), [
-      { label: "Copy", icon: Copy, action: () => void copyPlainText(text).catch(reportInAppError) },
-      ...(onQuote ? [{ label: "Quote in composer", icon: Quote, action: () => onQuote(source.session_id, text, author) }] : []),
-    ]);
+    openContentMenu(contextMenuLocation(event, event.currentTarget), source, text);
   };
+  const messageMenuButton = message.content.trim() && (
+    <span className="pointer-fine:hidden">
+      <IconButton size="sm" icon={MoreHorizontal} label="Message options" aria-haspopup="menu"
+        onClick={(event) => openContentMenu(contextMenuLocation(event, event.currentTarget))} />
+    </span>
+  );
   const streaming = message.metadata.streaming === true;
   const sourceTurnId = message.metadata.via === "mcp_chat_send_message" ? message.turn_id : null;
   const outcome = readTurnOutcome(message);
@@ -375,7 +388,8 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         className="group mx-auto flex max-w-[50rem] justify-end px-4 py-2.5 sm:px-6"
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
-          <div onContextMenu={handleTextMenu} className="rounded-xl border border-brand/25 bg-brand-soft/85 px-3.5 py-2">
+          <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}
+            className="rounded-lg border border-brand/25 bg-brand-soft/85 px-3 py-2">
             {message.content.trim() && <MarkdownBlock content={message.content} sessionId={message.session_id} />}
             {attachments.length > 0 && <div className="flex flex-wrap gap-1 py-1">
               {attachments.map(({ id, filename }) => <DownloadLink key={id} download={filename}
@@ -390,9 +404,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 ))}
               </div>
             )}
-          </div>
+          </LongPressArea>
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
-            {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+            {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
                 aria-label={copied ? "Message copied" : "Copy your message"} title={copied ? "Copied" : "Copy"}>
                 {copied ? <Check size={13} className="text-pos" /> : <Copy size={13} />}
@@ -402,6 +416,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 <RotateCcw size={13} />
               </button>}
             </div>}
+            {messageMenuButton}
             <span>{time}</span>
           </div>
         </div>
@@ -469,10 +484,11 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           )}
 
           {!outcome && message.content.trim() && (
-            <div onContextMenu={handleTextMenu}>
+            <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}>
               <MarkdownBlock content={message.content} sessionId={message.session_id} />
-            </div>
+            </LongPressArea>
           )}
+          {!outcome && messageMenuButton}
           {finalResponse && (
             <div aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
               <button type="button" aria-label="Copy message as Markdown" title="Copy Markdown"

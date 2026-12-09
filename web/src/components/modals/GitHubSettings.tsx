@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Github, RefreshCw } from "lucide-react";
 import { api, ApiError } from "../../api/client";
@@ -169,7 +170,7 @@ export function GitHubSettings() {
   const canConnect = settings?.status === "signed_out" || settings?.status === "unavailable";
   const agentAccessEnabled = settings?.agents.enabled ?? false;
   const locked = loading || busy !== null || Boolean(job) || Boolean(confirmation);
-  const status = loading ? "Checking GitHub CLI…" : connected ? `Signed in as ${settings.login ?? "a GitHub account"}`
+  const status = connected ? `Signed in as ${settings.login ?? "a GitHub account"}`
     : settings?.status === "missing" ? "GitHub CLI is missing on the backend. Install gh and refresh."
       : settings?.status === "signed_out" ? "GitHub CLI is signed out. Connect to browse your repositories."
         : settings?.status === "unavailable"
@@ -198,7 +199,8 @@ export function GitHubSettings() {
               )}
               <HelpBubble topic="GitHub CLI account">{CREDENTIAL_DETAILS}</HelpBubble>
             </div>
-            <p className={`break-words text-xs ${connected ? "text-ink" : "text-ink-soft"}`} role="status">{status}</p>
+            {loading && !settings ? <LoadingRows label="Checking GitHub CLI" rows={2} />
+              : <p className={`break-words text-xs ${connected ? "text-ink" : "text-ink-soft"}`} role="status">{status}</p>}
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center gap-2">

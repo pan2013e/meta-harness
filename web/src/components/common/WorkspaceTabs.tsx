@@ -165,6 +165,7 @@ export function WorkspaceTabs({ children, navigation }: {
   const mobileActionsRef = useRef<HTMLDivElement>(null);
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const selectedTab = useRef<HTMLButtonElement>(null);
+  const tabStrip = useRef<HTMLElement>(null);
   useEffect(() => {
     const onResize = () => {
       const compact = window.innerWidth < 640;
@@ -193,14 +194,30 @@ export function WorkspaceTabs({ children, navigation }: {
     };
   }, [mobileActionsOpen]);
   useEffect(() => {
-    const tab = selectedTab.current;
-    const strip = tab?.closest("nav");
-    if (!tab || !strip) return;
-    const visible = strip.getBoundingClientRect();
-    const bounds = tab.getBoundingClientRect();
-    const dx = bounds.left < visible.left ? bounds.left - visible.left : Math.max(0, bounds.right - visible.right);
-    if (dx) strip.scrollLeft += dx;
-  }, [active?.id]);
+    const strip = tabStrip.current;
+    if (!strip) return;
+    const update = () => {
+      strip.dataset.fadeStart = String(strip.scrollLeft > 1);
+      strip.dataset.fadeEnd = String(strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1);
+    };
+    const revealSelected = () => {
+      const tab = selectedTab.current;
+      if (tab) {
+        const visible = strip.getBoundingClientRect();
+        const bounds = tab.getBoundingClientRect();
+        const left = visible.left + (strip.scrollLeft > 1 ? 12 : 0);
+        const right = visible.right - (strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1 ? 12 : 0);
+        const dx = bounds.left < left ? bounds.left - left : Math.max(0, bounds.right - right);
+        if (dx) strip.scrollLeft += dx;
+      }
+      update();
+    };
+    revealSelected();
+    strip.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(revealSelected);
+    observer?.observe(strip);
+    return () => { strip.removeEventListener("scroll", update); observer?.disconnect(); };
+  }, [active?.id, tabs.length]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
   const availableUpdate = useAppStore((state) => state.availableUpdate);
   const showWhiteboardButton = activeProjectId != null || activeSession != null;
@@ -264,7 +281,7 @@ export function WorkspaceTabs({ children, navigation }: {
           <PanelLeftOpen className="h-4 w-4" />
         </button>
       )}
-      <nav aria-label="Open tabs" className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
+      <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
           <h2 className="shrink-0 truncate px-2 text-xs font-medium text-ink-muted">
             {pendingTitle ?? activeSession?.title ?? projectName ?? "Quick Sessions"}

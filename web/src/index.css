@@ -603,3 +603,20 @@ body { margin: 0; }
     display: inline;
   }
 }
+
+@media (pointer: coarse) {
+  .touch-context-row {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+.workspace-tab-strip {
+  --tab-fade-start: 0px;
+  --tab-fade-end: 0px;
+  mask-image: linear-gradient(to right,
+    transparent, var(--mh-ink) var(--tab-fade-start),
+    var(--mh-ink) calc(100% - var(--tab-fade-end)), transparent);
+}
+.workspace-tab-strip[data-fade-start="true"] { --tab-fade-start: 12px; }
+.workspace-tab-strip[data-fade-end="true"] { --tab-fade-end: 12px; }

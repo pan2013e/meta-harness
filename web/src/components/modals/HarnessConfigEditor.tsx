@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useState } from "react";
 import { api, type HarnessConfigDocument } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
@@ -74,7 +75,7 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
           </button>
         </>
       ) : (
-        !error && <p role="status" className="text-ink-muted">Loading configuration…</p>
+        !error && <LoadingRows label="Loading configuration" rows={4} />
       )}
     </Disclosure>
   );

@@ -2,7 +2,7 @@ mod adapter_catalog;
 use adapter_catalog::AdapterListQuery;
 pub use adapter_catalog::list_adapters;
 mod project_push;
-pub use project_push::git_push_project;
+pub use project_push::{git_push_project, project_upstream_counts};
 mod workspace_file_save;
 pub use workspace_file_save::save_workspace_file;
 

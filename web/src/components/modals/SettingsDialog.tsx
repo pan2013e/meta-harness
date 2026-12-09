@@ -6,6 +6,7 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
+  ArrowLeft,
   Check,
   ChevronRight,
   Crown,
@@ -65,6 +66,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   const [showLicenses, setShowLicenses] = useState(false);
   const [exportingDiagnostics, setExportingDiagnostics] = useState(false);
   const page = useRef<HTMLDivElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [mobileDetail, setMobileDetail] = useState(false);
   const sectionNav = useRef<HTMLElement>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [hopDraft, setHopDraft] = useState<{ id: string; value: number } | null>(null);
@@ -342,13 +345,22 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog label="Settings" className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-lg border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-lg border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
-          <div>
-            <h1 id="settings-title" className="text-lg font-semibold leading-tight tracking-tight text-ink">
-              Settings
+          <div className="flex min-w-0 items-center gap-2">
+            {mobileDetail && <div className="sm:hidden">
+              <IconButton icon={ArrowLeft} label="Back to Settings sections" onClick={() => {
+                setMobileDetail(false);
+                requestAnimationFrame(() => sectionNav.current
+                  ?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
+              }} />
+            </div>}
+            <h1 id="settings-title" ref={heading} tabIndex={-1}
+              className="truncate text-lg font-semibold leading-tight text-ink outline-none">
+              <span className={mobileDetail ? "hidden sm:inline" : undefined}>Settings</span>
+              {mobileDetail && <span className="sm:hidden">{settingsSectionLabel(section)}</span>}
             </h1>
           </div>
           <IconButton label="Close settings" icon={X} onClick={closeSettings} />
@@ -356,14 +368,16 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
         {/* 2-Column Body */}
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
-          <SettingsNavigation navRef={sectionNav} remote={remote} section={section}
-            onSelect={(id) => { setShowLicenses(false); setSection(id); }} />
+          <SettingsNavigation navRef={sectionNav} remote={remote} section={section} mobileDetail={mobileDetail}
+            onSelect={(id) => { setShowLicenses(false); setSection(id); setMobileDetail(true); }} />
 
-          <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-4 sm:px-6 sm:py-5">
+          <div ref={page} className={`${mobileDetail ? "block" : "hidden sm:block"} flex-1 min-w-0 overflow-y-auto bg-app/55 px-4 py-4 sm:px-6 sm:py-5`}>
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
-              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-4 border-b border-line pb-3">
+              <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className={`mb-4 border-b border-line pb-3 ${
+                section === "session" && activeSession ? "" : "hidden sm:block"
+              }`}>
               <div className="flex items-center gap-1">
-                <h2 className="text-base font-semibold leading-tight tracking-tight text-ink">
+                <h2 className="hidden text-base font-semibold leading-tight tracking-tight text-ink sm:block">
                   {settingsSectionLabel(section)}
                 </h2>
               </div>

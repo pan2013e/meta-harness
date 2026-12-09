@@ -1,10 +1,10 @@
-import { confirm } from "../common/confirm";
+import { MemoryJobCard } from "./MemoryJobCard";
 import { SessionReference } from "../common/SessionReference";
 import { ModalDialog } from "./ModalDialog";
 import { reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { Brain, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { Brain, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { ProjectFact } from "../../types/api";
@@ -116,7 +116,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
           <section className="space-y-2.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
-                Recent Jobs
+                Recent jobs
               </h3>
               <span className="text-xs text-ink-muted font-mono">
                 {memoryJobs.length} recorded
@@ -124,86 +124,17 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
             </div>
 
             {query && !matches ? (
-              <p role="status" className="py-2 text-ink-muted">Searching project memory...</p>
+              <p role="status" className="py-2 text-ink-muted">Searching project memory…</p>
             ) : memoryJobs.length === 0 ? (
               <div className="rounded-xl border border-line bg-inset/60 p-4 text-center text-ink-muted">
                 {matches?.failed ? "Could not search project memory." : query ? "No matching jobs." : "No curated jobs yet."}
               </div>
             ) : (
               <div className="space-y-2">
-                {memoryJobs.map((j) => (
-                  <div
-                    key={j.id}
-                    className="rounded-xl border border-line bg-inset p-3.5 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-brand-ink">
-                          @{j.member_handle}
-                        </span>
-                        {j.model && (
-                          <span className="font-mono text-xs px-1.5 py-0.2 rounded bg-elevated border border-line text-ink-soft">
-                            {j.model}{j.effort ? ` · ${j.effort}` : ""}
-                          </span>
-                        )}
-                        <span className="text-xs text-ink-muted">
-                          curated by {j.curated_by}
-                        </span>
-                        {j.outcome && <span className="rounded bg-elevated px-1.5 text-xs text-ink-soft">{j.outcome}</span>}
-                        {j.session_id && <SessionReference id={j.session_id} />}
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-2xs font-mono text-ink-muted">
-                          {new Date(j.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}
-                        </span>
-                        <button
-                          type="button"
-                          title={j.pinned ? "Unpin job" : "Pin job"}
-                          aria-label={j.pinned ? "Unpin job" : "Pin job"}
-                          onClick={() => void api.pinJob(j.id, !j.pinned)
-                            .then(() => refreshMemory()).catch(reportInAppError)}
-                          className={`p-1 rounded hover:bg-hover ${
-                            j.pinned ? "text-warn" : "text-ink-muted hover:text-ink"
-                          }`}
-                        >
-                          <Pin className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Delete job entry"
-                          aria-label="Delete job entry"
-                          onClick={async () => {
-                            if (await confirm({
-                              title: "Delete this memory entry?",
-                              body: "This entry will be removed from project memory.",
-                              confirmLabel: "Delete entry",
-                              tone: "danger",
-                            })) {
-                              void api.deleteJob(j.id).then(() => refreshMemory()).catch(reportInAppError);
-                            }
-                          }}
-                          className="p-1 rounded text-ink-muted hover:text-neg hover:bg-hover"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="select-text text-ink leading-relaxed">{j.curated_summary}</p>
-
-                    {j.touched_modules.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {j.touched_modules.map((mod) => (
-                          <span
-                            key={mod}
-                            className="px-1.5 py-0.5 rounded bg-elevated border border-line select-text font-mono text-xs text-ink-soft"
-                          >
-                            {mod}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                {memoryJobs.map((job) => (
+                  <MemoryJobCard key={job.id} job={job}
+                    sessionLink={job.session_id ? <SessionReference id={job.session_id} /> : undefined}
+                    onChanged={() => void refreshMemory()} />
                 ))}
               </div>
             )}

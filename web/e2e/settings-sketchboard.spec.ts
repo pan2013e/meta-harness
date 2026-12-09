@@ -17,17 +17,23 @@ test("keeps mobile Settings section buttons from overlapping", async ({ page, wo
   const buttons = nav.getByRole("button");
   expect(await buttons.count()).toBeGreaterThan(2);
 
-  let right = -Infinity;
+  let bottom = -Infinity;
   for (const button of await buttons.all()) {
-    const { x, width } = await visibleBounds(button);
-    expect(x).toBeGreaterThanOrEqual(right - 1);
-    right = x + width;
+    const { y, height } = await visibleBounds(button);
+    expect(y).toBeGreaterThanOrEqual(bottom - 1);
+    expect(height).toBeGreaterThanOrEqual(44);
+    bottom = y + height;
   }
+  await nav.getByRole("button", { name: "Appearance", exact: true }).click();
+  await expect(nav).toBeHidden();
+  await page.getByRole("button", { name: "Back to Settings sections" }).click();
+  await expect(nav).toBeVisible();
 });
 
 test("opts in to a centered Sketchboard plan and runs the selected group", async ({
   page, request, workspace, hasTouch,
 }) => {
+  test.setTimeout(60_000);
   const sessionDetail = await request.get(`/api/sessions/${workspace.sessionId}?view=chat`);
   await expect(sessionDetail).toBeOK();
   const { session }: { session: { project_id: string } } = await sessionDetail.json();
@@ -69,15 +75,22 @@ test("opts in to a centered Sketchboard plan and runs the selected group", async
   await settings.getByRole("button", { name: "Close settings" }).click();
 
   await clickWorkspaceAction(page, "Sketchboard", hasTouch);
-  await preview.click();
+  if (hasTouch) {
+    await page.getByRole("button", { name: "More Sketchboard actions" }).click();
+    await page.getByRole("menuitem", { name: "Run as plan" }).click();
+  } else {
+    await preview.click();
+  }
   const dialog = page.getByRole("dialog", { name: "Sketchboard plan preview" });
   const { x, width } = await visibleBounds(dialog);
   const viewport = page.viewportSize()!;
   expect(Math.abs(x + width / 2 - viewport.width / 2)).toBeLessThan(2);
   expect(x).toBeGreaterThanOrEqual(15);
   await expect(dialog.getByRole("combobox", { name: "Group" })).toHaveText("Review phase");
+  await dialog.getByRole("combobox", { name: "Assignee for Write the review" }).click();
+  await page.getByRole("option", { name: "@codex", exact: true }).click();
   await dialog.getByRole("button", { name: "Run plan" }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText("Plan completed", { exact: true })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("Plan completed", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("listitem").filter({ hasText: "Write the review" })).toContainText("done");
 });

@@ -1,3 +1,4 @@
+import { useLongPress } from "../common/useLongPress";
 import type { SketchboardPlanTask } from "../../types/api";
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
@@ -34,7 +35,7 @@ import type {
 import { MarkdownBlock } from "../common/MarkdownBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { MermaidEditor } from "./MermaidEditor";
-import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { Checkbox, Select } from "../common/FormControls";
 
 export type PortSide = "top" | "right" | "bottom" | "left";
@@ -220,16 +221,9 @@ export function WhiteboardCard({
   const effectiveZoom = Math.max(0.25, zoom);
   const overview = zoom < 0.65 && !editing;
 
-  return (
-    <article
-      data-wb-node-id={node.id}
-      tabIndex={0}
-      onContextMenu={(event) => {
-        if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]")) return;
-        event.preventDefault();
-        event.stopPropagation();
+  const openCardMenu = (location: MenuLocation) => {
         onSelect();
-        openMenu(contextMenuLocation(event, event.currentTarget), [
+        openMenu(location, [
           { label: node.kind === "mermaid" ? "Edit diagram" : "Edit card", icon: Pencil, action: beginEdit },
           { label: "Focus card", icon: Maximize2, action: onFit },
           { label: "Copy card link", icon: Link2, action: onCopyLink },
@@ -238,6 +232,23 @@ export function WhiteboardCard({
             action: () => void onMutate([{ op: "update_node", id: node.id, locked: !node.locked }]) },
           { label: "Remove card", icon: Trash2, tone: "danger", action: () => void onMutate([{ op: "delete_node", id: node.id }]) },
         ]);
+  };
+  const hold = useLongPress(openCardMenu);
+
+  return (
+    <article
+      data-wb-node-id={node.id}
+      tabIndex={0}
+      onPointerDownCapture={(event) => { if (!connectingActive && !editing) hold.onPointerDown(event); }}
+      onPointerMoveCapture={hold.onPointerMove}
+      onPointerUpCapture={hold.onPointerUp}
+      onPointerCancelCapture={hold.onPointerCancel}
+      onClickCapture={hold.onClickCapture}
+      onContextMenu={(event) => {
+        if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openCardMenu(contextMenuLocation(event, event.currentTarget));
       }}
       onPointerDown={(e) => {
         if (connectingActive) return;
@@ -251,7 +262,7 @@ export function WhiteboardCard({
         height: node.h,
         zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
       }}
-      className={`group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${colorMeta.border} ${
+      className={`touch-context-row group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${colorMeta.border} ${
         isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
       } ${selected ? "ring-2 ring-brand/70 shadow-lg" : ""} ${
         highlighted ? "ring-2 ring-brand shadow-[0_0_24px_rgba(99,102,241,0.35)] motion-safe:animate-pulse" : ""
@@ -268,7 +279,7 @@ export function WhiteboardCard({
             e.stopPropagation();
             onStartConnect(port.side, e);
           }}
-          className={`sketchboard-port absolute z-30 grid place-items-center rounded-full transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 ${selected || connectingActive ? "opacity-100" : "opacity-0"} ${port.posClass}`}
+          className={`sketchboard-port absolute z-30 grid place-items-center rounded-full transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 ${selected || connectingActive ? "opacity-100" : "pointer-fine:opacity-0"} ${port.posClass}`}
           style={{ width: Math.max(18, 24 / effectiveZoom), height: Math.max(18, 24 / effectiveZoom) }}
         >
           <span className="pointer-events-none rounded-full border-2 border-panel bg-brand"
@@ -320,7 +331,7 @@ export function WhiteboardCard({
             onClick={cycleStatus}
             title="Click to cycle status"
             className={`shrink-0 rounded-full border px-1.5 py-0.5 text-2xs font-medium ${
-              node.status ? STATUS_META[node.status].badge : "text-ink-muted opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+              node.status ? STATUS_META[node.status].badge : "text-ink-muted pointer-fine:opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             }`}
           >
             {planTask ? <span className="capitalize">{planTask.status}</span> : node.status ? STATUS_META[node.status].label : "Set status"}
@@ -337,7 +348,7 @@ export function WhiteboardCard({
 
         {/* Hover actions */}
         <div className={overview ? "hidden" : `relative flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/card:opacity-100 ${selected || editing
-          ? "" : "max-w-0 overflow-hidden opacity-0 group-focus-within/card:max-w-none group-focus-within/card:opacity-100 group-hover/card:max-w-none group-hover/card:overflow-visible"}`}>
+          ? "" : "max-w-0 overflow-hidden pointer-fine:opacity-0 group-focus-within/card:max-w-none group-focus-within/card:opacity-100 group-hover/card:max-w-none group-hover/card:overflow-visible"}`}>
           {node.kind === "mermaid" && !editing && (
             <button
               type="button"
@@ -575,7 +586,7 @@ export function WhiteboardCard({
                     type="button"
                     aria-label={`Remove ${item.text}`}
                     onClick={() => removeChecklistItem(item.id)}
-                    className="shrink-0 rounded p-0.5 text-ink-muted opacity-0 group-hover/item:opacity-100 hover:text-neg"
+                    className="shrink-0 rounded p-0.5 text-ink-muted pointer-fine:opacity-0 group-hover/item:opacity-100 hover:text-neg"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -694,7 +705,7 @@ export function WhiteboardCard({
           onStartResize(e);
         }}
         style={{ transform: `scale(${Math.min(1.4, 1 / effectiveZoom)})`, transformOrigin: "bottom right" }}
-        className="absolute bottom-0.5 right-0.5 h-3.5 w-3.5 cursor-nwse-resize opacity-0 transition-opacity group-hover/card:opacity-80"
+        className="absolute bottom-0.5 right-0.5 h-3.5 w-3.5 cursor-nwse-resize pointer-fine:opacity-0 transition-opacity group-hover/card:opacity-80"
       >
         <svg viewBox="0 0 12 12" className="h-full w-full text-ink-muted">
           <path d="M10 2L2 10M10 6L6 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />

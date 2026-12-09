@@ -505,6 +505,10 @@ export const api = {
     apiFetch<{ path: string }>("/api/fs/mkdir", {
       method: "POST", body: JSON.stringify({ parent, name }), signal,
     }),
+  projectUpstream: (id: string, signal?: AbortSignal) =>
+    apiFetch<{ upstream: { ahead: number; behind: number } | null }>(
+      `/api/projects/${encodeURIComponent(id)}/git-upstream`, { signal },
+    ),
   listAdapters: (refresh = false, summary = false) =>
     apiFetch<AdapterListing>(summary ? "/api/adapters?summary=true" : refresh ? "/api/adapters?refresh=true" : "/api/adapters"),
   updateAdapterDefaults: (

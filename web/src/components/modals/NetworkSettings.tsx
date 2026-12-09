@@ -1,3 +1,4 @@
+import { LoadingRows } from "../common/LoadingRows";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useState } from "react";
 import { api, type OutboundProxyStatus, type ServiceLatencyReport } from "../../api/client";
@@ -159,9 +160,9 @@ export function NetworkSettings() {
         </HelpBubble>}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-1 text-xs text-ink-soft">
-          <p role="status" className="flex flex-wrap items-center gap-2">
-            {loading ? "Reading proxy status…" : status ? `Meta-Harness is currently using ${route}.` : "Proxy status unavailable."}
+        <div className="min-w-36 flex-1 space-y-1 text-xs text-ink-soft">
+          {loading && !status ? <LoadingRows label="Reading proxy status" rows={2} /> : <p role="status" className="flex flex-wrap items-center gap-2">
+            {status ? `Meta-Harness is currently using ${route}.` : "Proxy status unavailable."}
             {status?.host && (status.proxy_not_used ? (
               <span className="rounded-md bg-warn-soft px-1.5 py-0.5 text-warn" title="The connectivity check failed. New connections use the direct route.">Proxy not used</span>
             ) : status.fail_closed && status.proxy_unreachable ? (
@@ -169,7 +170,7 @@ export function NetworkSettings() {
             ) : status.fail_closed ? (
               <span className="rounded-md bg-pos-soft px-1.5 py-0.5 text-pos">Proxy active (fail-closed)</span>
             ) : <span className="rounded-md bg-pos-soft px-1.5 py-0.5 text-pos">Proxy active</span>)}
-          </p>
+          </p>}
           {status?.checked_at && (
             <p className="text-ink-muted">Last checked {new Date(status.checked_at * 1000).toLocaleTimeString()}</p>
           )}

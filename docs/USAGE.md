@@ -83,7 +83,7 @@ Use **Filter sessions** in **Chats** to narrow the list by title. Press `Ctrl+F`
 
 ### Import a native harness session
 
-Choose **Import harness session** beside **New**, or run **Import native harness session…** in the command palette. Search by title, message, or folder. The picker starts with the active Codex, Claude Code, and Antigravity CLI profiles. Select a harness to choose another saved profile. Use **Show already imported** to include history already associated with a Meta-Harness chat.
+Choose **Import harness session** from the arrow beside **New**, or run **Import native harness session…** in the command palette. Search by title, message, or folder. The picker starts with the active Codex, Claude Code, and Antigravity CLI profiles. Select a harness to choose another saved profile. Use **Show already imported** to include history already associated with a Meta-Harness chat.
 
 Select a transcript to inspect recent messages and Turn Steps. Choose the matched project, register the recorded folder or Git root, choose another existing project, or create a Quick Session. In a container, the recorded folder must be under the shared workspace to register or match it automatically. Choose the roster and orchestrator, then select **Import Session**.
 
@@ -255,7 +255,7 @@ Open **Review & Promote** to apply the combined changes to the project checkout.
 
 Open **Usage and settings → Settings** in the bottom-left sidebar. The menu also displays subscription usage previews and **Log out** in remote deployments.
 
-Settings groups controls under **Workspace**, **Integrations**, and **Application**. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
+Settings groups controls under **Workspace**, **Integrations**, and **Application**. On a narrow screen, choose a section from the list and use **Back** to return. When an action can discard changes, a confirmation dialog describes what will happen. The cancel button has initial focus on destructive actions.
 
 - **Session:** Reassign the session **Orchestrator**, manage active member models/personas, adjust approval policy, choose **Direct guidance** behavior, tune **Agent hop limit** (`2–16`), prune saved command allow-rules, and configure **This session** vs. **Project defaults** (post-merge check commands, **Workspace backend**, and native copy-on-write seed directories).
 - **Harnesses & Models:**

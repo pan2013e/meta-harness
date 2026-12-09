@@ -15,12 +15,14 @@ function formatRelativeTime(timestampMs: number): string {
 export function HistoryPopover({
   revisions,
   currentRevision,
+  floating = true,
   loading,
   onRestore,
   onClose,
 }: {
   revisions: WhiteboardRevisionEntry[];
   currentRevision: number;
+  floating?: boolean;
   loading?: boolean;
   onRestore: (revision: number) => void;
   onClose: () => void;
@@ -33,9 +35,9 @@ export function HistoryPopover({
   });
   return (
     <div
-      role="dialog"
-      aria-label="Sketchboard revision history"
-      className="absolute right-0 top-full z-40 mt-1.5 w-[min(25rem,calc(100cqw-1rem))] overflow-hidden rounded-xl border border-line bg-panel shadow-xl"
+      role={floating ? "dialog" : undefined}
+      aria-label={floating ? "Sketchboard revision history" : undefined}
+      className={floating ? "absolute right-0 top-full z-40 mt-2 w-[min(25rem,calc(100cqw-1rem))] overflow-hidden rounded-lg border border-line bg-panel shadow-xl" : undefined}
     >
       <div className="flex items-center justify-between border-b border-line px-3 py-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">

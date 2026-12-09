@@ -24,10 +24,10 @@ export function initialJobSettings(): ScheduledJobSettings {
 }
 
 export function formatJobTime(value: string, zone: string) {
-  return new Date(value).toLocaleString([], {
-    weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-    timeZone: zone,
-  });
+  const time = new Date(value);
+  const options: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  try { return time.toLocaleString([], { ...options, timeZone: zone }); }
+  catch { return time.toLocaleString([], { ...options, timeZone: "UTC", timeZoneName: "short" }); }
 }
 
 export function jobZoneLabel(zone: string) {

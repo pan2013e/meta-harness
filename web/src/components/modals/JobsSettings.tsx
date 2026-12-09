@@ -110,15 +110,16 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
                     <div className="min-w-0 space-y-1">
                       <h3 className="text-sm font-medium">{job.settings.title}</h3>
                       <p className="text-xs text-ink-soft">{job.preview?.description ?? "Custom schedule"} · {jobZoneLabel(zone)}</p>
+                      {job.problem && <p role="alert" className="text-xs text-neg">{job.problem}</p>}
                       {job.settings.enabled && <p className="text-xs text-ink-muted">Next run {formatJobTime(job.next_at, zone)}</p>}
                       {status && <Badge tone={status.tone}>{status.label}</Badge>}
                     </div>
-                    <Switch ariaLabel={`Schedule ${job.settings.title}`} checked={job.settings.enabled} disabled={busy}
+                    <Switch ariaLabel={`Schedule ${job.settings.title}`} checked={job.settings.enabled} disabled={busy || !!job.problem}
                       className="pointer-coarse:min-h-10 pointer-coarse:min-w-10"
                       onChange={enabled => void action(() => api.saveScheduledJob(project, { ...job.settings, enabled }, job.id))} />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button size="sm" disabled={busy || !!last && (active(last) || last.status === "needs_review")}
+                    <Button size="sm" disabled={busy || !!job.problem || !!last && (active(last) || last.status === "needs_review")}
                       onClick={() => void action(() => api.runScheduledJob(project, job.id))}>Run now</Button>
                     <Button size="sm" variant="ghost" onClick={() => {
                       const next = historyJob === job.id ? undefined : job.id;
@@ -133,7 +134,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
                           setEditor({ id: job.id, settings: { ...job.settings,
                             schedule: { ...job.settings.schedule, descriptor: job.preview?.descriptor ?? job.settings.schedule.descriptor } } });
                         }},
-                        { label: "Duplicate", icon: Copy, action: () => {
+                        { label: "Duplicate", icon: Copy, disabled: !!job.problem, action: () => {
                           setError("");
                           setEditor({ settings: { ...job.settings, title: `${job.settings.title} copy`.slice(0, 120),
                             schedule: { ...job.settings.schedule, descriptor: job.preview?.descriptor ?? job.settings.schedule.descriptor },

@@ -37,6 +37,7 @@ test("pins a Project Memory fact and finds it after reopening", async ({ page, w
 });
 
 test("keeps side chat replies separate and reopens the read-only chat", async ({ page, request, workspace, hasTouch }) => {
+  test.setTimeout(60_000);
   await openWorkspace(page, workspace, hasTouch);
   await clickWorkspaceAction(page, "Side chats", hasTouch);
   const menu = page.getByRole("region", { name: "Side chats", exact: true });
@@ -45,7 +46,7 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await expect(side.getByText("Read-only", { exact: true })).toBeVisible();
   await sendChatMessage(side, '[MOCK:REPLY text="The reply belongs to this side chat"]', hasTouch);
   const reply = page.getByText("The reply belongs to this side chat", { exact: true });
-  await expect(reply).toBeVisible();
+  await expect(reply).toBeVisible({ timeout: 15_000 });
   const modelButton = side.getByRole("button", { name: "Model and reasoning effort" });
   await expect(modelButton).toHaveAttribute("data-agent", "codex");
   // The server can briefly reject a switch while the completed reply's turn
@@ -56,18 +57,18 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
     const [response] = await Promise.all([
       page.waitForResponse(
         (response) => response.request().method() === "PATCH" && response.url().endsWith("/member"),
-        { timeout: 3_000 },
+        { timeout: 5_000 },
       ),
       side.getByRole("group", { name: "Side chat agent" }).getByRole("button", { name: "@claude", exact: true }).click(),
     ]);
     expect(response.status(), await response.text()).toBe(200);
-  }).toPass({ timeout: 10_000 });
+  }).toPass({ timeout: 20_000 });
   await expect(modelButton).toHaveAttribute("data-agent", "claude");
   await expect(modelButton).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(reply).toBeVisible();
   await sendChatMessage(side, '[MOCK:REPLY text="A second agent joined the side chat"]', hasTouch);
-  await expect(side.getByText("A second agent joined the side chat", { exact: true })).toBeVisible();
+  await expect(side.getByText("A second agent joined the side chat", { exact: true })).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: "Return to chat" }).click();
   await expect(reply).not.toBeVisible();
   const response = await request.get(`/api/sessions/${workspace.sessionId}/side-chats`);

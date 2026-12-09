@@ -991,6 +991,7 @@ export interface ScheduledJob {
   preview?: SchedulePreview | null;
   last_run?: ScheduledJobRun | null;
   updated_at?: number;
+  problem?: string;
 }
 
 export interface ScheduledJobRun {

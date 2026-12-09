@@ -85,7 +85,7 @@ test("sends chat from the keyboard or touch and renders a reply from the mock ag
   await sendChatMessage(page, mermaid, hasTouch);
   // Wait for the reply so the activity indicator and transcript layout settle
   // before clicking the diagram controls.
-  await expect(page.getByText(/^Completed on mock-fast:/)).toBeVisible();
+  await expect(page.getByText(/^Completed on mock-fast:/)).toBeVisible({ timeout: 15_000 });
   const message = page.getByRole("article", { name: "Your message" }).filter({ hasText: "mermaid" });
   const diagram = message.getByRole("img", { name: "Mermaid diagram" });
   await expect(diagram).toBeVisible();

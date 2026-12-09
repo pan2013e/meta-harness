@@ -24,7 +24,6 @@ import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { Disclosure, Select, Switch } from "../common/FormControls";
 import { SessionBehaviorSettings } from "./SessionBehaviorSettings";
-import { BackgroundTaskSettings } from "./BackgroundTaskSettings";
 import { HarnessMaintenance } from "./HarnessMaintenance";
 import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
@@ -50,6 +49,7 @@ import { AdvancedSettings } from "../common/AdvancedSettings";
 import { version } from "../../../package.json";
 
 const JobsSettings = lazy(() => import("./JobsSettings").then(module => ({ default: module.JobsSettings })));
+const BackgroundTaskSettings = lazy(() => import("./BackgroundTaskSettings").then(module => ({ default: module.BackgroundTaskSettings })));
 const HarnessConversations = lazy(() => import("./HarnessConversations").then(module => ({ default: module.HarnessConversations })));
 
 function formatBytes(bytes: number): string {
@@ -988,7 +988,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     )}
                   </div>
                 )}
-                <BackgroundTaskSettings catalogs={adapterCatalogs} />
+                <Suspense fallback={<LoadingRows label="Loading background settings" rows={1} />}>
+                  <BackgroundTaskSettings catalogs={adapterCatalogs} />
+                </Suspense>
               </div>
             )}
 

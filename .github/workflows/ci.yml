@@ -93,6 +93,7 @@ jobs:
           test -x "$binary"
           docker run --rm --read-only --network none --cap-drop=ALL --security-opt=no-new-privileges \
             --tmpfs /tmp:rw,nosuid,nodev,mode=1777 --user 1000:1000 --env MH_REQUIRE_LANDLOCK=1 \
+            --tmpfs /home/node:rw,nosuid,nodev,mode=0700,uid=1000,gid=1000 \
             --mount "type=bind,source=$binary,target=/pty-smoke,readonly" \
             --entrypoint /pty-smoke node:24-trixie-slim confined_worker_can_open_its_pty --nocapture
       # GitHub's hosted Windows runner is elevated. Run the Windows smoke on a standard-user desktop.

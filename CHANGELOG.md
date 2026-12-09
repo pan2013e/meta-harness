@@ -5,7 +5,7 @@
 ## 2.1.0
 
 - Keep Plan preview buttons and dropdowns on the same platform control radius, with larger corners reserved for the sheet.
-- Expire waiting jobs, isolate invalid schedules, cap run duration, discard stale reminders, and require explicit review or retry for interrupted plan tasks.
+- Expire waiting jobs, surface invalid schedules for repair, cap run duration, discard stale reminders, and require explicit review or retry for interrupted plan tasks.
 - Use small-model families for background tasks and expose model, effort, and memory settings under Harnesses & Models.
 - Keep less common Settings controls under remembered Advanced disclosures.
 - Open chat link actions on right-click or hold and preview images in a full-window viewer.

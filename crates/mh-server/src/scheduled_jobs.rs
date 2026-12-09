@@ -40,12 +40,16 @@ pub async fn list(
     let jobs = store.scheduled_jobs(&project).map_err(store_error)?;
     let result = jobs
         .into_iter()
-        .map(|job| {
+        .map(|mut job| {
             let last_run = store
                 .scheduled_job_runs(&project, &job.id)?
                 .into_iter()
                 .next();
             let preview = job.settings.schedule.preview(now).ok();
+            if preview.is_none() && job.problem.is_none() {
+                job.problem =
+                    Some("The saved schedule is invalid. Edit or delete this job.".into());
+            }
             Ok(ScheduledJobView {
                 job,
                 last_run,

@@ -1259,13 +1259,13 @@ async function main() {
   if (args.build) {
     console.log("Building web assets and mh-test-fixture...");
     runCommand("npm", ["--prefix", "web", "run", "build"]);
-    runCommand("cargo", ["build", "--bin", "mh-test-fixture"]);
+    runCommand(process.execPath, ["scripts/cargo-cache.mjs", "build", "--locked", "--bin", "mh-test-fixture"]);
   }
 
   const executable = fixtureExecutablePath();
   if (!existsSync(executable)) {
     throw new Error(
-      `Missing ${executable}. Build it first with:\n  npm --prefix web run build\n  cargo build --bin mh-test-fixture\nor pass --build.`,
+      `Missing ${executable}. Build it first with:\n  npm --prefix web run build\n  node scripts/cargo-cache.mjs build --locked --bin mh-test-fixture\nor pass --build.`,
     );
   }
 

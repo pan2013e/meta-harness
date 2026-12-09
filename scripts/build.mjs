@@ -101,8 +101,8 @@ if (windows && rustHost.endsWith("-gnu")) {
   // The tokenizer's C++ code must run on machines without MinGW installed.
   buildEnv[`CXXSTDLIB_STATIC_${rustHost.replaceAll("-", "_")}`] = "1";
 }
-run("cargo", ["build", "--locked", "--release", "--bin", "meta-harness", "--target", rustHost, "--target-dir", target], root, false,
-  buildEnv);
+run(process.execPath, ["scripts/cargo-cache.mjs", "build", "--locked", "--release", "--bin", "meta-harness", "--target",
+  rustHost, "--target-dir", target], root, false, buildEnv);
 const backend = join(target, rustHost, "release", binary);
 if (windows) {
   const system = process.env.SystemRoot;

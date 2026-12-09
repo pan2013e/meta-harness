@@ -40,6 +40,7 @@ git archive --format=tar "$revision" | docker run --rm -i --init --read-only \
     git --version
     gh --version
     cargo --version
+    sccache --version
     test "$(rustc --print sysroot)" = "$rust_sysroot"
     rustc --version --verbose | grep -Fx "host: $rust_target"
     rustfmt --version

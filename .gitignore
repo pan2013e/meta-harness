@@ -1,5 +1,7 @@
 # Rust / Cargo
 /target/
+/.sccache/
+/.sccache.sock
 **/*.rs.bk
 
 # Frontend / Node

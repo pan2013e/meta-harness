@@ -140,6 +140,10 @@ jobs:
             package-source/desktop/package-lock.json
       - run: rustup update stable
         if: steps.package_artifact.outputs.exists != 'true'
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        if: steps.package_artifact.outputs.exists != 'true'
+        with:
+          version: v0.21.0
       - name: Build the release AppX
         if: steps.package_artifact.outputs.exists != 'true'
         working-directory: package-source

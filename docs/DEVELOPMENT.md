@@ -2,9 +2,15 @@
 
 Use this guide to build, test, and package the app. Read [the engineering contract](../AGENTS.md) before changing code. For system behavior and API contracts, see [the technical specification](SPECIFICATION.md).
 
+Find the command for a specific build, test, screenshot, container, or release task in the [helper script guide](SCRIPTS.md).
+
 ## Toolchain
 
-Install Node.js 24 with npm, Git, stable Rust with rustfmt and Clippy, and a C/C++ toolchain. Windows supports Visual Studio C++ Build Tools or a matching WinLibs MinGW-w64 toolchain. macOS needs Xcode Command Line Tools. Linux needs its distribution's build tools. The Docker image includes these tools and GitHub CLI. [Platform setup](../AGENTS.md#3-environment--toolchain-bootstrap-notes-windows-macos--linux) · [Develop inside Meta-Harness](REMOTE.md#develop-meta-harness-in-its-own-workspace)
+Install Node.js 24 with npm, Git, stable Rust with rustfmt and Clippy, sccache, and a C/C++ toolchain. Windows supports Visual Studio C++ Build Tools or a matching WinLibs MinGW-w64 toolchain. macOS needs Xcode Command Line Tools. Linux needs its distribution's build tools. The Docker image includes these tools and GitHub CLI. [Platform setup](../AGENTS.md#3-environment--toolchain-bootstrap-notes-windows-macos--linux) · [Develop inside Meta-Harness](REMOTE.md#develop-meta-harness-in-its-own-workspace)
+
+Cargo requires `sccache` on `PATH`. Install it with `winget install --id Mozilla.sccache -e` on Windows, `brew install sccache` on macOS, or your Linux package manager, such as `sudo apt install sccache` on Debian. Confirm with `sccache --version`. [sccache installation](https://github.com/mozilla/sccache#installation)
+
+Run Rust builds through `node scripts/cargo-cache.mjs` from worktrees with write access to the main checkout. They share its Git-ignored `.sccache/shared/` directory, capped at **10 GiB** by default. Set `SCCACHE_CACHE_SIZE` to adjust the cap and restart the cache server to apply the new limit. Run `node scripts/cargo-cache.mjs --show-stats` to see hits and disk usage. To reclaim the cache, finish any running builds, stop the server with `node scripts/cargo-cache.mjs --stop-server` if it is still running, and delete `.sccache/shared/` in the main checkout. Direct Cargo calls default to a 512 MiB compiler cache under `.sccache/direct/`. Use `cargo clean` in each worktree to reclaim its separate `target/` outputs.
 
 ## Local development
 
@@ -13,7 +19,7 @@ From the repository root, install the web dependencies, build the assets embedde
 ```sh
 npm --prefix web ci
 npm --prefix web run build
-cargo run --locked --bin meta-harness -- --no-open --no-tray
+node scripts/cargo-cache.mjs run --locked --bin meta-harness -- --no-open --no-tray
 ```
 
 Open the local sign-in URL printed by the CLI for the embedded UI. The link expires after ten minutes and pairs one browser. For hot reload, start the backend with `--auth-token <TOKEN>` and run `npm --prefix web run dev` in a second terminal. Open the URL printed by Vite and enter the same token on the sign-in screen.
@@ -36,14 +42,14 @@ npm --prefix web run typecheck
 npm --prefix web run test
 npm --prefix web run build
 cargo fmt --all -- --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+node scripts/cargo-cache.mjs clippy --locked --workspace --all-targets -- -D warnings
+node scripts/cargo-cache.mjs test --locked --workspace
 ```
 
 Build the browser fixture after the web build, then run Playwright.
 
 ```sh
-cargo build --locked --bin mh-test-fixture
+node scripts/cargo-cache.mjs build --locked --bin mh-test-fixture
 npm --prefix web exec -- playwright install chromium firefox webkit
 npm --prefix web run test:e2e
 ```

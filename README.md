@@ -72,10 +72,10 @@ To report a problem, reproduce it and choose **Settings → About → Export dia
 
 ## Build from source
 
-Use Node.js 24, npm, Git, stable Rust, and a native C/C++ toolchain. From the repository root, run `node scripts/build.mjs --cli-only` for the standalone server or `node scripts/build.mjs` to build Electron too. [Toolchain and packaging instructions](docs/DEVELOPMENT.md)
+Use Node.js 24, npm, Git, stable Rust, sccache, and a native C/C++ toolchain. From the repository root, run `node scripts/build.mjs --cli-only` for the standalone server or `node scripts/build.mjs` to build Electron too. [Toolchain and packaging instructions](docs/DEVELOPMENT.md)
 
 ### Local development
 
-- Contributors can find setup, hot reload, test commands, and UI captures in the [developer guide](docs/DEVELOPMENT.md#local-development). For architecture, see the [technical specification](docs/SPECIFICATION.md).
+- Contributors can find setup and hot reload in the [developer guide](docs/DEVELOPMENT.md#local-development), and build, test, and screenshot commands in the [helper script guide](docs/SCRIPTS.md). For architecture, see the [technical specification](docs/SPECIFICATION.md).
 - Coding agents working on this repository start with [AGENTS.md](AGENTS.md). Agents working inside the app can load the bundled [Meta-Harness Docs skill](skills/meta-harness-docs/SKILL.md).
 - See the [changelog](CHANGELOG.md) and [manual release checklist](docs/RELEASE-CHECKLIST.md) for release history and verification.

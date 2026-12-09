@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2.1.1"
+version = "2.1.2"
 edition = "2024"
 license = "MIT"
 
@@ -47,3 +47,9 @@ clap = { version = "4", features = ["derive"] }
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 tempfile = "3"
 portable-pty = "0.9"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

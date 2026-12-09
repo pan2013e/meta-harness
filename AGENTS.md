@@ -2,7 +2,7 @@
 
 This document defines the mandatory architecture invariants, engineering standards, platform constraints, and verification gates for **any coding agent or developer** implementing **Meta-Harness**.
 
-Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocols, storage, and UI contracts. Use [the developer guide](docs/DEVELOPMENT.md) for local setup, verification, and packaging commands. For user workflows, see [the usage guide](docs/USAGE.md).
+Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocols, storage, and UI contracts. Use [the developer guide](docs/DEVELOPMENT.md) for setup and the [helper script guide](docs/SCRIPTS.md) to find build, test, screenshot, and release commands. For user workflows, see [the usage guide](docs/USAGE.md).
 
 ---
 
@@ -77,7 +77,7 @@ Every design decision must uphold these core specifications (finalized during de
 
 ## 3. Environment & Toolchain Bootstrap Notes (Windows, macOS & Linux)
 
-Before starting Rust backend implementation on any host, verify Node.js 24, npm, Git, and a current stable Rust toolchain with `node -v`, `npm -v`, `git --version`, and `cargo --version`:
+Before starting Rust backend implementation on any host, verify Node.js 24, npm, Git, a current stable Rust toolchain, and sccache with `node -v`, `npm -v`, `git --version`, `cargo --version`, and `sccache --version`. Follow the [developer guide](docs/DEVELOPMENT.md#toolchain) to install sccache and use the shared compiler cache across worktrees.
 
 - **Windows** (when `cargo` / Visual Studio C++ Build Tools `cl.exe` are absent):
   - Install Rustup **plus** a user-space GCC MinGW-w64 toolchain (`WinLibs`, providing `gcc.exe`, `libgcc`, and `libgcc_eh` for `rusqlite`'s `bundled` SQLite compilation):

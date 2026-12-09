@@ -15,6 +15,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: "0"
+      SCCACHE_CACHE_SIZE: "512M"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -26,6 +29,10 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: rustup update stable
       - run: rustup component add rustfmt clippy
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: node scripts/version.mjs --check
       - run: node --test desktop/main.test.cjs scripts/update-container.test.mjs scripts/check-container-layers.test.mjs scripts/test-harness-handshake.test.mjs
       - name: Test the Microsoft Store submission script

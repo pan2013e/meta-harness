@@ -12,7 +12,8 @@ ARG AGY_VERSION=1.5.22
 FROM ${BASE_REGISTRY}/node:24-trixie-slim AS node
 
 FROM ${BASE_REGISTRY}/rust:trixie AS rust-toolchain
-RUN rustup component add rustfmt clippy
+RUN rustup component add rustfmt clippy && apt-get update && \
+    apt-get install -y --no-install-recommends sccache && rm -rf /var/lib/apt/lists/*
 
 FROM rust-toolchain AS rust-runtime
 # Preserve the sysroot layout and leave rustup's writable state in the build stages.
@@ -23,7 +24,7 @@ ARG EXTRA_APT_PACKAGES=""
 RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y --no-install-recommends \
     bash bind9-dnsutils bubblewrap build-essential ca-certificates cmake curl file fuse3 gh git \
     iproute2 iputils-ping jq less libsecret-1-0 lsof net-tools netcat-openbsd openssh-client openssl \
-    pipx pkg-config procps psmisc python3 python3-venv ripgrep rsync tar unzip xz-utils zip \
+    pipx pkg-config procps psmisc python3 python3-venv ripgrep rsync sccache tar unzip xz-utils zip \
     ${EXTRA_APT_PACKAGES} && bwrap --version && rm -rf /var/lib/apt/lists/*
 # Keep Cargo's writable home under the node home volume.
 COPY --from=rust-runtime /packaged-rust/ /usr/local/lib/meta-harness-rust/
@@ -97,13 +98,14 @@ COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 WORKDIR /build
 COPY Cargo.toml Cargo.lock LICENSE ./
+COPY .cargo/config.toml .cargo/config.toml
 COPY crates/ crates/
 COPY skills/ skills/
 COPY scripts/ scripts/
 COPY desktop/package*.json desktop/
 COPY web/ web/
 ARG MH_BUILD_COMMIT
-RUN node scripts/build.mjs --cli-only
+RUN --mount=type=cache,target=/build/.sccache/shared,sharing=locked node scripts/build.mjs --cli-only
 
 FROM ${RELEASE_RUNTIME} AS app-base
 COPY deploy/packages.json /etc/meta-harness/packages.json

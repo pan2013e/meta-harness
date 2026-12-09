@@ -2,6 +2,8 @@
 !Dockerfile
 !Cargo.toml
 !Cargo.lock
+!.cargo/
+!.cargo/config.toml
 !crates/
 !crates/**
 !skills/
@@ -19,6 +21,7 @@ web/.env*
 !LICENSE
 !scripts/
 !scripts/build.mjs
+!scripts/cargo-cache.mjs
 !scripts/version.mjs
 !desktop/
 !desktop/package*.json

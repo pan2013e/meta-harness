@@ -1,3 +1,15 @@
+[build]
+rustc-wrapper = "sccache"
+incremental = false
+
+[env]
+# Direct Cargo calls get a small cache. The developer launcher selects the
+# separate shared cache and its server across worktrees.
+SCCACHE_DIR = { value = ".sccache/direct", relative = true }
+SCCACHE_SERVER_UDS = { value = ".sccache.sock", relative = true }
+SCCACHE_SERVER_PORT = "4233"
+SCCACHE_CACHE_SIZE = "512M"
+
 [target.'cfg(all(target_os = "windows", target_env = "msvc"))']
 # esaxx-rs builds its C++ code with /MT. Match its CRT in Rust and in native
 # dependencies that read Cargo's crt-static target feature.

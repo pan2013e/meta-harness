@@ -35,6 +35,9 @@ jobs:
             web/package-lock.json
             desktop/package-lock.json
       - run: rustup update stable
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
       - name: Verify runner architecture
         run: test "$(uname -m)" = arm64
       - name: Verify release tag

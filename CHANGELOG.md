@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce Rust debug artifacts, reuse compiled dependencies in CI, and require sccache for local builds with a capped cache shared across worktrees.
+
 ## 2.1.0
 
 - Keep Plan preview buttons and dropdowns on the same platform control radius, with larger corners reserved for the sheet.

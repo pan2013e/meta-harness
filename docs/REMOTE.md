@@ -409,7 +409,7 @@ In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`.
 
 ## Develop Meta-Harness in its own workspace
 
-The image includes GitHub CLI and stable Rust with Cargo, rustfmt, and Clippy on AMD64 and ARM64. The toolchain is part of the read-only image. Upgrade the image to update it. Package downloads and build products need writable space. Allow several GiB for a clean build.
+The image includes GitHub CLI, sccache, and stable Rust with Cargo, rustfmt, and Clippy on AMD64 and ARM64. The toolchain is part of the read-only image. Upgrade the image to update it. Package downloads and build products need writable space. Allow several GiB for a clean build. [Rust build cache](https://github.com/pan2013e/meta-harness/blob/main/docs/DEVELOPMENT.md#toolchain)
 
 Ordinary local coding turns get their own Cargo and npm caches, separate from the owner's shell and from other members. A change in GitHub access can also start a fresh cache. **Storage & Data** includes these files in its totals. Cache cleanup preserves active worker caches and can reclaim caches from previous backend runs and retired GitHub grants. Build output in a checkout, such as `target` and `node_modules`, still occupies workspace space.
 

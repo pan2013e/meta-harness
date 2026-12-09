@@ -107,7 +107,7 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
         </div>
       )}
       {open && <ModalDialog label="Sketchboard plan preview" onClose={() => setOpen(false)}
-        className="mx-4 w-full max-w-lg space-y-3 rounded-xl border border-line bg-panel p-4">
+        className="max-w-lg space-y-3 rounded-xl border border-line bg-panel p-4">
         <div className="flex items-center justify-between gap-2">
           <h2 className="settings-heading">Plan preview</h2>
           <button type="button" className="settings-button" onClick={() => setOpen(false)}>Close</button>

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Make Sketchboard plan execution opt-in under **Settings → Application → Experimental** and center its preview dialog.
+- Keep Settings navigation groups from overlapping on narrow screens.
+
 ## 2.0.0
 
 Meta-Harness 2.0.0 adds scheduled jobs with mobile approvals, executable Sketchboard plans, and an explicit push action after promotion. The native CLI now authenticates owner API requests.

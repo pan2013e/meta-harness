@@ -254,7 +254,7 @@ Open **Sketchboard** in the top header or type `/sketchboard`. Project chats sha
 
 ### Run a Sketchboard plan
 
-In an isolated group chat, open a Sketchboard and choose **Preview plan**. Select a group or individual cards. A directed arrow from one task to another makes the second task wait for the first. The preview shows the order, estimated input tokens, and hop budget. Choose an assignee for a card or leave it on **Automatic**, then select **Run plan** to authorize the listed tasks.
+Enable **Run Sketchboard cards as a plan** in **Settings → Application → Experimental**. In an isolated group chat, open a Sketchboard and choose **Preview plan**. Select a group or individual cards. A directed arrow from one task to another makes the second task wait for the first. The preview shows the order, estimated input tokens, and hop budget. Choose an assignee for a card or leave it on **Automatic**, then select **Run plan** to authorize the listed tasks.
 
 Independent tasks can run in parallel. A dependent task waits for its prerequisites to reach the session integration branch. Check the task status and expand **Steps** to inspect its work. Retry or skip a failed task, or choose **Cancel plan** to stop the run. A run interrupted by a backend restart needs confirmation through **Resume plan**.
 

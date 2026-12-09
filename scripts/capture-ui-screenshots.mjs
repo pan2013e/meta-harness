@@ -932,10 +932,10 @@ async function main() {
     }
   }
 
-  const server = await startFixtureServer(executable);
   let browser;
+  let server;
   const onSignal = () => {
-    void Promise.resolve(browser?.close()).finally(() => server.stop()).finally(() => process.exit(1));
+    void Promise.resolve(browser?.close()).finally(() => server?.stop()).finally(() => process.exit(1));
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
@@ -943,14 +943,16 @@ async function main() {
   try {
     const launched = await launchBrowser(playwright, args.browser);
     browser = launched.browser;
-    console.log(`Capturing screenshots using ${launched.name} against ${server.url}...`);
-
-    const workspace = await seedWorkspace(server.url, server.projectPath);
+    console.log(`Capturing screenshots using ${launched.name}...`);
     const screenshots = [];
     for (const theme of themes) {
-      console.log(`  Theme: ${theme}`);
+      server = await startFixtureServer(executable);
+      console.log(`  Theme: ${theme} (${server.url})`);
+      const workspace = await seedWorkspace(server.url, server.projectPath);
       const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile);
       screenshots.push(...captured);
+      await server.stop();
+      server = undefined;
     }
 
     const manifest = {
@@ -966,7 +968,7 @@ async function main() {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
     await browser?.close().catch(() => {});
-    await server.stop().catch(() => {});
+    await server?.stop().catch(() => {});
   }
 }
 

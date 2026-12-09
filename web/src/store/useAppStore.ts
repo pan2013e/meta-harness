@@ -65,7 +65,7 @@ function mergeTurnEvents(first: readonly TrajectoryEvent[], second: readonly Tra
   return [...events.values()].sort((a, b) => a.id - b.id);
 }
 export type StartupTask = "workspace" | "models" | "quota";
-export type SettingsSection = "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
+export type SettingsSection = "experimental" | "jobs" | "appearance" | "notifications" | "harnesses" | "skills" | "personas" | "session" | "github" | "authentication" | "packages" | "network" | "storage" | "about";
 
 export interface ComposerDraft {
   text: string;

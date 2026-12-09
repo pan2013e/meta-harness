@@ -543,6 +543,8 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 
 ### 9.2 Starting a run
 
+The browser shows plan execution after the user enables **Run Sketchboard cards as a plan** in **Settings → Application → Experimental**. The preference defaults to off and is stored in that browser. Starting or resuming a plan still needs the existing explicit confirmation.
+
 1. **Run plan** on a group card or selection opens a preview listing:
    - the tasks in dependency order;
    - the selected assignees and any cards with automatic assignment;

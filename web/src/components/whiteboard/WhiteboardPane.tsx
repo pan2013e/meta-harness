@@ -2,6 +2,7 @@ import { saveGeneratedFile } from "../common/FileDownload";
 import { useCallback, useRef, useEffect, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
+import { useExperimentalSettings } from "../../store/useExperimentalSettings";
 import { api } from "../../api/client";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
@@ -63,6 +64,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
     openFileTab: s.openFileTab,
   })));
 
+  const plansEnabled = useExperimentalSettings((state) => state.sketchboardPlans);
   const [plan, setPlan] = useState<SketchboardPlanRun | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionsLoading, setRevisionsLoading] = useState(false);
@@ -309,7 +311,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
         onCloseSplit={mode === "split" ? () => setWhiteboardSplitOpen(false) : undefined}
       />
 
-      {board && activeSession && !activeSession.archived_at && !activeSession.side_chat_parent_id &&
+      {plansEnabled && board && activeSession && !activeSession.archived_at && !activeSession.side_chat_parent_id &&
         activeSession.isolation_mode !== "shared_cwd" && (
           <SketchboardPlanPreview key={activeSession.id + board.id} sessionId={activeSession.id} board={board} members={members} onPlanChange={setPlan} />
         )}
@@ -336,7 +338,7 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       ) : (
         <WhiteboardCanvas
           board={board}
-          planTasks={plan?.board_id === board.id && plan.session_id === activeSession?.id ? plan.tasks : undefined}
+          planTasks={plansEnabled && plan?.board_id === board.id && plan.session_id === activeSession?.id ? plan.tasks : undefined}
           sessionId={activeSession?.id ?? null}
           canPromoteToFact={board.project_id != null}
           members={members}

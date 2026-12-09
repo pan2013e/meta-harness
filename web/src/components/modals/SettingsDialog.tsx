@@ -31,6 +31,7 @@ import { SettingsBackup } from "./SettingsBackup";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
 import { ProblemReport } from "./ProblemReport";
+import { ExperimentalSettings } from "./ExperimentalSettings";
 import { NotificationSettings } from "./NotificationSettings";
 import { AuthenticationSettings } from "./AuthenticationSettings";
 import { PackagesSettings } from "./PackagesSettings";
@@ -367,6 +368,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
               </div>
               {section === "session" && activeSession && <p className="mt-0.5 truncate text-xs text-ink-muted">{activeSession.title}</p>}
             </header>}
+            {section === "experimental" && <ExperimentalSettings />}
             {section === "notifications" && <NotificationSettings />}
             {remote && section === "authentication" && <AuthenticationSettings />}
             {remote && section === "packages" && <PackagesSettings />}

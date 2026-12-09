@@ -1,6 +1,6 @@
 import type { Ref } from "react";
 import {
-  Bell, CalendarClock, Github, Globe, HardDrive, Info, KeyRound, Package, Palette,
+  Bell, CalendarClock, FlaskConical, Github, Globe, HardDrive, Info, KeyRound, Package, Palette,
   Sliders, Sparkles, Terminal, UserPlus, type LucideIcon,
 } from "lucide-react";
 import type { SettingsSection } from "../../store/useAppStore";
@@ -33,6 +33,7 @@ const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[
       ["appearance", "Appearance", Palette],
       ["notifications", "Notifications", Bell],
       ["storage", "Storage & Data", HardDrive],
+      ["experimental", "Experimental", FlaskConical],
       ["about", "About", Info],
     ],
   },
@@ -61,7 +62,7 @@ export function SettingsNavigation({ navRef, remote, section, onSelect }: {
       className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-2.5 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
     >
       {visibleGroups.map((group, groupIndex) => (
-        <div key={group.label} className={groupIndex > 0 ? "flex gap-1 sm:block sm:mt-2" : "flex gap-1 sm:block"}>
+        <div key={group.label} className={`flex shrink-0 gap-1 sm:block ${groupIndex > 0 ? "sm:mt-2" : ""}`}>
           <div className="hidden sm:block settings-group-label">{group.label}</div>
           <div className="flex sm:flex-col gap-0.5">
             {group.items.map(([id, label, Icon]) => {

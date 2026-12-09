@@ -60,6 +60,8 @@ npm --prefix web run screenshots -- --out ui-review --browser chromium
 
 The gallery includes desktop captures at 1440 × 900 CSS pixels with 2× device scale and a separate mobile set. Use a fresh output directory for each run. Capture the README GIF from the same UI with offline demo data and representative model names. Keep the cursor visible as it moves between controls, mark clicks, and hold each result long enough to read at the width of the README.
 
+For each release, capture all themes with `npm --prefix web run screenshots -- --theme all --out docs/media/screenshots/vMAJOR.MINOR.PATCH/workbench --browser chromium`. Capture desktop and mobile views for the changed workflows too, then link the galleries from the version folder. Commit the archive before tagging the release. [Release screenshot archive](media/screenshots/README.md)
+
 ## Build and release
 
 Run `node scripts/build.mjs --cli-only` for a standalone binary in `dist/cli`. Run `node scripts/build.mjs` to also build the Electron app in `dist/desktop`. Use `--unpacked` for an Electron packaging smoke test.

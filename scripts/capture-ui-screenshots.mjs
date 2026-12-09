@@ -216,7 +216,7 @@ async function captureConversationTheme(browser, baseUrl, workspace, theme, take
       else await page.getByRole("button", { name: "Usage and settings" }).click();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await page.getByRole("button", { name: "Storage & Data", exact: true }).click();
-      await page.getByRole("button", { name: "Advanced options", exact: true }).click();
+      await page.getByRole("button", { name: /^Advanced ·/ }).click();
       await page.getByRole("button", { name: "Manage Claude conversations" }).click();
       const manager = page.getByRole("dialog", { name: "Claude conversations and storage" });
       await manager.getByRole("switch", { name: "Show conversations from outside Meta-Harness" }).check();
@@ -383,6 +383,60 @@ async function captureNotifications(browser, baseUrl, workspace, theme, take, in
       await page.getByRole("switch", { name: "Mobile push notifications", checked: true }).waitFor();
       await take(page, mobile ? "46-mobile-notifications.png" : "45-notifications.png", "Notification settings", "Settings",
         mobile ? "390×844" : "1440×900", "Separate alert settings, status, and test actions for each channel.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureChatMedia(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      const viewport = mobile ? "390×844" : "1440×900";
+      const note = "[Project reference](https://example.test/workspace-guide)";
+      const composer = page.getByRole("textbox", { name: "Message group chat" });
+      await composer.fill(note);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      const link = page.getByRole("link", { name: "Project reference", exact: true }).last();
+      await link.waitFor();
+      if (mobile) await link.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 100, clientY: 300 });
+      else await link.click({ button: "right" });
+      await page.getByRole("menu", { name: "Link actions", exact: true }).waitFor();
+      await take(page, mobile ? "48-mobile-link-actions.png" : "47-link-actions.png", "Chat link actions", "Chat & Files", viewport, "Open the link or copy its address or text.");
+      await page.keyboard.press("Escape");
+      await page.locator('input[type="file"]').first().setInputFiles([
+        { name: "Workspace guide.png", mimeType: "image/png", buffer: await page.evaluate(() => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 900;
+          canvas.height = 560;
+          const context = canvas.getContext("2d");
+          context.fillStyle = "#151b34";
+          context.fillRect(0, 0, 900, 560);
+          context.fillStyle = "#ecb475";
+          context.font = "600 52px system-ui";
+          context.fillText("Workspace review", 80, 140);
+          context.fillStyle = "#dddff0";
+          context.font = "28px system-ui";
+          ["Check the changes", "Run the project checks", "Review before promoting"].forEach((line, index) => {
+            context.fillText(line, 80, 238 + index * 70);
+          });
+          return canvas.toDataURL("image/png").split(",")[1];
+        }).then(data => Buffer.from(data, "base64")) },
+      ]);
+      await page.getByRole("button", { name: "View image: Workspace guide.png" }).click();
+      const viewer = page.getByRole("dialog", { name: "Image viewer" });
+      await viewer.getByText(/900 × 560/).waitFor();
+      await take(page, mobile ? "50-mobile-image-viewer.png" : "49-image-viewer.png", "Chat image viewer", "Chat & Files", viewport, "Full-resolution attachment preview with zoom, fit, copy, and download.");
     } finally {
       await context.close();
     }
@@ -561,6 +615,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   }
   if (process.env.MH_SCREENSHOT_NOTIFICATIONS) {
     await captureNotifications(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_CHAT_MEDIA) {
+    await captureChatMedia(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
   }
 
@@ -880,13 +938,13 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default Model / Effort dropdowns.",
     );
 
-    // 18. Settings -> Global Personas
-    await settingsDialog.getByRole("button", { name: "Global Personas", exact: true }).click();
+    // 18. Settings -> Personas
+    await settingsDialog.getByRole("button", { name: "Personas", exact: true }).click();
     await page.waitForTimeout(200);
     await take(
       page,
       "18-settings-personas.png",
-      "Settings — Global Personas",
+      "Settings — Personas",
       "Settings",
       "1440×900",
       "Reusable persona templates across sessions and projects.",
@@ -1041,7 +1099,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "Mobile Settings — Session",
         "Mobile",
         "390×844",
-        "Settings modal at mobile width with horizontal section strip and full-width controls.",
+        "Settings detail view with full-width controls and a back button.",
       );
       await mobilePage.getByRole("button", { name: "Back to Settings sections" }).click();
       const mobileSettings = mobilePage.getByRole("dialog", { name: "Settings", exact: true });

@@ -33,6 +33,7 @@ import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { copyPlainText } from "../../desktop";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
+import { useProjectPush } from "../../projectPush";
 import type { Session } from "../../types/api";
 import { ContextMenu, contextMenuLocation, type MenuLocation } from "../common/ContextMenu";
 
@@ -99,6 +100,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const [projDropdownOpen, setProjDropdownOpen] = useState(false);
   const [pendingPulls, setPendingPulls] = useState<ReadonlySet<string>>(() => new Set());
   const pullingProject = activeProjectId != null && pendingPulls.has(activeProjectId);
+  const pushingProject = useProjectPush(state => activeProjectId != null && state.pending.has(activeProjectId));
+  const pushProject = useProjectPush(state => state.push);
+
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -420,7 +424,9 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             filterRef={filterInput}
             writable={fileTarget.kind === "session" && !fileSession?.side_chat_parent_id && activeProject?.kind !== "ssh"}
             pull={activeProject?.is_git_repo && activeProject.kind !== "ssh"
-              ? { pending: pullingProject, run: () => pullProject(activeProject.id) } : undefined} />
+              ? { pending: pullingProject, run: () => pullProject(activeProject.id) } : undefined}
+            push={activeProject?.is_git_repo
+              ? { pending: pushingProject, run: () => pushProject(activeProject.id) } : undefined} />
         </Suspense>
         : <div className="contents">
       {/* Sessions List */}

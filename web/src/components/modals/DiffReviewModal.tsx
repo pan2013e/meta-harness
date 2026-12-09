@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { api } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
+import { useProjectPush } from "../../projectPush";
 import { SessionFileLink } from "../common/SessionFileLink";
 import { useAppStore } from "../../store/useAppStore";
 import type { PromoteMode, SessionDiffReport } from "../../types/api";
@@ -75,7 +76,14 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
     try {
       const res = await api.promoteSession(activeSession.id, mode, head);
       // The target branch moved even when the session could not be updated.
-      notifyInApp(res.warning ?? res.result.summary, res.warning ? "warning" : "success");
+      const projectId = activeSession.project_id;
+      const branch = res.result.target_branch;
+      const pushedCommit = res.result.new_head_sha;
+      const push = projectId && pushedCommit ? {
+        label: `Push ${branch}`,
+        run: () => void useProjectPush.getState().push(projectId, { expected_branch: branch, expected_head_sha: pushedCommit }),
+      } : undefined;
+      notifyInApp(res.warning ?? res.result.summary, res.warning ? "warning" : "success", push);
       if (useAppStore.getState().activeSession?.id !== activeSession.id) return;
       if (res.warning) {
         setPromotionError(res.warning);

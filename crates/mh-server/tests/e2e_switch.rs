@@ -1,3 +1,5 @@
+#[path = "e2e_switch/project_push.rs"]
+mod project_push;
 #[path = "e2e_switch/scheduled_jobs.rs"]
 mod scheduled_jobs;
 #[path = "e2e_switch/sketchboard_plan.rs"]
@@ -947,42 +949,18 @@ async fn ssh_project_runs_local_acp_turns_and_integrates_remote_worktrees() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
     let ws_url = session_url.replacen("http://", "ws://", 1);
-    let (mut shell, _) = connect_async(format!("{ws_url}/pty")).await.unwrap();
-    let mut output = String::new();
-    let ready = tokio::time::timeout(FIXTURE_TIMEOUT, async {
-        let mut cursor_replies = 0;
-        while let Some(frame) = shell.next().await {
-            if let Message::Text(frame) = frame.unwrap() {
-                let frame: Value = serde_json::from_str(&frame).unwrap();
-                assert_ne!(frame["type"], "error", "{frame}");
-                assert_ne!(frame["type"], "exit", "{output:?}");
-                if let Some(data) = frame["data"].as_str() {
-                    output.push_str(data);
-                    if output.contains("SSH_FIXTURE_READY") {
-                        return;
-                    }
-                }
-                let queries = output.matches("\x1b[6n").count();
-                if queries > cursor_replies {
-                    shell
-                        .send(Message::Text(
-                            json!({"type":"input","data":"\x1b[1;1R"})
-                                .to_string()
-                                .into(),
-                        ))
-                        .await
-                        .unwrap();
-                    cursor_replies = queries;
-                }
-            }
-        }
-        panic!("SSH shell closed before it was ready");
-    })
-    .await;
-    assert!(
-        ready.is_ok(),
-        "SSH shell did not send a readiness marker: {output:?}"
+    let (mut project_shell, _) = connect_async(format!("{ws_url}/pty?project_checkout=true"))
+        .await
+        .unwrap();
+    assert_eq!(
+        terminal_frame(&mut project_shell, "cwd").await["path"].as_str(),
+        project.ssh_remote_path.as_deref()
     );
+    wait_for_ssh_terminal_prompt(&mut project_shell).await;
+    project_shell.close(None).await.unwrap();
+
+    let (mut shell, _) = connect_async(format!("{ws_url}/pty")).await.unwrap();
+    wait_for_ssh_terminal_prompt(&mut shell).await;
     let primary_tracked = std::fs::read(root.join("tracked.txt")).unwrap();
     let run: Value = tokio::time::timeout(Duration::from_secs(15), async {
         http
@@ -1666,6 +1644,99 @@ async fn wait_for_terminal_disconnect(socket: &mut TestTerminalSocket) {
     })
     .await
     .unwrap();
+}
+
+async fn wait_for_ssh_terminal_prompt(shell: &mut TestTerminalSocket) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let mut output = String::new();
+    let ready = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        let mut cursor_replies = 0;
+        while let Some(frame) = shell.next().await {
+            if let Message::Text(frame) = frame.unwrap() {
+                let frame: Value = serde_json::from_str(&frame).unwrap();
+                assert_ne!(frame["type"], "error", "{frame}");
+                assert_ne!(frame["type"], "exit", "{output:?}");
+                if let Some(data) = frame["data"].as_str() {
+                    output.push_str(data);
+                    if output.contains("SSH_FIXTURE_READY") {
+                        return;
+                    }
+                }
+                let queries = output.matches("\x1b[6n").count();
+                if queries > cursor_replies {
+                    shell
+                        .send(Message::Text(
+                            json!({"type":"input","data":"\x1b[1;1R"})
+                                .to_string()
+                                .into(),
+                        ))
+                        .await
+                        .unwrap();
+                    cursor_replies = queries;
+                }
+            }
+        }
+        panic!("SSH shell closed before it was ready");
+    })
+    .await;
+    assert!(
+        ready.is_ok(),
+        "SSH shell did not send a readiness marker: {output:?}"
+    );
+}
+
+#[tokio::test]
+async fn project_terminal_starts_in_the_primary_checkout() {
+    use tokio_tungstenite::connect_async;
+
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path()).unwrap().join("primary");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Primary checkout", root.to_str().unwrap(), true)
+        .unwrap();
+    let http = reqwest::Client::new();
+    let created = successful_ssh_json(
+        http.post(format!("{base}/api/projects/{}/sessions", project.id))
+            .json(&json!({"title":"Checkout terminal", "orchestrator_member":"codex"}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    let sid = created["session"]["id"].as_str().unwrap();
+    let pty = format!(
+        "{}/api/sessions/{sid}/pty",
+        base.replacen("http://", "ws://", 1)
+    );
+    let (mut integration, _) = connect_async(&pty).await.unwrap();
+    let integration_cwd = terminal_frame(&mut integration, "cwd").await;
+    let (mut primary, _) = connect_async(format!("{pty}?project_checkout=true"))
+        .await
+        .unwrap();
+    let primary_cwd = terminal_frame(&mut primary, "cwd").await;
+    assert_eq!(primary_cwd["path"], root.to_str().unwrap());
+    assert_eq!(
+        integration_cwd["path"],
+        created["session"]["integration_wt_path"]
+    );
+    assert_ne!(primary_cwd["path"], integration_cwd["path"]);
+    successful_ssh_json(
+        http.patch(format!("{base}/api/sessions/{sid}"))
+            .json(&json!({"archived":true}))
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    wait_for_terminal_disconnect(&mut primary).await;
+    wait_for_terminal_disconnect(&mut integration).await;
+    assert!(root.join(".git").exists());
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

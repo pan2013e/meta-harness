@@ -39,6 +39,8 @@ pub struct PtyQuery {
     pub rows: Option<u16>,
     pub target: Option<String>,
     #[serde(default)]
+    pub project_checkout: bool,
+    #[serde(default)]
     pub resumable: bool,
     pub terminal: Option<Uuid>,
     #[serde(default)]
@@ -458,6 +460,9 @@ pub(crate) async fn session_pty_ws_handler(
         session: session_id,
         member,
     };
+    if q.project_checkout && scope.member.is_some() {
+        return (StatusCode::BAD_REQUEST, "Choose one terminal target.").into_response();
+    }
     if let Err(error) = terminal_session(&state, &scope) {
         return error.into_response();
     }
@@ -469,7 +474,15 @@ pub(crate) async fn session_pty_ws_handler(
             .into_response();
     };
     ws.on_upgrade(move |mut socket| async move {
-        let launch = admit_shell(&state, scope, &access, q.resumable, slot).await;
+        let launch = admit_shell(
+            &state,
+            scope,
+            &access,
+            q.project_checkout,
+            q.resumable,
+            slot,
+        )
+        .await;
         match launch {
             Ok(launch) => {
                 handle_pty_socket(
@@ -540,6 +553,7 @@ async fn admit_shell(
     state: &AppState,
     scope: TerminalScope,
     access: &SessionAccess,
+    project_checkout: bool,
     resumable: bool,
     slot: OwnedSemaphorePermit,
 ) -> Result<PtyLaunch, (StatusCode, String)> {
@@ -560,7 +574,25 @@ async fn admit_shell(
             "Side chats share a read-only workspace.".into(),
         ));
     }
-    let cwd = resolve_pty_cwd(state, &session, &runtime, scope.member.as_deref()).await?;
+    let cwd = if project_checkout {
+        if session.project_id.is_none() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "This chat has no project checkout.".into(),
+            ));
+        }
+        state
+            .switch
+            .resolve_session_repo_root(&session)
+            .map_err(|error| (StatusCode::NOT_FOUND, error.to_string()))?
+    } else {
+        resolve_pty_cwd(state, &session, &runtime, scope.member.as_deref()).await?
+    };
+    let project_ssh = if project_checkout {
+        mh_acp::ssh_worktrees::prepare_project_shell(&cwd)
+    } else {
+        None
+    };
     let (attach, attachments) = mpsc::channel(1);
     let stop = CancellationToken::new();
     let registration = state.terminals.register(
@@ -571,6 +603,7 @@ async fn admit_shell(
     )?;
     Ok(PtyLaunch {
         cwd,
+        project_ssh,
         container: state.auth.workspace_root.is_some(),
         stop,
         terminal: resumable.then_some(registration.terminal),
@@ -760,6 +793,7 @@ pub fn exec_pty_shell(parent_pid: u32, arguments: &[std::ffi::OsString]) -> std:
 
 struct PtyLaunch {
     cwd: PathBuf,
+    project_ssh: Option<(String, RemoteCommand)>,
     container: bool,
     stop: CancellationToken,
     terminal: Option<Uuid>,
@@ -838,6 +872,7 @@ async fn send_json(socket: &mut WebSocket, frame: serde_json::Value) -> bool {
 async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: SessionAccess) {
     let PtyLaunch {
         cwd,
+        project_ssh,
         container,
         stop,
         terminal,
@@ -868,7 +903,10 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         return;
     };
 
-    let remote_command = if let Some(remote) = mh_acp::ssh_worktrees::lookup(&cwd) {
+    let (initial_path, project_command) = project_ssh.unzip();
+    let remote_command = if project_command.is_some() {
+        project_command
+    } else if let Some(remote) = mh_acp::ssh_worktrees::lookup(&cwd) {
         let prepared = remote.prepare_interactive(std::path::Path::new(""), "exec sh +m -i");
         tokio::pin!(prepared);
         let result = tokio::select! {
@@ -1022,6 +1060,8 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
         }
     });
 
+    let initial_path =
+        initial_path.unwrap_or_else(|| dunce::simplified(&cwd).to_string_lossy().into_owned());
     let mut socket = None;
     let pump = async {
         let mut attachment = Some(initial);
@@ -1060,7 +1100,7 @@ async fn handle_pty_socket(mut initial: Attachment, launch: PtyLaunch, access: S
                             || send_json(
                                 &mut attach.socket,
                                 json!({
-                                    "type": "cwd", "path": dunce::simplified(&cwd).to_string_lossy()
+                                    "type": "cwd", "path": initial_path
                                 }),
                             )
                             .await)

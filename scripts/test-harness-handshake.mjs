@@ -1,12 +1,20 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtempDisposable, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 export async function checkHandshake(executable, args, { fixtureEnv, prepare, authMethod } = {}) {
-  await using home = await mkdtempDisposable(join(tmpdir(), "mh-acp-probe-"));
+  const path = await mkdtemp(join(tmpdir(), "mh-acp-probe-"));
+  await using home = {
+    path,
+    [Symbol.asyncDispose]() {
+      return rm(path, { recursive: true, force: true, maxRetries: 5 });
+    },
+  };
   await prepare?.(home.path);
+  // ACP launchers can leave SDK subprocesses using this profile.
+  const processGroup = process.platform !== "win32";
   const child = spawn(executable, args, {
     cwd: home.path,
     env: {
@@ -20,6 +28,7 @@ export async function checkHandshake(executable, args, { fixtureEnv, prepare, au
       ...fixtureEnv,
     },
     stdio: ["pipe", "pipe", "inherit"],
+    detached: processGroup,
     windowsHide: true,
   });
   const closed = new Promise(resolve => child.once("close", resolve));
@@ -29,7 +38,19 @@ export async function checkHandshake(executable, args, { fixtureEnv, prepare, au
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   const responses = lines[Symbol.asyncIterator]();
   let id = 0;
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 45_000);
+  const timeout = setTimeout(stopProbe, 45_000);
+
+  function stopProbe() {
+    if (processGroup && child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    } else {
+      child.kill("SIGKILL");
+    }
+  }
 
   async function request(method, params) {
     const requestId = ++id;
@@ -72,7 +93,7 @@ export async function checkHandshake(executable, args, { fixtureEnv, prepare, au
   } finally {
     lines.close();
     child.stdin.destroy();
-    child.kill("SIGKILL");
+    stopProbe();
     await closed;
     clearTimeout(timeout);
   }

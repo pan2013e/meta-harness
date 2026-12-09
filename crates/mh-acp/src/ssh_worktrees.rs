@@ -221,6 +221,28 @@ pub(crate) async fn git_output(
     }))
 }
 
+pub(crate) async fn push_project(path: &Path, args: &[&str]) -> Result<Option<String>, AcpError> {
+    let Some(remote) = remote(path) else {
+        return Ok(None);
+    };
+    let git = git(&remote.path);
+    let args = args
+        .iter()
+        .map(|arg| quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let ssh = quote(crate::worktree::PROJECT_PUSH_SSH_BATCH);
+    let result = remote.run(&format!(
+        "LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:http:ssh:file GIT_SSH_COMMAND={ssh} {git} {args}"
+    )).await?;
+    if result.code != 0 {
+        return Err(AcpError::Git(
+            String::from_utf8_lossy(&result.stderr).into_owned(),
+        ));
+    }
+    Ok(Some(String::from_utf8_lossy(&result.bytes).into_owned()))
+}
+
 pub(crate) async fn project_checkout(
     root: &Path,
     expected: Option<&str>,
@@ -585,6 +607,36 @@ pub(crate) async fn merge_in_scratch_worktree(
 
 fn registered_repository(root: &Path) -> Result<RemotePath, AcpError> {
     repository(root).ok_or_else(|| AcpError::Git("The SSH repository is unavailable.".into()))
+}
+
+pub fn prepare_project_shell(root: &Path) -> Option<(String, RemoteCommand)> {
+    let repo = repository(root)?;
+    let path = repo.path.clone();
+    let command = ProjectShellCleanup {
+        pid: format!(
+            "{}/.meta-harness/worktrees/.command-{}",
+            path.trim_end_matches('/'),
+            uuid::Uuid::new_v4().simple()
+        ),
+        repo,
+    };
+    let script = format!(
+        "{}\n{}\nexec sh +m -i",
+        command.enter_checkout(),
+        track_remote_process(&command.pid)
+    );
+    let (program, args) = command.repo.source.endpoint().invocation(&script, true);
+    Some((
+        path,
+        RemoteCommand {
+            program,
+            args: args
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            cleanup: Some(CommandCleanup::Project(command)),
+        },
+    ))
 }
 
 pub async fn ensure_integration(
@@ -1519,10 +1571,7 @@ impl RemoteWorktree {
             self.remote.path,
             uuid::Uuid::new_v4().simple()
         );
-        let process_script = format!(
-            "(umask 077; set -C; printf '%s\\n' \"$$\" > {pid}) || exit 125\n{script}",
-            pid = quote(&pid)
-        );
+        let process_script = format!("{}\n{script}", track_remote_process(&pid));
         let dirs = safe_directories(relative.as_str(), false);
         let command = if tty {
             // OpenSSH allocates the remote controlling terminal and its session.
@@ -1542,12 +1591,12 @@ impl RemoteWorktree {
                 .into_iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect(),
-            cleanup: Some(CommandCleanup {
+            cleanup: Some(CommandCleanup::Worktree(WorktreeCommandCleanup {
                 checkout: Arc::clone(self),
                 interactive_cursor,
                 pid,
                 guard: (!tty).then_some(guard),
-            }),
+            })),
         })
     }
 
@@ -1562,10 +1611,10 @@ impl RemoteWorktree {
     }
 
     pub fn retry_interactive_preparation(self: &Arc<Self>) -> InteractiveCleanup {
-        InteractiveCleanup {
+        InteractiveCleanup(InteractiveCleanupKind::Worktree {
             checkout: Arc::clone(self),
             command: None,
-        }
+        })
     }
 }
 
@@ -2015,14 +2064,28 @@ async fn prune_local_upper(upper: &Path) -> Result<(), AcpError> {
     remove_empty_local_dir(upper)
 }
 
-struct CommandCleanup {
+enum CommandCleanup {
+    Worktree(WorktreeCommandCleanup),
+    Project(ProjectShellCleanup),
+}
+
+impl CommandCleanup {
+    async fn finish(self, cancel: bool) -> Result<(), AcpError> {
+        match self {
+            Self::Worktree(cleanup) => cleanup.finish(cancel).await,
+            Self::Project(cleanup) => cleanup.finish(cancel).await,
+        }
+    }
+}
+
+struct WorktreeCommandCleanup {
     checkout: Arc<RemoteWorktree>,
     interactive_cursor: Option<String>,
     pid: String,
     guard: Option<OwnedMutexGuard<()>>,
 }
 
-impl CommandCleanup {
+impl WorktreeCommandCleanup {
     async fn finish(self, cancel: bool) -> Result<(), AcpError> {
         let _guard = match self.guard {
             Some(guard) => guard,
@@ -2038,6 +2101,39 @@ impl CommandCleanup {
     }
 }
 
+#[derive(Clone)]
+struct ProjectShellCleanup {
+    repo: RemotePath,
+    pid: String,
+}
+
+impl ProjectShellCleanup {
+    fn enter_checkout(&self) -> String {
+        format!(
+            "cd {} || exit 125\n{}",
+            quote(&self.repo.path),
+            safe_directories(".meta-harness/worktrees", false)
+        )
+    }
+
+    async fn finish(&self, cancel: bool) -> Result<(), AcpError> {
+        let script = format!(
+            "{}\n{}",
+            self.enter_checkout(),
+            stop_remote_process(&self.pid, cancel)
+        );
+        self.repo.run(&script).await?.checked().map_err(vfs_error)?;
+        Ok(())
+    }
+}
+
+fn track_remote_process(pid: &str) -> String {
+    format!(
+        "(umask 077; set -C; printf '%s\\n' \"$$\" > {}) || exit 125",
+        quote(pid)
+    )
+}
+
 async fn finish_remote_command(
     checkout: &RemoteWorktree,
     interactive_cursor: Option<&str>,
@@ -2045,29 +2141,46 @@ async fn finish_remote_command(
     cancel: bool,
 ) -> Result<(), AcpError> {
     checkout.sync_checked(":").await?;
+    checkout.checked(&stop_remote_process(pid, cancel)).await?;
+    checkout.pull_changes(interactive_cursor).await
+}
+
+fn stop_remote_process(pid: &str, cancel: bool) -> String {
     let pid = quote(pid);
     let stop = if cancel {
         "kill -TERM -\"$number\" 2>/dev/null || :; sleep 0.2; kill -KILL -\"$number\" 2>/dev/null || :"
     } else {
         "kill -TERM -\"$number\" 2>/dev/null || :"
     };
-    checkout.checked(&format!("if [ -f {pid} ]; then\n IFS= read -r number < {pid}\n case \"$number\" in ''|*[!0-9]*) exit 125;; esac\n if [ \"$number\" -gt 1 ]; then {stop}; fi\n rm -f {pid}\nfi")).await?;
-    checkout.pull_changes(interactive_cursor).await
+    format!(
+        "if [ -f {pid} ]; then\n IFS= read -r number < {pid}\n case \"$number\" in ''|*[!0-9]*) exit 125;; esac\n if [ \"$number\" -gt 1 ]; then {stop}; fi\n rm -f {pid}\nfi"
+    )
 }
 
 /// The remote operations needed to finish a stopped interactive shell.
-pub struct InteractiveCleanup {
-    checkout: Arc<RemoteWorktree>,
-    command: Option<(String, String)>,
+pub struct InteractiveCleanup(InteractiveCleanupKind);
+
+enum InteractiveCleanupKind {
+    Worktree {
+        checkout: Arc<RemoteWorktree>,
+        command: Option<(String, String)>,
+    },
+    Project(ProjectShellCleanup),
 }
 
 impl InteractiveCleanup {
     pub async fn finish(&self) -> Result<(), AcpError> {
-        let _guard = self.checkout.lock().await;
-        if let Some((cursor, pid)) = &self.command {
-            return finish_remote_command(&self.checkout, Some(cursor), pid, true).await;
+        match &self.0 {
+            InteractiveCleanupKind::Worktree { checkout, command } => {
+                let _guard = checkout.lock().await;
+                if let Some((cursor, pid)) = command {
+                    finish_remote_command(checkout, Some(cursor), pid, true).await
+                } else {
+                    checkout.sync_dirty().await.map(|_| ())
+                }
+            }
+            InteractiveCleanupKind::Project(cleanup) => cleanup.finish(true).await,
         }
-        self.checkout.sync_dirty().await.map(|_| ())
     }
 }
 
@@ -2079,11 +2192,14 @@ pub struct RemoteCommand {
 
 impl RemoteCommand {
     pub fn interactive_cleanup(&self) -> Option<InteractiveCleanup> {
-        let cleanup = self.cleanup.as_ref()?;
-        Some(InteractiveCleanup {
-            checkout: Arc::clone(&cleanup.checkout),
-            command: Some((cleanup.interactive_cursor.clone()?, cleanup.pid.clone())),
-        })
+        let cleanup = match self.cleanup.as_ref()? {
+            CommandCleanup::Worktree(cleanup) => InteractiveCleanupKind::Worktree {
+                checkout: Arc::clone(&cleanup.checkout),
+                command: Some((cleanup.interactive_cursor.clone()?, cleanup.pid.clone())),
+            },
+            CommandCleanup::Project(cleanup) => InteractiveCleanupKind::Project(cleanup.clone()),
+        };
+        Some(InteractiveCleanup(cleanup))
     }
 
     pub async fn finish(mut self, cancel: bool) -> Result<(), AcpError> {

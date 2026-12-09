@@ -5,7 +5,7 @@ import { LoadingRows } from "../common/LoadingRows";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { SearchAddon as TerminalSearchAddon } from "@xterm/addon-search";
 import { Clipboard, Copy, Search, Keyboard, Loader2, Plus, RotateCw, X } from "lucide-react";
-import { closePty, ptyWsUrl } from "../../api/client";
+import { closePty, ptyWsUrl, type TerminalTarget } from "../../api/client";
 import { copyPlainText, readClipboard } from "../../desktop";
 import { useAppStore } from "../../store/useAppStore";
 import { useEffectiveTheme } from "../common/useEffectiveTheme";
@@ -20,7 +20,7 @@ import { interruptKey, terminalKeyLabel, terminalShortcuts, type TerminalKey } f
 interface TerminalTab {
   id: string;
   label: string;
-  target: string | null;
+  target: TerminalTarget | null;
   status: "connecting" | "open" | "reconnecting" | "closed";
   cwd?: string;
 }
@@ -476,6 +476,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
 export const WebShellPane = memo(function WebShellPane({
   sessionId,
   defaultCwd,
+  hasProject = false,
   shared,
   visible,
   members,
@@ -483,6 +484,7 @@ export const WebShellPane = memo(function WebShellPane({
 }: {
   sessionId: string;
   defaultCwd: string;
+  hasProject?: boolean;
   shared: boolean;
   visible: boolean;
   members: SessionMember[];
@@ -517,7 +519,7 @@ export const WebShellPane = memo(function WebShellPane({
     [members, installedIds, shared]
   );
 
-  const addTab = (target: string | null, label: string) => {
+  const addTab = (target: TerminalTarget | null, label: string) => {
     const id = `tab_${++seqRef.current}`;
     setTabs((prev) => [...prev, { id, label, target, status: "connecting" }]);
     setActiveTabId(id);
@@ -535,7 +537,10 @@ export const WebShellPane = memo(function WebShellPane({
   };
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
-  const targetLabel = activeTab?.cwd ?? (activeTab?.target ? `@${activeTab.target} worktree` : defaultCwd);
+  const startingPath = activeTab?.target
+    ? ("member" in activeTab.target ? `@${activeTab.target.member} worktree` : "Project checkout")
+    : defaultCwd;
+  const targetLabel = activeTab?.cwd ?? startingPath;
 
   return (
     <section
@@ -619,7 +624,7 @@ export const WebShellPane = memo(function WebShellPane({
               type="button"
               aria-label="New terminal tab"
               aria-expanded={newMenuOpen}
-              title="Open another worktree terminal"
+              title="Open another terminal"
               onClick={() => setNewMenuOpen((v) => !v)}
               className="terminal-toolbar-button"
             >
@@ -642,11 +647,20 @@ export const WebShellPane = memo(function WebShellPane({
                   >
                     {workspaceLabel}
                   </button>
+                  {hasProject && !shared && (
+                    <button
+                      type="button"
+                      onClick={() => addTab({ projectCheckout: true }, "Project checkout")}
+                      className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink hover:bg-hover"
+                    >
+                      Project checkout
+                    </button>
+                  )}
                   {worktreeMembers.map((m) => (
                     <button
                       key={m.handle}
                       type="button"
-                      onClick={() => addTab(m.handle, `@${m.handle}`)}
+                      onClick={() => addTab({ member: m.handle }, `@${m.handle}`)}
                       className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-[11px] text-ink-soft hover:bg-hover"
                     >
                       @{m.handle}

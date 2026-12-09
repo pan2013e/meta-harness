@@ -75,6 +75,21 @@ afterEach(() => {
   useAppStore.setState(useAppStore.getInitialState(), true);
 });
 
+it("opens a new terminal at the project checkout while keeping the integration tab", async () => {
+  vi.stubGlobal("WebSocket", TestTerminalSocket);
+  render(<WebShellPane sessionId="s_terminal" hasProject shared={false} visible
+    defaultCwd="/project/.meta-harness/worktrees/s_terminal/_integration" members={[]} onEmpty={vi.fn()} />);
+  await waitFor(() => expect(TestTerminalSocket.instances).toHaveLength(1));
+  const integration = new URL(TestTerminalSocket.instances[0].url);
+  expect(integration.searchParams.has("project_checkout")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "New terminal tab" }));
+  fireEvent.click(screen.getByRole("button", { name: "Project checkout" }));
+  await waitFor(() => expect(TestTerminalSocket.instances).toHaveLength(2));
+  expect(new URL(TestTerminalSocket.instances[1].url).searchParams.get("project_checkout")).toBe("true");
+  expect(screen.getByRole("button", { name: "Integration" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Project checkout" })).toBeTruthy();
+});
+
 it("puts clipboard and OS-specific shortcut controls in the terminal tab toolbar", async () => {
   renderShell();
   await waitFor(() => expect(terminalClipboard.registerData).toHaveBeenCalledOnce());

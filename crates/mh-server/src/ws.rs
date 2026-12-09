@@ -232,9 +232,6 @@ fn should_forward(
         | WsEvent::MemoryFactUpdated { .. }
         | WsEvent::ActivityNotification { .. }
         | WsEvent::ScheduledJobNotification { .. }
-        | WsEvent::StatusPageMonitor { .. }
-        | WsEvent::StatusPageUpdated { .. }
-        | WsEvent::StatusPageAlert { .. }
         | WsEvent::SessionDeleted { .. }
         | WsEvent::ProjectsChanged
         | WsEvent::SessionUpdated { .. } => None,

@@ -220,12 +220,7 @@ impl AcpSupervisor {
         let session_id = spec.session_id.clone();
         let member_handle = spec.member_handle.clone();
         let managed = self
-            .setup_member(
-                spec,
-                Arc::new(EphemeralCallbacks::default()),
-                Some(source),
-                false,
-            )
+            .setup_member(spec, Arc::new(EphemeralCallbacks), Some(source), false)
             .await?;
         let forked = managed
             .client
@@ -236,67 +231,6 @@ impl AcpSupervisor {
             .ok_or(AcpError::InvalidSessionFork);
         self.retire_member(&session_id, &member_handle).await;
         forked
-    }
-
-    pub async fn run_monitor_prompt(
-        &self,
-        mut spec: MemberSpawnSpec,
-        mut cancel: watch::Receiver<u64>,
-        model: Option<&str>,
-        effort: Option<&str>,
-        prompt: &str,
-        allows_tool: fn(&str) -> bool,
-    ) -> Result<(), AcpError> {
-        let session = spec.session_id.clone();
-        let caller = spec.member_handle.clone();
-        spec.startup_cancel = Some(cancel.clone());
-        let result = async {
-            let managed = self
-                .get_or_spawn(
-                    spec,
-                    Arc::new(EphemeralCallbacks {
-                        allows_tool: Some(allows_tool),
-                    }),
-                )
-                .await?;
-            let client = &managed.client;
-            *managed.active_turn_id.write().await = Some(caller.clone());
-            let execution = async {
-                client.apply_monitor_read_only_mode().await?;
-                let (applied_model, applied_effort) =
-                    client.apply_model_and_effort(model, effort, None).await;
-                if (model.is_some() && applied_model.is_none())
-                    || (effort.is_some() && applied_effort.is_none())
-                {
-                    return Err(AcpError::ProcessExited(
-                        "The monitor model or reasoning effort is unavailable.".into(),
-                    ));
-                }
-                managed
-                    .prompt(
-                        &caller,
-                        prompt,
-                        &[],
-                        Arc::new(NoopStreamListener),
-                        Arc::new(TurnActivity::default()),
-                    )
-                    .await?;
-                Ok(())
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.changed() => {
-                    let _ = tokio::time::timeout(Duration::from_millis(200), client.cancel()).await;
-                    Err(AcpError::Cancelled)
-                }
-                result = tokio::time::timeout(Duration::from_secs(180), execution) => {
-                    result.map_err(|_| AcpError::Timeout("Progress monitor".into()))?
-                }
-            }
-        }
-        .await;
-        self.remove_member(&session, &caller).await;
-        result
     }
 
     pub async fn resume_forked_member(
@@ -908,7 +842,7 @@ impl AcpSupervisor {
             adapter_outbound_proxy: adapter.outbound_proxy.clone(),
             adapter_identity_env: crate::profile::adapter_identity_env(adapter),
         };
-        let callbacks = Arc::new(EphemeralCallbacks::default());
+        let callbacks = Arc::new(EphemeralCallbacks);
         #[cfg(target_os = "linux")]
         let scope = crate::signal_scope::workers_scoped()
             .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
@@ -1470,16 +1404,10 @@ fn conversation_method(
     ))
 }
 
-#[derive(Default)]
-struct EphemeralCallbacks {
-    allows_tool: Option<fn(&str) -> bool>,
-}
+struct EphemeralCallbacks;
 
 #[async_trait]
 impl BrokerCallbacks for EphemeralCallbacks {
-    fn may_auto_approve_switch_tool(&self, tool: &str) -> bool {
-        self.allows_tool.is_some_and(|allows| allows(tool))
-    }
     async fn request_user_permission(
         &self,
         prompt: PendingPermissionView,

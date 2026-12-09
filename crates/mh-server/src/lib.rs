@@ -23,7 +23,6 @@ mod service_latency;
 mod settings;
 mod sketchboard_plans;
 mod skills;
-mod status_page;
 mod storage_recovery;
 mod trajectory_image;
 mod web_preview;
@@ -494,26 +493,6 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
         .route(
-            "/api/sessions/{id}/monitor",
-            get(status_page::get_monitor).put(status_page::put_monitor),
-        )
-        .route(
-            "/api/sessions/{id}/monitor/refresh",
-            post(status_page::refresh),
-        )
-        .route(
-            "/api/sessions/{id}/status-page/revisions",
-            get(status_page::revisions),
-        )
-        .route(
-            "/api/sessions/{id}/status-page/open",
-            get(status_page::open),
-        )
-        .route(
-            "/api/sessions/{id}/status-page/export",
-            get(status_page::export),
-        )
-        .route(
             "/api/sessions/{id}/questions/{question_id}",
             post(routes::answer_question),
         )
@@ -591,10 +570,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/preview/{session_id}/{grant}/{*path}",
             get(web_preview::read),
-        )
-        .route(
-            "/status-preview/{session_id}/{grant}/{*path}",
-            get(status_page::read),
         )
         .fallback(routes::serve_embedded_spa)
         .layer(middleware::from_fn_with_state(

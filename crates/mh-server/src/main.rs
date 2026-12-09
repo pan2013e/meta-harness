@@ -26,6 +26,7 @@ use mh_switch::SwitchEngine;
 use tokio::sync::oneshot;
 
 mod privilege;
+mod retired_storage;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 
@@ -388,9 +389,13 @@ async fn run(
         _ => None,
     };
 
+    let retired_assets_root = paths.data_dir.clone();
     let database_path = paths.db_path();
     let (store, recovered) = tokio::task::spawn_blocking(move || {
         let store = Store::open(&database_path)?;
+        if let Err(error) = retired_storage::remove_status_pages(&retired_assets_root) {
+            tracing::warn!(%error, "Could not remove retired Status Page files");
+        }
         store.recover_scheduled_runs()?;
         store.pause_interrupted_plans()?;
         let recovered = store.reconcile_startup_state()?;

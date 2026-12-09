@@ -1849,7 +1849,6 @@ pub async fn get_session(
     });
     if query.view.as_deref() == Some("chat") {
         detail["messages"] = json!(chat_page(&state, &session_id, None, 150).await?);
-        detail["monitor"] = json!(state.switch.monitor_state(&session_id).await.ok());
     } else {
         detail["context"] = json!(state.switch.compute_session_context(&session_id).await.ok());
     }
@@ -4760,9 +4759,7 @@ fn scan_storage(
     let workspace_recovery_bytes = workspace_recovery_bundles
         .iter()
         .fold(0u64, |total, bundle| total.saturating_add(bundle.bytes));
-    let status_page_bytes = switch.store.status_page_bytes()?;
     let total_bytes = database_bytes
-        .saturating_add(status_page_bytes)
         .saturating_add(active_worktrees_bytes)
         .saturating_add(standalone_workspaces_bytes)
         .saturating_add(archived_bytes)
@@ -4785,7 +4782,6 @@ fn scan_storage(
     }
 
     let storage = StorageSummary {
-        status_page_bytes,
         total_bytes,
         database_bytes,
         active_worktrees_bytes,
@@ -5129,39 +5125,6 @@ pub async fn internal_mcp_handler(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    if mh_switch::mcp::is_monitor_caller(&payload.caller) {
-        let Ok(session) = state.switch.store.get_session(&payload.session_id) else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
-        if !supplied.is_some_and(|token| crate::auth::tokens_equal(token, &expected))
-            || session.archived_at.is_some()
-            || !state
-                .switch
-                .monitor_caller_active(&payload.session_id, &payload.caller)
-                .await
-        {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        if payload.action == "list" {
-            return Json(json!({ "tools": mh_switch::mcp::list_monitor_tools(&session) }))
-                .into_response();
-        }
-        let name = payload.tool_name.as_deref().unwrap_or_default();
-        return match mh_switch::mcp::execute_monitor_tool(
-            &state.switch,
-            &payload.session_id,
-            &payload.caller,
-            name,
-            payload.arguments,
-        )
-        .await
-        {
-            Ok(result) => Json(result).into_response(),
-            Err(error) => {
-                Json(json!({ "isError": true, "error": error.to_string() })).into_response()
-            }
-        };
-    }
     if !supplied.is_some_and(|token| crate::auth::tokens_equal(token, &expected))
         || !state
             .switch

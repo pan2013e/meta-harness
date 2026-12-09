@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Removed
+
+- Retire Status Page and the background progress monitor. The upgrade backs up the database before removing the feature’s tables and stored pages.
+
+### Changed
+
 - Label both composer meters with what remains. Show the harness-reported default model and offer a retry when built-in model choices are in use.
 
 - Standardize the theme colors, type scale, action buttons, and confirmation dialogs. Give touch context menus a full-width bottom sheet.

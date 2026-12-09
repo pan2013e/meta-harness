@@ -20,7 +20,6 @@ doc = false
 webpush = "=0.1.0"
 chrono.workspace = true
 base64 = "0.22"
-zip = { version = "9", default-features = false }
 mh-core = { workspace = true }
 mh-store = { workspace = true }
 mh-acp = { workspace = true }

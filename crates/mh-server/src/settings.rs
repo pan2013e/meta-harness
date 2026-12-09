@@ -15,8 +15,8 @@ use crate::{
     routes::{ApiResult, err_resp},
 };
 
+// Ignore retired settings in older exports while validating the supported fields.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SettingsFile {
     version: u32,
     preferences: AppPreferences,
@@ -275,5 +275,33 @@ impl SettingsFile {
             normalize_choice(&mut pref.plan_label, 128)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod retired_settings_tests {
+    use super::*;
+
+    #[test]
+    fn settings_backups_ignore_retired_keys() {
+        let file: SettingsFile = serde_json::from_value(json!({
+            "version": 1,
+            "theme": "daylight",
+            "status_page": {"enabled": true},
+            "preferences": {
+                "global_personas": [],
+                "adapter_defaults": [],
+                "quota_preferences": [],
+                "session_monitors": [{"enabled": true}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(file.theme.as_deref(), Some("daylight"));
+        assert!(
+            serde_json::to_value(file)
+                .unwrap()
+                .get("status_page")
+                .is_none()
+        );
     }
 }

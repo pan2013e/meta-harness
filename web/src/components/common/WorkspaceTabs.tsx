@@ -14,7 +14,6 @@ const WebShellPane = lazy(() => loadWebShell().then((m) => ({ default: m.WebShel
 const loadSideChats = () => import("../chat/SideChatPane");
 const SideChatPane = lazy(() => loadSideChats().then((m) => ({ default: m.SideChatPane })));
 const SideChatsMenu = lazy(() => loadSideChats().then((m) => ({ default: m.SideChatsMenu })));
-const StatusPagePane = lazy(() => import("../status/StatusPagePane").then((m) => ({ default: m.StatusPagePane })));
 
 const warmTerminal = () => { void loadWebShell().then((m) => m.preloadTerminal()).catch(() => undefined); };
 const TAB_ICONS = { diff: GitMerge, session: MessageSquare, draft: MessageSquare, file: FileCode2, port: Globe, shell: Terminal, whiteboard: LayoutTemplate, side: MessageCircle, status: Activity };
@@ -157,12 +156,7 @@ export function WorkspaceTabs({ children, navigation }: {
     toggleSidebar: state.toggleSidebar,
   })));
   const active = tabs.find(({ id }) => id === activeId);
-  const statusSessionId = activeSession?.side_chat_parent_id ? undefined : activeSession?.id;
-  const monitor = useAppStore((state) => statusSessionId ? state.monitors[statusSessionId] : undefined);
-  const openStatus = () => useAppStore.getState().openStatusTab(true);
-  const monitorDot = monitor?.config.enabled && monitor.phase !== "paused"
-    ? <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${monitor.phase === "updating" ? "bg-warn animate-pulse" : monitor.phase === "error" ? "bg-neg" : "bg-pos"}`} />
-    : null;
+
   const [portRefresh, setPortRefresh] = useState<{ id: string; request: number } | null>(null);
   const [wideViewport, setWideViewport] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1024 : true));
   const [compactHeader, setCompactHeader] = useState(() => (typeof window !== "undefined" ? window.innerWidth < 640 : false));
@@ -213,12 +207,12 @@ export function WorkspaceTabs({ children, navigation }: {
   const whiteboardCardCount = activeWhiteboard?.node_count ?? whiteboards[0]?.node_count ?? 0;
   const splitTab = tabs.find((tab) => tab.id === splitWorkspaceTabId);
   const showExternalSplit = chatVisible && wideViewport && splitTab != null
-    && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff" || splitTab.kind === "status") && splitTab.sessionId === activeSession?.id;
+    && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff") && splitTab.sessionId === activeSession?.id;
   const showBoardSplit = chatVisible && whiteboardSplitOpen && wideViewport && showWhiteboardButton;
   const showSplit = showExternalSplit || showBoardSplit;
   useEffect(() => {
     if (wideViewport || !chatVisible) return;
-    if (splitTab && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff" || splitTab.kind === "status") && splitTab.sessionId === activeSession?.id) {
+    if (splitTab && (splitTab.kind === "shell" || splitTab.kind === "side" || splitTab.kind === "diff") && splitTab.sessionId === activeSession?.id) {
       setWorkspaceSplit(null);
       void activateTab(splitTab.id);
     } else if (whiteboardSplitOpen && showWhiteboardButton) {
@@ -251,11 +245,11 @@ export function WorkspaceTabs({ children, navigation }: {
 
   const returnToSessionChat = () => {
     if (!active) return;
-    if (active.kind === "shell" || active.kind === "side" || active.kind === "diff" || active.kind === "status") void returnToChat(active);
+    if (active.kind === "shell" || active.kind === "side" || active.kind === "diff") void returnToChat(active);
     else if (activeSession) void useAppStore.getState().openSessionTab(activeSession.id);
     else useAppStore.getState().startSessionDraft();
   };
-  const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard" || active?.kind === "status";
+  const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard";
   const hasFoldedMobileActions = Boolean(
     availableUpdate ||
     (chatVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
@@ -345,11 +339,6 @@ export function WorkspaceTabs({ children, navigation }: {
                 onClick={() => void toggleWhiteboardWorkspace()}>
                 <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
                 {whiteboardCardCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{whiteboardCardCount}</span>}
-              </button>
-            )}
-            {statusSessionId && !sessionLoading && (
-              <button type="button" className={actionClass} aria-label="Status Page" title="Status Page" onClick={openStatus}>
-                <Activity className="h-3.5 w-3.5" /><span className="hidden md:inline">Status Page</span>{monitorDot}
               </button>
             )}
           </>}
@@ -478,13 +467,6 @@ export function WorkspaceTabs({ children, navigation }: {
                     {whiteboardCardCount > 0 && <span className="font-mono text-xs text-ink-muted">{whiteboardCardCount}</span>}
                   </button>
                 )}
-                {statusSessionId && !sessionLoading && (
-                  <button type="button" aria-label="Status Page"
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
-                    onClick={() => { setMobileActionsOpen(false); openStatus(); }}>
-                    <span className="flex items-center gap-2"><Activity className="h-3.5 w-3.5" />Status Page</span>{monitorDot}
-                  </button>
-                )}
                 {activeSession && !sessionLoading && (
                   <button
                     type="button"
@@ -573,7 +555,7 @@ export function WorkspaceTabs({ children, navigation }: {
       return (
         <section key={tab.id} hidden={!visible} style={docked ? { width: `${whiteboardSplitWidthPct}%` } : undefined}
           className={docked ? "flex min-h-0 min-w-[320px] shrink-0 flex-col border-l border-line" : visible ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}>
-          {docked && tab.kind !== "status" && <div className="flex items-center justify-between gap-2 border-b border-line px-2 py-1">
+          {docked && <div className="flex items-center justify-between gap-2 border-b border-line px-2 py-1">
             <span className="min-w-0 truncate text-xs text-ink-soft">{tab.title}{tab.kind === "file" && tab.dirty ? " •" : ""}</span>
             <div className="flex shrink-0 gap-1">
               <button type="button" className={actionClass} onClick={() => { setWorkspaceSplit(null); void activateTab(tab.id); }}>Full tab</button>
@@ -585,15 +567,6 @@ export function WorkspaceTabs({ children, navigation }: {
             <Suspense fallback={<p className="p-3 text-xs">Loading review…</p>}><DockedDiffReview docked visible={visible} onClose={() => closeTab(tab.id)} /></Suspense>}
           {tab.kind === "file" && <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading preview…</p>}>
             <FilePreview sessionId={tab.sessionId} projectId={tab.projectId} path={tab.path} location={tab.location} />
-          </Suspense>}
-          {tab.kind === "status" && <Suspense fallback={<p className="p-3 text-xs text-ink-muted">Loading Status Page…</p>}>
-            <StatusPagePane sessionId={tab.sessionId} visible={visible} docked={docked}
-              editable={activeSession?.id === tab.sessionId && activeSession.archived_at == null}
-              onSplit={wideViewport ? () => {
-                if (docked) { setWorkspaceSplit(null); void activateTab(tab.id); }
-                else setWorkspaceSplit(tab.id);
-              } : undefined}
-              onClose={() => closeTab(tab.id)} />
           </Suspense>}
           {tab.kind === "whiteboard" && (
             <Suspense fallback={<div className="flex flex-1 items-center justify-center text-xs text-ink-muted">Loading Sketchboard…</div>}>

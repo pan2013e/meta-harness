@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 31;
+pub const LATEST_SCHEMA_VERSION: i64 = 32;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -745,6 +745,16 @@ pub(crate) fn apply_migrations_through(
              COMMIT;",
         )?;
     }
+    if current_ver < 32 && latest_version >= 32 {
+        conn.execute_batch(
+            "BEGIN;
+             DROP TABLE status_page_revisions;
+             DROP TABLE status_page_alert_keys;
+             DROP TABLE session_monitors;
+             INSERT INTO schema_migrations (version) VALUES (32);
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -753,6 +763,41 @@ mod tests {
     use super::*;
     use crate::{PatchSessionParams, Store, projects::PatchProjectParams};
     use mh_core::{GitCheckOutcome, GitCheckStatus};
+
+    #[test]
+    fn retired_status_page_tables_are_dropped_without_deleting_sessions() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_migrations_through(&conn, 31).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (id,title,created_at,updated_at) VALUES ('s','Chat',1,2);
+             INSERT INTO session_monitors VALUES ('s',1,'{}');
+             INSERT INTO status_page_revisions VALUES ('s',1,100,'{}');
+             INSERT INTO status_page_alert_keys VALUES ('s','alert',1);",
+        )
+        .unwrap();
+        apply_migrations(&conn).unwrap();
+        for table in [
+            "session_monitors",
+            "status_page_revisions",
+            "status_page_alert_keys",
+        ] {
+            let exists = conn
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                    [table],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap();
+            assert!(!exists, "{table}");
+        }
+        assert_eq!(
+            conn.query_row("SELECT title FROM sessions WHERE id = 's'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+            "Chat"
+        );
+    }
 
     #[test]
     fn scheduled_jobs_upgrade_preserves_existing_sketchboard_plans() {

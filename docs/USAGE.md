@@ -89,16 +89,6 @@ Select a transcript to inspect recent messages and Turn Steps. Choose the matche
 
 The import creates a separate chat with searchable messages and their recorded timestamps. The source harness uses a separate native fork when its ACP driver can create one. If the chat reports that it copied the transcript, the source member will receive that history in its first turn. Select the profile used for import to resume a native fork. Archive and delete only manage native conversations created for the imported chat. Antigravity import uses its readable CLI history logs. Conversations without readable transcripts are unavailable in the picker.
 
-### Generate a Status Page
-
-Open **Status Page** from a group chat and choose **Enable Monitor**. The selected harness reads chat progress and the integration checkout and consumes that harness's normal subscription quota. It keeps its work outside the chat timeline and stores published pages in the app data directory.
-
-The monitor reacts to new messages, finished turns, integration changes, and check results. **Monitor settings** controls the model, reasoning effort, focus instructions, cooldown, and heartbeat during active turns. **Refresh** runs the monitor immediately when enabled. **Stop All** pauses it until a new user message or a manual refresh. Disabling or archiving stops it. Restoring an archived chat resumes an enabled monitor.
-
-Use the revision menu to browse up to 50 saved snapshots. **Open in new tab** opens a short-lived preview. **Export HTML** downloads a standalone page or a ZIP when it includes binary assets. Deleting the chat removes its status history. Status pages count toward **Settings → Storage & Data**.
-
----
-
 ## 2. Multi-Agent Group Chat & Routing
 
 Use `/btw` or `/side` to start a read-only side chat. Add `@handle` after the command to pick an available agent, then optionally type a question. Use **Side chats** in the parent chat to open or delete its side chats. The agent can inspect the parent’s integration folder, current chat, and turn steps. The side chat keeps its own transcript. Open its **Model and reasoning effort** menu to switch agents or adjust the model. Use **Split beside chat** on a wide screen or **Return to chat** to go back to the parent.

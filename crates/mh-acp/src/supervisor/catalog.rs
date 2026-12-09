@@ -428,7 +428,7 @@ async fn spawn_catalog_agent(
         cwd,
         &env,
         catalog_probe_context(adapter, adapter_id, cwd, fs_isolation),
-        Arc::new(EphemeralCallbacks::default()),
+        Arc::new(EphemeralCallbacks),
         #[cfg(target_os = "linux")]
         scope.as_ref(),
     )

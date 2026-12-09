@@ -3,9 +3,6 @@ import type {
   NativeImportTarget,
   NativeProfile,
   NativeSessionCandidate,
-  MonitorConfig,
-  MonitorState,
-  StatusRevision,
   WorkspaceBackend,
   VfsDriverStatus,
   AccessScope,
@@ -104,7 +101,6 @@ export interface MessageSearchResult {
 
 export interface ChatSnapshot {
   session: Session;
-  monitor?: MonitorState | null;
   members: SessionMember[];
   messages?: ChatMessage[];
   permission_rules: PermissionRule[];
@@ -365,21 +361,6 @@ export const api = {
         method: "POST", body: JSON.stringify(control),
       },
     ),
-  getMonitor: (id: string, signal?: AbortSignal) =>
-    apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { signal }),
-  setMonitor: (id: string, config: MonitorConfig) =>
-    apiFetch<MonitorState>(`/api/sessions/${encodeURIComponent(id)}/monitor`, { method: "PUT", body: JSON.stringify(config) }),
-  refreshMonitor: async (id: string) => {
-    await apiRequest(`/api/sessions/${encodeURIComponent(id)}/monitor/refresh`, { method: "POST" });
-  },
-  statusRevisions: (id: string, signal?: AbortSignal) =>
-    apiFetch<{ revisions: StatusRevision[] }>(`/api/sessions/${encodeURIComponent(id)}/status-page/revisions`, { signal }),
-  openStatusPage: (id: string, revision: number, signal?: AbortSignal) =>
-    apiFetch<{ src: string; expires_at: number; revision: number }>(
-      `/api/sessions/${encodeURIComponent(id)}/status-page/open?revision=${revision}`, { signal },
-    ),
-  exportStatusPage: async (id: string, revision: number) =>
-    (await apiRequest(`/api/sessions/${encodeURIComponent(id)}/status-page/export?revision=${revision}`)).blob(),
   listNativeSessions: (query: URLSearchParams, signal?: AbortSignal) =>
     apiFetch<{ sessions: NativeSessionCandidate[]; profiles: Record<string, NativeProfile[]>; projects: Project[]; errors: string[] }>(
       `/api/import/sessions?${query}`, { signal },

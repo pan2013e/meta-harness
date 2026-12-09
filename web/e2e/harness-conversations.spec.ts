@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import { clickWorkspaceAction, openWorkspace, sendChatMessage, test } from "./fixtures";
 
 async function expectCentered(page: Page, dialog: Locator) {
   const viewport = page.viewportSize()!;
@@ -38,6 +38,7 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
   await page.getByRole("button", { name: "Manage Claude conversations" }).click();
   const list = page.getByRole("dialog", { name: "Claude conversations and storage" });
   await expectConversationPosition(page, list, hasTouch);
+  await expect(list.getByRole("button", { name: "Close", exact: true })).toHaveText("");
   const mobileRadii = testInfo.project.name === "ios-webkit" ? { sheet: "24px", popup: "14px" }
     : testInfo.project.name === "android-chromium" ? { sheet: "28px", popup: "28px" } : null;
   if (mobileRadii) {
@@ -119,5 +120,28 @@ test("uses the desktop platform's radius for controls, cards, menus, and dialogs
       return [...buttons, getComputedStyle(element).getPropertyValue("--corner-sheet").trim()];
     }, platform);
     expect(applied).toEqual(radii);
+    const composer = page.locator(".composer-field");
+    await expect(composer).toHaveCSS("border-top-left-radius", radii[1]);
+    await expect(composer.getByRole("button", { name: "Send", exact: true })).toHaveCSS("border-top-left-radius", radii[1]);
+    await expect(composer.getByRole("button", { name: "Attach images or files" })).toHaveCSS("border-top-left-radius", radii[1]);
   }
+});
+
+test("chat surfaces and menu overlays use the platform scale", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, 'Check this formatting.\n\n```js\nconst radius = 8;\n```', hasTouch);
+  const bubble = page.getByRole("article", { name: "Your message" }).locator(".rounded-message");
+  const code = bubble.locator(".rounded-code").filter({ hasText: "const radius = 8;" });
+  await expect(code).toBeVisible({ timeout: 15_000 });
+  const radius = await page.locator("html").evaluate(root => getComputedStyle(root).getPropertyValue("--corner-card").trim());
+  await expect(bubble).toHaveCSS("border-top-left-radius", radius);
+  await expect(code).toHaveCSS("border-top-left-radius", radius);
+  const composer = page.locator(".composer-field");
+  await expect(composer).toHaveCSS("border-top-left-radius", radius);
+  await expect(composer.getByRole("button", { name: "Send", exact: true })).toHaveCSS("border-top-left-radius", radius);
+  const models = page.getByRole("button", { name: "Model and reasoning effort" });
+  await expect(models).toBeEnabled({ timeout: 15_000 });
+  await models.click();
+  const menuRadius = await page.locator("html").evaluate(root => getComputedStyle(root).getPropertyValue("--corner-menu").trim());
+  await expect(composer.locator(".rounded-menu").filter({ visible: true }).first()).toHaveCSS("border-top-left-radius", menuRadius);
 });

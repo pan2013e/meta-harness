@@ -8,7 +8,7 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
   className: string;
   onClose: () => void;
   children: ReactNode;
-  presentation?: "centered" | "mobile-sheet";
+  presentation?: "centered" | "mobile-sheet" | "responsive-panel";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedBackdrop = useRef(false);

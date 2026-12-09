@@ -2,6 +2,7 @@ import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 import { ModalDialog } from "../modals/ModalDialog";
+import { Tooltip } from "../common/Tooltip";
 import { MoreHorizontal, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -63,6 +64,7 @@ export function WhiteboardToolbar({
   onToggleSplit,
   onCloseSplit,
   onRunPlan,
+  canRunPlan = false,
 }: {
   boards: WhiteboardSummary[];
   activeBoard: WhiteboardDetail | null;
@@ -97,6 +99,7 @@ export function WhiteboardToolbar({
   onToggleSplit: () => void;
   onCloseSplit?: () => void;
   onRunPlan?: () => void;
+  canRunPlan?: boolean;
 }) {
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [creatingTitle, setCreatingTitle] = useState("");
@@ -164,7 +167,7 @@ export function WhiteboardToolbar({
           </button>
 
           {boardMenuOpen && (
-            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-lg border border-line-strong bg-panel p-1.5 shadow-xl">
+            <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-menu border border-line-strong bg-panel p-1.5 shadow-xl">
               <div className="max-h-64 space-y-0.5 overflow-y-auto">
                 {boards.map((b) => {
                   const current = activeBoard?.id === b.id;
@@ -316,12 +319,19 @@ export function WhiteboardToolbar({
         </div>
 
         {hasActiveSession && activeBoard && activeBoard.archived_at == null && (
-          <Button size="sm" icon={Pin} aria-pressed={isSessionFocused} className="hidden sm:inline-flex"
-            onClick={() => void onFocusForSession(isSessionFocused ? null : activeBoard.id)}>
-            {isSessionFocused ? "Focused" : "Focus"}
-          </Button>
+          <div className="hidden sm:block">
+            <Button size="sm" icon={Pin} aria-pressed={isSessionFocused}
+              onClick={() => void onFocusForSession(isSessionFocused ? null : activeBoard.id)}>
+              {isSessionFocused ? "Focused" : "Focus"}
+            </Button>
+          </div>
         )}
         {activeBoard && <Button size="sm" className="min-h-10 sm:hidden" onClick={onFitBoard}>Focus</Button>}
+        {onRunPlan && <div className="hidden sm:block">
+          <Tooltip text={canRunPlan ? "Preview and run selected tasks" : "Choose a group or select a task card"}>
+            <Button size="sm" icon={Play} disabled={!canRunPlan} onClick={onRunPlan}>Run as plan</Button>
+          </Tooltip>
+        </div>}
 
         {/* Quick Search */}
         <div className="sketchboard-label">
@@ -349,7 +359,7 @@ export function WhiteboardToolbar({
               label: isSessionFocused ? "Unpin board from session" : "Pin board to session", icon: Pin,
               action: () => void onFocusForSession(isSessionFocused ? null : activeBoard.id),
             }] : []),
-            ...(onRunPlan ? [{ label: "Run as plan", icon: Play, action: onRunPlan }] : []),
+            ...(onRunPlan ? [{ label: "Run as plan", icon: Play, action: onRunPlan, disabled: !canRunPlan }] : []),
           ])} />
       </div>
       {contextMenu}
@@ -443,7 +453,7 @@ export function WhiteboardToolbar({
             <span className="sketchboard-label">Export</span>
           </button>
           {exportOpen && activeBoard && (
-            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-lg border border-line-strong bg-panel p-1 shadow-xl">
+            <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
               <button type="button" onClick={() => { setExportOpen(false); onCopyLink(); }}
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
                 <Link2 className="h-3.5 w-3.5" /> Copy board link

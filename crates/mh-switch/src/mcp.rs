@@ -343,7 +343,7 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "whiteboard_mutate",
-            "description": "Batch-edit whiteboard cards/arrows (ops: add_node, update_node, delete_node, add_annotation, add_edge, update_edge, delete_edge, auto_arrange). Nodes support kind (note|checklist|code_ref|mermaid|group), title, body, status (draft|agreed|blocked|done), group_id, placement ({group_id,relative_to,position}), checklist, code_ref. Agents cannot edit/delete human-locked cards; use add_annotation or add_edge instead.",
+            "description": "Batch-edit whiteboard cards and arrows. Omit coordinates and dimensions by default; the server sizes from content and places related cards together. Use group_id or placement.relative_to to express placement intent. The result includes final card geometry. Agents cannot edit or delete human-locked cards; add annotations or arrows instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -359,6 +359,7 @@ pub fn list_switch_tools() -> Vec<Value> {
                                     "enum": [
                                         "add_node",
                                         "update_node",
+                                        "fit_node",
                                         "delete_node",
                                         "add_annotation",
                                         "add_edge",
@@ -1096,6 +1097,9 @@ pub async fn execute_mcp_tool(
                 .await?;
 
             let outcome = outcome_slot.ok_or(SwitchError::Cancelled)?;
+            let geometry = outcome.board.document.nodes.iter().filter(|node| {
+                outcome.added_node_ids.contains(&node.id) || outcome.updated_node_ids.contains(&node.id)
+            }).map(|node| json!({"id":node.id,"x":node.x,"y":node.y,"w":node.w,"h":node.h,"size_locked":node.size_locked})).collect::<Vec<_>>();
             Ok(json!({
                 "board_id": outcome.board.summary.id,
                 "revision": outcome.board.summary.revision,
@@ -1104,6 +1108,7 @@ pub async fn execute_mcp_tool(
                 "updated_nodes": outcome.updated_node_ids,
                 "deleted_nodes": outcome.deleted_node_ids,
                 "added_edges": outcome.added_edge_ids,
+                "geometry": geometry,
             }))
         }
         "whiteboard_create_board" => {

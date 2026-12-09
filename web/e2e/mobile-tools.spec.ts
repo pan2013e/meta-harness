@@ -21,5 +21,6 @@ test("opens file actions on hold and keeps the Sketchboard header on one row", a
   await clickWorkspaceAction(page, "Sketchboard", hasTouch);
   const header = page.getByRole("toolbar", { name: "Sketchboard tools" });
   await expect(header.getByRole("button", { name: "More Sketchboard actions" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Focus", exact: true })).toHaveCount(1);
   expect((await header.boundingBox())?.height).toBeLessThanOrEqual(56);
 });

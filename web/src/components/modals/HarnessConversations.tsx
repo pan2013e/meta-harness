@@ -1,4 +1,4 @@
-import { Archive, HardDrive, Lock, Trash2 } from "lucide-react";
+import { Archive, HardDrive, Lock, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -9,6 +9,7 @@ import { confirm } from "../common/confirm";
 import { EmptyState } from "../common/EmptyState";
 import { Checkbox, Switch } from "../common/FormControls";
 import { LoadingRows } from "../common/LoadingRows";
+import { IconButton } from "../common/IconButton";
 import { Tooltip } from "../common/Tooltip";
 import { ModalDialog } from "./ModalDialog";
 
@@ -112,7 +113,7 @@ export function HarnessConversations({ adapter, name, openInitially = false, sho
       presentation="mobile-sheet" className="flex max-w-3xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl max-sm:h-[90dvh]">
       <header className="flex items-center justify-between gap-2 border-b border-line p-4">
         <h2 className="text-lg font-semibold">{name} conversations</h2>
-        <div className="dialog-actions"><Button onClick={() => setOpen(false)}>Close</Button></div>
+        <div className="dialog-actions"><IconButton icon={X} label="Close" onClick={() => setOpen(false)} /></div>
       </header>
       <div className="min-h-0 flex-1 space-y-4 overflow-auto p-4">
         {page && <div className="flex items-start justify-between gap-2 text-sm">

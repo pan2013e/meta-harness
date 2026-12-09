@@ -298,7 +298,7 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
   };
 
   return (
-    <div className="rounded-xl border border-line bg-inset overflow-hidden my-1.5 shadow-sm">
+    <div className="rounded-code border border-line bg-inset overflow-hidden my-1.5 shadow-sm">
       <div className="flex select-none items-center justify-between px-3 py-1.5 bg-elevated border-b border-line text-xs text-ink-muted">
         <div className="flex items-center gap-2">
           {languageLabel && <span className="font-medium text-ink-soft">{languageLabel}</span>}

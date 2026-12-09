@@ -685,6 +685,7 @@ export type WsEvent =
   | { type: "activity.notification"; id: string; session_id: string; member_handle: string; kind: ActivityNotificationKind }
   | { type: "session.updated"; session: Session }
   | { type: "session.base_status"; session_id: string; behind: number }
+  | { type: "sketchboard.plan_updated"; session_id: string; run: SketchboardPlanRun }
   | { type: "session.deleted"; session_id: string }
   | { type: "projects.changed" }
   | { type: "session.roster_changed"; session_id: string }
@@ -750,6 +751,7 @@ export interface WhiteboardCodeRef {
 export interface WhiteboardNode {
   id: string;
   kind: WhiteboardNodeKind;
+  size_locked?: boolean;
   title: string;
   body: string;
   status?: WhiteboardCardStatus | null;
@@ -855,6 +857,7 @@ export type WhiteboardMutationOp =
       locked?: boolean;
     }
   | { op: "delete_node"; id: string }
+  | { op: "fit_node"; id: string }
   | { op: "add_annotation"; node_id: string; text: string }
   | {
       op: "add_edge";

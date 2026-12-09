@@ -885,6 +885,11 @@ pub enum WsEvent {
     SessionUpdated { session: Session },
     #[serde(rename = "session.base_status")]
     SessionBaseStatus { session_id: String, behind: u32 },
+    #[serde(rename = "sketchboard.plan_updated")]
+    SketchboardPlanUpdated {
+        session_id: String,
+        run: Box<crate::sketchboard_plan::PlanRun>,
+    },
     #[serde(rename = "session.deleted")]
     SessionDeleted { session_id: String },
     #[serde(rename = "projects.changed")]

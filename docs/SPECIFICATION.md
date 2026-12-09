@@ -564,6 +564,8 @@ After downtime, the scheduler runs each missed job once at startup if the missed
 
 ## 9. Sketchboard Plan Execution
 
+The board estimates agent card geometry from title, body, and checklist content. Explicit dimensions lock the size until an owner chooses **Fit to content**. Batches use a saved activity anchor and dependency-aware placement. The mutation response includes final geometry for changed cards. Preview highlights the selected execution order and excludes completed cards. It opens as a side panel on desktop and a bottom sheet on mobile. `sketchboard.plan_updated` broadcasts run and task state changes to clients.
+
 [ADR 0003](adr/0003-sketchboard-plan-execution.md) records the design decisions.
 
 ### 9.1 Plan model

@@ -88,7 +88,7 @@ export function ContextMenu({ location, items, label, onClose }: {
         role="menu"
         aria-label={label}
         tabIndex={-1}
-        className="action-menu fixed z-[100] w-max min-w-40 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-xl border border-line-strong bg-panel p-1 text-xs shadow-2xl focus:outline-none"
+        className="action-menu fixed z-[100] w-max min-w-40 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl focus:outline-none"
         onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
         onKeyDown={(event) => {
           if (event.key === "Escape" || event.key === "Tab") {

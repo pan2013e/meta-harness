@@ -29,6 +29,24 @@ pub enum PlanControl {
 }
 
 impl SwitchEngine {
+    fn broadcast_plan(&self, run: &PlanRun) {
+        let _ = self.events_tx.send(WsEvent::SketchboardPlanUpdated {
+            session_id: run.session_id.clone(),
+            run: Box::new(run.clone()),
+        });
+    }
+
+    fn update_plan_and_broadcast(
+        &self,
+        session_id: &str,
+        id: &str,
+        update: impl FnOnce(&mut PlanRun) -> Result<(), StoreError>,
+    ) -> Result<PlanRun, StoreError> {
+        let run = self.store.update_plan(session_id, id, update)?;
+        self.broadcast_plan(&run);
+        Ok(run)
+    }
+
     pub async fn start_sketchboard_plan(
         self: &Arc<Self>,
         session_id: String,
@@ -67,6 +85,7 @@ impl SwitchEngine {
         let revision = preview.revision;
         let run = PlanRun::new(session_id, preview, &assignments);
         self.store.start_plan(&run, revision)?;
+        self.broadcast_plan(&run);
         self.launch_plan_worker(&run, &runtime).await;
         Ok(run)
     }
@@ -92,7 +111,7 @@ impl SwitchEngine {
             return Err(SwitchError::Validation("Assign a writable member.".into()));
         }
         let resume = matches!(action, PlanControl::Resume);
-        let run = self.store.update_plan(session_id, id, |run| {
+        let run = self.update_plan_and_broadcast(session_id, id, |run| {
             match action {
                 PlanControl::Cancel => {
                     run.status = PlanRunStatus::Cancelled;
@@ -157,7 +176,7 @@ impl SwitchEngine {
         self.cancel_plan_worker(session_id).await;
         if let Ok(Some(run)) = self.store.latest_plan(session_id)
             && run.status.is_open()
-            && let Err(error) = self.store.update_plan(session_id, &run.id, |plan| {
+            && let Err(error) = self.update_plan_and_broadcast(session_id, &run.id, |plan| {
                 plan.status = PlanRunStatus::Cancelled;
                 for task in &mut plan.tasks {
                     if task.status == PlanTaskStatus::Running {
@@ -197,7 +216,7 @@ impl SwitchEngine {
                 && !matches!(error, SwitchError::Cancelled)
             {
                 warn!(%error, %session_id, "Sketchboard plan worker stopped");
-                let _ = engine.store.update_plan(&session_id, &chain_id, |plan| {
+                let _ = engine.update_plan_and_broadcast(&session_id, &chain_id, |plan| {
                     plan.status = PlanRunStatus::Paused;
                     for task in &mut plan.tasks {
                         if task.status == PlanTaskStatus::Running {
@@ -235,7 +254,7 @@ impl SwitchEngine {
                 return Ok(());
             }
             if plan.tasks.iter().all(|task| task.status.completed()) {
-                let finished = self.store.update_plan(session_id, id, |run| {
+                let finished = self.update_plan_and_broadcast(session_id, id, |run| {
                     run.status = PlanRunStatus::Completed;
                     Ok(())
                 })?;
@@ -316,7 +335,7 @@ impl SwitchEngine {
                     mode: "parallel".into(),
                     task_brief: task_brief(&plan, task, card),
                 };
-                self.store.update_plan(session_id, id, |plan| {
+                self.update_plan_and_broadcast(session_id, id, |plan| {
                     let item = plan
                         .tasks
                         .iter_mut()
@@ -356,7 +375,7 @@ impl SwitchEngine {
                 });
             }
             if exhausted && workers.is_empty() {
-                self.store.update_plan(session_id, id, |plan| {
+                self.update_plan_and_broadcast(session_id, id, |plan| {
                     plan.status = PlanRunStatus::Paused;
                     Ok(())
                 })?;
@@ -442,7 +461,7 @@ impl SwitchEngine {
         card: &str,
         result: Result<(String, String), SwitchError>,
     ) -> Result<(), SwitchError> {
-        self.store.update_plan(session_id, id, |plan| {
+        self.update_plan_and_broadcast(session_id, id, |plan| {
             let item = plan
                 .tasks
                 .iter_mut()

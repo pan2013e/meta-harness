@@ -36,6 +36,7 @@ import { MarkdownBlock } from "../common/MarkdownBlock";
 import { MermaidDiagram } from "./MermaidDiagram";
 import { MermaidEditor } from "./MermaidEditor";
 import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
+import { Button } from "../common/Button";
 import { Checkbox, Select } from "../common/FormControls";
 
 export type PortSide = "top" | "right" | "bottom" | "left";
@@ -71,6 +72,9 @@ const COLOR_KEYS = ["default", "brand", "pos", "warn", "neg", "skill"] as const;
 export function WhiteboardCard({
   node,
   planTask,
+  recentlyAdded = false,
+  planOrder,
+  onPlanTaskAction,
   selected,
   highlighted,
   dimmed,
@@ -93,6 +97,9 @@ export function WhiteboardCard({
 }: {
   node: WhiteboardNode;
   planTask?: SketchboardPlanTask;
+  recentlyAdded?: boolean;
+  planOrder?: number;
+  onPlanTaskAction?: (action: "retry" | "skip", card: string, assignee?: string) => void;
   selected: boolean;
   highlighted: boolean;
   dimmed: boolean;
@@ -114,6 +121,7 @@ export function WhiteboardCard({
   onFit: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [mermaidMode, setMermaidMode] = useState<"preview" | "source">("preview");
   const [draftTitle, setDraftTitle] = useState(node.title);
   const [draftBody, setDraftBody] = useState(node.body);
@@ -219,13 +227,22 @@ export function WhiteboardCard({
   ];
 
   const effectiveZoom = Math.max(0.25, zoom);
-  const overview = zoom < 0.65 && !editing;
+  const overview = zoom < 0.7 && !editing && !isGroup;
 
   const openCardMenu = (location: MenuLocation) => {
         onSelect();
         openMenu(location, [
           { label: node.kind === "mermaid" ? "Edit diagram" : "Edit card", icon: Pencil, action: beginEdit },
           { label: "Focus card", icon: Maximize2, action: onFit },
+          { label: "Fit to content", icon: Maximize2, disabled: isGroup, action: () => void onMutate([{ op: "fit_node", id: node.id }]) },
+          ...(planTask && onPlanTaskAction && (planTask.status === "blocked" || planTask.status === "failed") ? [
+            { label: "Retry plan task", icon: Pencil, action: () => onPlanTaskAction("retry", node.id) },
+            { label: "Skip plan task", icon: Pencil, action: () => onPlanTaskAction("skip", node.id) },
+            ...members.filter(member => !member.read_only && member.handle !== planTask.assignee).map(member => ({
+              label: `Reassign to @${member.handle}`, icon: Pencil,
+              action: () => onPlanTaskAction("retry", node.id, member.handle),
+            })),
+          ] : []),
           { label: "Copy card link", icon: Link2, action: onCopyLink },
           { label: "Quote card in chat", icon: MessageSquareQuote, disabled: !sessionId, action: () => onDiscussInChat(node) },
           { label: node.locked ? "Unlock card" : "Lock card", icon: node.locked ? Unlock : Lock,
@@ -259,14 +276,14 @@ export function WhiteboardCard({
         left: node.x,
         top: node.y,
         width: node.w,
-        height: node.h,
+        height: overview ? Math.min(node.h, 92) : expanded ? Math.max(800, node.h) : node.h,
         zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
       }}
-      className={`touch-context-row group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${colorMeta.border} ${
+      className={`touch-context-row group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${recentlyAdded ? "motion-safe:animate-[mh-appear_160ms_ease-out]" : ""} ${colorMeta.border} ${
         isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
       } ${selected ? "ring-2 ring-brand/70 shadow-lg" : ""} ${
         highlighted ? "ring-2 ring-brand shadow-[0_0_24px_rgba(99,102,241,0.35)] motion-safe:animate-pulse" : ""
-      } ${dimmed ? "opacity-30" : "opacity-100"}`}
+      } ${dimmed ? "opacity-40" : "opacity-100"}`}
     >
       {/* Connector ports */}
       {portButtons.map((port) => (
@@ -299,7 +316,8 @@ export function WhiteboardCard({
         }}
         className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-lg border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
       >
-        <Icon className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
+        {planOrder ? <span aria-label={`Plan step ${planOrder}`} className="grid size-5 shrink-0 place-items-center rounded-full bg-brand text-2xs text-on-brand">{planOrder}</span>
+          : <Icon className="h-3.5 w-3.5 shrink-0 text-ink-soft" />}
         {editing && node.kind !== "mermaid" ? (
           <input
             type="text"
@@ -334,7 +352,10 @@ export function WhiteboardCard({
               node.status ? STATUS_META[node.status].badge : "text-ink-muted pointer-fine:opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             }`}
           >
-            {planTask ? <span className="capitalize">{planTask.status}</span> : node.status ? STATUS_META[node.status].label : "Set status"}
+            {planTask ? <span className="inline-flex items-center gap-1 capitalize">
+              {planTask.status === "running" && <span aria-hidden="true" className="size-3 rounded-full border border-skill border-t-transparent motion-safe:animate-spin" />}
+              {planTask.status === "pending" ? "Queued" : planTask.status}
+            </span> : node.status ? STATUS_META[node.status].label : "Set status"}
           </button>
         )}
 
@@ -368,7 +389,7 @@ export function WhiteboardCard({
             <span className={`block h-2.5 w-2.5 rounded-full ${colorMeta.dot}`} />
           </button>
           {colorMenuOpen && (
-            <div className="absolute right-0 top-full z-30 mt-1 flex items-center gap-1 rounded-lg border border-line bg-panel p-1.5 shadow-lg">
+            <div className="absolute right-0 top-full z-30 mt-1 flex items-center gap-1 rounded-menu border border-line bg-panel p-1.5 shadow-lg">
               {COLOR_KEYS.map((key) => (
                 <button
                   key={key}
@@ -437,11 +458,7 @@ export function WhiteboardCard({
         className={`min-h-0 flex-1 overflow-y-auto px-3 py-2 text-xs ${isGroup ? "pointer-events-none" : ""}`}
       >
         {overview ? (
-          <p className="line-clamp-3 text-ink-soft" style={{ fontSize: Math.min(24, 12 / effectiveZoom) }}>
-            {node.kind === "checklist" ? `${doneCount}/${checklist.length} complete`
-              : node.kind === "mermaid" ? "Mermaid diagram"
-              : node.code_ref?.path ?? node.body}
-          </p>
+          checklist.length > 0 && <progress className="h-2 w-full accent-brand" aria-label="Checklist progress" max={checklist.length} value={doneCount} />
         ) : editing && node.kind !== "mermaid" ? (
           <div className="flex h-full flex-col gap-2">
             {node.kind === "code_ref" && (
@@ -646,6 +663,11 @@ export function WhiteboardCard({
           </div>
         )}
       </div>
+      {!overview && !editing && node.h >= 640 && !node.size_locked && (
+        <div className="shrink-0 bg-linear-to-t from-panel to-panel/60 px-2 pb-1 text-right">
+          <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? "Collapse" : "Expand"}</Button>
+        </div>
+      )}
 
       {/* Annotations Footer */}
       {!isGroup && !overview && (

@@ -37,7 +37,7 @@ export function HistoryPopover({
     <div
       role={floating ? "dialog" : undefined}
       aria-label={floating ? "Sketchboard revision history" : undefined}
-      className={floating ? "absolute right-0 top-full z-40 mt-2 w-[min(25rem,calc(100cqw-1rem))] overflow-hidden rounded-lg border border-line bg-panel shadow-xl" : undefined}
+      className={floating ? "absolute right-0 top-full z-40 mt-2 w-[min(25rem,calc(100cqw-1rem))] overflow-hidden rounded-menu border border-line bg-panel shadow-xl" : undefined}
     >
       <div className="flex items-center justify-between border-b border-line px-3 py-2">
         <span className="flex items-center gap-1.5 text-xs font-semibold text-ink">

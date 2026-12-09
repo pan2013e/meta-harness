@@ -43,6 +43,9 @@
   --radius-lg: var(--corner-card);
   --radius-xl: var(--corner-menu);
   --radius-2xl: var(--corner-dialog);
+  --radius-message: var(--corner-message);
+  --radius-code: var(--corner-code);
+  --radius-menu: var(--corner-menu);
 
   --font-sans: "Plus Jakarta Sans Variable", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono Variable", "Cascadia Mono", "Sarasa Mono SC", "Microsoft YaHei UI", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -322,7 +325,7 @@ samp,
     --select-inset-right: env(safe-area-inset-right, 0px);
     --select-inset-bottom: env(safe-area-inset-bottom, 0px);
     --select-inset-left: env(safe-area-inset-left, 0px);
-    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 shadow-xl outline-none;
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl outline-none;
     overscroll-behavior: contain;
   }
 
@@ -506,7 +509,7 @@ details[open] > summary .details-chevron {
     display: inline-flex; align-items: center; justify-content: center; border-radius: var(--corner-control);
   }
   .composer-options { color: var(--mh-ink-soft); }
-  .composer-actions > button:last-child { margin-left: 3px; border-radius: 50%; gap: 0; padding: 0; line-height: 0; }
+  .composer-actions > button:last-child { margin-left: 3px; gap: 0; padding: 0; line-height: 0; }
   .composer-actions > button > svg { width: 17px; height: 17px; }
   .composer-actions > button.composer-send-btn:not([aria-busy="true"]) > svg { transform: translate(-1px, 0.5px); }
   .composer-toolbar [class*="bottom-full"] {
@@ -557,6 +560,10 @@ body { margin: 0; }
   inset: var(--workspace-top, 0px) 0 auto;
   height: var(--workspace-height, 100dvh);
 }
+.composer-field { border-radius: var(--corner-composer); }
+.composer-toolbar .composer-options,
+.composer-toolbar .composer-actions > button,
+.composer-toolbar .composer-routing button[aria-haspopup] { border-radius: var(--corner-composer-action); }
 .mh-modal:modal {
   --dialog-radius: var(--corner-dialog);
   --dialog-viewport-height: var(--workspace-height, 100dvh);
@@ -573,15 +580,24 @@ body { margin: 0; }
   max-height: calc(var(--dialog-viewport-height) - var(--dialog-top) - var(--dialog-bottom));
   border-radius: var(--dialog-radius);
 }
-.mh-modal .dialog-actions > button {
+.mh-modal .dialog-actions button {
   border-radius: var(--dialog-radius, var(--corner-control));
 }
+@media (min-width: 640px) {
+  .mh-modal[data-presentation="responsive-panel"]:modal {
+    margin-inline-end: 0;
+  }
+  .mh-modal[data-presentation="responsive-panel"]::backdrop {
+    background: transparent;
+  }
+}
 @media (max-width: 639px) {
-  .mh-modal[data-presentation="mobile-sheet"]:modal {
+  .mh-modal:is([data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
     --dialog-radius: var(--corner-sheet);
     --dialog-left: 0px;
     --dialog-right: 0px;
     --dialog-bottom: env(safe-area-inset-bottom);
+    max-width: none;
     margin-block-end: 0;
     border-end-start-radius: 0;
     border-end-end-radius: 0;

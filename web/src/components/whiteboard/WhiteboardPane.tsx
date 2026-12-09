@@ -67,6 +67,8 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
   const plansEnabled = useExperimentalSettings((state) => state.sketchboardPlans);
   const [planPreviewRequest, requestPlanPreview] = useState(0);
   const [plan, setPlan] = useState<SketchboardPlanRun | null>(null);
+  const [previewCardIds, setPreviewCardIds] = useState<string[]>([]);
+  const [selectedPlanCard, setSelectedPlanCard] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [fitRequest, requestFit] = useState(0);
@@ -313,13 +315,14 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           }
         }}
         onCloseSplit={mode === "split" ? () => setWhiteboardSplitOpen(false) : undefined}
-        onRunPlan={canPreviewPlan && board?.document.nodes.some((node) => node.kind === "note" || node.kind === "checklist")
-          ? () => requestPlanPreview((value) => value + 1) : undefined}
+        onRunPlan={canPreviewPlan && board ? () => requestPlanPreview((value) => value + 1) : undefined}
+        canRunPlan={plan?.status !== "running" && (board?.document.nodes.some(node => node.kind === "group" || node.id === selectedPlanCard) ?? false)}
       />
 
       {canPreviewPlan && board && activeSession && (
         <SketchboardPlanPreview key={activeSession.id + board.id} sessionId={activeSession.id}
-          board={board} members={members} onPlanChange={setPlan} openRequest={planPreviewRequest} />
+          board={board} members={members} onPlanChange={setPlan} onPreviewCards={setPreviewCardIds}
+          selectedCard={selectedPlanCard} openRequest={planPreviewRequest} />
       )}
 
       {whiteboardLoading && !board ? (
@@ -344,6 +347,12 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
       ) : (
         <WhiteboardCanvas
           board={board}
+          previewCardIds={previewCardIds}
+          onSelectCard={setSelectedPlanCard}
+          onPlanTaskAction={activeSession && plan && (plan.status === "running" || plan.status === "paused") ? (action, card, assignee) => {
+            void api.controlSketchboardPlan(activeSession.id, plan.id, action === "retry" ?
+              { action, card_id: card, assignee } : { action, card_id: card }).then(setPlan).catch(reportInAppError);
+          } : undefined}
           planTasks={plansEnabled && plan?.board_id === board.id && plan.session_id === activeSession?.id ? plan.tasks : undefined}
           sessionId={activeSession?.id ?? null}
           canPromoteToFact={board.project_id != null}

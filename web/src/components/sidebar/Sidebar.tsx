@@ -325,7 +325,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 className="fixed inset-0 z-30"
                 onClick={() => setProjDropdownOpen(false)}
               />
-              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 shadow-xl">
+              <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
                 <button
                   type="button"
                   onClick={() => {

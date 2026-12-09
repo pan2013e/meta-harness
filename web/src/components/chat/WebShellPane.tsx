@@ -614,7 +614,7 @@ export const WebShellPane = memo(function WebShellPane({
                   className="fixed inset-0 z-20"
                   onClick={() => setNewMenuOpen(false)}
                 />
-                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-lg border border-line-strong bg-panel p-1 text-xs shadow-xl">
+                <div className="absolute left-3 top-full z-30 mt-1.5 w-52 space-y-0.5 rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-xl">
                   <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
                     Launch terminal in
                   </div>

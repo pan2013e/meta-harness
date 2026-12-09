@@ -269,6 +269,83 @@ async function captureMemoryReview(browser, baseUrl, workspace, theme, take, inc
   }
 }
 
+async function capturePlanReview(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const { whiteboards } = await apiJson(baseUrl, `/api/projects/${workspace.project.id}/whiteboards`);
+  const board = whiteboards[0];
+  await apiJson(baseUrl, `/api/whiteboards/${board.id}/mutate`, { method: "POST", body: JSON.stringify({
+    expected_revision: board.revision, ops: [
+      { op: "add_node", id: "review-phase", kind: "group", title: "Prepare the release" },
+      { op: "add_node", id: "review-check", kind: "checklist", title: "Run workspace checks", group_id: "review-phase", checklist: [{ text: "Run unit tests" }, { text: "Check formatting" }] },
+      { op: "add_node", id: "review-docs", kind: "note", title: "Review the changelog", group_id: "review-phase", body: "Check the release notes after the workspace checks pass." },
+      { op: "add_edge", from_node_id: "review-check", to_node_id: "review-docs" },
+    ],
+  }) });
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Experimental", exact: true }).click();
+      await page.getByRole("switch", { name: "Run Sketchboard cards as a plan" }).check();
+      await page.getByRole("button", { name: "Close settings" }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      await page.getByRole("button", { name: "Sketchboard", exact: true }).click();
+      if (mobile) {
+        await page.getByRole("button", { name: "More Sketchboard actions" }).click();
+        await page.getByRole("menuitem", { name: "Run as plan" }).click();
+      } else await page.getByRole("button", { name: "Run as plan", exact: true }).click();
+      const plan = page.getByRole("dialog", { name: "Sketchboard plan preview" });
+      await plan.getByRole("button", { name: "Run 2 tasks" }).waitFor();
+      await take(page, mobile ? "40-mobile-plan-review.png" : "39-plan-review.png", "Sketchboard plan preview", "Workspace",
+        mobile ? "390×844" : "1440×900", "Preview dependency order, assignments and task count.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureChatSurfaces(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices[process.env.MH_SCREENSHOT_CHAT_SURFACES === "android" ? "Pixel 7" : "iPhone 15"],
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      await page.getByRole("textbox", { name: "Message group chat" }).waitFor();
+      await sendPrompt(page, "Keep the composer and code example on the same corner scale.\n\n```ts\nconst check = 'ready';\n```");
+      await page.getByRole("article", { name: "Your message" }).locator(".rounded-message .rounded-code")
+        .filter({ hasText: "const check = 'ready'" }).last().waitFor();
+      await take(page, mobile ? "42-mobile-chat-surfaces.png" : "41-chat-surfaces.png", "Chat and composer surfaces", "Workspace",
+        mobile ? "390×844" : "1440×900", "Chat bubbles, code blocks, and composer actions use the platform corner scale.");
+      const model = page.getByRole("button", { name: "Model and reasoning effort" });
+      if (await model.isEnabled()) await model.click();
+      if (await page.locator(".composer-field .rounded-menu").filter({ visible: true }).count()) {
+        await take(page, mobile ? "44-mobile-composer-menu.png" : "43-composer-menu.png", "Composer model menu", "Workspace",
+          mobile ? "390×844" : "1440×900", "The composer dropdown uses the same menu radius as other dropdowns.");
+      }
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function seedWorkspace(baseUrl, projectPath) {
   const starterDir = join(dirname(projectPath), "starter-app");
   mkdirSync(join(starterDir, "src"), { recursive: true });
@@ -429,6 +506,14 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   }
   if (process.env.MH_SCREENSHOT_MEMORY_REVIEW) {
     await captureMemoryReview(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_PLAN_REVIEW) {
+    await capturePlanReview(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_CHAT_SURFACES) {
+    await captureChatSurfaces(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
   }
 

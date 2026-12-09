@@ -22,7 +22,7 @@ To keep a development instance separate from an existing app, set `MH_DATA_DIR`,
 
 ## UI corner radii
 
-Platform values live in `web/src/platform-corners.css`. The browser identifies the client platform, so a Linux server can still show the iOS style on an iPhone. Use `rounded-sm` for small details, `rounded-md` for controls, `rounded-lg` for cards, `rounded-xl` for menus, and `rounded-full` for pills or circles. `ModalDialog` and coarse-pointer context menus apply the dialog and sheet values directly. Use the `dialog-actions` wrapper for actions that should share the dialog’s radius. Apply theme colors independently.
+Platform values live in `web/src/platform-corners.css`. The browser identifies the client platform, so a Linux server can still show the iOS style on an iPhone. Use `rounded-sm` for small details, `rounded-md` for controls, `rounded-lg` for cards, and `rounded-full` for pills or circles. `rounded-message`, `rounded-code`, and `rounded-menu` name chat bubbles, code blocks, and floating menus explicitly. `ModalDialog` and coarse-pointer context menus apply the dialog and sheet values directly. Use `dialog-actions` for actions that should share the dialog’s radius. The composer surface and its main actions share the platform card radius. Apply theme colors independently.
 
 Windows follows Fluent geometry. macOS and iOS use app-defined values informed by Apple’s controls and sheets. Android uses a Material 3-inspired scale. Linux uses an Adwaita-inspired default because Linux desktop environments use different themes.
 

@@ -135,7 +135,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
               {profile || hasSavedProfile ? "Sign in to separate profile" : "Create profile & sign in"}
             </button>
             {signInMenu && offersDeviceCode && (
-              <div className="absolute left-0 z-10 mt-1 w-max min-w-full space-y-0.5 rounded-lg border border-line bg-panel p-1 shadow-xl">
+              <div className="absolute left-0 z-10 mt-1 w-max min-w-full space-y-0.5 rounded-menu border border-line bg-panel p-1 shadow-xl">
                 <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
                   onClick={() => void start("sign_in")}>Sign in with browser</button>
                 <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"

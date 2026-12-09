@@ -5,6 +5,10 @@
   --corner-menu: 12px;
   --corner-dialog: 12px;
   --corner-sheet: 12px;
+  --corner-composer: var(--corner-card);
+  --corner-composer-action: var(--corner-composer);
+  --corner-message: var(--corner-card);
+  --corner-code: var(--corner-card);
 }
 
 :root[data-platform="windows"] {

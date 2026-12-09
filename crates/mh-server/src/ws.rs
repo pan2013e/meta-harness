@@ -205,6 +205,7 @@ fn should_forward(
         | WsEvent::MemberStatusChanged { session_id, .. }
         | WsEvent::TrajectoryCounters { session_id, .. }
         | WsEvent::GitBranchUpdated { session_id, .. }
+        | WsEvent::SketchboardPlanUpdated { session_id, .. }
         | WsEvent::GitCheckUpdated { session_id, .. }
         | WsEvent::GitConflictEscalated { session_id, .. }
         | WsEvent::PermissionResolved { session_id, .. } => Some(session_id.as_str()),

@@ -287,6 +287,10 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
 
+### Run a Sketchboard plan
+
+Enable **Run Sketchboard cards as a plan** under **Settings → Application → Experimental**. Choose a group or a task card and select **Run as plan**. Review the numbered tasks and their assignees before running. The canvas shows each task’s progress, and the card menu offers retry, skip, and reassignment when a task needs attention. Use **Fit to content** to restore automatic sizing after resizing a card.
+
 ### Review project memory
 
 Open **Memory** to browse completed jobs, accepted facts, and suggested facts. Accept, edit, or dismiss an agent’s suggestion in **Suggested**. To periodically consolidate exact duplicates and stale unpinned job entries, create a scheduled job and choose **Memory tidy** under **Who runs it?**.

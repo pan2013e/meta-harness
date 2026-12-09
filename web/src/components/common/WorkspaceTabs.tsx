@@ -431,7 +431,7 @@ export function WorkspaceTabs({ children, navigation }: {
               role="region"
               aria-label="Workspace actions menu"
               data-header-menu=""
-              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-lg border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
+              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
               {chatVisible && <>
                 {orchestrator && !sessionLoading && (

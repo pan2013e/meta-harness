@@ -957,7 +957,7 @@ export const Composer = memo(function Composer({
       <div className="relative mx-auto max-w-[52rem] @container">
         {/* Autocomplete Dropdown (@mentions or /slash commands) */}
         {candidates.length > 0 && (
-          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 shadow-xl">
+          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
             <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
               Route target<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
@@ -994,7 +994,7 @@ export const Composer = memo(function Composer({
         )}
 
         {slashCandidates.length > 0 && (
-          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 max-w-full overflow-y-auto rounded-lg border border-line-strong bg-panel p-1 shadow-xl">
+          <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-96 max-w-full overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
             <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
               Commands &amp; Skills<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
@@ -1028,7 +1028,7 @@ export const Composer = memo(function Composer({
           </div>
         )}
 
-        <div className="composer-field space-y-2 rounded-lg border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand/60">
+        <div className="composer-field space-y-2 border border-line-strong bg-panel p-3 shadow-sm transition-colors focus-within:border-brand/60">
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
               {quotes.map((quote, index) => quote.href ? (
@@ -1059,7 +1059,7 @@ export const Composer = memo(function Composer({
               ))}
             </section>
           )}
-          {fileQuery !== null && fileHints.length > 0 && <div className="max-h-36 overflow-y-auto rounded border border-line bg-elevated p-1" aria-label="Workspace file suggestions">
+          {fileQuery !== null && fileHints.length > 0 && <div className="max-h-36 overflow-y-auto rounded-menu border border-line bg-elevated p-1" aria-label="Workspace file suggestions">
             {fileHints.map((path) => <button key={path} type="button" className="block w-full truncate rounded px-2 py-1 text-left font-mono text-xs hover:bg-hover"
               onClick={() => {
                 if (!fileMatch) return;
@@ -1240,7 +1240,7 @@ export const Composer = memo(function Composer({
                             modelButtonRef.current?.focus();
                           }
                         }}
-                        className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-full rounded-lg border border-line-strong bg-panel text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none"
+                        className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-full rounded-menu border border-line-strong bg-panel text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none"
                       >
                         {sideChat && sideChatAgent && sideChatAgent.choices.length > 0 && (
                           <div className="border-b border-line px-3 pt-3 pb-2.5">
@@ -1448,7 +1448,7 @@ export const Composer = memo(function Composer({
                       className="fixed inset-0 z-20"
                       onClick={() => setPermOpen(false)}
                     />
-                    <div className="absolute bottom-full left-0 mb-1.5 w-60 max-w-full rounded-lg border border-line-strong bg-panel shadow-xl p-1 z-30 space-y-0.5 text-xs whitespace-normal @min-[48rem]:max-w-none">
+                    <div className="absolute bottom-full left-0 mb-1.5 w-60 max-w-full rounded-menu border border-line-strong bg-panel shadow-xl p-1 z-30 space-y-0.5 text-xs whitespace-normal @min-[48rem]:max-w-none">
                       <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
                         Approval Mode
                       </div>
@@ -1507,7 +1507,7 @@ export const Composer = memo(function Composer({
                   {quotaOpen && (
                     <>
                       <div className="fixed inset-0 z-20" onClick={closeAllMenus} />
-                      <div className="absolute bottom-full right-0 z-30 mb-2 w-64 max-w-full max-h-64 space-y-3 overflow-y-auto rounded-lg border border-line-strong bg-panel p-3 text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none">
+                      <div className="absolute bottom-full right-0 z-30 mb-2 w-64 max-w-full max-h-64 space-y-3 overflow-y-auto rounded-menu border border-line-strong bg-panel p-3 text-xs whitespace-normal shadow-xl @min-[48rem]:max-w-none">
                         <h3 className="font-semibold text-ink">Subscription usage</h3>
                         {quotaIds.map((id) => (
                           <div key={id} className="space-y-1.5">
@@ -1548,7 +1548,7 @@ export const Composer = memo(function Composer({
                         className="fixed inset-0 z-20"
                         onClick={() => setContextOpen(false)}
                       />
-                      <div className="absolute bottom-full right-0 mb-2 w-80 max-w-full rounded-lg border border-line-strong bg-panel shadow-xl p-3.5 z-30 space-y-3 text-xs whitespace-normal @min-[48rem]:max-w-none">
+                      <div className="absolute bottom-full right-0 mb-2 w-80 max-w-full rounded-menu border border-line-strong bg-panel shadow-xl p-3.5 z-30 space-y-3 text-xs whitespace-normal @min-[48rem]:max-w-none">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 font-semibold text-ink">
                             <Gauge className="w-3.5 h-3.5 text-brand-ink" />

@@ -408,7 +408,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
           <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}
-            className="rounded-lg border border-brand/25 bg-brand-soft/85 px-3 py-2">
+            className="rounded-message border border-brand/25 bg-brand-soft/85 px-3 py-2">
             {message.content.trim() && <MarkdownBlock content={message.content} sessionId={message.session_id} />}
             {attachments.length > 0 && <div className="flex flex-wrap gap-1 py-1">
               {attachments.map(({ id, filename }) => <DownloadLink key={id} download={filename}
@@ -596,7 +596,7 @@ export function PermissionInlineCard({
         </div>
         <div className="text-ink font-medium">{prompt.title}</div>
         {prompt.detail && (
-          <pre className="p-2.5 rounded-md bg-inset border border-line font-mono text-xs text-ink-soft overflow-x-auto max-h-28">
+          <pre className="p-2.5 rounded-code bg-inset border border-line font-mono text-xs text-ink-soft overflow-x-auto max-h-28">
             {prompt.detail}
           </pre>
         )}

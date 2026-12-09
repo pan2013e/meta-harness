@@ -207,7 +207,7 @@ function SideChatsMenuForParent({
         <div
           role="region"
           aria-label="Side chats"
-          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-lg border border-line-strong bg-panel p-2 shadow-xl"
+          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-menu border border-line-strong bg-panel p-2 shadow-xl"
         >
           <div className="mb-1.5 flex items-center justify-between px-1.5 pt-0.5 text-xs font-semibold uppercase tracking-wider text-ink-muted">
             <span>Side chats</span>

@@ -179,7 +179,8 @@ pub fn preview(
             matches!(
                 node.kind,
                 WhiteboardNodeKind::Note | WhiteboardNodeKind::Checklist
-            )
+            ) && node.status != Some(crate::WhiteboardCardStatus::Done)
+                && (node.checklist.is_empty() || node.checklist.iter().any(|item| !item.done))
         })
     };
     let (selected, group_id): (BTreeSet<_>, _) = match selection {

@@ -2677,6 +2677,13 @@ async fn close_session_processes(
             .close_session(session_id, WEB_SHELL_CLOSE_TIMEOUT),
         state.switch.supervisor.shutdown_session(session_id),
     );
+    if state.switch.supervisor.session_has_worker_scope(session_id) {
+        state.switch.supervisor.reopen_session(session_id).await;
+        return Err(err_resp(
+            StatusCode::CONFLICT,
+            "A background worker is still shutting down. Retry cleanup when it stops.",
+        ));
+    }
     match shells {
         Ok(guard) => Ok(guard),
         Err(error) => {
@@ -3129,7 +3136,10 @@ pub async fn post_message(
     if body.images.len() > mh_core::MAX_CHAT_IMAGES || body.content.len() > 2 * 1024 * 1024 {
         return Err(err_resp(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "A message can contain up to four images and 2 MiB of text.",
+            format!(
+                "A message can contain up to {} images and 2 MiB of text.",
+                mh_core::MAX_CHAT_IMAGES
+            ),
         ));
     }
     let images = body
@@ -3141,7 +3151,7 @@ pub async fn post_message(
     if body.attachments.len() > mh_core::MAX_CHAT_ATTACHMENTS {
         return Err(err_resp(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Attach up to four files.",
+            format!("Attach up to {} files.", mh_core::MAX_CHAT_ATTACHMENTS),
         ));
     }
     let mut bytes = 0usize;
@@ -4653,7 +4663,8 @@ async fn compute_storage_summary(
     let switch = Arc::clone(switch);
     let revocation_pending =
         scan != StorageScan::Archived && switch.supervisor.agent_github_revocation_pending().await;
-    tokio::task::spawn_blocking(move || scan_storage(&switch, scan, revocation_pending))
+    let cache_cap = switch.shared_dependency_cache_cap().await;
+    tokio::task::spawn_blocking(move || scan_storage(&switch, scan, revocation_pending, cache_cap))
         .await
         .map_err(std::io::Error::other)?
 }
@@ -4718,6 +4729,7 @@ fn scan_storage(
     switch: &mh_switch::SwitchEngine,
     scan: StorageScan,
     revocation_pending: bool,
+    cache_cap: Option<u32>,
 ) -> Result<StorageReport, mh_store::StoreError> {
     let db_path = switch.app_paths.db_path();
     let mut database_bytes = 0u64;
@@ -4861,6 +4873,15 @@ fn scan_storage(
         }
     }
 
+    let shared_dependency_cache_by_tool = if scan == StorageScan::Archived {
+        Default::default()
+    } else {
+        switch.shared_dependency_cache_usage()?
+    };
+    let shared_dependency_cache_bytes = shared_dependency_cache_by_tool
+        .values()
+        .copied()
+        .fold(0u64, u64::saturating_add);
     let storage = StorageSummary {
         total_bytes,
         database_bytes,
@@ -4872,11 +4893,9 @@ fn scan_storage(
         archived_bytes,
         cache_and_orphans_bytes,
         blob_cache_bytes,
-        shared_dependency_cache_bytes: if scan == StorageScan::Archived {
-            0
-        } else {
-            switch.shared_dependency_cache_bytes()?
-        },
+        shared_dependency_cache_bytes,
+        shared_dependency_cache_by_tool,
+        shared_dependency_cache_max_gib: cache_cap,
         recovered_workspace_bytes: recovered_quick_bytes,
         workspace_recovery_bytes,
         workspace_recovery_bundles,

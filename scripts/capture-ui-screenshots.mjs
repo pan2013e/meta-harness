@@ -104,7 +104,7 @@ async function startFixtureServer(executable) {
 
   try {
     const [line] = await Promise.race([
-      once(stdout, "line", { signal: AbortSignal.timeout(15_000) }),
+      once(stdout, "line", { signal: AbortSignal.timeout(60_000) }),
       closed.then(() => { throw new Error("mh-test-fixture exited before reporting its URL"); }),
       failure,
     ]);
@@ -142,6 +142,18 @@ async function launchBrowser(playwright, preference) {
     }
   }
   throw new Error(`Could not launch any Playwright browser.\n${errors.join("\n")}`);
+}
+
+async function hideFixtureStoragePaths(context) {
+  await context.route("**/api/storage", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, storage: {
+      ...body.storage,
+      data_dir: "/data/meta-harness",
+      workspaces_dir: "/workspace",
+    } } });
+  });
 }
 
 async function apiJson(baseUrl, path, init = {}) {
@@ -206,6 +218,7 @@ async function captureConversationTheme(browser, baseUrl, workspace, theme, take
           Object.defineProperty(navigator, "userAgent", { get: () => `Mozilla/5.0 (${identity})` });
         }, desktopIdentity);
       }
+      await hideFixtureStoragePaths(context);
       const page = await context.newPage();
       await page.goto(baseUrl);
       if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
@@ -215,8 +228,8 @@ async function captureConversationTheme(browser, baseUrl, workspace, theme, take
       if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
       else await page.getByRole("button", { name: "Usage and settings" }).click();
       await page.getByRole("button", { name: "Settings", exact: true }).click();
-      await page.getByRole("button", { name: "Storage & Data", exact: true }).click();
-      await page.getByRole("button", { name: /^Advanced ·/ }).click();
+      await page.getByRole("button", { name: "Storage & data", exact: true }).click();
+      await page.getByRole("button", { name: /^Advanced\b/ }).click();
       await page.getByRole("button", { name: "Manage Claude conversations" }).click();
       const manager = page.getByRole("dialog", { name: "Claude conversations and storage" });
       await manager.getByRole("switch", { name: "Show conversations from outside Meta-Harness" }).check();
@@ -258,10 +271,10 @@ async function captureMemoryReview(browser, baseUrl, workspace, theme, take, inc
       await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
       if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
       await page.getByRole("button", { name: "Memory", exact: true }).click();
-      const memory = page.getByRole("dialog", { name: "Project Memory" });
+      const memory = page.getByRole("dialog", { name: "Project memory" });
       await memory.getByRole("button", { name: /Suggested \([1-9]/ }).click();
       await memory.getByText("Run the project checks before promotion", { exact: true }).waitFor();
-      await take(page, mobile ? "38-mobile-memory-review.png" : "37-memory-review.png", "Suggested Project Memory fact",
+      await take(page, mobile ? "38-mobile-memory-review.png" : "37-memory-review.png", "Suggested Project memory fact",
         "Workspace", mobile ? "390×844" : "1440×900", "Edit, accept or dismiss an agent's suggested fact.");
     } finally {
       await context.close();
@@ -383,6 +396,67 @@ async function captureNotifications(browser, baseUrl, workspace, theme, take, in
       await page.getByRole("switch", { name: "Mobile push notifications", checked: true }).waitFor();
       await take(page, mobile ? "46-mobile-notifications.png" : "45-notifications.png", "Notification settings", "Settings",
         mobile ? "390×844" : "1440×900", "Separate alert settings, status, and test actions for each channel.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureStorageCaches(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const viewport = mobile ? "390×844" : "1440×900";
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      await context.route("**/api/storage", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        const bytes = { cargo: 973078528, go: 230686720, npm: 356515840 };
+        await route.fulfill({ response, json: { ...body, storage: {
+          ...body.storage,
+          data_dir: "/data/meta-harness",
+          workspaces_dir: "/workspace",
+          total_bytes: 4203216896,
+          shared_dependency_cache_bytes: Object.values(bytes).reduce((a, b) => a + b, 0),
+          shared_dependency_cache_by_tool: bytes,
+          shared_dependency_cache_max_gib: 20,
+        } } });
+      });
+      await context.route("**/api/storage/build-outputs", route => route.fulfill({ json: {
+        incomplete: false,
+        worktrees: [{
+          session_id: workspace.primary.id,
+          session_title: workspace.primary.title,
+          member: null,
+          bytes: 2575302656,
+          outputs: [{ directory: "target", bytes: 2575302656 }],
+        }],
+      } }));
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+      await dialog.getByRole("button", { name: "Storage & data", exact: true }).click();
+      await dialog.getByRole("region", { name: "Build outputs", exact: true }).getByText(/^Build outputs ·/).waitFor();
+      await dialog.getByRole("button", { name: "Clean dependency caches", exact: true }).and(
+        dialog.locator("button:enabled"),
+      ).waitFor();
+      await take(page, mobile ? "mobile-storage.png" : "desktop-storage.png", "Storage & data", "Settings", viewport,
+        "Shared downloads, their total size, and cleanup actions.");
+      await dialog.getByRole("button", { name: "Advanced", exact: true }).click();
+      const details = dialog.getByRole("region", { name: "Shared dependency cache details" });
+      await details.getByText("Cache limit · 20 GiB").waitFor();
+      await details.evaluate(element => element.scrollIntoView({ block: "center" }));
+      await take(page, mobile ? "mobile-cache-details.png" : "desktop-cache-details.png", "Shared dependency cache details",
+        "Settings", viewport, "Cache size by tool and the configured limit.");
     } finally {
       await context.close();
     }
@@ -617,6 +691,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await captureNotifications(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
   }
+  if (process.env.MH_SCREENSHOT_STORAGE_CACHES) {
+    await captureStorageCaches(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
   if (process.env.MH_SCREENSHOT_CHAT_MEDIA) {
     await captureChatMedia(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
@@ -631,6 +709,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   await desktopContext.addInitScript((selectedTheme) => {
     window.localStorage.setItem("mh_theme", selectedTheme);
   }, theme);
+  await hideFixtureStoragePaths(desktopContext);
 
   const page = await desktopContext.newPage();
   try {
@@ -667,7 +746,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
 
     // Seed one user message + rich agent reply with TypeScript and untagged plain-text blocks
     const replyText = "Refined the Meta-Harness workbench controls and file header.";
-    if ((await page.getByText(replyText, { exact: false }).count()) === 0) {
+    if ((await page.getByText(replyText, { exact: true }).count()) === 0) {
       const markdownReply = [
         replyText,
         "",
@@ -683,7 +762,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
         "```",
       ].join("\n");
       await sendPrompt(page, `[MOCK:REPLY text="${markdownReply}"]`);
-      await page.getByText(replyText, { exact: false }).waitFor({ state: "visible", timeout: 15_000 });
+      await page.getByText(replyText, { exact: true }).waitFor({ state: "visible", timeout: 15_000 });
       await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ state: "hidden", timeout: 15_000 });
       await page.getByText(/^Worked /).waitFor({ state: "visible", timeout: 15_000 });
     }
@@ -817,14 +896,14 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       .getByRole("button", { name: workspace.primary.title, exact: true })
       .click();
 
-    // 10. Project Memory Modal
+    // 10. Project memory modal
     await page.getByRole("button", { name: "Memory", exact: true }).click();
-    await page.getByRole("dialog", { name: "Project Memory", exact: true }).waitFor({ state: "visible" });
+    await page.getByRole("dialog", { name: "Project memory", exact: true }).waitFor({ state: "visible" });
     await page.waitForTimeout(200);
     await take(
       page,
       "10-project-memory.png",
-      "Project Memory Modal",
+      "Project memory modal",
       "Overlays",
       "1440×900",
       "Searchable project facts and curated episodic memory viewer.",
@@ -834,7 +913,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     // 11. Sketchboard split view
     await page.getByRole("button", { name: "Sketchboard", exact: true }).click();
     await page.getByRole("region", { name: /Sketchboard canvas/i }).waitFor({ state: "visible" });
-    const dockSplitBtn = page.getByTitle("Dock Sketchboard beside chat");
+    const dockSplitBtn = page.getByRole("button", { name: "Split Sketchboard beside chat" });
     if (await dockSplitBtn.isVisible()) {
       await dockSplitBtn.click();
       await page.getByRole("button", { name: "Close Sketchboard split" }).waitFor({ state: "visible" });
@@ -851,20 +930,22 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     const closeSplit = page.getByRole("button", { name: "Close Sketchboard split" });
     if (await closeSplit.isVisible()) await closeSplit.click();
 
-    // 12. Quick Open (Ctrl+P)
+    // 12. Quick open (Ctrl+P)
     await page.keyboard.press("Control+p");
-    await page.getByRole("dialog", { name: "Quick Open" }).waitFor({ state: "visible" });
+    await page.getByRole("dialog", { name: "Quick open" }).waitFor({ state: "visible" });
     await page.waitForTimeout(200);
     await take(
       page,
       "12-quick-open.png",
-      "Quick Open File Modal",
+      "Quick open file modal",
       "Overlays",
       "1440×900",
       "Fuzzy workspace file opener (Ctrl+P).",
     );
     await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: "Quick Open" }).waitFor({ state: "hidden" });
+    await page.getByRole("dialog", { name: "Quick open" }).waitFor({ state: "hidden" });
+
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
     // 13. Command Palette (Ctrl+K)
     await page.keyboard.press("Control+k");
@@ -907,7 +988,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Grouped Settings navigation, Turn behavior card with custom Select & Switch, and compact Approval mode list.",
     );
 
-    // 16. Settings -> Session -> Add Custom Persona & portaled Select
+    // 16. Settings -> Session -> Add custom persona & portaled Select
     await settingsDialog.locator(".overflow-y-auto").last().evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });
@@ -918,24 +999,24 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await take(
       page,
       "16-settings-session-persona.png",
-      "Settings — Add Custom Persona & Portaled Select",
+      "Settings — Add custom persona with selector",
       "Settings",
       "1440×900",
-      "Add Custom Persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.",
+      "Add custom persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.",
     );
     await page.keyboard.press("Escape");
 
-    // 17. Settings -> Harnesses & Models
-    await settingsDialog.getByRole("button", { name: "Harnesses & Models", exact: true }).click();
+    // 17. Settings -> Harnesses & models
+    await settingsDialog.getByRole("button", { name: "Harnesses & models", exact: true }).click();
     await settingsDialog.getByRole("heading", { name: "Installed harnesses" }).waitFor({ state: "visible" });
     await page.waitForTimeout(200);
     await take(
       page,
       "17-settings-harnesses.png",
-      "Settings — Harnesses & Models",
+      "Settings — Harnesses & models",
       "Settings",
       "1440×900",
-      "Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default Model / Effort dropdowns.",
+      "Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default model / Effort dropdowns.",
     );
 
     // 18. Settings -> Personas
@@ -975,14 +1056,14 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
       "Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.",
     );
 
-    // 21. Settings -> Storage & Data
-    await settingsDialog.getByRole("button", { name: "Storage & Data", exact: true }).click();
+    // 21. Settings -> Storage & data
+    await settingsDialog.getByRole("button", { name: "Storage & data", exact: true }).click();
     const outputInventory = settingsDialog.getByRole("region", { name: "Build outputs", exact: true });
     await outputInventory.getByText(/^Build outputs ·/).waitFor();
     await take(
       page,
       "21-settings-storage.png",
-      "Settings — Storage & Data",
+      "Settings — Storage & data",
       "Settings",
       "1440×900",
       "Workspace footprint metrics and cache/archive cleanup actions.",
@@ -1005,7 +1086,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await take(page, "28-settings-jobs.png", "Settings — Scheduled jobs", "Settings", "1440×900",
       "Controls for scheduling a project job and reviewing its runs.");
 
-    // 22. Keyboard Shortcuts Cheatsheet
+    // 22. Keyboard shortcuts Cheatsheet
     await settingsDialog.getByRole("button", { name: "About", exact: true }).click();
     await settingsDialog.getByRole("button", { name: "View shortcuts" }).click();
     await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor({ state: "visible" });
@@ -1013,7 +1094,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await take(
       page,
       "22-keyboard-shortcuts.png",
-      "Keyboard Shortcuts Cheatsheet",
+      "Keyboard shortcuts Cheatsheet",
       "Overlays",
       "1440×900",
       "Grouped OS-aware keyboard shortcuts modal accessible from Settings -> About, Command Palette, or '?'.",

@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { useEffect, useRef, useState } from "react";
 import { FileCode2, Search, X } from "lucide-react";
 import { api } from "../../api/client";
@@ -33,7 +34,7 @@ export function QuickOpen({ target, onClose }: { target: { kind: "session" | "pr
   };
 
   return (
-    <ModalDialog label="Quick Open" onClose={onClose} className="max-w-xl overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl">
+    <ModalDialog label="Quick open" onClose={onClose} className="max-w-xl overflow-hidden border border-line-strong bg-panel shadow-2xl">
       <div className="relative flex items-center border-b border-line bg-panel px-3">
         <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-ink-muted" />
         <input
@@ -55,30 +56,30 @@ export function QuickOpen({ target, onClose }: { target: { kind: "session" | "pr
           }}
         />
         {query && (
-          <button
+          <Button variant="plain"
             type="button"
             aria-label="Clear search"
             onClick={() => { setQuery(""); inputRef.current?.focus(); }}
-            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+            className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         )}
       </div>
       <ul className="max-h-[55vh] space-y-0.5 overflow-auto p-1.5">
         {paths.map((path, row) => (
           <li key={path}>
-            <button
+            <Button variant="plain"
               type="button"
               className={`flex w-full items-center gap-2 truncate rounded-md px-2.5 py-1.5 text-left font-mono text-xs transition-colors ${
                 row === index ? "bg-brand-soft text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"
               }`}
-              title={path}
+              tooltip={path}
               onClick={() => open(path)}
             >
               <FileCode2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
               <span className="min-w-0 flex-1 truncate">{path}</span>
-            </button>
+            </Button>
           </li>
         ))}
         {failed && <li role="alert" className="px-3 py-4 text-center text-xs text-neg">Could not search workspace files.</li>}

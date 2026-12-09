@@ -219,7 +219,20 @@ export function WhiteboardCanvas({
     });
   }, [board.document.nodes, previewNodes]);
 
-  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const [heightOverrides, setHeightOverrides] = useState<Record<string, number>>({});
+  const onRenderedHeight = useCallback((nodeId: string, height: number | null) => {
+    setHeightOverrides((current) => {
+      if (current[nodeId] === (height ?? undefined)) return current;
+      if (height !== null) return { ...current, [nodeId]: height };
+      const next = { ...current };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
+  const renderedNodes = useMemo(() => new Map(nodes.map((node) => {
+    const height = heightOverrides[node.id];
+    return [node.id, height === undefined ? node : { ...node, h: height }];
+  })), [nodes, heightOverrides]);
 
   const groupChildCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -290,7 +303,10 @@ export function WhiteboardCanvas({
       1.2
     );
     const cx = (minX + maxX) / 2;
-    const cy = (minY + maxY) / 2;
+    // At overview zoom, use the same collapsed geometry as the cards and edge anchors.
+    const visibleBottom = nextZoom < 0.7 ? Math.max(...targetNodes.map(node =>
+      node.y + (node.kind === "group" ? node.h : Math.min(92, node.h)))) : maxY;
+    const cy = (minY + visibleBottom) / 2;
     setCamera({
       zoom: nextZoom,
       pan: { x: rect.width / 2 - cx * nextZoom, y: rect.height / 2 - cy * nextZoom },
@@ -300,7 +316,7 @@ export function WhiteboardCanvas({
 
   // Auto-fit when opening a board with existing nodes
   useEffect(() => {
-    if (fittedBoardRef.current === board.id) return;
+    if (fittedBoardRef.current === board.id || !board.document.nodes.length) return;
     const element = viewportRef.current;
     const initialFit = () => {
       if (fittedBoardRef.current === board.id || !fitNodes(board.document.nodes)) return;
@@ -544,7 +560,7 @@ export function WhiteboardCanvas({
     event.preventDefault();
     clearLongPress();
     setSelectedNodeId(node.id);
-    const pt = portPoint(node, side);
+    const pt = portPoint(renderedNodes.get(node.id) ?? node, side);
     dragRef.current = {
       pointerId: event.pointerId,
       mode: "connect",
@@ -658,8 +674,9 @@ export function WhiteboardCanvas({
         ?.closest("[data-wb-node-id]")?.getAttribute("data-wb-node-id");
       // The port straddles the card edge and can sit outside its world geometry.
       const margin = 12 / zoom;
-      const target = hitId && hitId !== drag.nodeId ? nodeMap.get(hitId) : [...orderedNodes]
+      const target = hitId && hitId !== drag.nodeId ? renderedNodes.get(hitId) : [...orderedNodes]
         .reverse()
+        .map((node) => renderedNodes.get(node.id) ?? node)
         .find((n) => n.id !== drag.nodeId && pt.x >= n.x - margin && pt.x <= n.x + n.w + margin &&
           pt.y >= n.y - margin && pt.y <= n.y + n.h + margin);
       setPreviewNodes((current) => ({ ...current }));
@@ -706,19 +723,19 @@ export function WhiteboardCanvas({
   };
 
   const connectDrag = dragRef.current?.mode === "connect" ? dragRef.current : null;
-  const connectFromNode = connectDrag?.nodeId ? nodeMap.get(connectDrag.nodeId) : undefined;
+  const connectFromNode = connectDrag?.nodeId ? renderedNodes.get(connectDrag.nodeId) : undefined;
   const connectStartPt = connectFromNode && connectDrag?.fromSide ? portPoint(connectFromNode, connectDrag.fromSide) : undefined;
 
   const edgesWithGeom = useMemo(() => {
     return board.document.edges
       .map((edge) => {
-        const from = nodeMap.get(edge.from_node_id);
-        const to = nodeMap.get(edge.to_node_id);
+        const from = renderedNodes.get(edge.from_node_id);
+        const to = renderedNodes.get(edge.to_node_id);
         if (!from || !to) return null;
         return { edge, ...bestEdgeGeometry(from, to) };
       })
       .filter((item): item is { edge: WhiteboardEdge; path: string; midX: number; midY: number } => item !== null);
-  }, [board.document.edges, nodeMap]);
+  }, [board.document.edges, renderedNodes]);
 
   return (
     <div
@@ -775,6 +792,7 @@ export function WhiteboardCanvas({
         spacePressed ? "cursor-grab" : "cursor-default"
       }`}
     >
+      {nodes.length > 0 && <h2 className="sr-only">{sketchboardTitle(board.title)}</h2>}
       {/* World transform layer */}
       <div
         data-wb-world="true"
@@ -862,18 +880,18 @@ export function WhiteboardCanvas({
                       }
                       if (e.key === "Escape") setEditingEdge(null);
                     }}
-                    className="w-28 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
+                    className="w-28 rounded-md border border-line bg-inset px-1.5 py-0.5 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
                   />
-                  <button
+                  <Button variant="plain"
                     type="button"
-                    title="Cycle arrow direction"
+                    tooltip="Cycle arrow direction" aria-label="Cycle arrow direction"
                     onClick={() => {
                       const order: WhiteboardEdgeDirection[] = ["directed", "bidirectional", "undirected"];
                       const next = order[(order.indexOf(editingEdge.direction) + 1) % order.length];
                       setEditingEdge({ ...editingEdge, direction: next });
                       void onMutate([{ op: "update_edge", id: edge.id, direction: next }]);
                     }}
-                    className="rounded border border-line p-1 text-ink-soft hover:bg-hover"
+                    className="rounded-md border border-line p-1 text-ink-soft hover:bg-hover"
                   >
                     {editingEdge.direction === "bidirectional" ? (
                       <ArrowLeftRight className="h-3 w-3" />
@@ -882,36 +900,36 @@ export function WhiteboardCanvas({
                     ) : (
                       <Minus className="h-3 w-3" />
                     )}
-                  </button>
-                  <button
+                  </Button>
+                  <Button variant="plain"
                     type="button"
-                    title="Delete connection"
+                    tooltip="Delete connection" aria-label="Delete connection"
                     onClick={() => {
                       setEditingEdge(null);
                       setSelectedEdgeId(null);
                       void onMutate([{ op: "delete_edge", id: edge.id }]);
                     }}
-                    className="rounded p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
+                    className="rounded-md p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
                   >
                     <Trash2 className="h-3 w-3" />
-                  </button>
+                  </Button>
                 </div>
               ) : (
-                <button
+                <Button variant="plain"
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedEdgeId(edge.id);
                     setEditingEdge({ id: edge.id, label: edge.label, direction: edge.direction });
                   }}
-                  className={`rounded-full border px-2 py-0.5 text-2xs font-medium shadow-sm ${
+                  className={`rounded-md border px-2 py-0.5 text-2xs font-medium shadow-sm ${
                     isSelected
                       ? "border-brand bg-brand-soft text-brand-ink"
                       : "border-line bg-panel text-ink-soft hover:border-line-strong"
                   }`}
                 >
                   {edge.label || "Edit arrow"}
-                </button>
+                </Button>
               )}
             </div>
           );
@@ -943,6 +961,7 @@ export function WhiteboardCanvas({
             onStartDrag={(e) => handleStartNodeDrag(node, e)}
             onStartResize={(e) => handleStartResize(node, e)}
             onStartConnect={(side, e) => handleStartConnect(node, side, e)}
+            onRenderedHeight={onRenderedHeight}
             connectingActive={connectDrag !== null}
             onMutate={onMutate}
             onOpenFile={onOpenFile}
@@ -962,33 +981,33 @@ export function WhiteboardCanvas({
       {/* Empty Canvas Welcome */}
       {nodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6">
-          <div className="pointer-events-auto max-w-md rounded-2xl border border-line bg-panel/95 p-5 text-center shadow-lg backdrop-blur">
-            <h3 className="text-sm font-semibold text-ink">{board.title}</h3>
+          <div className="pointer-events-auto max-w-md rounded-lg border border-line bg-panel/95 p-5 text-center shadow-lg backdrop-blur">
+            <h2 className="text-sm font-semibold text-ink">{sketchboardTitle(board.title)}</h2>
             <p className="mt-1 text-xs text-ink-muted">
               Sketch architecture, task checklists, code links, and Mermaid diagrams together with your AI harnesses.
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => addQuickCard("note")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover"
               >
                 <StickyNote className="h-3.5 w-3.5 text-brand-ink" /> Add Note
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 onClick={() => addQuickCard("checklist")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover"
               >
-                <CheckSquare className="h-3.5 w-3.5 text-pos" /> Add Checklist
-              </button>
-              <button
+                <CheckSquare className="h-3.5 w-3.5 text-pos" /> Add checklist
+              </Button>
+              <Button variant="plain"
                 type="button"
                 onClick={() => addQuickCard("mermaid")}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover"
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-elevated px-3 py-1.5 text-xs font-medium text-ink hover:bg-hover"
               >
                 <GitBranch className="h-3.5 w-3.5 text-skill" /> Add Diagram
-              </button>
+              </Button>
             </div>
             <p className="mt-3 text-xs text-ink-muted">
               Tip: Double-click anywhere to drop a card · Drag card ports to draw arrows
@@ -1001,91 +1020,91 @@ export function WhiteboardCanvas({
       <div
         data-wb-controls
         onPointerDown={(e) => e.stopPropagation()}
-        className="sketchboard-dock absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-full border border-line bg-panel/95 px-1.5 py-1.5 shadow-xl backdrop-blur sm:gap-1"
+        className="sketchboard-dock absolute bottom-3 left-1/2 z-30 flex max-w-[calc(100%-1rem)] -translate-x-1/2 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-lg border border-line bg-panel/95 px-1.5 py-1.5 shadow-xl backdrop-blur sm:gap-1"
       >
-        <button
+        <Button variant="plain"
           type="button"
-          title="Add Markdown Note"
+          tooltip="Add Markdown note" aria-label="Add Markdown note"
           onClick={() => addQuickCard("note")}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <StickyNote className="h-3.5 w-3.5 text-brand-ink" />
           <span className="sketchboard-label">Note</span>
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
-          title="Add Checklist"
+          tooltip="Add checklist" aria-label="Add checklist"
           onClick={() => addQuickCard("checklist")}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <CheckSquare className="h-3.5 w-3.5 text-pos" />
           <span className="sketchboard-label">Checklist</span>
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
-          title="Add Code Reference"
+          tooltip="Add code reference" aria-label="Add code reference"
           onClick={() => addQuickCard("code_ref")}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <FileCode2 className="h-3.5 w-3.5 text-warn" />
-          <span className="sketchboard-label">Code Ref</span>
-        </button>
-        <button
+          <span className="sketchboard-label">Code reference</span>
+        </Button>
+        <Button variant="plain"
           type="button"
-          title="Add Mermaid Diagram"
+          tooltip="Add Mermaid diagram" aria-label="Add Mermaid diagram"
           onClick={() => addQuickCard("mermaid")}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <GitBranch className="h-3.5 w-3.5 text-skill" />
           <span className="sketchboard-label">Diagram</span>
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
-          title="Add Group Frame"
+          tooltip="Add group frame" aria-label="Add group frame"
           onClick={() => addQuickCard("group")}
-          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
         >
           <FolderKanban className="h-3.5 w-3.5 text-ink-muted" />
           <span className="sketchboard-label">Group</span>
-        </button>
+        </Button>
 
         <span className="mx-1 h-4 w-px bg-line" aria-hidden="true" />
 
-        <button
+        <Button variant="plain"
           type="button"
           aria-label="Zoom out"
-          title="Zoom out"
+          tooltip="Zoom out"
           onClick={() => zoomAroundCenter((z) => z / 1.15)}
-          className="rounded-full p-1 text-ink-muted hover:bg-hover hover:text-ink"
+          className="grid size-6 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
         >
           <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
-          title="Reset zoom to 100%"
+          tooltip="Reset zoom to 100%" aria-label={`${Math.round(zoom * 100)}%, reset zoom to 100%`}
           onClick={() => zoomAroundCenter(() => 1)}
-          className="min-w-10 rounded-full px-1.5 py-0.5 text-center font-mono text-xs text-ink-soft hover:bg-hover"
+          className="h-6 min-w-10 rounded-md px-1.5 text-center font-mono text-xs text-ink-soft hover:bg-hover"
         >
           {Math.round(zoom * 100)}%
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           aria-label="Zoom in"
-          title="Zoom in"
+          tooltip="Zoom in"
           onClick={() => zoomAroundCenter((z) => z * 1.15)}
-          className="rounded-full p-1 text-ink-muted hover:bg-hover hover:text-ink"
+          className="grid size-6 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
         >
           <Plus className="h-3.5 w-3.5" />
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           aria-label="Fit board"
-          title="Fit all cards"
+          tooltip="Fit all cards"
           onClick={() => fitNodes(nodes)}
-          className="rounded-full p-1 text-ink-muted hover:bg-hover hover:text-ink"
+          className="grid size-6 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
         >
           <Maximize2 className="h-3.5 w-3.5" />
-        </button>
+        </Button>
       </div>
       {contextMenu}
     </div>

@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { ModalDialog } from "./ModalDialog";
 import { HelpBubble } from "../common/HelpBubble";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -18,7 +19,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { GitHubRepositoryPicker } from "./GitHubRepositoryPicker";
 import type { FsEntry, SshFolderListing, SshProjectCheck, SshProjectLocation, VfsDriverStatus } from "../../types/api";
 
-const betaBadge = "shrink-0 rounded border border-warn/30 bg-warn-soft px-1 py-0.5 text-2xs leading-none text-warn";
+const betaBadge = "shrink-0 rounded-sm border border-warn/30 bg-warn-soft px-1 py-0.5 text-2xs leading-none text-warn";
 
 function stripOuterQuotes(raw: string): string {
   const s = raw.trim();
@@ -81,7 +82,7 @@ export function FolderPickerModal({
   const [mode, setMode] = useState(() => pickingSkill ? "open" : initialMode === "ssh" && !onOpenSsh || initialMode === "clone" && !onClone ? "open" : initialMode);
   const cloning = mode === "clone";
   const remote = mode === "ssh";
-  const pickerTitle = pickingSkill ? "Select Skill Folder" : remote ? "Open SSH Repository" : cloning ? "Clone Repository" : "Open Project Folder";
+  const pickerTitle = pickingSkill ? "Select skill folder" : remote ? "Open SSH repository" : cloning ? "Clone repository" : "Open project folder";
   const cloneFormId = useId();
   const sshFormId = useId();
   const locationId = useId();
@@ -315,12 +316,12 @@ export function FolderPickerModal({
   };
 
   return (
-    <ModalDialog label={remote ? pickerTitle + " (Beta)" : pickerTitle} className="max-w-2xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+    <ModalDialog presentation="ios-sheet" label={remote ? pickerTitle + " (Beta)" : pickerTitle} className="max-w-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-line flex items-center justify-between bg-elevated/60">
           <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded-lg bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">
+            <div className="w-7 h-7 rounded-md bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">
               <FolderOpen className="w-4 h-4" />
             </div>
             <div className="flex items-center gap-1">
@@ -335,20 +336,20 @@ export function FolderPickerModal({
               </HelpBubble>
             </div>
           </div>
-          <button
+          <Button variant="plain"
             type="button"
             aria-label="Close folder picker"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors"
+            className="p-1.5 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors"
           >
             <X className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
 
         {canChooseLocation && (
           <div className="shrink-0 border-b border-line px-4 py-2.5 sm:px-5">
             <div role="tablist" aria-label="Project location"
-              className="inline-grid max-w-full grid-cols-2 gap-1 rounded-xl border border-line bg-inset p-1"
+              className="inline-grid max-w-full grid-cols-2 gap-1 rounded-lg border border-line bg-inset p-1"
               onKeyDown={(event) => {
                 if (locationUnavailable) return;
                 const next = event.key === "Home" ? "open" : event.key === "End" ? "ssh"
@@ -360,16 +361,16 @@ export function FolderPickerModal({
                 (next === "open" ? localTab : remoteTab).current?.focus();
               }}>
               {(["open", "ssh"] as const).map((location) => (
-                <button key={location} ref={location === "open" ? localTab : remoteTab}
+                <Button variant="plain" key={location} ref={location === "open" ? localTab : remoteTab}
                   id={`${locationId}-${location}`} type="button" role="tab"
                   aria-label={location === "ssh" ? "Remote SSH (Beta)" : undefined}
                   aria-controls={`${locationId}-panel`} aria-selected={location === activeLocation}
                   tabIndex={location === activeLocation ? 0 : -1} disabled={locationUnavailable}
-                  className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
+                  className="inline-flex min-w-0 items-center justify-center gap-1.5 rounded-md border border-transparent px-3 py-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:opacity-50 aria-selected:border-brand/30 aria-selected:bg-brand-soft aria-selected:text-brand-ink"
                   onClick={() => pickLocation(location)}>
-                  {location === "open" ? "Local Folder" : "Remote SSH"}
+                  {location === "open" ? "Local folder" : "Remote SSH"}
                   {location === "ssh" && <span aria-hidden="true" className={betaBadge}>Beta</span>}
-                </button>
+                </Button>
               ))}
             </div>
           </div>
@@ -382,40 +383,40 @@ export function FolderPickerModal({
               <label className="grid gap-1.5">
                 <span className="font-medium">SSH target</span>
                 <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
-                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); setSshFolders(null); }} />
+                  className="rounded-md border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); setSshFolders(null); }} />
               </label>
               <label className="grid gap-1.5">
                 <span className="font-medium">Remote repository path</span>
                 <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" spellCheck={false} autoCapitalize="off"
-                  className="rounded-lg border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); setSshFolders(null); }} />
+                  className="rounded-md border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); setSshFolders(null); }} />
               </label>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="settings-button" disabled={!location.ssh_target || submitting}
-                  onClick={() => browseSsh(location.ssh_remote_path)}>Browse Remote Folders</button>
-                <button type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test Connection &amp; Driver</button>
+                <Button variant="plain" type="button" className="settings-button" disabled={!location.ssh_target || submitting}
+                  onClick={() => browseSsh(location.ssh_remote_path)}>Browse remote folders</Button>
+                <Button variant="plain" type="button" className="settings-button" disabled={!sshReady || submitting} onClick={checkSsh}>Test connection &amp; driver</Button>
               </div>
               {sshFolders && (
-                <section aria-label="Remote folders" className="overflow-hidden rounded-xl border border-line bg-inset">
+                <section aria-label="Remote folders" className="overflow-hidden rounded-lg border border-line bg-inset">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-2">
                     <span aria-live="polite" className="select-text break-all font-mono">{sshFolders.current}</span>
-                    <button type="button" className="settings-button" disabled={submitting} onClick={() => browseSsh("")}>
+                    <Button variant="plain" type="button" className="settings-button" disabled={submitting} onClick={() => browseSsh("")}>
                       SSH Home
-                    </button>
+                    </Button>
                   </div>
                   <div className="max-h-52 overflow-y-auto divide-y divide-line">
                     {sshFolders.parent && (
-                      <button type="button" disabled={submitting} onClick={() => browseSsh(sshFolders.parent!)}
+                      <Button variant="plain" type="button" disabled={submitting} onClick={() => browseSsh(sshFolders.parent!)}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-hover disabled:opacity-50">
                         <ArrowUp aria-hidden="true" className="h-3.5 w-3.5 text-ink-muted" /> Up to parent
-                      </button>
+                      </Button>
                     )}
                     {sshFolders.entries.map((folder) => (
-                      <button key={folder.path} type="button" disabled={submitting}
+                      <Button variant="plain" key={folder.path} type="button" disabled={submitting}
                         onClick={() => browseSsh(folder.path)}
                         className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-hover disabled:opacity-50">
                         <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                         <span className="break-all">{folder.name}</span>
-                      </button>
+                      </Button>
                     ))}
                     {sshFolders.entries.length === 0 && <p className="px-3 py-2 text-ink-muted">No subdirectories here.</p>}
                   </div>
@@ -435,9 +436,9 @@ export function FolderPickerModal({
                     This creates an empty initial commit. Existing files and staged changes stay as they are.
                   </p>
                   <div>
-                    <button type="button" className="settings-button" disabled={submitting} onClick={initializeSsh}>
-                      {sshRepository === "missing" ? "Initialize Git" : "Create Initial Commit"}
-                    </button>
+                    <Button variant="plain" type="button" className="settings-button" disabled={submitting} onClick={initializeSsh}>
+                      {sshRepository === "missing" ? "Initialize Git" : "Create initial commit"}
+                    </Button>
                   </div>
                 </div>
               )}
@@ -459,49 +460,49 @@ export function FolderPickerModal({
                   void load(manualPath);
                 }
               }}
-              placeholder="Paste path or type ~/projects/app..."
-              className="min-w-0 flex-1 rounded-xl bg-inset border border-line focus:border-brand px-3 py-2 text-xs font-mono text-ink placeholder-ink-muted focus:outline-none transition-colors"
+              placeholder="Paste or type a folder path" aria-label="Folder path"
+              className="min-w-0 flex-1 rounded-md bg-inset border border-line focus:border-brand px-3 py-2 text-xs font-mono placeholder:font-sans text-ink placeholder-ink-muted focus:outline-none transition-colors"
             />
-            <button
+            <Button variant="plain"
               type="button"
               onClick={() => void load(manualPath)}
-              className="px-3.5 py-2 rounded-xl bg-elevated hover:bg-hover border border-line text-xs font-medium text-ink transition-colors"
+              className="px-3.5 py-2 rounded-md bg-elevated hover:bg-hover border border-line text-xs font-medium text-ink transition-colors"
             >
               Go
-            </button>
+            </Button>
           </div>
 
           {/* Quick Breadcrumbs & Subdirectory Filter */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-1 flex-wrap text-xs text-ink-muted">
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => void load("")}
-                className="px-1.5 py-0.5 rounded hover:bg-hover hover:text-ink transition-colors font-medium"
+                className="px-1.5 py-0.5 rounded-md hover:bg-hover hover:text-ink transition-colors font-medium"
               >
                 Locations
-              </button>
+              </Button>
               {breadcrumbs.map((b, idx) => (
                 <span key={b.path} className="inline-flex items-center gap-1">
                   <ChevronRight className="w-3 h-3 opacity-60" />
-                  <button
+                  <Button variant="plain"
                     type="button"
                     onClick={() => void load(b.path)}
-                    className={`px-1.5 py-0.5 rounded font-mono transition-colors ${
+                    className={`px-1.5 py-0.5 rounded-md font-mono transition-colors ${
                       idx === breadcrumbs.length - 1
                         ? "text-ink bg-elevated font-medium"
                         : "hover:bg-hover hover:text-ink"
                     }`}
                   >
                     {b.label}
-                  </button>
+                  </Button>
                 </span>
               ))}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
               {!pickingSkill && onClone && (
-                <button type="button" className="settings-button" aria-pressed={cloning} disabled={submitting || creating}
+                <Button variant="plain" type="button" className="settings-button" aria-pressed={cloning} disabled={submitting || creating}
                   onClick={() => {
                     if (!cloning && selectedPath && selectedPath !== current) setDestinationDraft(selectedPath);
                     setMode(cloning ? "open" : "clone");
@@ -509,14 +510,14 @@ export function FolderPickerModal({
                   }}>
                   {cloning ? <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" /> : <GitFork aria-hidden="true" className="h-3.5 w-3.5" />}
                   {cloning ? "Open existing folder" : "Clone repository"}
-                </button>
+                </Button>
               )}
               {folderParent && (
-                <button type="button" className="settings-button" aria-expanded={folderName !== null}
+                <Button variant="plain" type="button" className="settings-button" aria-expanded={folderName !== null}
                   disabled={loading || creating || submitting}
                   onClick={() => setFolderName((name) => name === null ? "" : null)}>
                   <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" /> New folder
-                </button>
+                </Button>
               )}
               {entries.length > 5 && (
                 <div className="relative w-44">
@@ -526,7 +527,7 @@ export function FolderPickerModal({
                     value={filterQuery}
                     onChange={(e) => setFilterQuery(e.target.value)}
                     placeholder="Filter folders…"
-                    className="w-full rounded-lg bg-inset border border-line focus:border-brand pl-7 pr-2 py-1 text-xs text-ink focus:outline-none"
+                    className="w-full rounded-md bg-inset border border-line focus:border-brand pl-7 pr-2 py-1 text-xs text-ink focus:outline-none"
                   />
                 </div>
               )}
@@ -534,15 +535,15 @@ export function FolderPickerModal({
           </div>
 
           {cloning && (
-            <form id={cloneFormId} className="space-y-2.5 rounded-xl border border-line bg-elevated/50 p-3 text-xs"
+            <form id={cloneFormId} className="space-y-2.5 rounded-lg border border-line bg-elevated/50 p-3 text-xs"
               onSubmit={(event) => { event.preventDefault(); submitClone(); }}>
               <div role="group" aria-label="Repository source" className="flex flex-wrap gap-2">
-                <button type="button" aria-pressed={cloneSource === "url"} disabled={submitting}
+                <Button variant="plain" type="button" aria-pressed={cloneSource === "url"} disabled={submitting}
                   className="settings-button aria-pressed:border-brand/50 aria-pressed:bg-brand-soft aria-pressed:text-ink"
-                  onClick={() => { setCloneSource("url"); setCloneError(""); }}>Repository URL</button>
-                <button type="button" aria-pressed={cloneSource === "github"} disabled={submitting}
+                  onClick={() => { setCloneSource("url"); setCloneError(""); }}>Repository URL</Button>
+                <Button variant="plain" type="button" aria-pressed={cloneSource === "github"} disabled={submitting}
                   className="settings-button aria-pressed:border-brand/50 aria-pressed:bg-brand-soft aria-pressed:text-ink"
-                  onClick={() => { setCloneSource("github"); setCloneError(""); }}>GitHub</button>
+                  onClick={() => { setCloneSource("github"); setCloneError(""); }}>GitHub</Button>
               </div>
               {cloneSource === "github" ? <fieldset disabled={submitting} className="min-w-0">
                 <GitHubRepositoryPicker selected={githubRepository} onSelect={setGithubRepository} />
@@ -550,17 +551,17 @@ export function FolderPickerModal({
                 <span className="font-medium text-ink">Repository URL</span>
                 <input autoFocus type="text" value={manualRepository} disabled={submitting} autoCapitalize="off" spellCheck={false}
                   placeholder="https://github.com/owner/repo.git" onChange={(event) => { setManualRepository(event.target.value); setCloneError(""); }}
-                  className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
+                  className="w-full rounded-md border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
               </label>}
               <div className="flex flex-wrap items-end gap-2">
                 <label className="w-full space-y-1 sm:min-w-36 sm:flex-1">
                   <span className="block font-medium text-ink">Destination folder</span>
                   <input type="text" value={destinationDraft ?? suggestedDestination} disabled={submitting} spellCheck={false}
                     placeholder="New or empty folder" onChange={(event) => selectCloneDestination(event.target.value)}
-                    className="w-full rounded-lg border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
+                    className="w-full rounded-md border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
                 </label>
-                <button type="button" className="settings-button" disabled={!folderParent || loading || submitting}
-                  onClick={() => { if (folderParent) selectCloneDestination(folderParent); }}>Use current folder</button>
+                <Button variant="plain" type="button" className="settings-button" disabled={!folderParent || loading || submitting}
+                  onClick={() => { if (folderParent) selectCloneDestination(folderParent); }}>Use current folder</Button>
               </div>
               {cloneError && <p role="alert" className="select-text break-words text-neg">{cloneError}</p>}
             </form>
@@ -570,60 +571,60 @@ export function FolderPickerModal({
             <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
               <input type="text" aria-label="New folder name" placeholder="Folder name" autoFocus value={folderName} disabled={creating}
                 onChange={(event) => setFolderName(event.target.value)}
-                className="min-w-32 flex-1 rounded-lg border border-line bg-inset px-3 py-2 text-xs focus:border-brand focus:outline-none" />
-              <button className="settings-button" disabled={creating || !folderName.trim()} aria-busy={creating || undefined}>
+                className="min-w-32 flex-1 rounded-md border border-line bg-inset px-3 py-2 text-xs focus:border-brand focus:outline-none" />
+              <Button type="submit" disabled={creating || !folderName.trim()} aria-busy={creating || undefined}>
                 {creating && <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" />}
                 {creating ? "Creating…" : "Create"}
-              </button>
+              </Button>
             </form>
           )}
 
           {/* Recent Projects */}
           {projects.some((project) => project.kind !== "ssh") && (
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-2xs uppercase tracking-wider font-semibold text-ink-muted mr-1">
-                Recent:
+              <span className="text-xs font-medium text-ink-muted mr-1">
+                Recent
               </span>
               {projects.filter((project) => project.kind !== "ssh").slice(0, 4).map((p) => (
-                <button
+                <Button variant="plain"
                   key={p.id}
                   type="button"
                   onClick={() => {
                     if (pickingSkill || cloning) void load(p.root_path);
                     else void submitPath(p.root_path);
                   }}
-                  title={p.root_path}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-elevated hover:bg-hover border border-line text-xs text-ink-soft hover:text-ink transition-colors"
+                  tooltip={p.root_path}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-elevated hover:bg-hover border border-line text-xs text-ink-soft hover:text-ink transition-colors"
                 >
                   <FolderGit2 className="w-3 h-3 text-brand-ink" />
                   <span className="truncate max-w-[140px]">{p.name}</span>
-                </button>
+                </Button>
               ))}
             </div>
           )}
 
           {/* Directory Browser */}
-          <div className="h-64 overflow-y-auto rounded-xl border border-line bg-inset divide-y divide-line">
+          <div className="h-64 overflow-y-auto rounded-lg border border-line bg-inset divide-y divide-line">
             {current && (
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => void load(parent ?? "")}
                 className="w-full px-3.5 py-2 text-left text-xs text-ink-soft hover:bg-hover flex items-center gap-2 transition-colors"
               >
                 <ArrowUp className="w-3.5 h-3.5 text-ink-muted" />
                 <span>.. (Up to parent)</span>
-              </button>
+              </Button>
             )}
 
             {loading ? (
               <div className="h-48 flex items-center justify-center gap-2 text-xs text-ink-muted">
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Reading directories...</span>
+                <span>Reading directories…</span>
               </div>
             ) : visibleEntries.length === 0 ? (
               <div className="h-48 flex items-center justify-center text-xs text-ink-muted px-4 text-center">
                 {entries.length === 0
-                  ? cloning ? "No subdirectories here. You can use this folder as the destination." : 'No subdirectories here — click "Open Project" below to use this folder.'
+                  ? cloning ? "No subdirectories here. You can use this folder as the destination." : 'No subdirectories here — click "Open project" below to use this folder.'
                   : "No folders match your filter."}
               </div>
             ) : (
@@ -650,27 +651,27 @@ export function FolderPickerModal({
                       )}
                       <span className="truncate font-medium text-ink">{entry.name}</span>
                       {entry.is_git_repo && (
-                        <span className="text-2xs px-1.5 py-0.5 rounded bg-pos-soft text-pos font-mono shrink-0">
+                        <span className="text-2xs px-1.5 py-0.5 rounded-sm bg-pos-soft text-pos shrink-0">
                           git
                         </span>
                       )}
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      {!cloning && <button
+                      {!cloning && <Button variant="plain"
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           void submitPath(entry.path);
                         }}
                         aria-label={`Open ${entry.name} as a project`}
-                        className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-1 rounded-md bg-brand hover:bg-brand-hover text-xs text-white font-medium transition-opacity"
+                        className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 px-2 py-1 rounded-md bg-brand hover:bg-brand-hover text-xs text-on-brand font-medium transition-opacity"
                       >
                         Open
-                      </button>}
-                      <button
+                      </Button>}
+                      <Button variant="plain"
                         type="button"
-                        title="Open folder contents"
+                        tooltip="Open folder contents"
                         aria-label={`Browse ${entry.name}`}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -679,7 +680,7 @@ export function FolderPickerModal({
                         className="p-1 rounded-md hover:bg-elevated text-ink-muted hover:text-ink transition-colors"
                       >
                         <ChevronRight className="w-3.5 h-3.5" />
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 );
@@ -690,28 +691,22 @@ export function FolderPickerModal({
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-line bg-elevated/50 flex items-center justify-between gap-3">
-          <span className={`${cloning ? "hidden sm:block " : ""}truncate font-mono text-xs text-ink-muted`}>
-            {footerPath ? <span className="select-text">Target: {footerPath}</span>
-              : remote ? null : cloning ? "Use a new or empty folder" : "Select a folder above or paste path"}
+          <span className={`${cloning ? "hidden sm:block " : ""}truncate text-xs text-ink-muted`}>
+            {footerPath ? <span>Target <span className="select-text font-mono">{footerPath}</span></span>
+              : remote ? null : cloning ? "Use a new or empty folder" : "Choose a folder"}
           </span>
           <div className="dialog-actions ml-auto flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3.5 py-1.5 rounded-lg text-xs text-ink-soft hover:text-ink hover:bg-hover transition-colors"
-            >
+            <Button variant="ghost" onClick={onClose}>
               {cloning && submitting ? "Close" : "Cancel"}
-            </button>
-            <button
+            </Button>
+            <Button variant="primary" loading={submitting}
               type={cloning || remote ? "submit" : "button"}
               form={remote ? sshFormId : cloning ? cloneFormId : undefined}
               disabled={(remote ? !sshReady || sshDriver?.available === false || Boolean(sshRepository && sshRepository !== "ready") : cloning ? !repository.trim() || !destination : !effectiveTarget) || submitting || creating}
               onClick={remote || cloning ? undefined : () => void submitPath(effectiveTarget)}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-brand hover:bg-brand-hover disabled:opacity-40 text-xs font-medium text-white shadow-sm transition-colors"
             >
-              {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{cloning ? (submitting ? "Cloning…" : "Clone & Open") : pickingSkill ? (submitting ? "Installing..." : "Install Skill") : (submitting ? "Opening..." : "Open Project")}</span>
-            </button>
+              <span>{cloning ? (submitting ? "Cloning…" : "Clone and open") : pickingSkill ? (submitting ? "Installing…" : "Install skill") : (submitting ? "Opening…" : "Open project")}</span>
+            </Button>
           </div>
         </div>
       </div>

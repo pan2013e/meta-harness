@@ -31,7 +31,7 @@ test("retries a built-in model list and displays the harness default", async ({ 
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  await dialog.getByRole("button", { name: "Harnesses & Models" }).click();
+  await dialog.getByRole("button", { name: "Harnesses & models" }).click();
   const card = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Claude", exact: true }) });
   await expect(card.getByText(/showing built-in models/i)).toBeVisible();
   await card.getByRole("button", { name: "Retry", exact: true }).click();

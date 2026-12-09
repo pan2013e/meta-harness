@@ -2907,6 +2907,9 @@ pub async fn has_session_recovery_refs(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    mod cargo_seed;
+
     #[tokio::test]
     async fn virtual_rollback_keeps_backing_when_git_cannot_remove_checkout() {
         let dir = tempfile::tempdir().unwrap();

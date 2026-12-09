@@ -41,8 +41,9 @@ export function WorkspaceMenu() {
         {rows.length ? rows.map(q => <div key={q.adapter_id}>
           <p className="mb-1 flex flex-wrap items-baseline justify-between gap-2 text-sm font-medium">
             {adapters[q.adapter_id]?.display_name ?? probes.find(p => p.adapter_id === q.adapter_id)?.display_name ?? q.adapter_id}
-            {q.plan_label && <Badge>{q.plan_label}</Badge>}
+            {q.plan_label && !/\baccount$/i.test(q.plan_label) && <Badge>{q.plan_label}</Badge>}
           </p>
+          {q.plan_label && /\baccount$/i.test(q.plan_label) && <p className="mb-1 text-xs text-ink-muted">{q.plan_label}</p>}
           <QuotaSnapshotSummary compact quota={q} />
         </div>) : <p className="text-xs text-ink-muted">No usage reported yet.</p>}
         {rows.length > 0 && <p className="text-xs text-ink-muted">Shows what’s left in each window</p>}
@@ -56,11 +57,11 @@ export function WorkspaceMenu() {
           }}>Log out</Button>
       </div>}
     </div>}
-    <button ref={trigger} aria-label="Usage and settings" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}
+    <Button variant="plain" ref={trigger} aria-label="Usage and settings" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}
       className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-hover aria-expanded:bg-hover">
       <CircleUserRound size={24} className="shrink-0 text-brand-ink" />
       <span className="flex-1 text-sm font-medium">Usage and settings</span>
       <ChevronsUpDown size={14} className="text-ink-muted" />
-    </button>
+    </Button>
   </div>;
 }

@@ -1,3 +1,4 @@
+import { Tooltip } from "../common/Tooltip";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { HelpBubble } from "../common/HelpBubble";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
@@ -68,7 +69,7 @@ export function SettingsBackup() {
         </label>
         {file && (
           <>
-            <span className="max-w-56 truncate text-ink-muted" title={file.name}>{file.name}</span>
+            <Tooltip asChild text={file.name}><span className="max-w-56 truncate text-ink-muted" >{file.name}</span></Tooltip>
             <button type="button" className={buttonClass} disabled={working} onClick={() => void upload()}>
               Import settings
             </button>

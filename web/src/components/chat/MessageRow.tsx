@@ -1,5 +1,4 @@
 import { IconButton } from "../common/IconButton";
-import { Tooltip } from "../common/Tooltip";
 import { LongPressArea } from "../common/LongPressArea";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
@@ -58,11 +57,11 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
   title: string; cancelled?: boolean; message?: string; detail?: string; onResume?: () => void; resuming?: boolean;
 }) {
   const action = onResume && (
-    <button type="button" onClick={onResume} disabled={resuming}
+    <Button variant="plain" type="button" onClick={onResume} disabled={resuming}
       className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 text-xs font-medium text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50">
       <Play aria-hidden="true" className="h-3 w-3" />
       {resuming ? "Resuming…" : "Resume"}
-    </button>
+    </Button>
   );
   if (cancelled) {
     return (
@@ -121,6 +120,8 @@ function readTurnOutcome(message: ChatMessage) {
   return { title: titles[reason] ?? fallbackTitle, message: detail ? content : undefined, detail: detail ?? content };
 }
 
+const messageActionClass = "inline-flex size-7 items-center justify-center hover:bg-hover hover:text-ink";
+
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
   const members = useChatStore((state) => state.members);
@@ -133,7 +134,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     ? state.activeSession.last_check_status.commit_sha : undefined);
   const accent = useChatStore((state) => {
     const member = state.members.find((m) => m.handle === message.sender_id);
-    return (member && state.adapters[member.adapter_id]?.accent_color) || "#6366f1";
+    return (member && state.adapters[member.adapter_id]?.accent_color);
   });
   const [resuming, setResuming] = useState(false);
   const consultKey = `consult:${message.id}`;
@@ -213,20 +214,20 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         : [];
       return (
         <div className="px-6 py-1 flex items-center justify-center">
-          <button
+          <Button variant="plain"
             type="button"
             onClick={() => void chatStore.getState().openWhiteboard({ boardId, focusNodeIds: changedNodeIds })}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-xs text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-elevated border border-line text-xs text-ink-soft hover:border-brand/50 hover:bg-hover hover:text-ink transition-colors"
           >
             <LayoutTemplate className="w-3 h-3 text-brand-ink shrink-0" />
             <span>{message.content.replace(/\bupdated whiteboard\b/i, "updated Sketchboard")}</span>
-          </button>
+          </Button>
         </div>
       );
     }
     return (
       <div className="px-6 py-1 flex items-center justify-center">
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-elevated border border-line text-xs text-ink-muted">
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-sm bg-elevated border border-line text-xs text-ink-muted">
           <Activity className="w-3 h-3 text-brand-ink shrink-0" />
           <span>{message.content}</span>
         </div>
@@ -289,7 +290,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 font-semibold text-warn">
               <Crown className="w-3.5 h-3.5" />
-              <span>Orchestrator Dispatch · @{message.sender_id}</span>
+              <span>Orchestrator dispatch · @{message.sender_id}</span>
             </div>
             <Badge tone={status === "awaiting_confirmation" ? "warn" : "neutral"}>
               {status === "awaiting_confirmation" ? "Waiting for confirmation"
@@ -313,13 +314,13 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 onClick={() => void api.confirmDispatch(message.session_id, dispatchId).catch(reportInAppError)}>
                 Confirm and run
               </Button>
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => void api.cancelDispatch(message.session_id, dispatchId).catch(reportInAppError)}
                 className="settings-button h-7"
               >
                 Cancel
-              </button>
+              </Button>
             </div>
           )}
         </div>
@@ -345,7 +346,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     return (
       <div className="px-5 py-1.5">
         <div className="mx-auto max-w-[50rem] rounded-lg border border-line-strong bg-elevated/70 p-3 text-xs space-y-2">
-          <button
+          <Button variant="plain"
             type="button"
             onClick={() => setExpanded(consultKey, !consultExpanded)}
             className="w-full flex items-center justify-between text-left text-brand-ink font-medium"
@@ -360,10 +361,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 Sync Consult: @{message.sender_id} → @{target}
               </span>
             </span>
-            <span className="text-2xs font-mono px-2 py-0.5 rounded-full bg-panel border border-line text-ink-muted">
-              {consultReplies.length > 0 ? "Answered" : typeof message.metadata.consult_status === "string" ? message.metadata.consult_status : "Waiting..."}
+            <span className="text-2xs px-2 py-0.5 rounded-sm bg-panel border border-line text-ink-muted">
+              {consultReplies.length > 0 ? "Answered" : typeof message.metadata.consult_status === "string" ? message.metadata.consult_status : "Waiting…"}
             </span>
-          </button>
+          </Button>
           <div className="pl-5" onContextMenu={handleTextMenu}><MarkdownBlock content={message.content} sessionId={message.session_id} /></div>
           {consultExpanded &&
             consultReplies.map((r) => (
@@ -428,15 +429,15 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
             )}
           </LongPressArea>
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
-            {message.content.trim() && <div className="flex items-center gap-0.5 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
-              <Tooltip text={copied ? "Copied" : "Copy"}><button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" onClick={copyMessage}
-                aria-label={copied ? "Message copied" : "Copy your message"}>
-                {copied ? <Check size={13} className="text-pos" /> : <Copy size={13} />}
-              </button></Tooltip>
-              {onReply && <Tooltip text="Prefill composer with this message"><button type="button" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-hover hover:text-ink" aria-label="Re-run message"
-                onClick={() => chatStore.getState().insertComposerText(message.content, false, message.session_id)}>
-                <RotateCcw size={13} />
-              </button></Tooltip>}
+            {message.content.trim() && <div className="flex items-center gap-1 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+              <Button variant="plain" type="button" className={messageActionClass} onClick={copyMessage}
+                aria-label={copied ? "Message copied" : "Copy your message"} tooltip={copied ? "Copied" : "Copy"}>
+                {copied ? <Check size={16} className="text-pos" /> : <Copy size={16} />}
+              </Button>
+              {onReply && <Button variant="plain" type="button" className={messageActionClass} aria-label="Edit in composer"
+                tooltip="Prefill composer with this message" onClick={() => chatStore.getState().insertComposerText(message.content, false, message.session_id)}>
+                <RotateCcw size={16} />
+              </Button>}
             </div>}
             {messageMenuButton}
             <span>{time}</span>
@@ -448,7 +449,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   return (
-    <article className="mx-auto max-w-[50rem] px-4 py-3.5 sm:px-6">
+    <article aria-label={`Message from @${message.sender_id}`} className="mx-auto max-w-[50rem] px-4 py-3.5 sm:px-6">
       <div className="flex items-start gap-3">
         <HarnessAvatar handle={message.sender_id} accentColor={accent} size="sm" />
 
@@ -477,10 +478,10 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 </span>
               )}
               {onViewSourceTurn && sourceTurnId && (
-                <button type="button" className="text-xs text-brand-ink hover:underline"
+                <Button variant="plain" type="button" className="text-xs text-brand-ink hover:underline"
                   onClick={() => onViewSourceTurn(sourceTurnId)}>
                   View source turn
-                </button>
+                </Button>
               )}
             </div>
             <span className="shrink-0 text-xs sm:text-xs text-ink-muted ml-auto">{time}</span>
@@ -510,22 +511,22 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
               <MarkdownBlock content={message.content} sessionId={message.session_id} />
             </LongPressArea>
           )}
-          {!outcome && messageMenuButton}
-          {finalResponse && (
-            <div aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
-              <Tooltip text="Copy Markdown"><button type="button" aria-label="Copy message as Markdown"
-                className="rounded p-1.5 hover:bg-hover hover:text-ink"
+          {(finalResponse || (!outcome && messageMenuButton)) && (
+            <div role="group" aria-label="Response actions" className={`flex items-center gap-1 text-ink-muted ${finalResponse ? "" : "pointer-fine:hidden"}`}>
+              <Button variant="plain" type="button" aria-label="Copy message as Markdown" tooltip="Copy Markdown"
+                className={messageActionClass}
                 onClick={copyMessage}>
                 {copied ? <Check className="h-4 w-4 text-pos" /> : <Copy className="h-4 w-4" />}
-              </button></Tooltip>
-              {onForkPoint && <Tooltip text="Fork from here"><button type="button" aria-label="Fork chat from this message"
-                className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onForkPoint(message.seq)}>
+              </Button>
+              {onForkPoint && <Button variant="plain" type="button" aria-label="Fork chat from this message" tooltip="Fork from here"
+                className={messageActionClass} onClick={() => onForkPoint(message.seq)}>
                 <GitFork className="h-4 w-4" />
-              </button></Tooltip>}
-              {onReply && <Tooltip text={`Reply to @${message.sender_id}`}><button type="button" aria-label={`Reply to @${message.sender_id}`}
-                className="rounded p-1.5 hover:bg-hover hover:text-ink" onClick={() => onReply(message.sender_id)}>
+              </Button>}
+              {onReply && <Button variant="plain" type="button" aria-label={`Reply to @${message.sender_id}`} tooltip={`Reply to @${message.sender_id}`}
+                className={messageActionClass} onClick={() => onReply(message.sender_id)}>
                 <Reply className="h-4 w-4" />
-              </button></Tooltip>}
+              </Button>}
+              {messageMenuButton}
             </div>
           )}
         </div>
@@ -593,7 +594,7 @@ export function PermissionInlineCard({
             <ShieldAlert className="w-4 h-4" />
             <span>Permission Required (@{prompt.member_handle})</span>
           </div>
-          <span className="text-2xs font-mono px-2 py-0.5 rounded bg-panel border border-line text-ink-muted">
+          <span className="text-2xs font-mono px-2 py-0.5 rounded-sm bg-panel border border-line text-ink-muted">
             {prompt.tool_kind}
           </span>
         </div>
@@ -610,7 +611,7 @@ export function PermissionInlineCard({
               </Button>
             )}
             {patternOption && prompt.suggested_pattern && (
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() =>
                   resolve(patternOption.option_id, prompt.suggested_pattern ?? undefined)
@@ -618,16 +619,16 @@ export function PermissionInlineCard({
                 className="settings-button"
               >
                 Allow &ldquo;{prompt.suggested_pattern}&rdquo; for session
-              </button>
+              </Button>
             )}
             {deny && (
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => resolve(deny.option_id)}
                 className="settings-button"
               >
                 Deny (Alt+R)
-              </button>
+              </Button>
             )}
           </fieldset>
       </div>

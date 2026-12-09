@@ -16,7 +16,7 @@ test("reviews and accepts an agent's suggested fact", async ({ page, request, wo
     return response.ok() ? (await response.json()).length : 0;
   }, { timeout: 15_000 }).toBe(1);
   await clickWorkspaceAction(page, "Memory", hasTouch);
-  const dialog = page.getByRole("dialog", { name: "Project Memory" });
+  const dialog = page.getByRole("dialog", { name: "Project memory" });
   await dialog.getByRole("button", { name: "Suggested (1)" }).click();
   await expect(dialog.getByText("Run fixture checks before promotion")).toBeVisible();
   await dialog.getByRole("button", { name: "Edit", exact: true }).click();

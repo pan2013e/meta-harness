@@ -103,7 +103,21 @@ pub(super) async fn serve() -> FixtureResult {
         mh_server::auth::generate_random_hex_token(),
         paths,
     );
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    // Windows may assign a browser-blocked port from its ephemeral range.
+    // https://fetch.spec.whatwg.org/#port-blocking
+    let listener = loop {
+        let candidate = TcpListener::bind("127.0.0.1:0").await?;
+        let port = candidate.local_addr()?.port();
+        if port >= 1024
+            && !matches!(
+                port,
+                1719 | 1720 | 1723 | 2049 | 3659 | 4045 | 4190 | 5060 | 5061 | 6000 | 6566 | 6665
+                    ..=6669 | 6679 | 6685 | 6689 | 6697 | 6900 | 10080
+            )
+        {
+            break candidate;
+        }
+    };
     let address = listener.local_addr()?;
     let url = format!("http://{address}");
     engine

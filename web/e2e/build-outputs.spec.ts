@@ -20,7 +20,7 @@ test("accounts for and cleans only ignored outputs in the selected worktree", as
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
-  await settings.getByRole("button", { name: "Storage & Data" }).click();
+  await settings.getByRole("button", { name: "Storage & data" }).click();
   const output = settings.getByRole("region", { name: "Build outputs" });
   await expect(output.getByText("Build outputs · 7 B in 1 worktree")).toBeVisible();
   await output.getByRole("button", { name: "Build outputs by worktree" }).click();

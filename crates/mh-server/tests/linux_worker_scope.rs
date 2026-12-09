@@ -5,6 +5,9 @@ use std::{path::Path, time::Duration};
 use mh_acp::worker_scope::{ScopedIo, WorkerScope};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
+#[path = "support/dependency_cache.rs"]
+mod dependency_cache;
+
 async fn launch(scope: &WorkerScope, script: &str, argument: Option<u32>) -> ScopedIo {
     let mut args = vec!["-c".into(), script.into(), "scope-test".into()];
     args.extend(argument.map(|pid| pid.to_string()));
@@ -1318,6 +1321,170 @@ async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
 }
 
 #[tokio::test]
+async fn concurrent_cargo_fetches_share_objects_and_keep_login_private() {
+    use mh_acp::{FsIsolationPolicy, SharedToolCache};
+    use mh_core::dependency_cache::connect_cargo_cache;
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let data = root.join("data");
+    let shared = data.join("worker-caches/shared/proj_fixture");
+    let registry = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let registry_url = format!("sparse+http://{}/", registry.local_addr().unwrap());
+    let registry_task = tokio::spawn(async move {
+        async fn config() -> axum::Json<serde_json::Value> {
+            axum::Json(serde_json::json!({
+                "api": "http://127.0.0.1:9",
+                "dl": "http://127.0.0.1:9/crates"
+            }))
+        }
+        axum::serve(
+            registry,
+            axum::Router::new().route("/config.json", axum::routing::get(config)),
+        )
+        .await
+        .unwrap();
+    });
+    let project = root.join("project");
+    let package = project.join("package");
+    for directory in [
+        &shared.join("cargo/registry"),
+        &shared.join("cargo/git"),
+        &package.join("src"),
+    ] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    std::fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"shared-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    std::fs::write(package.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+    async fn git(root: &Path, args: &[&str]) {
+        let mut command = tokio::process::Command::new("git");
+        command
+            .current_dir(root)
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@local"])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        mh_acp::prepare_isolated_command(&mut command);
+        let child = command.spawn().unwrap();
+        let _process = mh_acp::platform::ProcessTreeGuard::attach(&child);
+        let output = child.wait_with_output().await.unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    git(&package, &["init", "-q"]).await;
+    git(&package, &["add", "."]).await;
+    git(&package, &["commit", "-qm", "Add fixture"]).await;
+    let cargo = Path::new(env!("CARGO"));
+    let cargo = dunce::canonicalize(cargo).unwrap();
+    let toolchain = cargo.parent().unwrap().parent().unwrap();
+    let mut workers = Vec::new();
+    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
+    for name in ["first", "second"] {
+        let checkout = project.join(name);
+        let cache = data.join("worker-caches").join(name);
+        std::fs::create_dir_all(checkout.join("src")).unwrap();
+        std::fs::create_dir_all(cache.join("cargo")).unwrap();
+        connect_cargo_cache(&cache.join("cargo"), &shared.join("cargo")).unwrap();
+        std::fs::write(checkout.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
+        let package = reqwest::Url::from_file_path(&package).unwrap();
+        std::fs::write(checkout.join("Cargo.toml"), format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[dependencies]\nshared-fixture = {{ git = {package:?} }}\n",
+            package = package.as_str()
+        )).unwrap();
+        let policy = FsIsolationPolicy {
+            read_only_workspace: false,
+            workspace_root: project.clone(),
+            workspace_boundaries: vec![project.clone()],
+            writable_worktree: Some(checkout.clone()),
+            data_dir: data.clone(),
+            git_common_dir: None,
+            worktree_git_dir: None,
+            allowed_profile_dir: Some(toolchain.to_owned()),
+            harness_home: None,
+            harness_scratch: None,
+            ssh_config_dir: None,
+            worker_git: None,
+            github: None,
+            tool_cache: Some(cache.clone()),
+            shared_tool_cache: Some(SharedToolCache {
+                root: shared.clone(),
+                unverified: false,
+                compiled: false,
+            }),
+        };
+        let scope = WorkerScope::start(executable).unwrap();
+        let script = r#"
+            printf 'fixture-token\n' | "$1" login --registry fixture
+            "$1" fetch
+            "$1" fetch --locked --offline
+            "$1" build --locked --offline
+        "#;
+        std::fs::write(
+            cache.join("cargo/config.toml"),
+            format!("[registries.fixture]\nindex = {registry_url:?}\n"),
+        )
+        .unwrap();
+        let worker = scope
+            .spawn_with_policy(
+                "/bin/sh".as_ref(),
+                vec![
+                    "-ec".into(),
+                    script.into(),
+                    "fixture".into(),
+                    cargo.to_str().unwrap().into(),
+                ],
+                checkout.clone(),
+                &[(
+                    "RUSTC".into(),
+                    cargo.with_file_name("rustc").to_string_lossy().into_owned(),
+                )],
+                Some(&policy),
+            )
+            .await
+            .unwrap();
+        workers.push((scope, worker, cache, checkout));
+    }
+    for (_scope, mut worker, cache, checkout) in workers {
+        let mut stderr = String::new();
+        let (code, _) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::try_join!(
+                worker.child.wait(),
+                worker.stderr.read_to_string(&mut stderr)
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(code, 0, "{stderr}");
+        assert!(checkout.join("Cargo.lock").is_file());
+        assert!(checkout.join("target/debug").is_dir());
+        assert!(
+            std::fs::read_to_string(cache.join("cargo/credentials.toml"))
+                .unwrap()
+                .contains("fixture-token")
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(shared.join("cargo/git/db"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert!(!shared.join("cargo/credentials.toml").exists());
+    registry_task.abort();
+}
+
+#[tokio::test]
 async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
     use mh_acp::{FsIsolationPolicy, SharedToolCache};
     if !linux_scope_available() {
@@ -1329,10 +1496,19 @@ async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
     let data = root.join("data");
     let shared = data.join("worker-caches/shared/proj_fixture");
     let adjacent = data.join("worker-caches/shared/proj_other");
-    for path in [&project, &shared.join("npm"), &adjacent] {
+    for path in [
+        &project,
+        &shared.join("npm"),
+        &shared.join("pip"),
+        &shared.join("sccache"),
+        &adjacent,
+    ] {
         std::fs::create_dir_all(path).unwrap();
     }
+    std::fs::write(project.join("package-lock.json"), "{}").unwrap();
     std::fs::write(adjacent.join("private"), "other project").unwrap();
+    std::fs::write(shared.join("pip/unverified"), "other cache").unwrap();
+    std::fs::write(shared.join("sccache/compiled"), "other cache").unwrap();
     let scope = WorkerScope::start(Path::new(env!("CARGO_BIN_EXE_meta-harness"))).unwrap();
     for read_only in [false, true] {
         let policy = FsIsolationPolicy {
@@ -1356,11 +1532,17 @@ async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
                 compiled: false,
             }),
         };
-        let script = if read_only {
-            r#"test "$(cat "$npm_config_cache/download")" = data; if (echo changed > "$npm_config_cache/download"); then exit 1; fi; if cat "$1"; then exit 1; fi"#
-        } else {
-            r#"echo data > "$npm_config_cache/download"; if cat "$1"; then exit 1; fi"#
-        };
+        let script = r#"
+            for protected in "$1" "$2" "$3"; do
+                if cat "$protected"; then exit 1; fi
+            done
+            if [ "$4" = read ]; then
+                test "$(cat "$npm_config_cache/download")" = data
+                if (echo changed > "$npm_config_cache/download"); then exit 1; fi
+            else
+                echo data > "$npm_config_cache/download"
+            fi
+        "#;
         let mut worker = scope
             .spawn_with_policy(
                 "/bin/sh".as_ref(),
@@ -1369,6 +1551,12 @@ async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
                     script.into(),
                     "cache-worker".into(),
                     adjacent.join("private").to_string_lossy().into_owned(),
+                    shared.join("pip/unverified").to_string_lossy().into_owned(),
+                    shared
+                        .join("sccache/compiled")
+                        .to_string_lossy()
+                        .into_owned(),
+                    if read_only { "read" } else { "write" }.into(),
                 ],
                 project.clone(),
                 &[],
@@ -1391,11 +1579,62 @@ async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
         "data"
     );
     let lock = mh_core::dependency_cache::open_shared_cache_lock(&data).unwrap();
+    let pid_path = project.join("detached-cache-user");
+    let mut worker = scope
+        .spawn_with_policy(
+            "/bin/sh".as_ref(),
+            [
+                "-ec",
+                "setsid sh -c 'echo $$ > detached-cache-user; exec sleep 30' </dev/null >/dev/null 2>&1 &",
+                "cache-worker",
+            ]
+                .map(String::from)
+                .to_vec(),
+            project.clone(),
+            &[],
+            Some(&FsIsolationPolicy {
+                read_only_workspace: false,
+                workspace_root: project.clone(),
+                workspace_boundaries: vec![project.clone()],
+                writable_worktree: Some(project.clone()),
+                data_dir: data.clone(),
+                git_common_dir: None,
+                worktree_git_dir: None,
+                allowed_profile_dir: None,
+                harness_home: None,
+                harness_scratch: None,
+                ssh_config_dir: None,
+                worker_git: None,
+                github: None,
+                tool_cache: None,
+                shared_tool_cache: Some(SharedToolCache {
+                    root: shared,
+                    unverified: false,
+                    compiled: false,
+                }),
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(worker.child.wait().await.unwrap(), 0);
+    let detached = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(value) = std::fs::read_to_string(&pid_path)
+                && let Ok(pid) = value.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(matches!(
         lock.try_lock(),
         Err(std::fs::TryLockError::WouldBlock)
     ));
-    drop(scope);
+    let mut stop = launch(&scope, r#"kill "$1""#, Some(detached)).await;
+    assert_eq!(stop.child.wait().await.unwrap(), 0);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match lock.try_lock() {
@@ -1409,4 +1648,5 @@ async fn shared_dependency_cache_is_writable_only_by_writable_workers() {
     })
     .await
     .unwrap();
+    drop(scope);
 }

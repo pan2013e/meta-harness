@@ -165,13 +165,13 @@ it("requires a detected sign-in in the Docker composer", () => {
   const editor = screen.getByRole("textbox", { name: "Message group chat" });
   const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
   expect(send.disabled).toBe(true);
-  expect(screen.queryByRole("button", { name: "Model and reasoning effort" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /, model and reasoning effort$/ })).toBeNull();
   act(() => useAppStore.setState({ remoteAccess: false }));
   expect(send.disabled).toBe(false);
 
   act(() => useAppStore.setState({ remoteAccess: true, probes: [{ ...probe, auth_detected: true }] }));
   expect(send.disabled).toBe(false);
-  expect(screen.getByRole("button", { name: "Model and reasoning effort" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /, model and reasoning effort$/ })).toBeTruthy();
   expect(serializeMentionDom(editor)).toBe("Keep this draft");
 });
 
@@ -253,7 +253,7 @@ it("sends from the shared side-chat composer without changing the parent chat", 
   } });
   render(<SideChatPane sideId={session.id} visible />);
   const editor = await screen.findByRole("textbox", { name: "Message group chat" });
-  expect(screen.queryByRole("button", { name: "Permission policy" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /, permission policy$/ })).toBeNull();
   editor.textContent = "Explain this";
   fireEvent.input(editor);
   await act(async () => fireEvent.click(screen.getByRole("button", { name: "Send" })));
@@ -494,7 +494,7 @@ it("decodes Git's quoted UTF-8 filenames and falls back when a selected file dis
 it("leaves the modal open after a drag from its content to the backdrop", () => {
   const onClose = vi.fn();
   render(<MemoryModal onClose={onClose} />);
-  const dialog = screen.getByRole("dialog", { name: "Project Memory" });
+  const dialog = screen.getByRole("dialog", { name: "Project memory" });
   const heading = within(dialog).getByRole("heading");
   fireEvent.pointerDown(heading);
   fireEvent.click(dialog);
@@ -576,7 +576,7 @@ describe("Opening project folders", () => {
       }))
       .mockResolvedValueOnce({ current: "/workspace", parent: "/", entries: [] });
     render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} />);
-    expect(screen.getByText("Reading directories...")).toBeTruthy();
+    expect(screen.getByText("Reading directories…")).toBeTruthy();
 
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "/workspace" } });
     fireEvent.click(screen.getByRole("button", { name: "Go" }));
@@ -601,8 +601,8 @@ describe("Opening project folders", () => {
 
     await waitFor(() => expect(list.mock.calls[1]?.[0]).toBe(path));
     expect(create).toHaveBeenCalledWith("/workspace", "New project", expect.any(AbortSignal));
-    await screen.findByText(`Target: ${path}`);
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Project" })); });
+    await screen.findByText(path);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open project" })); });
     expect(open).toHaveBeenCalledWith(path, expect.any(AbortSignal));
   });
 
@@ -617,11 +617,11 @@ describe("Opening project folders", () => {
     expect(destination.value).toBe("/workspace/demo");
     fireEvent.click(screen.getByRole("button", { name: "Use current folder" }));
     expect(destination.value).toBe("/workspace");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone and open" })); });
     expect((await screen.findByRole("alert")).textContent).toContain("The destination contains existing files.");
     expect(clone).toHaveBeenCalledWith("https://github.com/owner/demo.git", "/workspace", expect.any(AbortSignal));
     fireEvent.change(destination, { target: { value: "/workspace/custom name" } });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone and open" })); });
     expect(clone).toHaveBeenLastCalledWith("https://github.com/owner/demo.git", "/workspace/custom name", expect.any(AbortSignal));
     expect(open).not.toHaveBeenCalled();
   });
@@ -706,7 +706,7 @@ describe("Opening project folders", () => {
     fireEvent.click(await screen.findByRole("button", { name: "another-org/private-library Private" }));
     expect(pages.mock.calls.map(([page]) => page)).toEqual([1, 2, 4]);
     expect(destination.value).toBe("/workspace/chosen");
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone & Open" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Clone and open" })); });
     expect(clone).toHaveBeenCalledExactlyOnceWith(
       "https://github.com/another-org/private-library.git", "/workspace/chosen", expect.any(AbortSignal), "another-org/private-library",
     );
@@ -767,12 +767,12 @@ describe("Opening project folders", () => {
     render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
     await screen.findByText(/No subdirectories here/);
     fireEvent.click(screen.getByRole("tab", { name: "Remote SSH (Beta)" }));
-    expect(screen.getByRole("dialog", { name: "Open SSH Repository (Beta)" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Open SSH repository (Beta)" })).toBeTruthy();
     expect(screen.getByText(/Harnesses run on the Meta-Harness host.+WinFsp/)).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: "dev@host" } });
     fireEvent.change(screen.getByRole("textbox", { name: "Remote repository path" }), { target: { value: "/repo/subdir" } });
-    const test = screen.getByRole("button", { name: "Test Connection & Driver" });
-    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open Project" });
+    const test = screen.getByRole("button", { name: "Test connection & driver" });
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open project" });
     await act(async () => { fireEvent.click(test); });
     expect(screen.getByRole("alert").textContent).toContain("Host key verification failed.");
     expect(check).toHaveBeenCalledWith({ ssh_target: "dev@host", ssh_remote_path: "/repo/subdir" }, expect.any(AbortSignal));
@@ -795,7 +795,7 @@ describe("Opening project folders", () => {
     render(<FolderPickerModal initialMode="ssh" onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={onOpenSsh} />);
     const target = screen.getByRole<HTMLInputElement>("textbox", { name: "SSH target" });
     const path = screen.getByRole<HTMLInputElement>("textbox", { name: "Remote repository path" });
-    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open Project" });
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open project" });
     expect(list).not.toHaveBeenCalled();
     expect(open.form).toBe(target.form);
     expect(open.type).toBe("submit");
@@ -803,13 +803,13 @@ describe("Opening project folders", () => {
     fireEvent.change(path, { target: { value: " /repo " } });
     await act(async () => { fireEvent.submit(screen.getByRole("form", { name: "Remote SSH" })); });
     expect(onOpenSsh).toHaveBeenCalledExactlyOnceWith({ ssh_target: "dev@host", ssh_remote_path: "/repo" }, expect.any(AbortSignal));
-    fireEvent.click(screen.getByRole("tab", { name: "Local Folder" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Local folder" }));
     await waitFor(() => expect(list).toHaveBeenCalledOnce());
   });
 
   it.each([
     ["missing", "The remote folder is not a Git repository.", "Initialize Git", "initialize"],
-    ["empty", "The remote Git repository has no commits.", "Create Initial Commit", "initial_commit"],
+    ["empty", "The remote Git repository has no commits.", "Create initial commit", "initial_commit"],
   ] as const)("offers an explicit SSH setup action for a %s repository", async (state, message, actionLabel, action) => {
     const location = { ssh_target: "dev@host", ssh_remote_path: "/repo" };
     const driver = { driver: "fuse3" as const, available: true, detail: "FUSE is available." };
@@ -824,7 +824,7 @@ describe("Opening project folders", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: location.ssh_target } });
     fireEvent.change(screen.getByRole("textbox", { name: "Remote repository path" }), { target: { value: location.ssh_remote_path } });
 
-    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open Project" });
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open project" });
     await act(async () => { fireEvent.click(open); });
     expect(screen.getByText(message)).toBeTruthy();
     expect(open.disabled).toBe(true);
@@ -849,7 +849,7 @@ describe("Opening project folders", () => {
     render(<FolderPickerModal initialMode="ssh" onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={vi.fn()} />);
     fireEvent.change(screen.getByRole("textbox", { name: "SSH target" }), { target: { value: "dev@host" } });
     const path = screen.getByRole<HTMLInputElement>("textbox", { name: "Remote repository path" });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Browse Remote Folders" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Browse remote folders" })); });
     expect(path.value).toBe("/home/dev");
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "workspace" })); });
     expect(path.value).toBe("/home/dev/workspace");
@@ -865,7 +865,7 @@ describe("Opening project folders", () => {
     render(<FolderPickerModal onClose={vi.fn()} onSelect={vi.fn()} onOpenSsh={vi.fn()} />);
     await screen.findByText(/No subdirectories here/);
     const tabs = within(screen.getByRole("tablist", { name: "Project location" }));
-    const local = tabs.getByRole("tab", { name: "Local Folder", selected: true });
+    const local = tabs.getByRole("tab", { name: "Local folder", selected: true });
     const remote = tabs.getByRole("tab", { name: "Remote SSH (Beta)", selected: false });
     expect(local.tabIndex).toBe(0);
     expect(remote.tabIndex).toBe(-1);
@@ -875,7 +875,7 @@ describe("Opening project folders", () => {
     expect(screen.getByRole("tabpanel", { name: "Remote SSH (Beta)" }).id).toBe(remote.getAttribute("aria-controls"));
     fireEvent.keyDown(remote, { key: "Home" });
     expect(document.activeElement).toBe(local);
-    expect(screen.getByRole("tabpanel", { name: "Local Folder" }).id).toBe(local.getAttribute("aria-controls"));
+    expect(screen.getByRole("tabpanel", { name: "Local folder" }).id).toBe(local.getAttribute("aria-controls"));
   });
 
   it("shows SSH badges and the remote repository address in the sidebar, and exposes standalone SSH/Clone shortcuts only in desktop mode", () => {
@@ -892,8 +892,8 @@ describe("Opening project folders", () => {
 
     vi.stubGlobal("metaHarnessDesktop", { selectProjectFolder: async () => null });
     rerender(<Sidebar />);
-    expect(screen.getByRole("button", { name: "Clone repository" }).title).toBe("Clone repository");
-    expect(screen.getByRole("button", { name: "Open SSH repository (Beta)" }).title).toBe("Open SSH repository (Beta)");
+    expect(screen.getByRole("button", { name: "Clone repository" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open SSH repository (Beta)" })).toBeTruthy();
   });
 
   it("selects the opened project without reloading the project list", async () => {
@@ -935,11 +935,11 @@ it("checks shared Antigravity usage on request and keeps it separate from the pr
   render(<SharedAntigravityUsage adapterId="antigravity" />);
   expect(check).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Check shared CLI usage" }));
-  await screen.findByText("63%");
+  await screen.findByText("63% left");
   expect(useAppStore.getState().quotas).toBe(original);
   fireEvent.click(screen.getByRole("button", { name: "Check shared CLI usage" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Sign in to the shared CLI profile");
-  expect(screen.queryByText("63%")).toBeNull();
+  expect(screen.queryByText("63% left")).toBeNull();
 });
 
 it("shows direct fallback and recovery from a manual proxy check", async () => {
@@ -948,7 +948,6 @@ it("shows direct fallback and recovery from a manual proxy check", async () => {
   vi.spyOn(api, "serviceLatency").mockResolvedValue({ measured_at: 1, generation: 1, measurements: [] });
   const check = vi.spyOn(api, "checkProxy").mockResolvedValue({ ...fallback, checked_at: 2, proxy_not_used: false, generation: 2 });
   render(<NetworkSettings />);
-  fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
   await screen.findByText("Proxy not used");
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
@@ -976,13 +975,11 @@ it("keeps direct connections disabled when fail-closed proxy checks fail", async
     generation: 2,
   });
   render(<NetworkSettings />);
-  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
-  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   await screen.findByText("Proxy unreachable (fail-closed)");
   expect(screen.getByText("egress-proxy:3128")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Check now" }));
   await screen.findByText("Proxy active (fail-closed)");
-  await screen.findByText(/Egress timezone: Asia\/Tokyo/);
+  await screen.findByText("Asia/Tokyo");
   expect(check).toHaveBeenCalledTimes(1);
 });
 
@@ -995,8 +992,6 @@ it("requires confirmation before saving an unreachable desktop proxy", async () 
     .mockResolvedValueOnce({ saved: true, status: direct });
   vi.stubGlobal("metaHarnessDesktop", { saveProxy });
   render(<NetworkSettings />);
-  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
-  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   await screen.findByText("Direct connection");
   fireEvent.change(screen.getByRole("textbox", { name: "Proxy URL" }), { target: { value: "proxy.example:8080" } });
   fireEvent.click(screen.getByRole("button", { name: "Save proxy" }));
@@ -1041,11 +1036,11 @@ it("shows measured response times, HTTP status, and timeouts in Network settings
     { service: "claude", ttfb_ms: null, http_status: null, timed_out: true },
   ] });
   render(<NetworkSettings />);
-  const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
-  if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
   await screen.findByText("48 ms");
   expect(browser).toHaveBeenCalledTimes(1);
+  expect(measure).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Measure latency" }));
   await screen.findByText("123 ms");
   expect(screen.getByText("HTTP 403")).toBeTruthy();
   expect(screen.getByText("357 ms")).toBeTruthy();
@@ -1146,7 +1141,7 @@ it("inserts a re-run message once and keeps other workspace drafts separate", as
   const store = useAppStore.getState();
   render(<><MessageRow message={message} consultReplies={[]} onReply={vi.fn()} /><ChatPane /></>);
   const editor = () => screen.getByRole("textbox", { name: "Message group chat" });
-  fireEvent.click(screen.getByRole("button", { name: "Re-run message" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit in composer" }));
   expect(serializeMentionDom(editor())).toBe(message.content);
   expect(document.activeElement).toBe(editor());
 
@@ -1479,9 +1474,9 @@ describe("First-Run Doctor", () => {
       expect(doctor.getByText(/Git is unavailable.*Shared Working Directory/)).toBeTruthy();
       expect(doctor.getByText(/Sign in to use/)).toBeTruthy();
       expect(doctor.queryByRole("button", { name: "Dismiss" })).toBeNull();
-      fireEvent.click(doctor.getByRole("button", { name: "Open Harnesses & Models" }));
+      fireEvent.click(doctor.getByRole("button", { name: "Open Harnesses & models" }));
       expect(useAppStore.getState()).toMatchObject({ settingsOpen: true, settingsSection: "harnesses" });
-      await act(async () => { fireEvent.click(doctor.getByRole("button", { name: "Open Project" })); });
+      await act(async () => { fireEvent.click(doctor.getByRole("button", { name: "Open project" })); });
       expect(useAppStore.getState()).toMatchObject({ folderModalOpen: true, projectPickerMode: "open" });
       fireEvent.click(doctor.getByRole("button", { name: "Start Quick Session" }));
       expect(useAppStore.getState()).toMatchObject({ activeSession: null, activeTabId: "draft:quick" });
@@ -1891,8 +1886,8 @@ describe("Session navigation", () => {
       render(<TurnActivityTimeline turnId={turn.turn_id} sessionId={session.id} actor="@codex"
         streaming={false} waitingForApproval={false} intermediateNotes={[]} />);
       fireEvent.click(screen.getByRole("button", { name: "Load earlier steps" }));
-      expect(await screen.findByTitle("Read files once")).toBeTruthy();
-      expect(screen.getAllByTitle("Read files once")).toHaveLength(1);
+      expect(await screen.findByText("Read files once")).toBeTruthy();
+      expect(screen.getAllByText("Read files once")).toHaveLength(1);
       expect(screen.getByText(/^completed$/i)).toBeTruthy();
       expect(load).toHaveBeenLastCalledWith(turn.turn_id, { before_id: 6 }, expect.any(AbortSignal));
     } finally {
@@ -2278,7 +2273,7 @@ describe("UI primitives", () => {
       shared_profile_usage: true, updated_at: 0,
     }} />);
     expect(screen.getByText("Shared CLI usage may differ from this private profile.")).toBeTruthy();
-    expect(screen.getByText("83%")).toBeTruthy();
+    expect(screen.getByText("83% left")).toBeTruthy();
   });
   it("clears an incompatible persona effort when that persona changes model", () => {
     const save = vi.fn();
@@ -2544,13 +2539,13 @@ describe("UI primitives", () => {
 
   it("renders quota meter percentage, exhausted, n/a, and 429 cooldown states", () => {
     const { rerender } = render(<QuotaMeter label="5h" pct={72} />);
-    expect(screen.getByText("72%")).toBeTruthy();
+    expect(screen.getByText("72% left")).toBeTruthy();
 
     rerender(<QuotaMeter label="Weekly" pct={null} />);
     expect(screen.getByText("—")).toBeTruthy();
 
     rerender(<QuotaMeter label="5h" pct={0} rateLimited />);
-    expect(screen.getAllByText("0%").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("0% left").length).toBeGreaterThan(0);
   });
 
   it("renders unified diffs grouped by file and binary notices", () => {
@@ -2621,7 +2616,7 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy your message" }));
     await screen.findByRole("button", { name: "Message copied" });
     expect(copyText).toHaveBeenCalledWith("Check the workspace");
-    fireEvent.click(screen.getByRole("button", { name: "Re-run message" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit in composer" }));
     expect(useAppStore.getState().composerDrafts.session?.text).toBe("Check the workspace");
 
     const complete: ChatMessage = {
@@ -2731,7 +2726,7 @@ describe("UI primitives", () => {
       payload: { toolCallId: "read", kind: "read", title: "Read workspace files", status: "in_progress" },
     }] });
     fireEvent.click(agy);
-    expect(await activity.findByTitle("Read workspace files")).toBeTruthy();
+    expect(await activity.findByText("Read workspace files")).toBeTruthy();
 
     act(() => useAppStore.getState().handleWsEvent({ type: "chat.message_created", message: reply }));
     expect(activity.queryByRole("button", { name: /@antigravity/ })).toBeNull();
@@ -2740,7 +2735,7 @@ describe("UI primitives", () => {
     rerender(<MessageRow message={reply} consultReplies={[]} />);
     const replyTimeline = screen.getByRole("button", { name: /^Working/ });
     expect(replyTimeline.getAttribute("aria-expanded")).toBe("true");
-    expect(screen.getByTitle("Read workspace files")).toBeTruthy();
+    expect(screen.getByText("Read workspace files")).toBeTruthy();
     fireEvent.click(replyTimeline);
     expect(screen.getByText("Read workspace files")).toBeTruthy();
     act(() => preview("thought", "Thinking", "Reviewing the results", 3));
@@ -3027,13 +3022,13 @@ describe("UI primitives", () => {
     textbox.textContent = "/memory";
     fireEvent.input(textbox);
     fireEvent.keyDown(textbox, { key: "Enter" });
-    expect(screen.getByRole("dialog", { name: "Project Memory" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Project memory" })).toBeTruthy();
     expect(screen.getByText("Open a project to view its saved jobs and pinned notes.")).toBeTruthy();
     expect(serializeMentionDom(textbox)).toBe("");
     expect(getMemory).not.toHaveBeenCalled();
   });
 
-  it("displays the harness-reported context with its own usage and limit", () => {
+  it("displays the harness-reported context with its own usage and limit", async () => {
     useAppStore.setState({ sessionContext: {
       session_id: "s_quick",
       members: [{
@@ -3044,8 +3039,8 @@ describe("UI primitives", () => {
       }],
     } });
     render(<Composer />);
-    fireEvent.click(screen.getByRole("button", { name: "Context usage" }));
-    expect(screen.getByText("17k / 475k")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Context \d+% left/ }));
+    expect(await screen.findByText("17k / 475k")).toBeTruthy();
     expect(screen.getByText("System & Persona")).toBeTruthy();
     expect(screen.getByText("Meta-Harness")).toBeTruthy();
     expect(screen.getByText("Unattributed harness context")).toBeTruthy();
@@ -3152,6 +3147,10 @@ describe("UI primitives", () => {
         claude: {
           adapter_id: "claude",
           models: [{ value: "sonnet", label: "Sonnet" }],
+          model_details: [{
+            value: "sonnet", label: "Sonnet", description: "",
+            is_default: false, default_effort: null, supported_efforts: [],
+          }],
           efforts: [{ value: "low", label: "Low" }, { value: "medium", label: "Medium" }],
           default_context_window: 200000,
         },
@@ -3159,8 +3158,9 @@ describe("UI primitives", () => {
     });
     render(<Composer />);
 
-    const trigger = screen.getByRole("button", { name: "Model and reasoning effort" });
-    const permission = screen.getByRole("button", { name: "Permission policy" });
+    const trigger = screen.getByRole("button", { name: /, model and reasoning effort$/ });
+    expect(trigger.getAttribute("aria-label")).toBeNull();
+    const permission = screen.getByRole("button", { name: /^(Approve for me|Require approval|Full access), permission policy$/ });
     fireEvent.click(permission);
     expect(screen.getByRole("button", { name: /^Require approval Ask/ }).querySelector(".lucide-lock-keyhole")).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Approve for me Use/ }).querySelector(".lucide-shield-check")).toBeTruthy();
@@ -3525,7 +3525,7 @@ describe("UI primitives", () => {
     expect(radio.checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: "Approve for me" }));
     await waitFor(() => expect(radio.checked).toBe(false));
-    fireEvent.click(screen.getByRole("button", { name: /^Advanced ·/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Advanced\b/ }));
     const guidance = screen.getByRole("combobox", { name: "Direct guidance" });
     fireEvent.click(guidance);
     fireEvent.click(screen.getByRole("option", { name: "Interrupt the addressed agent" }));
@@ -3564,7 +3564,7 @@ describe("UI primitives", () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ handle: "reviewer", adapter_id: "codex" }));
   });
 
-  it("renders Storage & Data tab in Settings and runs cleanup actions", async () => {
+  it("renders Storage & data tab in Settings and runs cleanup actions", async () => {
     if (!HTMLDialogElement.prototype.showModal) {
       HTMLDialogElement.prototype.showModal = function () {
         this.open = true;
@@ -3615,8 +3615,8 @@ describe("UI primitives", () => {
     vi.spyOn(api, "listStandaloneSessions").mockResolvedValue({ sessions: [] });
 
     render(<><SettingsDialog onClose={() => {}} /><NotificationViewport /></>);
-    fireEvent.click(screen.getByRole("button", { name: "Storage & Data" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Advanced ·/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Storage & data" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Advanced\b/ }));
 
     await waitFor(() => {
       expect(screen.getByText("5.06 MB")).toBeTruthy();
@@ -3815,7 +3815,7 @@ it("opens quota previews for signed-in harnesses and remote logout from the work
   render(<Sidebar />);
   fireEvent.click(screen.getByRole("button", { name: "Usage and settings" }));
   expect(screen.getByRole("heading", { name: "Subscription usage" })).toBeTruthy();
-  expect(screen.getByText("64%")).toBeTruthy();
+  expect(screen.getByText("64% left")).toBeTruthy();
   expect(screen.queryByText("Claude Code")).toBeNull();
   expect(screen.getByRole("button", { name: "Log out" })).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("button", { name: "Settings" }), { key: "Escape" });
@@ -3908,12 +3908,12 @@ it("exposes keyboard shortcuts from CommandPalette and Settings About, and tucks
   fireEvent.click(screen.getByRole("button", { name: "View shortcuts" }));
   expect(openShortcuts).toHaveBeenCalledOnce();
 
-  fireEvent.click(screen.getByRole("button", { name: "Harnesses & Models" }));
+  fireEvent.click(screen.getByRole("button", { name: "Harnesses & models" }));
   const harness = screen.getByRole("heading", { name: /^Codex$/ }).closest("section")!;
-  const advanced = within(harness).getByRole("button", { name: /^Advanced ·/ });
+  const advanced = within(harness).getByRole("button", { name: /^Advanced\b/ });
   if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
   expect(screen.queryByRole("button", { name: "Save calibration" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Manual calibration" }));
+  fireEvent.click(screen.getByRole("button", { name: "Manual quota calibration" }));
   expect(screen.getByRole("button", { name: "Save calibration" })).toBeTruthy();
   unmount();
 
@@ -4037,8 +4037,8 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
     },
   });
   const { rerender } = render(<Composer />);
-  const quotaButton = screen.getByRole("button", { name: /Subscription usage: 78% remaining/i });
-  expect(within(quotaButton).getByText("Plan 78% left")).toBeTruthy();
+  const quotaButton = screen.getByRole("button", { name: /^Quota 78% left, subscription usage$/ });
+  expect(within(quotaButton).getByText("Quota 78% left")).toBeTruthy();
 
   useAppStore.setState({
     quotas: {
@@ -4058,8 +4058,8 @@ it("displays remaining subscription quota in the composer ring and drops to 0% o
     },
   });
   rerender(<Composer />);
-  const cooldownButton = screen.getByRole("button", { name: /Subscription usage: 0% remaining/i });
-  expect(within(cooldownButton).getByText("Plan 0% left")).toBeTruthy();
+  const cooldownButton = screen.getByRole("button", { name: /^Quota 0% left, subscription usage$/ });
+  expect(within(cooldownButton).getByText("Quota 0% left")).toBeTruthy();
 });
 
 it("lets users choose which dark theme Follow system resolves to", () => {

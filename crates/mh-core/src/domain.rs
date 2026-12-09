@@ -709,6 +709,10 @@ pub struct StorageSummary {
     #[serde(default)]
     pub shared_dependency_cache_bytes: u64,
     #[serde(default)]
+    pub shared_dependency_cache_by_tool: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub shared_dependency_cache_max_gib: Option<u32>,
+    #[serde(default)]
     pub recovered_workspace_bytes: u64,
     #[serde(default)]
     pub workspace_recovery_bytes: u64,

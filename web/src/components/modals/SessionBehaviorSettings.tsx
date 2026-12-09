@@ -38,15 +38,17 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
     }
   };
 
+  const changed = Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== 6)
+    + Number(!!session.workspace_backend_override) + Number(session.check_command_override != null);
   if (advanced) return <>
-    <AdvancedSettings section="session" focusField="session-guidance" count={session.isolation_mode === "worktree_per_member" ? 4 : 2}
-      changed={Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== 6) + Number(!!session.workspace_backend_override) + Number(session.check_command_override != null)}
-      reset={() => void update({
+    <AdvancedSettings section="session" focusField="session-guidance"
+      changed={changed}
+      reset={changed ? () => void update({
         guidance_mode: "queue", max_hops: 6,
         ...(session.isolation_mode === "worktree_per_member" && {
           workspace_backend_override: null, check_command_override: null,
         }),
-      })}>
+      }) : undefined}>
       <div className="grid gap-2 sm:grid-cols-2 sm:items-center">
         <label htmlFor="session-guidance">Direct guidance <HelpBubble topic="Direct guidance">Choose how messages beginning with a busy agent’s handle are delivered.</HelpBubble></label>
         <Select id="session-guidance" disabled={saving} value={session.guidance_mode ?? "queue"} options={guidanceOptions}

@@ -33,11 +33,12 @@ export function useContextMenu(label: string) {
   };
 }
 
-export function ContextMenu({ location, items, label, onClose }: {
+export function ContextMenu({ location, items, label, onClose, touchSheet = true }: {
   location: MenuLocation;
   items: ContextMenuItem[];
   label: string;
   onClose: () => void;
+  touchSheet?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -82,13 +83,14 @@ export function ContextMenu({ location, items, label, onClose }: {
 
   return createPortal(
     <>
-      <div className="action-sheet-backdrop" aria-hidden="true" onPointerDown={onClose} />
+      {touchSheet && <div className="action-sheet-backdrop" aria-hidden="true" onPointerDown={onClose} />}
       <div
         ref={ref}
+        data-touch-sheet={touchSheet || undefined}
         role="menu"
         aria-label={label}
         tabIndex={-1}
-        className="action-menu fixed z-[100] w-max min-w-40 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl focus:outline-none"
+        className="action-menu fixed z-[100] grid w-max min-w-[min(10rem,calc(100vw-1rem))] max-w-[min(20rem,calc(100vw-1rem))] max-h-[calc(100dvh-3.5rem)] overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl focus:outline-none"
         onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); }}
         onKeyDown={(event) => {
           if (event.key === "Escape" || event.key === "Tab") {
@@ -111,17 +113,19 @@ export function ContextMenu({ location, items, label, onClose }: {
           enabled[next].focus();
         }}
       >
-        <div className="action-sheet-handle" aria-hidden="true" />
-        <div className="action-menu-title" aria-hidden="true">{label}</div>
+        {touchSheet && <>
+          <div className="action-sheet-handle" aria-hidden="true" />
+          <div className="action-menu-title" aria-hidden="true">{label}</div>
+        </>}
         {items.map((item) => {
           const Icon = item.icon;
           const danger = item.tone === "danger";
-          const className = `flex w-full items-center justify-start gap-2 rounded-md px-3 py-1.5 text-left text-sm pointer-coarse:min-h-11 motion-safe:transition-colors disabled:opacity-50 ${danger
+          const className = `flex items-center justify-start gap-2 rounded-md px-3 py-1.5 text-left text-sm pointer-coarse:min-h-11 motion-safe:transition-colors disabled:opacity-50 ${danger
             ? "text-neg hover:bg-neg-soft focus-visible:bg-neg-soft"
             : "text-ink hover:bg-hover focus-visible:bg-hover"}`;
           const contents = <>
             <Icon aria-hidden="true" size={16} strokeWidth={1.75} className={`shrink-0 ${danger ? "" : item.tone === "muted" ? "text-ink-muted" : "text-brand-ink"}`} />
-            <span>{item.label}</span>
+            <span className="min-w-0 whitespace-normal wrap-break-word">{item.label}</span>
           </>;
           return "href" in item
             ? <DownloadLink key={item.label} role="menuitem" tabIndex={-1} href={item.href} download={item.download} onClick={dismiss} className={className}>{contents}</DownloadLink>

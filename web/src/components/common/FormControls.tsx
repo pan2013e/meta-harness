@@ -408,7 +408,7 @@ export function Checkbox({
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none flex h-4 w-4 items-center justify-center rounded-sm border border-line-strong bg-inset text-transparent transition-colors peer-hover:border-ink-muted peer-checked:border-brand peer-checked:bg-brand peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-ink peer-disabled:opacity-45"
+        className="pointer-events-none flex h-4 w-4 items-center justify-center rounded-sm border border-line-strong bg-inset text-transparent transition-colors peer-hover:border-ink-muted peer-checked:border-brand peer-checked:bg-brand peer-checked:text-on-brand peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-ink peer-disabled:opacity-45"
       >
         <Check className="h-3 w-3" strokeWidth={3} />
       </span>
@@ -471,7 +471,7 @@ export function SearchInput({
             onChange("");
             ref.current?.focus();
           }}
-          className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted transition-colors hover:bg-hover hover:text-ink"
+          className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink"
         >
           <X className="h-3 w-3" />
         </button>

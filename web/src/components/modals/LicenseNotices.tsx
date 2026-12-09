@@ -26,7 +26,7 @@ export function LicenseNotices({ onBack }: { onBack: () => void }) {
     <button type="button" className="settings-button" onClick={onBack}><ArrowLeft size={14} />Back to About</button>
     <h3 tabIndex={-1} ref={title} className="settings-heading">Third-party license notices</h3>
     {error ? <p role="alert" className="text-sm">{error} <button className="settings-button" onClick={() => retry(n => n + 1)}>Retry</button></p>
-      : content?.page === page ? <pre key={page} tabIndex={0} aria-label="License text" className="max-h-[38dvh] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-xl border border-line bg-inset p-4 font-mono text-xs leading-relaxed text-ink-soft">{content.text}</pre>
+      : content?.page === page ? <pre key={page} tabIndex={0} aria-label="License text" className="max-h-[38dvh] overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-lg border border-line bg-inset p-4 font-mono text-xs leading-relaxed text-ink-soft">{content.text}</pre>
       : <LoadingRows label="Loading license notices" rows={5} />}
     {pages > 0 && <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
       <button className="settings-button" aria-label="Previous license page" disabled={page <= 1} onClick={() => setPage(p => p - 1)}><ChevronLeft size={14} /></button>

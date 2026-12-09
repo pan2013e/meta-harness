@@ -6,7 +6,6 @@
   --corner-dialog: 12px;
   --corner-sheet: 12px;
   --corner-composer: var(--corner-card);
-  --corner-composer-action: var(--corner-composer);
   --corner-message: var(--corner-card);
   --corner-code: var(--corner-card);
 }
@@ -43,8 +42,8 @@
   --corner-control: 8px;
   --corner-card: 12px;
   --corner-menu: 14px;
-  --corner-dialog: 14px;
-  --corner-sheet: 24px;
+  --corner-dialog: 32px;
+  --corner-sheet: 28px;
 }
 
 :root[data-platform="android"] {

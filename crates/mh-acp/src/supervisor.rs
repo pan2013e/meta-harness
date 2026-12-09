@@ -1009,10 +1009,33 @@ impl AcpSupervisor {
             .insert(session_id.to_string());
         self.reset_session_clients(session_id).await;
         #[cfg(target_os = "linux")]
-        self.worker_scopes
-            .lock()
+        {
+            let scopes: Vec<_> = self
+                .worker_scopes
+                .lock()
+                .await
+                .iter()
+                .filter(|((id, _), _)| id == session_id)
+                .map(|(_, member)| Arc::clone(&member.scope))
+                .collect();
+            for scope in &scopes {
+                scope.close();
+            }
+            if tokio::time::timeout(Duration::from_secs(5), async {
+                for scope in &scopes {
+                    scope.wait_for_exit().await?;
+                }
+                Ok::<_, std::io::Error>(())
+            })
             .await
-            .retain(|(id, _), _| id != session_id);
+            .is_ok_and(|result| result.is_ok())
+            {
+                self.worker_scopes
+                    .lock()
+                    .await
+                    .retain(|(id, _), _| id != session_id);
+            }
+        }
     }
 
     pub async fn reopen_session(&self, session_id: &str) {
@@ -1043,7 +1066,7 @@ impl AcpSupervisor {
                 return true;
             }
             self.worker_scopes.try_lock().map_or(true, |mut scopes| {
-                scopes.retain(|(id, _), member| id != session_id || member.scope.alive());
+                scopes.retain(|(id, _), member| id != session_id || !member.scope.exited());
                 scopes.keys().any(|(id, _)| id == session_id)
             })
         }
@@ -1099,15 +1122,12 @@ impl AcpSupervisor {
             return Ok(Arc::clone(&member.scope));
         }
         if let Some(previous) = scopes.get(&key)
-            && previous.github_generation.is_some()
             && !previous.scope.exited()
         {
             previous.scope.close();
             tokio::time::timeout(Duration::from_secs(5), previous.scope.wait_for_exit())
                 .await
-                .map_err(|_| {
-                    AcpError::Timeout("Stopping a previously authorized GitHub worker scope".into())
-                })??;
+                .map_err(|_| AcpError::Timeout("Stopping the previous worker scope".into()))??;
         }
         let scope = Arc::new(crate::worker_scope::WorkerScope::start(executable)?);
         if github_generation.is_some() {

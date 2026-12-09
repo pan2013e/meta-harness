@@ -1,3 +1,6 @@
+import { Tooltip } from "./Tooltip";
+import { Button } from "./Button";
+import { useContextMenu } from "./ContextMenu";
 import { SessionActivityBadge } from "./SessionActivityBadge";
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, Brain, Columns2, Crown, FileCode2, GitMerge, Globe, LayoutTemplate, Loader2, MessageCircle, MessageSquare, MoreHorizontal, PanelLeftOpen, RefreshCw, Settings2, Terminal, X } from "lucide-react";
@@ -90,7 +93,7 @@ function PortPreview({ sessionId, port, path, title, visible, refreshRequest }: 
           <p role="status">{preview.checkFailure === "stopped"
             ? `No demo is responding on port ${port}. Start the server and retry.`
             : "Could not check the demo connection. Try again."}</p>
-          <button type="button" className="settings-button" onClick={() => setAttempt((current) => current + 1)}>Retry</button>
+          <Button variant="plain" type="button" className="settings-button" onClick={() => setAttempt((current) => current + 1)}>Retry</Button>
         </div>
       )}
       <iframe title={title} src={preview.src} sandbox="allow-scripts allow-forms" referrerPolicy="no-referrer"
@@ -109,7 +112,7 @@ function PortPreview({ sessionId, port, path, title, visible, refreshRequest }: 
   return <div className="space-y-3 p-5">
     <p role="status" className="text-sm text-ink-muted">{message}</p>
     {preview.status !== "opening" && (
-      <button type="button" className="settings-button" onClick={refresh}>Retry</button>
+      <Button variant="plain" type="button" className="settings-button" onClick={refresh}>Retry</Button>
     )}
   </div>;
 }
@@ -193,10 +196,13 @@ export function WorkspaceTabs({ children, navigation }: {
       document.removeEventListener("keydown", onKey);
     };
   }, [mobileActionsOpen]);
+  const [tabsOverflow, setTabsOverflow] = useState(false);
+  const tabMenu = useContextMenu("Open workspace tabs");
   useEffect(() => {
     const strip = tabStrip.current;
     if (!strip) return;
     const update = () => {
+      setTabsOverflow(strip.scrollWidth > strip.clientWidth + 1);
       strip.dataset.fadeStart = String(strip.scrollLeft > 1);
       strip.dataset.fadeEnd = String(strip.scrollWidth - strip.scrollLeft - strip.clientWidth > 1);
     };
@@ -219,6 +225,7 @@ export function WorkspaceTabs({ children, navigation }: {
     return () => { strip.removeEventListener("scroll", update); observer?.disconnect(); };
   }, [active?.id, tabs.length]);
   const chatVisible = !active || active.kind === "session" || active.kind === "draft";
+  const sessionActionsVisible = chatVisible || active?.kind === "whiteboard";
   const availableUpdate = useAppStore((state) => state.availableUpdate);
   const showWhiteboardButton = activeProjectId != null || activeSession != null;
   const whiteboardCardCount = activeWhiteboard?.node_count ?? whiteboards[0]?.node_count ?? 0;
@@ -269,17 +276,17 @@ export function WorkspaceTabs({ children, navigation }: {
   const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard";
   const hasFoldedMobileActions = Boolean(
     availableUpdate ||
-    (chatVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
+    (sessionActionsVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
     collapsed
   );
 
   return <>
     <header className="workspace-header relative z-20 gap-1.5 px-2">
       {(collapsed || navigation) && (
-        <button type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
-          title="Toggle sidebar (Ctrl+B)" onClick={navigation?.toggle ?? toggleSidebar}>
+        <Button variant="plain" type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
+          tooltip="Toggle sidebar (Ctrl+B)" onClick={navigation?.toggle ?? toggleSidebar}>
           <PanelLeftOpen className="h-4 w-4" />
-        </button>
+        </Button>
       )}
       <nav ref={tabStrip} aria-label="Open tabs" className="workspace-tab-strip flex min-w-0 flex-1 items-center gap-1 overflow-x-auto pl-0.5 pr-4 py-1">
         {!active && (
@@ -301,66 +308,81 @@ export function WorkspaceTabs({ children, navigation }: {
                 closeTab(tab.id);
               }}
               className={`flex max-w-52 shrink-0 items-center rounded-md border transition-colors ${selected ? "border-line bg-elevated font-medium text-ink shadow-2xs" : "border-transparent text-ink-muted hover:bg-hover hover:text-ink-soft"}`}>
-              <button type="button" ref={selected ? selectedTab : undefined} title={title} aria-current={selected ? "page" : undefined}
+              <Button variant="plain" type="button" ref={selected ? selectedTab : undefined} tooltip={title} aria-label={title} aria-current={selected ? "page" : undefined}
                 aria-busy={loading || undefined}
                 className="flex h-7 min-w-0 items-center gap-1.5 pl-2 pr-1 text-xs"
                 onClick={() => void activateTab(tab.id)}>
                 <Icon aria-hidden="true" className={`h-3.5 w-3.5 shrink-0 ${loading ? "motion-safe:animate-spin" : selected ? "text-brand-ink" : ""}`} />
                 <span className="truncate">{title}{tab.kind === "file" && tab.dirty ? " •" : ""}</span>
-              </button>
+              </Button>
               {(tab.kind === "session" || tab.kind === "side") &&
                 <SessionActivityBadge sessionId={tab.kind === "side" ? tab.sideId : tab.sessionId} />}
-              <button type="button" aria-label={`Close ${title} tab`} onClick={() => closeTab(tab.id)}
-                className="mr-1 rounded p-0.5 text-ink-muted transition-colors hover:bg-hover hover:text-ink">
+              <Button variant="plain" type="button" aria-label={`Close ${title} tab`} onClick={() => closeTab(tab.id)}
+                className="mr-0.5 grid size-6 shrink-0 place-items-center text-ink-muted transition-colors hover:bg-hover hover:text-ink">
                 <X className="h-3 w-3" />
-              </button>
+              </Button>
             </div>
           );
         })}
       </nav>
-      <div className="relative z-10 flex shrink-0 items-center gap-1 border-l border-line bg-panel pl-2 shadow-[-12px_0_20px_-10px_rgb(0_0_0_/_0.35)] before:pointer-events-none before:absolute before:inset-y-0 before:-left-6 before:w-6 before:bg-gradient-to-r before:from-transparent before:to-panel">
+      {tabsOverflow && <Button variant="plain" className="grid size-7 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
+        aria-label="Show all tabs" aria-haspopup="menu" tooltip="Show all tabs"
+        onClick={event => {
+          const anchor = event.currentTarget;
+          const rect = anchor.getBoundingClientRect();
+          const headerBottom = anchor.closest("header")?.getBoundingClientRect().bottom ?? rect.bottom;
+          tabMenu.openMenu({ x: rect.left, y: Math.max(rect.bottom, headerBottom) + 4, anchor }, tabs.map(tab => ({
+            label: tab.kind === "whiteboard" ? sketchboardTitle(tab.title) : tab.title,
+            icon: TAB_ICONS[tab.kind],
+            action: () => { void activateTab(tab.id); },
+          })));
+        }}>
+        <MoreHorizontal className="size-4" />
+      </Button>}
+      {tabMenu.contextMenu}
+      <div className="relative z-10 flex shrink-0 items-center gap-1 border-l border-line bg-panel pl-2">
         {!compactHeader && <div className="flex items-center gap-1">
-          {availableUpdate && <button type="button" className={actionClass} title={`Update ${availableUpdate} available`}
+          {availableUpdate && <Button variant="plain" type="button" className={actionClass} tooltip={`Update ${availableUpdate} available`}
             onClick={() => { const state = useAppStore.getState(); state.setSettingsSection("about"); state.setSettingsOpen(true); }}>
             Update available
-          </button>}
-          {chatVisible && <>
+          </Button>}
+          {sessionActionsVisible && <>
             {orchestrator && !sessionLoading && (
-              <span title={`Orchestrator @${orchestrator.handle}`}
-                className="hidden items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn lg:inline-flex">
+              <Tooltip asChild text={`Orchestrator @${orchestrator.handle}`}><span
+                className="hidden items-center gap-1 rounded-sm border border-warn/30 bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn lg:inline-flex">
                 <Crown className="h-3 w-3" />@{orchestrator.handle}
-              </span>
+              </span></Tooltip>
             )}
             {showDiff && (
-              <button type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
+              <Button variant="plain" type="button" aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
                 className={`${actionClass} text-pos`}
                 onClick={() => setDiffModalOpen(true)}>
                 <GitMerge className="h-3.5 w-3.5" />
                 <span className="hidden font-mono md:inline">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
-              </button>
+              </Button>
             )}
             {activeSession && activeSession.archived_at == null && !sessionLoading && (
-              <button type="button" aria-label="Open shell" title="Open shell (Ctrl+`)" className={actionClass} onPointerEnter={warmTerminal} onFocus={warmTerminal} onClick={openShellTab}>
+              <Button variant="plain" type="button" aria-label="Open shell" tooltip="Open shell (Ctrl+`)" className={actionClass} onPointerEnter={warmTerminal} onFocus={warmTerminal} onClick={openShellTab}>
                 <Terminal className="h-3.5 w-3.5" /><span className="hidden md:inline">Shell</span>
-              </button>
+              </Button>
             )}
             {projectName && (
-              <button type="button" aria-label="Memory" title="Project Memory" className={actionClass} onClick={() => setMemoryModalOpen(true)}>
+              <Button variant="plain" type="button" aria-label="Memory" tooltip="Project memory" className={actionClass} onClick={() => setMemoryModalOpen(true)}>
                 <Brain className="h-3.5 w-3.5" /><span className="hidden md:inline">Memory</span>
                 {memoryCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{memoryCount}</span>}
-              </button>
+              </Button>
             )}
-            {showWhiteboardButton && (
-              <button type="button" aria-label="Sketchboard" aria-pressed={showBoardSplit} title="Open Sketchboard"
+            {chatVisible && showWhiteboardButton && (
+              <Button variant="plain" type="button" aria-label="Sketchboard" aria-pressed={showBoardSplit} tooltip="Open Sketchboard"
                 className={`${actionClass} ${showBoardSplit ? "bg-brand-soft text-brand-ink" : ""}`}
                 onClick={() => void toggleWhiteboardWorkspace()}>
                 <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
                 {whiteboardCardCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{whiteboardCardCount}</span>}
-              </button>
+              </Button>
             )}
           </>}
         </div>}
-        {chatVisible && activeSession && !sessionLoading && <Suspense fallback={null}>
+        {sessionActionsVisible && activeSession && !sessionLoading && <Suspense fallback={null}>
           <SideChatsMenu
             key={activeSession.id}
             parent={activeSession}
@@ -371,49 +393,49 @@ export function WorkspaceTabs({ children, navigation }: {
         </Suspense>}
         {!compactHeader && <div className="flex items-center gap-1">
           {showReturnToChat && (
-            <button type="button" aria-label="Return to chat" title={active?.kind === "shell" ? "Return to chat (Ctrl+`)" : "Return to chat"} className={actionClass}
+            <Button variant="plain" type="button" aria-label="Return to chat" tooltip={active?.kind === "shell" ? "Return to chat (Ctrl+`)" : "Return to chat"} className={actionClass}
               onClick={returnToSessionChat}>
               <MessageSquare className="h-3.5 w-3.5" /><span className="hidden md:inline">Chat</span>
-            </button>
+            </Button>
           )}
           {wideViewport && (active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff") && (
-            <button type="button" aria-label="Split beside chat" title="Split beside chat"
+            <Button variant="plain" type="button" aria-label="Split beside chat" tooltip="Split beside chat"
               className={actionClass} onClick={() => setWorkspaceSplit(active.id)}>
               <Columns2 className="h-3.5 w-3.5" /><span className="hidden md:inline">Split</span>
-            </button>
+            </Button>
           )}
           {active?.kind === "port" && (
-            <button type="button" aria-label="Refresh preview" title="Refresh preview" className={actionClass}
+            <Button variant="plain" type="button" aria-label="Refresh preview" tooltip="Refresh preview" className={actionClass}
               onClick={() => setPortRefresh((current) => ({ id: active.id, request: (current?.request ?? 0) + 1 }))}>
               <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Refresh preview</span>
-            </button>
+            </Button>
           )}
           {collapsed && (
-            <button type="button" aria-label="Settings" title="Settings" className={actionClass} onClick={() => setSettingsOpen(true)}>
+            <Button variant="plain" type="button" aria-label="Settings" tooltip="Settings" className={actionClass} onClick={() => setSettingsOpen(true)}>
               <Settings2 className="h-4 w-4" />
-            </button>
+            </Button>
           )}
         </div>}
         {compactHeader && <div className="relative flex items-center gap-1" ref={mobileActionsRef}>
           {showReturnToChat && (
-            <button type="button" aria-label="Return to chat" title="Return to chat" className={actionClass}
+            <Button variant="plain" type="button" aria-label="Return to chat" tooltip="Return to chat" className={actionClass}
               onClick={returnToSessionChat}>
               <MessageSquare className="h-4 w-4" />
-            </button>
+            </Button>
           )}
           {active?.kind === "port" && (
-            <button type="button" aria-label="Refresh preview" title="Refresh preview" className={actionClass}
+            <Button variant="plain" type="button" aria-label="Refresh preview" tooltip="Refresh preview" className={actionClass}
               onClick={() => setPortRefresh((current) => ({ id: active.id, request: (current?.request ?? 0) + 1 }))}>
               <RefreshCw aria-hidden="true" className="h-4 w-4" />
-            </button>
+            </Button>
           )}
           {hasFoldedMobileActions && (
-            <button
+            <Button variant="plain"
               type="button"
               aria-label="Workspace actions"
               aria-expanded={mobileActionsOpen}
-              title="Workspace actions"
+              tooltip="Workspace actions"
               className={`relative ${actionClass} ${mobileActionsOpen ? "bg-hover text-ink" : ""}`}
               onClick={() => {
                 setSideChatsOpen(false);
@@ -424,7 +446,7 @@ export function WorkspaceTabs({ children, navigation }: {
               {(showDiff || availableUpdate) && (
                 <span aria-hidden="true" className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${showDiff ? "bg-pos" : "bg-brand"}`} />
               )}
-            </button>
+            </Button>
           )}
           {mobileActionsOpen && (
             <div
@@ -433,7 +455,7 @@ export function WorkspaceTabs({ children, navigation }: {
               data-header-menu=""
               className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
-              {chatVisible && <>
+              {sessionActionsVisible && <>
                 {orchestrator && !sessionLoading && (
                   <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-ink-muted">
                     <span className="flex items-center gap-1.5 text-warn"><Crown className="h-3 w-3" />@{orchestrator.handle}</span>
@@ -441,7 +463,7 @@ export function WorkspaceTabs({ children, navigation }: {
                   </div>
                 )}
                 {showDiff && (
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-label={activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}
                     className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-pos hover:bg-hover"
@@ -449,20 +471,20 @@ export function WorkspaceTabs({ children, navigation }: {
                   >
                     <span className="flex items-center gap-2 font-medium"><GitMerge className="h-3.5 w-3.5" />{activeSession?.project_id != null ? "Review & Promote" : "Review Diff"}</span>
                     <span className="font-mono text-xs">+{stat?.insertions ?? 0} -{stat?.deletions ?? 0}</span>
-                  </button>
+                  </Button>
                 )}
                 {activeSession && activeSession.archived_at == null && !sessionLoading && (
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-label="Open shell"
                     className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
                     onClick={() => { setMobileActionsOpen(false); openShellTab(); }}
                   >
                     <span className="flex items-center gap-2"><Terminal className="h-3.5 w-3.5" />Shell</span>
-                  </button>
+                  </Button>
                 )}
                 {projectName && (
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-label="Memory"
                     className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
@@ -470,10 +492,10 @@ export function WorkspaceTabs({ children, navigation }: {
                   >
                     <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5" />Memory</span>
                     {memoryCount > 0 && <span className="font-mono text-xs text-ink-muted">{memoryCount}</span>}
-                  </button>
+                  </Button>
                 )}
-                {showWhiteboardButton && (
-                  <button
+                {chatVisible && showWhiteboardButton && (
+                  <Button variant="plain"
                     type="button"
                     aria-label="Sketchboard"
                     aria-pressed={showBoardSplit}
@@ -482,21 +504,21 @@ export function WorkspaceTabs({ children, navigation }: {
                   >
                     <span className="flex items-center gap-2"><LayoutTemplate className="h-3.5 w-3.5" />Sketchboard</span>
                     {whiteboardCardCount > 0 && <span className="font-mono text-xs text-ink-muted">{whiteboardCardCount}</span>}
-                  </button>
+                  </Button>
                 )}
                 {activeSession && !sessionLoading && (
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-label="Side chats"
                     className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
                     onClick={() => { setMobileActionsOpen(false); setSideChatsOpen(true); }}
                   >
                     <span className="flex items-center gap-2"><MessageCircle className="h-3.5 w-3.5" />Side chats</span>
-                  </button>
+                  </Button>
                 )}
               </>}
               {availableUpdate && (
-                <button
+                <Button variant="plain"
                   type="button"
                   className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-brand-ink hover:bg-hover"
                   onClick={() => {
@@ -507,17 +529,17 @@ export function WorkspaceTabs({ children, navigation }: {
                   }}
                 >
                   <span>Update available</span>
-                </button>
+                </Button>
               )}
               {collapsed && (
-                <button
+                <Button variant="plain"
                   type="button"
                   aria-label="Settings"
                   className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
                   onClick={() => { setMobileActionsOpen(false); setSettingsOpen(true); }}
                 >
                   <span className="flex items-center gap-2"><Settings2 className="h-3.5 w-3.5" />Settings</span>
-                </button>
+                </Button>
               )}
             </div>
           )}
@@ -575,9 +597,9 @@ export function WorkspaceTabs({ children, navigation }: {
           {docked && <div className="flex items-center justify-between gap-2 border-b border-line px-2 py-1">
             <span className="min-w-0 truncate text-xs text-ink-soft">{tab.title}{tab.kind === "file" && tab.dirty ? " •" : ""}</span>
             <div className="flex shrink-0 gap-1">
-              <button type="button" className={actionClass} onClick={() => { setWorkspaceSplit(null); void activateTab(tab.id); }}>Full tab</button>
-              <button type="button" className={actionClass} aria-label="Close split pane"
-                onClick={() => setWorkspaceSplit(null)}><X className="h-3.5 w-3.5" /></button>
+              <Button variant="plain" type="button" className={actionClass} onClick={() => { setWorkspaceSplit(null); void activateTab(tab.id); }}>Full tab</Button>
+              <Button variant="plain" type="button" className={actionClass} aria-label="Close split pane"
+                onClick={() => setWorkspaceSplit(null)}><X className="h-3.5 w-3.5" /></Button>
             </div>
           </div>}
           {tab.kind === "diff" && activeSession?.id === tab.sessionId &&

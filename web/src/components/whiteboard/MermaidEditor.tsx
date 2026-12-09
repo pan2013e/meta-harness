@@ -64,7 +64,7 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
     <ModalDialog
       label="Edit Mermaid diagram"
       onClose={onClose}
-      className="max-h-[88dvh] max-w-4xl overflow-y-auto rounded-lg border border-line-strong bg-panel shadow-2xl"
+      className="max-h-[88dvh] max-w-4xl overflow-y-auto border border-line-strong bg-panel shadow-2xl"
     >
       <div className="grid gap-4 p-4">
         <h2 className="text-sm font-semibold tracking-tight text-ink">Edit diagram</h2>

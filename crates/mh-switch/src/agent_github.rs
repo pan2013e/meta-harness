@@ -204,6 +204,9 @@ impl SwitchEngine {
                     return Err(io::Error::other("Invalid project cache scope"));
                 }
                 group = format!("{group}-shared-{key}");
+                if settings.is_some_and(|settings| settings.allow_unverified) {
+                    group.push_str("-opt-in");
+                }
             }
             let cache = instance.join(session).join(member).join(group);
             let shared_lock = project_cache
@@ -229,13 +232,18 @@ impl SwitchEngine {
                     }
                     let settings = settings.unwrap_or_default();
                     if write_tools && settings.compiled_outputs {
-                        for directory in ["sccache", "go-build", "ccache"] {
+                        for directory in mh_core::dependency_cache::COMPILED_CACHE_DIRS {
                             scoped_file::create_dir_all(&dir.join(directory))?;
                         }
                     }
                     for entry in mh_core::dependency_cache::DEPENDENCY_CACHES {
-                        if entry.verified_by_default || settings.allow_unverified {
+                        if !entry.lockfiles.is_empty() || settings.allow_unverified {
                             scoped_file::create_dir_all(&dir.join(entry.directory))?;
+                        }
+                    }
+                    if settings.allow_unverified {
+                        for directory in mh_core::dependency_cache::UNVERIFIED_JVM_CACHE_DIRS {
+                            scoped_file::create_dir_all(&dir.join(directory))?;
                         }
                     }
                     Ok::<_, io::Error>(SharedToolCache {
@@ -249,9 +257,18 @@ impl SwitchEngine {
             if let Some(cache) = &cache {
                 scoped_file::create_dir_all(&cache.join("cargo"))?;
                 scoped_file::create_dir_all(&cache.join("npm"))?;
+                if shared.as_ref().is_some_and(|shared| shared.compiled) {
+                    scoped_file::create_dir_all(&cache.join("sccache"))?;
+                }
                 #[cfg(unix)]
                 if let Some(shared) = &shared {
-                    connect_cargo_cache(&cache.join("cargo"), &shared.root.join("cargo"))?;
+                    mh_core::dependency_cache::connect_cargo_cache(
+                        &cache.join("cargo"),
+                        &shared.root.join("cargo"),
+                    )?;
+                    if shared.unverified {
+                        mh_core::dependency_cache::connect_jvm_cache(cache, &shared.root)?;
+                    }
                 }
             }
             Ok::<_, io::Error>((github, cache, shared))
@@ -278,12 +295,7 @@ impl SwitchEngine {
             .join(self.agent_github.cache_epoch.to_string())
             .join(session);
         let lease = Arc::clone(&self.agent_github.mutation).lock_owned().await;
-        run_cache_prune(lease, move || match scoped_file::open_directory(&root) {
-            Ok(_) => fs::remove_dir_all(root),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        })
-        .await
+        run_cache_prune(lease, move || remove_cache_entry(&root)).await
     }
 
     pub async fn prune_archived_session_tool_caches(&self) -> Result<(), SwitchError> {
@@ -322,7 +334,6 @@ impl SwitchEngine {
                 .values()
                 .any(|(_, turn)| turn.is_some())
                 || self.supervisor.session_has_acp_clients(&session.id)
-                || self.supervisor.session_has_worker_scope(&session.id)
                 || self.has_open_workspace_shell(&session.id)
             {
                 return Err(SwitchError::Validation("Stop agent turns, background services and workspace shells before cleaning shared caches.".into()));
@@ -331,7 +342,16 @@ impl SwitchEngine {
         let data = mh_core::normalize_for_create(&self.app_paths.data_dir)?;
         run_cache_prune(gate, move || {
             let lock = mh_core::dependency_cache::open_shared_cache_lock(&data)?;
-            lock.try_lock().map_err(io::Error::from)?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "A running agent or background service is still using the cache.",
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
             let root = data.join("worker-caches/shared");
             for scope in cache_entries(&root)? {
                 clear_cache_scope(&scope)?;
@@ -367,9 +387,43 @@ impl SwitchEngine {
         .await
     }
 
-    pub fn shared_dependency_cache_bytes(&self) -> io::Result<u64> {
+    pub fn shared_dependency_cache_usage(
+        &self,
+    ) -> io::Result<std::collections::BTreeMap<String, u64>> {
         let data = mh_core::normalize_for_create(&self.app_paths.data_dir)?;
-        cache_bytes(&data.join("worker-caches/shared"))
+        let mut totals = std::collections::BTreeMap::<String, u64>::new();
+        for scope in cache_entries(&data.join("worker-caches/shared"))? {
+            if !directory_exists(&scope)? {
+                continue;
+            }
+            for cache in cache_entries(&scope)? {
+                if !directory_exists(&cache)? {
+                    continue;
+                }
+                let bytes = cache_bytes(&cache)?;
+                if bytes > 0
+                    && let Some(name) = cache.file_name().and_then(|name| name.to_str())
+                {
+                    let total = totals.entry(name.to_owned()).or_default();
+                    *total = total.saturating_add(bytes);
+                }
+            }
+        }
+        Ok(totals)
+    }
+
+    pub async fn shared_dependency_cache_cap(&self) -> Option<u32> {
+        if cfg!(target_os = "linux") && self.remote_project_root.is_some() {
+            Some(
+                self.config
+                    .read()
+                    .await
+                    .server
+                    .shared_dependency_cache_max_gib,
+            )
+        } else {
+            None
+        }
     }
 
     pub fn agent_tool_cache_usage(&self, revocation_pending: bool) -> io::Result<(u64, u64)> {
@@ -407,38 +461,6 @@ impl SwitchEngine {
         })
         .await
     }
-}
-
-#[cfg(unix)]
-fn connect_cargo_cache(home: &Path, shared: &Path) -> io::Result<()> {
-    for name in ["registry", "git"] {
-        let link = home.join(name);
-        let destination = shared.join(name);
-        match scoped_file::read_link(&link) {
-            Ok(target) if target == destination => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                scoped_file::symlink_to_absolute_path(&destination, &link)?;
-            }
-            Ok(_) => return Err(io::Error::other("Unexpected Cargo cache destination.")),
-            Err(error) => return Err(error),
-        }
-    }
-    for name in [".package-cache", ".package-cache-mutate"] {
-        let destination = shared.join(name);
-        let source = scoped_file::open_private_lock_file(&destination)?;
-        let path = home.join(name);
-        match scoped_file::open_read(&path) {
-            Ok(existing)
-                if scoped_file::file_identity(&existing)?
-                    == scoped_file::file_identity(&source)? => {}
-            Ok(_) => return Err(io::Error::other("Unexpected Cargo cache lock.")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                scoped_file::hard_link(&destination, &path)?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }
 
 fn remove_cache_entry(path: &Path) -> io::Result<()> {
@@ -530,6 +552,14 @@ fn cache_entries(root: &Path) -> io::Result<Vec<PathBuf>> {
     }
 }
 
+fn directory_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn cache_bytes(root: &Path) -> io::Result<u64> {
     let mut total = 0u64;
     for entry in cache_entries(root)? {
@@ -554,7 +584,7 @@ fn prune_tool_caches(
     active: Option<u64>,
 ) -> io::Result<()> {
     visit_stale_tool_caches(root, current, pending, active, |path| {
-        fs::remove_dir_all(path)
+        remove_cache_entry(&path)
     })
 }
 
@@ -893,6 +923,7 @@ mod tests {
         ] {
             fs::create_dir_all(directory).unwrap();
         }
+        use mh_core::dependency_cache::connect_cargo_cache;
         connect_cargo_cache(&first, &shared).unwrap();
         connect_cargo_cache(&second, &shared).unwrap();
         connect_cargo_cache(&first, &shared).unwrap();
@@ -937,5 +968,82 @@ mod tests {
         assert!(!older.join("cargo/registry/tarball").exists());
         assert!(lockfile.is_file());
         assert!(newer.join("npm/tarball").is_file());
+    }
+
+    #[tokio::test]
+    async fn private_caches_expire_after_archive_grace_and_are_removed_on_delete() {
+        use mh_core::{IsolationMode, PermissionPolicy};
+        use mh_store::{CreateSessionParams, PatchSessionParams};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = mh_core::normalize_path(fixture.path()).unwrap();
+        let paths = AppPaths {
+            config_dir: root.join("config"),
+            data_dir: root.join("data"),
+            workspaces_dir: root.join("workspaces"),
+        };
+        let engine = SwitchEngine::new_with_workspace_root(
+            AppConfig::default(),
+            mh_store::Store::open_in_memory().unwrap(),
+            mh_acp::AcpSupervisor::new(300),
+            Arc::new(mh_acp::QuotaTracker::new()),
+            PathBuf::from("fixture"),
+            String::new(),
+            String::new(),
+            paths.clone(),
+            Some(root.join("workspace")),
+        );
+        let caches = paths
+            .data_dir
+            .join("worker-caches")
+            .join(engine.agent_github.cache_epoch.to_string());
+        let now = chrono::Utc::now().timestamp_millis();
+        for (id, archived_at) in [
+            ("expired", Some(now - 8 * 86_400_000)),
+            ("recent", Some(now - 86_400_000)),
+            ("active", None),
+        ] {
+            engine
+                .store
+                .create_session(CreateSessionParams {
+                    id: Some(id.into()),
+                    project_id: None,
+                    title: id.into(),
+                    base_branch: None,
+                    base_commit_sha: None,
+                    integration_branch: None,
+                    integration_wt_path: None,
+                    isolation_mode: IsolationMode::SharedCwd,
+                    orchestrator_member: None,
+                    confirm_before_dispatch: false,
+                    max_hops: 6,
+                    permission_policy: PermissionPolicy::ApproveForMe,
+                })
+                .unwrap();
+            if let Some(archived_at) = archived_at {
+                engine
+                    .store
+                    .patch_session(
+                        id,
+                        PatchSessionParams {
+                            archived_at: Some(Some(archived_at)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            let cache = caches.join(id).join("member/standard");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(cache.join("package"), b"fixture").unwrap();
+        }
+        let cache_root = paths.data_dir.join("worker-caches");
+        assert_eq!(cache_bytes(&cache_root).unwrap(), 21);
+        engine.prune_archived_session_tool_caches().await.unwrap();
+        assert!(!caches.join("expired").exists());
+        assert!(caches.join("recent").exists());
+        assert_eq!(cache_bytes(&cache_root).unwrap(), 14);
+        engine.remove_session_tool_cache("active").await.unwrap();
+        assert!(!caches.join("active").exists());
+        assert_eq!(cache_bytes(&cache_root).unwrap(), 7);
     }
 }

@@ -456,12 +456,27 @@ async fn preserve_ignored(
         .filter(|value| !value.is_empty())
         .map(super::raw_git_path)
         .collect::<Result<Vec<_>, _>>()?;
+    let view = virtual_worktrees::workspace(path);
+    let regenerable = if verified.is_managed_head() && view.is_none() {
+        mh_core::dependency_cache::seed_directory_suggestions(path)
+    } else {
+        Vec::new()
+    };
+    let files = files
+        .into_iter()
+        .filter(|file| {
+            // An ignored directory itself can be a nested checkout. Preserve it
+            // through the existing recovery path instead of treating it as build output.
+            !regenerable
+                .iter()
+                .any(|directory| file != Path::new(directory) && file.starts_with(directory))
+        })
+        .collect::<Vec<_>>();
     if files.is_empty() {
         return Ok(None);
     }
     let data = data_dir.to_owned();
     let prefix = format!("{}-ignored-", super::sanitize_ref_component(session));
-    let view = virtual_worktrees::workspace(path);
     let runtime = tokio::runtime::Handle::current();
     let path = path.to_owned();
     let saved = tokio::task::spawn_blocking(move || -> Result<PathBuf, AcpError> {
@@ -686,6 +701,42 @@ mod tests {
         init_git_repo, remove_session_git_refs,
     };
     use std::fs;
+
+    #[tokio::test]
+    async fn deleting_a_native_checkout_reclaims_build_outputs_and_keeps_other_ignored_files() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let project = root.join("project");
+        let data = root.join("data");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join(".gitignore"), "target/\n.env\n").unwrap();
+        fs::write(project.join("Cargo.lock"), "# Fixture lockfile\n").unwrap();
+        init_git_repo(&project).await.unwrap();
+        let checkout =
+            crate::worktree::create_session_integration_worktree(&project, "delete-cache")
+                .await
+                .unwrap();
+        fs::create_dir(checkout.path.join("target")).unwrap();
+        fs::write(checkout.path.join("target/fixture"), "transient output").unwrap();
+        fs::write(checkout.path.join(".env"), "private data").unwrap();
+        cleanup_session_checkouts(&project, "delete-cache", &data, CleanupIntent::Delete)
+            .await
+            .unwrap();
+        assert!(!checkout.path.exists());
+        let backup = fs::read_dir(data.join("workspace-recovery"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let manifest = fs::read_to_string(backup.join("recovery.json")).unwrap();
+        assert!(manifest.contains(".env"));
+        assert!(!manifest.contains("target"));
+        assert_eq!(
+            fs::read_to_string(backup.join("0")).unwrap(),
+            "private data"
+        );
+    }
 
     #[tokio::test]
     async fn switched_checkout_archive_retains_staged_unstaged_untracked_and_ignored_separately() {

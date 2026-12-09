@@ -17,7 +17,7 @@ export function Badge({ children, tone = "neutral", size = "sm" }: {
   size?: "sm" | "md";
 }) {
   return (
-    <span className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-0.5
+    <span className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-sm px-2 py-0.5
       font-medium ${size === "sm" ? "text-2xs" : "text-xs"} ${tones[tone]}`}>
       {children}
     </span>

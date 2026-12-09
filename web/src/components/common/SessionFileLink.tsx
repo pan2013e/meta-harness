@@ -1,21 +1,23 @@
+import { Tooltip } from "./Tooltip";
 import type { ReactNode } from "react";
 import { sessionFileUrl } from "../../api/client";
 import { useAppStore, type FileLocation } from "../../store/useAppStore";
 
-export function SessionFileLink({ sessionId, path, location, title, className, children }: {
+export function SessionFileLink({ sessionId, path, location, tooltip, ariaLabel, className, children }: {
   sessionId: string;
   path: string;
   location?: FileLocation;
-  title?: string;
+  tooltip?: string;
+  ariaLabel?: string;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <a
+    <Tooltip asChild text={tooltip ?? path}><a
       href={sessionFileUrl(sessionId, path)}
       data-link-kind="file"
       data-link-path={path}
-      title={title ?? path}
+      aria-label={ariaLabel}
       className={className}
       onClick={(event) => {
         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -24,6 +26,6 @@ export function SessionFileLink({ sessionId, path, location, title, className, c
       }}
     >
       {children}
-    </a>
+    </a></Tooltip>
   );
 }

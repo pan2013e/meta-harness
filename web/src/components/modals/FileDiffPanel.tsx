@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, Columns2, ExternalLink } from "lucide-react";
 import { api } from "../../api/client";
@@ -117,9 +118,9 @@ export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: 
                     });
                   }}
                 />
-                <button
+                <Button variant="plain"
                   type="button"
-                  title={file.path}
+                  tooltip={file.path}
                   aria-current={selected?.path === file.path}
                   className={`flex min-w-0 flex-1 items-center gap-1 rounded-md px-1.5 py-1 text-left text-xs transition-colors ${
                     selected?.path === file.path ? "bg-brand-soft font-medium text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"
@@ -130,7 +131,7 @@ export function FileDiffPanel({ sessionId, files }: { sessionId: string; files: 
                   <span className="flex-1 truncate">{file.path}</span>
                   <span className="font-mono text-xs text-pos">+{file.additions}</span>
                   <span className="font-mono text-xs text-neg">−{file.deletions}</span>
-                </button>
+                </Button>
               </div>
             ))}
           </div>

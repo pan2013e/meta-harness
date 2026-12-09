@@ -1,3 +1,4 @@
+import { Tooltip } from "../common/Tooltip";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, Pencil, Pin, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
@@ -5,7 +6,6 @@ import { reportInAppError } from "../../inAppNotifications";
 import type { EpisodicJob } from "../../types/api";
 import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
-import { Tooltip } from "../common/Tooltip";
 import { confirm } from "../common/confirm";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 
@@ -100,9 +100,7 @@ export function MemoryJobCard({ job, sessionLink, onChanged }: {
       </div>
       {modules.length > 0 && <div className="flex flex-wrap items-center gap-1">
         {modules.slice(0, 6).map((module) => (
-          <Tooltip key={module} text={module} className="min-w-0">
-            <span className="max-w-full truncate rounded-md bg-inset px-1.5 font-mono text-2xs text-ink-soft">{module}</span>
-          </Tooltip>
+          <Tooltip asChild text={module} key={module}><span className="max-w-full truncate rounded-md bg-inset px-1.5 font-mono text-2xs text-ink-soft">{module}</span></Tooltip>
         ))}
         {(modules.length > 6 || paths.length !== modules.length) && (
           <Button size="sm" variant="ghost" aria-expanded={pathsOpen} onClick={() => setPathsOpen(!pathsOpen)}>

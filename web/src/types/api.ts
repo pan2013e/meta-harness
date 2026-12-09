@@ -350,6 +350,8 @@ export interface StorageSummary {
   cache_and_orphans_bytes: number;
   blob_cache_bytes?: number;
   shared_dependency_cache_bytes?: number;
+  shared_dependency_cache_by_tool?: Record<string, number>;
+  shared_dependency_cache_max_gib?: number | null;
   recovered_workspace_bytes?: number;
   workspace_recovery_bytes?: number;
   workspace_recovery_bundles?: { id: string; path: string; bytes: number }[];

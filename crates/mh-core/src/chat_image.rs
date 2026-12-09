@@ -1,10 +1,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 
-pub const MAX_CHAT_IMAGES: usize = 4;
+pub const MAX_CHAT_IMAGES: usize = 12;
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const MAX_ENCODED_IMAGE_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
-pub const MAX_CHAT_ATTACHMENTS: usize = 4;
+pub const MAX_CHAT_ATTACHMENTS: usize = 12;
 pub const MAX_ATTACHMENT_BYTES: usize = 5 * 1024 * 1024;
 pub const MAX_TOTAL_ATTACHMENT_BYTES: usize = 15 * 1024 * 1024;
 pub const MAX_CHAT_REQUEST_BYTES: usize = MAX_CHAT_IMAGES * MAX_ENCODED_IMAGE_BYTES

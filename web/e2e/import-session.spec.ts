@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { openWorkspace, test } from "./fixtures";
 
-test("imports a native history into a new project chat", async ({ page, workspace, hasTouch }) => {
+test("imports a native history into a new project chat", { tag: "@platform" }, async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
   await page.getByRole("button", { name: "New chat options", exact: true }).click();

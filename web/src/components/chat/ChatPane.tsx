@@ -75,7 +75,7 @@ function SessionLoadingSkeleton() {
 function PendingMessage({ message }: { message: NonNullable<ComposerDraft["pending"]> }) {
   return (
     <div className="mx-auto flex w-full max-w-[52rem] shrink-0 flex-col items-end gap-1 px-4 py-2 sm:px-6">
-      <div className="max-h-36 max-w-[90%] overflow-auto rounded-xl border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
+      <div className="max-h-36 max-w-[90%] overflow-auto rounded-lg border border-line bg-elevated px-3.5 py-2 text-sm text-ink">
         {message.content && <p className="whitespace-pre-wrap break-words">{message.content}</p>}
         {message.imageCount > 0 && (
           <p className="text-xs text-ink-muted">{message.imageCount} {message.imageCount === 1 ? "image" : "images"}</p>
@@ -335,7 +335,7 @@ export function ChatPane() {
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-8 sm:px-6">
             <div className="my-auto w-full max-w-[44rem] shrink-0 space-y-6 text-center">
-              <div className="mx-auto w-11 h-11 rounded-2xl bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink shadow-sm">
+              <div className="mx-auto w-11 h-11 rounded-lg bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink shadow-sm">
                 <Layers className="w-5 h-5" />
               </div>
 
@@ -354,7 +354,7 @@ export function ChatPane() {
                   <button
                     type="button"
                     onClick={() => setProjPickerOpen((v) => !v)}
-                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-panel hover:bg-hover border border-line-strong text-xs text-ink transition-colors"
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-md bg-panel hover:bg-hover border border-line-strong text-xs text-ink transition-colors"
                   >
                     <FolderGit2 className="w-3.5 h-3.5 text-brand-ink" />
                     <span className="font-medium">
@@ -362,7 +362,7 @@ export function ChatPane() {
                     </span>
                     {activeProject && (
                       <span
-                        className={`text-2xs font-mono px-1.5 py-0.2 rounded ${
+                        className={`text-2xs font-mono px-1.5 py-0.2 rounded-sm ${
                           activeProject.is_git_repo
                             ? "bg-pos-soft text-pos"
                             : "bg-warn-soft text-warn"
@@ -380,14 +380,14 @@ export function ChatPane() {
                         className="fixed inset-0 z-20"
                         onClick={() => setProjPickerOpen(false)}
                       />
-                      <div className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-64 rounded-xl border border-line-strong bg-panel shadow-2xl p-1 z-30 text-left space-y-0.5">
+                      <div className="absolute left-1/2 -translate-x-1/2 mt-1.5 w-64 rounded-menu border border-line-strong bg-panel shadow-2xl p-1 z-30 text-left space-y-0.5">
                         <button
                           type="button"
                           onClick={() => {
                             setProjPickerOpen(false);
                             void selectProject(null);
                           }}
-                          className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 ${
+                          className={`w-full px-2.5 py-1.5 rounded-md text-xs flex items-center justify-between gap-2 ${
                             activeProjectId === null
                               ? "bg-brand-soft text-ink font-medium"
                               : "hover:bg-hover text-ink-soft"
@@ -406,7 +406,7 @@ export function ChatPane() {
                               setProjPickerOpen(false);
                               void selectProject(p.id);
                             }}
-                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 ${
+                            className={`w-full px-2.5 py-1.5 rounded-md text-xs flex items-center justify-between gap-2 ${
                               p.id === activeProjectId
                                 ? "bg-brand-soft text-ink font-medium"
                                 : "hover:bg-hover text-ink-soft"
@@ -424,7 +424,7 @@ export function ChatPane() {
                             setProjPickerOpen(false);
                             void openProjectWithNativeOrModal();
                           }}
-                          className="w-full px-2.5 py-1.5 rounded-lg text-xs text-brand-ink hover:bg-hover flex items-center gap-2 font-medium border-t border-line mt-1 pt-2"
+                          className="w-full px-2.5 py-1.5 rounded-md text-xs text-brand-ink hover:bg-hover flex items-center gap-2 font-medium border-t border-line mt-1 pt-2"
                         >
                           <FolderOpen className="w-3.5 h-3.5" />
                           <span>Open folder…</span>
@@ -433,7 +433,7 @@ export function ChatPane() {
                           <button type="button" onClick={() => {
                             setProjPickerOpen(false);
                             chatStore.getState().setFolderModalOpen(true, "clone");
-                          }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-brand-ink hover:bg-hover">
+                          }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-brand-ink hover:bg-hover">
                             <GitFork aria-hidden="true" className="h-3.5 w-3.5" /> Clone repository…
                           </button>
                         )}
@@ -446,7 +446,7 @@ export function ChatPane() {
                   <button
                     type="button"
                     onClick={() => void gitInitActiveProject().catch((error: unknown) => chatStore.getState().setError(String(error)))}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-warn-soft hover:bg-warn/20 border border-warn/30 text-xs font-medium text-warn transition-colors"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-warn-soft hover:bg-warn/20 border border-warn/30 text-xs font-medium text-warn transition-colors"
                   >
                     <GitBranch className="w-3.5 h-3.5" />
                     <span>Initialize Git</span>
@@ -464,7 +464,7 @@ export function ChatPane() {
                       onClick={() =>
                         setDraftPreset({ kind: "starter", text: promptText })
                       }
-                      className="rounded-xl border border-line bg-panel/70 hover:bg-hover hover:border-line-strong px-3.5 py-2.5 text-xs text-ink-soft hover:text-ink transition-colors"
+                      className="rounded-md border border-line bg-panel/70 hover:bg-hover hover:border-line-strong px-3.5 py-2.5 text-xs text-ink-soft hover:text-ink transition-colors"
                     >
                       {promptText}
                     </button>
@@ -513,7 +513,7 @@ export function ChatPane() {
             {visibleMessages.length === 0 && !hasOlderMessages ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
                 <MessageSquare className="mb-1 h-6 w-6 text-brand-ink" />
-                  <h3 className="text-base font-semibold">{activeSession.archived_at == null ? "Start a conversation" : "No messages"}</h3>
+                  <h2 className="text-base font-semibold">{activeSession.archived_at == null ? "Start a conversation" : "No messages"}</h2>
               </div>
             ) : (
               <div
@@ -529,7 +529,7 @@ export function ChatPane() {
                       type="button"
                       disabled={loadingOlderMessages}
                       onClick={() => void loadOlderMessages()}
-                      className="rounded-lg border border-line px-3 py-1.5 text-xs text-ink-muted hover:bg-hover"
+                      className="rounded-md border border-line px-3 py-1.5 text-xs text-ink-muted hover:bg-hover"
                     >
                       {loadingOlderMessages ? "Loading…" : "Load earlier messages"}
                     </button>
@@ -541,7 +541,7 @@ export function ChatPane() {
                     <div
                       key={msg.id}
                       data-index={vItem.index}
-                      className={highlightedMessage === msg.id ? "rounded bg-brand-soft/60" : undefined}
+                      className={highlightedMessage === msg.id ? "rounded-sm bg-brand-soft/60" : undefined}
                       ref={virtualizer.measureElement}
                       style={{
                         position: "absolute",
@@ -578,14 +578,14 @@ export function ChatPane() {
 
           {awayFromTail && (
             <button type="button" onClick={() => virtualizer.scrollToEnd()}
-              className="mx-auto my-1 rounded-lg border border-line px-3 py-1 text-xs hover:bg-hover">
+              className="mx-auto my-1 rounded-md border border-line px-3 py-1 text-xs hover:bg-hover">
               Jump to bottom
             </button>
           )}
 
           {hopPaused && (
             <div className="mx-auto mb-2 w-full max-w-[52rem] px-4 sm:px-6">
-              <div className="rounded-xl border border-warn/40 bg-warn-soft px-3.5 py-2.5 flex items-center justify-between text-xs text-warn">
+              <div className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 flex items-center justify-between text-xs text-warn">
                 <span>
                   Switch paused at hop {hopPaused.hops_used}/{hopPaused.max_hops} (pending:{" "}
                   {hopPaused.pending_targets.map((t) => `@${t}`).join(", ")})

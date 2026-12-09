@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { confirm } from "../common/confirm";
 import { DownloadLink } from "../common/FileDownload";
 import { ModalDialog } from "./ModalDialog";
@@ -207,10 +209,10 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
         }
       }}>
         {!onClose && <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line bg-panel/80 px-3 py-1 text-xs">
-          <div title={path} className="flex min-w-0 flex-1 items-center truncate font-mono text-xs">
+          <Tooltip asChild text={path}><div className="flex min-w-0 flex-1 items-center truncate font-mono text-xs">
             {parentPath && <span className="truncate text-ink-muted">{parentPath}/</span>}
             <span className="shrink-0 font-medium text-ink">{filename}</span>
-          </div>
+          </div></Tooltip>
           <div className="flex shrink-0 flex-wrap items-center gap-1">
             {viewToggle}
             {canEdit && !editing && (preview.type === "code" || preview.type === "html") && (
@@ -247,10 +249,10 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
               <Download className="h-3 w-3" />
               <span className="hidden sm:inline">Download</span>
             </DownloadLink>
-            <button type="button" aria-label="Refresh" title="Refresh" className="settings-button h-7 px-2" onClick={refreshPreview} disabled={saving}>
+            <Button variant="plain" type="button" aria-label="Refresh" tooltip="Refresh" className="settings-button h-7 px-2" onClick={refreshPreview} disabled={saving}>
               <RefreshCw className="h-3 w-3" />
               <span className="hidden sm:inline">Refresh</span>
-            </button>
+            </Button>
           </div>
         </div>}
         {saveError && <div role="alert" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 text-xs text-neg">
@@ -275,7 +277,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
           </>}
         </div>}
         {onClose && <header className="flex shrink-0 items-center gap-3 border-b border-line px-4 py-2.5">
-          <h2 id="file-preview-title" className="min-w-0 flex-1 truncate text-sm font-medium" title={path}>{filename}</h2>
+          <Tooltip asChild text={path}><h2 id="file-preview-title" className="min-w-0 flex-1 truncate text-sm font-medium">{filename}</h2></Tooltip>
           {viewToggle}
           <DownloadLink href={url} download={filename} className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover">
             <Download className="h-3.5 w-3.5" /> Download
@@ -317,7 +319,7 @@ export function FilePreview({ sessionId, projectId, path, location, onClose }: {
       </div>
   );
   return onClose ? (
-    <ModalDialog label="File Preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden rounded-lg border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
+    <ModalDialog label="File preview" className="h-[min(84dvh,760px)] max-w-5xl overflow-hidden border border-line-strong bg-panel text-ink shadow-2xl" onClose={onClose}>
       {content}
     </ModalDialog>
   ) : content;

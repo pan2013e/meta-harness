@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { api } from "../../api/client";
 import { reportInAppError } from "../../inAppNotifications";
 import { useChatStore } from "../../store/chatStore";
@@ -112,7 +114,7 @@ export function TurnActivityTimeline({
   const StepChevron = expanded ? ChevronDown : ChevronRight;
 
   return (
-    <div className={`my-1 rounded-xl border border-line bg-elevated/45 overflow-hidden text-xs ${compact && !expanded ? "w-fit" : ""}`}>
+    <div className={`my-1 rounded-lg border border-line bg-elevated/45 overflow-hidden text-xs ${compact && !expanded ? "w-fit" : ""}`}>
       <div className="flex items-stretch">
         <button
           type="button"
@@ -144,16 +146,16 @@ export function TurnActivityTimeline({
           )}
         </button>
         {streaming && activeHandle && (
-          <button
+          <Button variant="plain"
             type="button"
             aria-label={`Stop @${activeHandle}`}
-            title={`Stop @${activeHandle}`}
+            tooltip={`Stop @${activeHandle}`}
             className="m-0.5 mr-1 inline-flex min-h-6 shrink-0 items-center gap-1.5 rounded-md px-2 font-medium text-ink-soft transition-colors hover:bg-neg-soft hover:text-neg focus-visible:outline-2 focus-visible:outline-brand-ink max-sm:min-h-8"
             onClick={() => void api.cancelSession(sessionId, activeHandle).catch(reportInAppError)}
           >
             <Square aria-hidden="true" className="h-2.5 w-2.5 fill-current" />
             Stop
-          </button>
+          </Button>
         )}
       </div>
 
@@ -163,7 +165,7 @@ export function TurnActivityTimeline({
             ? <Terminal aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-ink" />
             : <Sparkles aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand-ink" />}
           <span className="shrink-0 font-medium text-ink-muted">{preview.label}</span>
-          <span className="min-w-0 line-clamp-2 break-words" title={preview.text}>{preview.text}</span>
+          <Tooltip asChild text={preview.text}><span className="min-w-0 line-clamp-2 break-words" >{preview.text}</span></Tooltip>
         </div>
       )}
 

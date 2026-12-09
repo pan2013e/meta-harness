@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-12-09T18:55:50.335Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/31-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "obsidian/32-mobile-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "tokyo-night/31-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "tokyo-night/32-mobile-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "catppuccin/31-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "catppuccin/32-mobile-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "daylight/31-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Review the new base commits before updating the integration worktree."
+    },
+    {
+      "file": "daylight/32-mobile-base-update.png",
+      "title": "Session base update",
+      "category": "Workspace",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Review the new base commits before updating the integration worktree."
+    }
+  ]
+}

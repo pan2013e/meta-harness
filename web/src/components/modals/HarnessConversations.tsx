@@ -110,7 +110,7 @@ export function HarnessConversations({ adapter, name, openInitially = false, sho
       <Button size="sm" icon={HardDrive} aria-label={`Manage ${name} conversations`} onClick={openManager}>Manage</Button>
     </div>
     {open && <ModalDialog label={`${name} conversations and storage`} onClose={() => { setOpen(false); onCloseManager?.(); }}
-      presentation="mobile-sheet" className="flex max-w-3xl flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl max-sm:h-[90dvh]">
+      presentation="mobile-sheet" className="flex max-w-3xl flex-col overflow-hidden border border-line-strong bg-panel shadow-xl max-sm:h-[90dvh]">
       <header className="flex items-center justify-between gap-2 border-b border-line p-4">
         <h2 className="text-lg font-semibold">{name} conversations</h2>
         <div className="dialog-actions"><IconButton icon={X} label="Close" onClick={() => { setOpen(false); onCloseManager?.(); }} /></div>

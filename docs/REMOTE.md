@@ -261,6 +261,14 @@ The idle workspace scan can remove a clean local integration checkout and recrea
 
 Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
+Dependency downloads share a cache per project. **Project defaults → Advanced → Dependency cache sharing** lets you isolate a project's caches per agent or share downloads with other projects that choose the same option. Agent logins and package-manager settings use private paths. Projects should use committed lockfiles and their package manager's locked install mode. Enable sharing for unverified downloads or compiler outputs only across projects and agents you trust to write to the same cache.
+
+The compiler-cache option shares Go's build cache and the ccache directory. Each Rust worker runs its own sccache daemon with a 5 GiB disk limit, because that daemon starts the compiler with the filesystem permissions of its owner. Use copy-on-write seeding to reuse compiled Rust dependencies across workers.
+
+Shared cache totals and a per-tool breakdown are available in **Settings → Storage & Data → Advanced**. Set `server.shared_dependency_cache_max_gib` in the server TOML to change the 20 GiB limit. Idle maintenance evicts the least recently used scopes first and defers work while a worker holds the shared-cache lease. A running build may temporarily take the cache beyond the limit.
+
+Rust build seeds can reuse compiled dependencies across private Cargo homes with a toolchain that includes the [Cargo fingerprint fix](https://github.com/rust-lang/cargo/pull/17556). Set `trim-paths = "all"` in the project's Cargo profile and use that same profile and toolchain in the integration checkout and its member worktrees. Earlier Cargo versions can still reuse the dependency downloads. Each worktree keeps its own live `target/` directory.
+
 ### Enable virtual worktrees in Docker
 
 The Docker image includes `fusermount3`. The host running Docker, or its Linux VM, must expose `/dev/fuse`. Keep your deployment directory, project name, transport, profiles, and site-specific files such as custom mounts. Start with your existing ordered file list, add `compose.fuse.yaml`, and put any file that sets app security options last.

@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e",
   forbidOnly: !!process.env.CI,
-  workers: process.env.CI ? 1 : 2,
+  fullyParallel: true,
+  workers: 2,
   reporter: process.env.GITHUB_ACTIONS ? [["github"], ["list"]] : "list",
   use: {
     locale: "en-US",

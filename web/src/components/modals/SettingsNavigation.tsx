@@ -1,4 +1,4 @@
-import type { Ref } from "react";
+import { useEffect, useState, type Ref } from "react";
 import {
   Bell, CalendarClock, FlaskConical, Github, Globe, HardDrive, Info, KeyRound, Package, Palette,
   Sliders, Sparkles, Terminal, UserPlus, type LucideIcon,
@@ -11,11 +11,11 @@ type SectionItem = readonly [SettingsSection, string, LucideIcon];
 
 const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[] }> = [
   {
-    label: "Workspace",
+    label: "Chats and agents",
     items: [
       ["session", "Session", Sliders],
       ["jobs", "Jobs", CalendarClock],
-      ["harnesses", "Harnesses & Models", Terminal],
+      ["harnesses", "Harnesses & models", Terminal],
       ["personas", "Personas", UserPlus],
       ["skills", "Skills", Sparkles],
     ],
@@ -34,7 +34,7 @@ const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[
     items: [
       ["appearance", "Appearance", Palette],
       ["notifications", "Notifications", Bell],
-      ["storage", "Storage & Data", HardDrive],
+      ["storage", "Storage & data", HardDrive],
       ["about", "About", Info],
       ["experimental", "Experimental", FlaskConical],
     ],
@@ -54,6 +54,16 @@ export function SettingsNavigation({ navRef, remote, section, mobileDetail, onSe
   mobileDetail: boolean;
   onSelect: (section: SettingsSection) => void;
 }) {
+  const [desktop, setDesktop] = useState(() => window.matchMedia?.("(min-width: 640px)").matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.("(min-width: 640px)");
+    if (!query) return;
+    const update = () => setDesktop(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+
   const visibleGroups = sectionGroups.map((group) => ({
     ...group,
     items: group.items.filter(([id]) => remote || (id !== "authentication" && id !== "packages")),
@@ -70,16 +80,17 @@ export function SettingsNavigation({ navRef, remote, section, mobileDetail, onSe
           <div className="settings-group-label">{group.label}</div>
           <div className="flex flex-col gap-1">
             {group.items.map(([id, label, Icon]) => {
-              const active = section === id;
+              const active = desktop && section === id;
               return (
                 <Button
                   key={id}
                   variant="ghost"
-                  aria-pressed={active}
+                  aria-current={active ? "page" : undefined}
+                  data-settings-section={id}
                   onClick={() => onSelect(id)}
                   className={`relative min-h-11 justify-start gap-2 px-2 text-left pointer-coarse:min-h-11 sm:min-h-8 ${
                     active
-                      ? "bg-brand-soft/80 text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-full sm:before:bg-brand"
+                      ? "bg-brand-soft/80 text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-md sm:before:bg-brand"
                       : "text-ink-soft hover:bg-hover hover:text-ink"
                   }`}
                 >

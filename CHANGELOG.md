@@ -2,14 +2,24 @@
 
 ## Unreleased
 
+## 2.2.0
+
 - Report and clean Git-ignored build outputs per managed worktree in Storage & Data.
 - Measure known transcript sizes from separate profiles when the harness omits them.
 
 - Preserve retained private Git stages when deleting a chat, keep resumable checkouts on archive, and expose interrupted Git work in chat actions and Storage & Data.
-- Share download caches across local agent worktrees in a Linux container. Add project isolation, broader opt-in sharing, cache cleanup and copy-on-write seed suggestions.
+- Share dependency downloads across local agent worktrees in a Linux container while keeping package-manager credentials private. Show cache usage by tool and the idle eviction limit in Storage & Data.
+- Preserve timestamps in copy-on-write build seeds. Session deletion reclaims recognized build outputs and preserves other ignored files in a private recovery bundle.
 - Show separate integration and agent-worktree phases for base updates and explain how Project Memory search entries were selected.
 - Add opt-in retention for recorded orphaned harness conversations, lightweight harness counts and direct navigation to advanced settings.
 
+- Clarify quota windows and account details, keep workspace actions available on the Sketchboard tab, and make crowded tabs easier to navigate. Enlarge small controls and improve keyboard access to checklist items.
+- Give Settings more room on desktop. Keep primary controls and network diagnostics visible, and group secondary settings in single-level disclosures that start closed.
+- Give controls, cards, menus and dialogs consistent platform corner radii. Dock larger dialogs at the bottom of narrow iPhone screens.
+- Use in-page tooltips on workspace controls and improve the contrast of primary actions across themes. Show catalog model names and align actions on user and agent messages.
+- Allow up to 12 images and 12 other files per chat message, and show Claude reasoning effort in the composer when the adapter advertises it.
+- Improve composer button labels, avatar contrast, and selected states. Keep session menus compact and clear the previous section highlight on the mobile Settings list.
+- Keep Sketchboard arrows connected to collapsed cards, suppress empty merge notices, and distinguish mobile push network errors from settings errors.
 - Reduce Rust debug artifacts, reuse compiled dependencies in CI, and require sccache for local builds with a capped cache shared across worktrees.
 
 ## 2.1.0

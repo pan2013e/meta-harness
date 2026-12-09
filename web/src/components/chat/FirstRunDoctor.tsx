@@ -35,7 +35,7 @@ export function FirstRunDoctor({ probes, remote, onDismiss }: {
   };
 
   return (
-    <section aria-labelledby={heading} className="overflow-hidden rounded-2xl border border-line bg-panel text-left shadow-sm">
+    <section aria-labelledby={heading} className="overflow-hidden rounded-lg border border-line bg-panel text-left shadow-sm">
       <header className="flex min-h-12 items-center justify-between gap-2 px-3 sm:px-4">
         <h3 id={heading} className="text-sm font-semibold text-ink">First-Run Doctor</h3>
         {onDismiss && <button type="button" onClick={onDismiss}
@@ -72,7 +72,7 @@ export function FirstRunDoctor({ probes, remote, onDismiss }: {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" className="settings-button" onClick={() => useAppStore.getState().setSettingsOpen(true)}>
-                Open Harnesses &amp; Models
+                Open Harnesses &amp; models
               </button>
               <button type="button" className="settings-button" disabled={checking} aria-busy={checking}
                 onClick={() => void recheck()}>
@@ -88,7 +88,7 @@ export function FirstRunDoctor({ probes, remote, onDismiss }: {
             <h4 className="font-semibold text-ink">Workspace</h4>
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" className="settings-button" onClick={() => void useAppStore.getState().openProjectWithNativeOrModal()}>
-                Open Project
+                Open project
               </button>
               <button type="button" className="settings-button" onClick={() => {
                 const workspace = useAppStore.getState();

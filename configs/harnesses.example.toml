@@ -9,7 +9,8 @@
 bind = "127.0.0.1:4410"
 # Non-loopback binds require the isolated Linux remote container (see docs/REMOTE.md), HTTPS, and authentication.
 open_browser_on_start = true
-# Reclaim old shared worker cache contents during idle maintenance. Set to 0 to disable eviction.
+# Shared dependency and compiler cache cap in GiB. Eviction runs when workers are idle.
+# Set to 0 to disable automatic eviction.
 shared_dependency_cache_max_gib = 20
 
 [switch]

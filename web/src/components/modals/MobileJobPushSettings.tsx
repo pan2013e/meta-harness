@@ -93,6 +93,7 @@ export function MobileJobPushSettings() {
       <Switch ariaLabel="Mobile push notifications" checked={enabled} disabled={!available || !state || busy}
         onChange={value => void update(value ? Object.keys(labels) as JobPushEvent[] : null)} />
     </div>
+    <p className="text-xs text-ink-muted">Mobile push notifies you about scheduled jobs only.</p>
     {!available && <p className="text-xs text-ink-muted">Mobile push needs a supported browser over HTTPS. On iPhone, open Meta-Harness from the Home Screen.</p>}
     {!state && available && !error && <LoadingRows label="Loading mobile push settings" rows={4} />}
     {(state || !available || error) && <fieldset disabled={!enabled || busy} className="divide-y divide-line disabled:opacity-50">

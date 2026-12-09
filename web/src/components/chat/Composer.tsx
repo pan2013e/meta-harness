@@ -1,8 +1,9 @@
+import { Button } from "../common/Button";
 import { InlineImage } from "../common/InlineImage";
 import { parseScheduleCommand } from "../../scheduleCommand";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
 import { useShallow } from "zustand/react/shallow";
-import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -31,9 +32,10 @@ import type {
   QuotaSnapshot,
   SessionMember,
 } from "../../types/api";
-import { HarnessAvatar, QuotaSnapshotSummary } from "../common/Badges";
-import { HelpBubble } from "../common/HelpBubble";
+import { HarnessAvatar, QuotaSnapshotSummary, quotaWindowName, quotaWindows } from "../common/Badges";
+import { contextUsageSegments, formatCompactTokens } from "./contextUsage";
 import { Tooltip } from "../common/Tooltip";
+import { modelDisplayName } from "../common/ModelLabel";
 import { APPROVAL_MODES } from "../common/approvalModes";
 import { markdownSketchboardLink } from "../../sketchboardLinks";
 import { selectionRangeWithin } from "../../desktop";
@@ -45,8 +47,11 @@ import {
   type SlashCommandKind,
 } from "./MentionEditor";
 
+const ContextUsagePopover = lazy(() => import("./ContextUsagePopover"));
+
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-const MAX_IMAGES = 4;
+const MAX_IMAGES = 12;
+const MAX_FILES = 12;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 function encodeFile(file: File): Promise<ChatImageInput> {
@@ -164,12 +169,6 @@ function effortRank(value: string): number {
   return index < 0 ? EFFORT_ORDER.length : index;
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
-  return `${tokens}`;
-}
-
 function modelContextWindow(model: string | null | undefined, fallback: number): number {
   return /^gpt-6(?:[.-]|$)/i.test(model ?? "") ? 1_000_000 : fallback;
 }
@@ -178,19 +177,17 @@ function formatPercent(pct: number): string {
   return pct > 0 && pct < 1 ? "<1%" : Math.round(pct) + "%";
 }
 
-function minRemainingQuotaPct(quota: QuotaSnapshot): number | null {
-  const remaining = (quota.windows?.length
-    ? quota.windows.map((window) => window.remaining_pct)
-    : [quota.window_5h_remaining_pct, quota.weekly_remaining_pct]
-  ).filter((value): value is number => value != null && Number.isFinite(value));
-  return remaining.length ? Math.min(...remaining) : null;
-}
-
-function quotaRemaining(quota?: QuotaSnapshot, now = Date.now()): number | null {
+function quotaRemaining(quota?: QuotaSnapshot) {
   if (!quota) return null;
-  if (quota.source === "cooldown429" || (quota.rate_limited_until ?? 0) > now) return 0;
-  const minPct = minRemainingQuotaPct(quota);
-  return minPct !== null ? Math.max(0, Math.min(100, minPct)) : null;
+  if (quota.source === "cooldown429" || (quota.rate_limited_until ?? 0) > Date.now()) {
+    return { pct: 0, window: "Usage paused" };
+  }
+  const limiting = quotaWindows(quota).reduce<{ pct: number; window: string } | null>((lowest, window) => {
+    const pct = window.remaining_pct;
+    return pct != null && Number.isFinite(pct) && (!lowest || pct < lowest.pct)
+      ? { pct, window: quotaWindowName(window.label) } : lowest;
+  }, null);
+  return limiting && { ...limiting, pct: Math.max(0, Math.min(100, limiting.pct)) };
 }
 
 export type ComposerPreset = { kind: "starter"; text: string } | { kind: "quote"; text: string; author: string; sessionId: string };
@@ -323,8 +320,8 @@ export const Composer = memo(function Composer({
     const combined = [...current.images.map(({ file }) => file), ...files];
     const imageFiles = combined.filter((file) => IMAGE_TYPES.includes(file.type));
     const otherFiles = combined.filter((file) => !IMAGE_TYPES.includes(file.type));
-    if (imageFiles.length > MAX_IMAGES || otherFiles.length > 4) {
-      setError("Attach up to four images and four other files.");
+    if (imageFiles.length > MAX_IMAGES || otherFiles.length > MAX_FILES) {
+      setError(`Attach up to ${MAX_IMAGES} images and ${MAX_FILES} other files.`);
       return;
     }
     if (files.some((file) => file.size > MAX_IMAGE_BYTES || (!file.size && IMAGE_TYPES.includes(file.type)))) {
@@ -461,8 +458,8 @@ export const Composer = memo(function Composer({
     if ((q.rate_limited_until ?? 0) > Math.max(quotaClock, Date.now())) {
       return "429";
     }
-    const minPct = minRemainingQuotaPct(q);
-    return minPct !== null ? `${Math.round(minPct)}%` : null;
+    const remaining = quotaRemaining(q);
+    return remaining ? formatPercent(remaining.pct) : null;
   };
 
   const candidates = useMemo(() => {
@@ -471,7 +468,7 @@ export const Composer = memo(function Composer({
       ...availableMembers.map((m) => ({
         handle: m.handle,
         desc: m.display_name,
-        accent: adapters[m.adapter_id]?.accent_color ?? "#6366f1",
+        accent: adapters[m.adapter_id]?.accent_color ?? "var(--mh-brand)",
         pctLabel: memberQuotaLabel(m.adapter_id),
       })),
       ...(orchestrator
@@ -479,7 +476,7 @@ export const Composer = memo(function Composer({
             {
               handle: "orchestrator",
               desc: "Session Orchestrator",
-              accent: "#f59e0b",
+              accent: "var(--mh-warn)",
               pctLabel: null,
             },
           ]
@@ -489,7 +486,7 @@ export const Composer = memo(function Composer({
             {
               handle: "all",
               desc: "All available executors",
-              accent: "#6366f1",
+              accent: "var(--mh-brand)",
               pctLabel: null,
             },
           ]
@@ -593,8 +590,9 @@ export const Composer = memo(function Composer({
       option.category === "reasoning_effort" ||
       ["reasoning_effort", "thought_level", "effort"].includes(option.id)
   );
-  const discoveredEfforts = liveEffort?.choices;
+  const discoveredEfforts = liveEffort?.choices.length ? liveEffort.choices : undefined;
   const defaultEffortChoices = discoveredEfforts ?? targetCatalog?.efforts ?? [];
+  const isClaude = targetAdapterId === "claude" || adapters[targetAdapterId ?? ""]?.quota_provider === "claude_local";
 
   const modelDetailsForTarget = useMemo(() => {
     if (!targetAdapterId) return [];
@@ -622,7 +620,7 @@ export const Composer = memo(function Composer({
       if (model && !merged.has(model)) {
         merged.set(model, {
           value: model,
-          label: model,
+          label: modelDisplayName(model, targetCatalog),
           default_effort: null,
           supported_efforts: discoveredEfforts ?? targetCatalog?.efforts ?? [],
         });
@@ -635,16 +633,25 @@ export const Composer = memo(function Composer({
     targetDefaults?.default_model ?? targetCatalog?.model_details?.find((model) => model.is_default)?.value;
   const selectedModel = selectedSettings.model ?? inheritedModel;
   const modelLabel =
+    (selectedModel === "default" ? targetCatalog?.default_model_label : undefined) ??
     modelDetailsForTarget.find((model) => model.value === selectedModel)?.label ??
-    selectedModel ??
+    (selectedModel ? modelDisplayName(selectedModel, targetCatalog) : targetCatalog?.default_model_label) ??
     "Model";
   const effortsForModel = (model: string | null) => {
     const effectiveModel = model ?? inheritedModel;
-    return modelDetailsForTarget.find((detail) => detail.value === effectiveModel)?.supported_efforts ??
-      defaultEffortChoices;
+    const modelEfforts = modelDetailsForTarget.find((detail) => detail.value === effectiveModel)?.supported_efforts;
+    if (!isClaude) return modelEfforts ?? defaultEffortChoices;
+    // An empty per-model list in Claude's catalog means only the default model
+    // was probed. Use the active session's choices when available.
+    const isActiveModel = effectiveModel === inheritedModel;
+    if (isActiveModel && discoveredEfforts) return discoveredEfforts;
+    if (modelEfforts?.length) return modelEfforts;
+    return targetCatalog?.efforts.length ? targetCatalog.efforts : defaultEffortChoices;
   };
   const effortChoices = openModelDraft
-    ? [...effortsForModel(openModelDraft.model)].sort((left, right) => effortRank(left.value) - effortRank(right.value))
+    ? effortsForModel(openModelDraft.model)
+        .filter((choice) => choice.value !== "default")
+        .sort((left, right) => effortRank(left.value) - effortRank(right.value))
     : [];
   const draftModel = openModelDraft?.model ?? inheritedModel;
   const defaultEffortChoicesInOrder = [
@@ -771,8 +778,17 @@ export const Composer = memo(function Composer({
   const remainingContext = Math.max(0, 100 - (contextTotalWithDraft / contextWindow) * 100);
   const contextLeft = formatPercent(Math.floor(remainingContext));
   const quotaIds = [...new Set(recipients.map((member) => member.adapter_id))];
-  const reportedRemaining = quotaIds.map((id) => quotaRemaining(quotas[id])).filter((value): value is number => value !== null);
-  const remainingQuota = reportedRemaining.length ? Math.min(...reportedRemaining) : null;
+  const limitingQuota = quotaIds.reduce<{ pct: number; window: string; name: string } | null>((lowest, id) => {
+    const remaining = quotaRemaining(quotas[id]);
+    return remaining && (!lowest || remaining.pct < lowest.pct)
+      ? { ...remaining, name: adapters[id]?.display_name ?? id } : lowest;
+  }, null);
+  const remainingQuota = limitingQuota?.pct ?? null;
+  const quotaLabel = remainingQuota === null ? "Quota —" : `Quota ${formatPercent(remainingQuota)} left`;
+  const quotaHint = limitingQuota
+    ? `${limitingQuota.name} · ${limitingQuota.window} · ${formatPercent(limitingQuota.pct)} left`
+    : "Quota unavailable";
+
 
   const handleSend = async () => {
     if (!canSend) return;
@@ -963,7 +979,7 @@ export const Composer = memo(function Composer({
               Route target<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
             {candidates.map((c, idx) => (
-              <button
+              <Button variant="plain"
                 key={c.handle}
                 type="button"
                 data-active={idx === selectedIdx}
@@ -984,12 +1000,12 @@ export const Composer = memo(function Composer({
                 <span className="flex items-center gap-1.5 text-xs text-ink-muted shrink-0">
                   <span className="truncate max-w-[100px]">{c.desc}</span>
                   {c.pctLabel && (
-                    <span className="px-1.5 py-0.2 rounded bg-inset border border-line font-mono text-2xs">
+                    <span className="px-1.5 py-0.2 rounded-sm bg-inset border border-line font-mono text-2xs">
                       {c.pctLabel}
                     </span>
                   )}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
@@ -1000,7 +1016,7 @@ export const Composer = memo(function Composer({
               Commands &amp; Skills<span className="max-sm:hidden"> (Tab / Enter)</span>
             </div>
             {slashCandidates.map((item, idx) => (
-              <button
+              <Button variant="plain"
                 key={item.command}
                 type="button"
                 data-active={idx === selectedIdx}
@@ -1013,7 +1029,7 @@ export const Composer = memo(function Composer({
                 }`}
               >
                 <span
-                  className={`font-mono font-semibold px-1.5 py-0.2 rounded shrink-0 ${
+                  className={`font-mono font-semibold px-1.5 py-0.2 rounded-sm shrink-0 ${
                     item.kind === "workflow"
                       ? "bg-pos-soft text-pos"
                       : item.kind === "skill"
@@ -1024,7 +1040,7 @@ export const Composer = memo(function Composer({
                   /{item.command}
                 </span>
                 <span className="text-xs text-ink-muted truncate">{item.desc}</span>
-              </button>
+              </Button>
             ))}
           </div>
         )}
@@ -1033,19 +1049,19 @@ export const Composer = memo(function Composer({
           {quotes.length > 0 && (
             <section aria-label="Quoted excerpts" className="max-h-40 space-y-1.5 overflow-y-auto">
               {quotes.map((quote, index) => quote.href ? (
-                <span key={quote.id} className="mr-1 inline-flex max-w-full items-center gap-1 rounded-full bg-brand-soft px-2 py-1 text-xs text-brand-ink">
+                <span key={quote.id} className="mr-1 inline-flex max-w-full items-center gap-1 rounded-md bg-brand-soft px-2 py-1 text-xs text-brand-ink">
                   <Quote aria-hidden="true" className="h-3 w-3 shrink-0" /><span className="truncate">{quote.text}</span>
-                  <button type="button" aria-label={`Remove Sketchboard quote ${quote.text}`} disabled={sending}
+                  <Button variant="plain" type="button" aria-label={`Remove Sketchboard quote ${quote.text}`} disabled={sending}
                     onClick={() => updateComposerDraft(draftKey, (draft) => ({ quotes: draft.quotes.filter((item) => item.id !== quote.id) }))}>
                     <X className="h-3 w-3" />
-                  </button>
+                  </Button>
                 </span>
               ) : (
                 <figure key={quote.id} className="min-w-0 rounded-md border border-l-2 border-line border-l-brand/65 bg-elevated/60 px-3 py-2">
                   <figcaption className="flex items-center gap-1.5 text-xs font-semibold text-ink-soft">
                     <Quote aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
                     <span className="min-w-0 flex-1 truncate">Quoted from {quote.author === "You" ? "you" : quote.author}</span>
-                    <button type="button" aria-label={`Remove quote ${index + 1} from ${quote.author}`} title="Remove quote"
+                    <Button variant="plain" type="button" aria-label={`Remove quote ${index + 1} from ${quote.author}`} tooltip="Remove quote"
                       disabled={sending}
                       className="shrink-0 rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
                       onClick={() => {
@@ -1053,7 +1069,7 @@ export const Composer = memo(function Composer({
                         editorRef.current?.focus();
                       }}>
                       <X aria-hidden="true" className="h-3.5 w-3.5" />
-                    </button>
+                    </Button>
                   </figcaption>
                   <blockquote className="whitespace-pre-wrap text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">{quote.text}</blockquote>
                 </figure>
@@ -1061,7 +1077,7 @@ export const Composer = memo(function Composer({
             </section>
           )}
           {fileQuery !== null && fileHints.length > 0 && <div className="max-h-36 overflow-y-auto rounded-menu border border-line bg-elevated p-1" aria-label="Workspace file suggestions">
-            {fileHints.map((path) => <button key={path} type="button" className="block w-full truncate rounded px-2 py-1 text-left font-mono text-xs hover:bg-hover"
+            {fileHints.map((path) => <Button variant="plain" key={path} type="button" className="block w-full truncate rounded-md px-2 py-1 text-left font-mono text-xs hover:bg-hover"
               onClick={() => {
                 if (!fileMatch) return;
                 const label = path.replace(/[\[\]]/g, "");
@@ -1070,7 +1086,7 @@ export const Composer = memo(function Composer({
                 const prefix = text.slice(0, (fileMatch.index ?? 0) + (fileMatch[0].startsWith("@") ? 0 : 1));
                 setText(`${prefix}[${label}](${href}) `);
                 setFileHints([]);
-              }}>{path}</button>)}
+              }}>{path}</Button>)}
           </div>}
           <MentionEditor
             ref={editorRef}
@@ -1170,15 +1186,15 @@ export const Composer = memo(function Composer({
                     images={images.filter(item => IMAGE_TYPES.includes(item.file.type)).map((item, position) => ({
                       src: item.url, name: item.file.name || `Image ${position + 1}`, bytes: item.file.size,
                     }))} className="h-16 w-20 rounded-md object-contain" />
-                    : <span className="block max-w-52 truncate px-2 py-2 pr-7 text-xs" title={file.name}>{file.name}</span>}
-                  <button type="button" aria-label={IMAGE_TYPES.includes(file.type) ? `Remove image ${index + 1}` : `Remove ${file.name}`} disabled={sending}
-                    className="absolute right-0.5 top-0.5 rounded bg-app/90 p-1 text-ink hover:bg-hover"
+                    : <Tooltip asChild text={file.name}><span className="block max-w-52 truncate px-2 py-2 pr-7 text-xs" >{file.name}</span></Tooltip>}
+                  <Button variant="plain" type="button" aria-label={IMAGE_TYPES.includes(file.type) ? `Remove image ${index + 1}` : `Remove ${file.name}`} disabled={sending}
+                    className="absolute right-0.5 top-0.5 rounded-md bg-app/90 p-1 text-ink hover:bg-hover"
                     onClick={() => {
                       URL.revokeObjectURL(url);
                       updateComposerDraft(draftKey, (draft) => ({ images: draft.images.filter((image) => image.url !== url) }));
                     }}>
                     <X className="h-3 w-3" />
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -1188,13 +1204,12 @@ export const Composer = memo(function Composer({
             <div className="composer-routing flex min-w-0 max-w-full flex-wrap items-center gap-1.5 whitespace-nowrap text-xs">
               {(availableMembers.length > 0 || (sideChat && sideChatAgent && sideChatAgent.choices.length > 0)) && (
                 <div className="@min-[48rem]:relative">
-                  <button
+                  <Button variant="plain"
                     ref={modelButtonRef}
                     type="button"
-                    aria-label="Model and reasoning effort"
                     aria-expanded={Boolean(openMenu)}
                     data-agent={sideChat ? sideChatAgent?.currentHandle : undefined}
-                    title={
+                    tooltip={
                       needsIntent
                         ? "The orchestrator will resolve the recipients on send"
                         : recipients.length > 1
@@ -1210,9 +1225,9 @@ export const Composer = memo(function Composer({
                         setModelMenu({ route, tab: 0, edits: {} });
                       }
                     }}
-                    className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-line bg-elevated px-2 text-ink-soft transition-colors hover:border-line-strong hover:bg-hover hover:text-ink disabled:opacity-65"
+                    className="composer-model-trigger inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border border-line bg-elevated px-2 text-ink-soft transition-colors hover:border-line-strong hover:bg-hover hover:text-ink disabled:opacity-65"
                   >
-                    <Cpu className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
+                    <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
                     <span className="max-w-44 truncate font-medium">
                       {needsIntent
                         ? "Auto route"
@@ -1227,8 +1242,9 @@ export const Composer = memo(function Composer({
                         · {selectedEffortLabel}
                       </span>
                     )}
-                    <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" />
-                  </button>
+                    <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0 text-ink-muted" />
+                    <span className="sr-only">, model and reasoning effort</span>
+                  </Button>
 
                   {openMenu && (recipient || (sideChat && sideChatAgent && sideChatAgent.choices.length > 0)) && (
                     <>
@@ -1258,7 +1274,7 @@ export const Composer = memo(function Composer({
                               {sideChatAgent.choices.map((member) => {
                                 const active = member.handle === sideChatAgent.currentHandle;
                                 return (
-                                  <button
+                                  <Button variant="plain"
                                     key={member.handle}
                                     type="button"
                                     aria-pressed={active}
@@ -1272,7 +1288,7 @@ export const Composer = memo(function Composer({
                                   >
                                     <span>@{member.handle}</span>
                                     {active && <Check className="h-3 w-3 shrink-0" />}
-                                  </button>
+                                  </Button>
                                 );
                               })}
                             </div>
@@ -1308,7 +1324,7 @@ export const Composer = memo(function Composer({
                             }}
                           >
                             {recipients.map((member, index) => (
-                              <button
+                              <Button variant="plain"
                                 key={member.handle}
                                 type="button"
                                 role="tab"
@@ -1322,7 +1338,7 @@ export const Composer = memo(function Composer({
                                   : "text-ink-soft hover:bg-hover"}`}
                               >
                                 @{member.handle}
-                              </button>
+                              </Button>
                             ))}
                           </div>
                         )}
@@ -1339,7 +1355,7 @@ export const Composer = memo(function Composer({
                                 {[{ value: null, label: "Default" }, ...modelDetailsForTarget].map((option) => {
                                   const active = openModelDraft.model === option.value;
                                   return (
-                                    <button
+                                    <Button variant="plain"
                                       key={option.value ?? ""}
                                       type="button"
                                       aria-pressed={active}
@@ -1352,9 +1368,9 @@ export const Composer = memo(function Composer({
                                       className={"flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors " +
                                         (active ? "bg-brand-soft font-medium text-ink" : "text-ink-soft hover:bg-hover")}
                                     >
-                                      <span className="truncate" title={option.label}>{option.label}</span>
+                                      <Tooltip asChild text={option.label}><span className="truncate" >{option.label}</span></Tooltip>
                                       {active && <Check className="h-3.5 w-3.5 shrink-0 text-brand-ink" />}
-                                    </button>
+                                    </Button>
                                   );
                                 })}
                               </div>
@@ -1376,13 +1392,13 @@ export const Composer = memo(function Composer({
                                       ...openModelDraft,
                                       effort: effortChoices[event.currentTarget.valueAsNumber - 1]?.value ?? null,
                                     })}
-                                    className="mt-1.5 block h-5 w-full cursor-pointer rounded accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
+                                    className="mt-1.5 block h-5 w-full cursor-pointer rounded-md accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink"
                                   />
                                   {openModelDraft.effort && (
-                                    <button type="button" className="text-2xs text-ink-muted hover:text-brand-ink"
+                                    <Button variant="plain" type="button" className="text-2xs text-ink-muted hover:text-brand-ink"
                                       onClick={() => editModelSettings({ ...openModelDraft, effort: null })}>
                                       Reset to default
-                                    </button>
+                                    </Button>
                                   )}
                                 </div>
                               )}
@@ -1392,13 +1408,13 @@ export const Composer = memo(function Composer({
                           </>
                         )}
                         <div className="flex justify-end border-t border-line px-3 py-2">
-                          <button
+                          <Button variant="plain"
                             type="button"
                             onClick={applyModelSettings}
                             className="rounded-md bg-brand-soft px-3 py-1.5 font-medium text-brand-ink hover:bg-hover"
                           >
                             Done
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     </>
@@ -1406,34 +1422,34 @@ export const Composer = memo(function Composer({
                 </div>
               )}
 
-              <button type="button" className="composer-options hidden" aria-label="Composer options" aria-haspopup="menu"
+              <Button variant="plain" type="button" className="composer-options hidden" aria-label="Composer options" aria-haspopup="menu"
                 onClick={event => {
                   closeAllMenus();
                   const anchor = event.currentTarget;
                   const rect = anchor.getBoundingClientRect();
                   options.openMenu({ anchor, x: rect.left, y: rect.top }, [
                     ...(sideChat ? [] : [{ label: "Approval · " + approval.label, icon: approval.Icon, action: () => setPermOpen(true) }]),
-                    ...(quotaIds.length ? [{ label: remainingQuota === null ? "Plan usage unavailable" : `Plan ${formatPercent(remainingQuota)} left`, icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
+                    ...(quotaIds.length ? [{ label: remainingQuota === null ? "Quota unavailable" : quotaLabel, icon: CircleGauge, action: () => setQuotaOpen(true) }] : []),
                     ...(activeContextBreakdown ? [{ label: `Context ${contextLeft} left · ${formatCompactTokens(contextTotalWithDraft)} used`, icon: Gauge, action: () => setContextOpen(true) }] : []),
                   ]);
-                }}><SlidersHorizontal size={17} /></button>
+                }}><SlidersHorizontal size={17} /></Button>
 
               {/* Permissions Selector Pill */}
               {sideChat && (
-                <span
-                  title="Read-only workspace"
+                <Tooltip asChild text="Read-only workspace"><span
+
                   className="inline-flex h-7 shrink-0 items-center rounded-md border border-line bg-inset px-2 text-xs font-medium text-ink-muted"
                 >
                   Read-only
-                </span>
+                </span></Tooltip>
               )}
               <div className="composer-secondary @min-[48rem]:relative">
-                <button
+                <Button variant="plain"
                   type="button"
                   hidden={sideChat}
-                  aria-label="Permission policy"
+                  aria-label={`${approval.label}, permission policy`}
                   aria-expanded={permOpen}
-                  title={approval.label + " approval"}
+                  tooltip={approval.label + " approval"}
                   onClick={() => {
                     const next = !permOpen;
                     closeAllMenus();
@@ -1444,7 +1460,7 @@ export const Composer = memo(function Composer({
                   <approval.Icon aria-hidden="true" className={`w-3 h-3 shrink-0 ${approval.color}`} />
                   <span className="hidden sm:inline">{approval.label}</span>
                   <ChevronDown className="w-3 h-3 text-ink-muted shrink-0" />
-                </button>
+                </Button>
 
                 {permOpen && (
                   <>
@@ -1454,10 +1470,10 @@ export const Composer = memo(function Composer({
                     />
                     <div className="absolute bottom-full left-0 mb-1.5 w-60 max-w-full rounded-menu border border-line-strong bg-panel shadow-xl p-1 z-30 space-y-0.5 text-xs whitespace-normal @min-[48rem]:max-w-none">
                       <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
-                        Approval Mode
+                        Approval mode
                       </div>
                       {APPROVAL_MODES.map(({ value, label, description, Icon, color }) => (
-                        <button
+                        <Button variant="plain"
                           key={value}
                           type="button"
                           disabled={Boolean(sessionLoading || workspaceLoadError)}
@@ -1478,7 +1494,7 @@ export const Composer = memo(function Composer({
                             )}
                           </div>
                           <div className="text-xs text-ink-muted">{description}</div>
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   </>
@@ -1487,26 +1503,26 @@ export const Composer = memo(function Composer({
 
             </div>
 
-            <div className="composer-actions ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 whitespace-nowrap">
+            <div className="composer-actions ml-auto flex max-w-full items-center justify-end gap-2 whitespace-nowrap sm:@max-[44rem]:w-full sm:@max-[44rem]:justify-start">
               {quotaIds.length > 0 && (
                 <div className="composer-secondary @min-[48rem]:relative">
-                  <Tooltip className="composer-meter" text="Subscription plan remaining for the active harnesses">
-                  <button
+                  <Tooltip className="composer-meter" text={quotaHint}>
+                  <Button variant="plain"
                     type="button"
-                    aria-label={remainingQuota === null ? "Subscription usage" : `Subscription usage: ${formatPercent(remainingQuota)} remaining`}
+                    aria-label={`${quotaLabel}, subscription usage`}
                     aria-expanded={quotaOpen}
                     onClick={() => {
                       const next = !quotaOpen;
                       closeAllMenus();
                       setQuotaOpen(next);
                     }}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-xs text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 text-xs tabular-nums text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
                   >
                     {remainingQuota === null
                       ? <CircleGauge className="h-[15px] w-[15px]" />
                       : <ContextRing pct={remainingQuota} />}
-                    <span>{remainingQuota === null ? "Plan —" : `Plan ${formatPercent(remainingQuota)} left`}</span>
-                  </button>
+                    <span>{quotaLabel}</span>
+                  </Button>
                   </Tooltip>
                   {quotaOpen && (
                     <>
@@ -1530,20 +1546,19 @@ export const Composer = memo(function Composer({
               {activeContextBreakdown && (
                 <div className="composer-secondary @min-[48rem]:relative">
                   <Tooltip className="composer-meter" text="Space left in the model’s context window">
-                  <button
+                  <Button variant="plain"
                     type="button"
-                    aria-label="Context usage"
                     aria-expanded={contextOpen}
                     onClick={() => {
                       const next = !contextOpen;
                       closeAllMenus();
                       setContextOpen(next);
                     }}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 font-mono text-xs text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-elevated px-2 text-xs tabular-nums text-ink-muted transition-colors hover:border-line-strong hover:bg-hover hover:text-ink"
                   >
                     <ContextRing pct={remainingContext} />
                     <span>Context {contextLeft} left · {formatCompactTokens(contextTotalWithDraft)} used</span>
-                  </button>
+                  </Button>
                   </Tooltip>
 
                   {contextOpen && (
@@ -1552,94 +1567,65 @@ export const Composer = memo(function Composer({
                         className="fixed inset-0 z-20"
                         onClick={() => setContextOpen(false)}
                       />
-                      <div className="absolute bottom-full right-0 mb-2 w-80 max-w-full rounded-menu border border-line-strong bg-panel shadow-xl p-3.5 z-30 space-y-3 text-xs whitespace-normal @min-[48rem]:max-w-none">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 font-semibold text-ink">
-                            <Gauge className="w-3.5 h-3.5 text-brand-ink" />
-                            <span>Context usage</span>
-                            <HelpBubble topic="Context usage">
-                              <p>{reportedUsage ? "Category estimates use visible context. The harness reports the total and window." : "The context usage and model window are estimates."}</p>
-                              {reportedUsage && contextTotalWithDraft < estimatedContextTotal && (
-                                <p>The estimates exceed the reported usage. The bar is scaled to the reported total.</p>
-                              )}
-                            </HelpBubble>
-                          </div>
-                          <span className="font-mono text-xs text-ink-muted">
-                            {formatCompactTokens(reportedUsage ? activeContextBreakdown.used_tokens : contextTotalWithDraft)} /{" "}
-                            {formatCompactTokens(contextWindow)}
-                          </span>
-                        </div>
-
-                        {contextMembersList.length > 1 && (
-                          <div className="flex flex-wrap gap-1">
-                            {contextMembersList.map((m) => (
-                              <button
-                                key={m.handle}
-                                type="button"
-                                onClick={() => setContextMemberHandle(m.handle)}
-                                className={`px-2 py-0.5 rounded-md font-mono text-xs border ${
-                                  activeContextBreakdown.handle === m.handle
-                                    ? "bg-brand-soft border-brand/40 text-brand-ink"
-                                    : "bg-inset border-line text-ink-muted hover:text-ink"
-                                }`}
-                              >
-                                @{m.handle}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-
-                        <ContextBreakdownBar
-                          segments={contextSegments}
+                      <Suspense fallback={null}>
+                        <ContextUsagePopover
+                          activeContextBreakdown={activeContextBreakdown}
+                          contextMembersList={contextMembersList}
+                          setContextMemberHandle={setContextMemberHandle}
                           contextWindow={contextWindow}
-                          reportedTotal={reportedUsage ? contextTotalWithDraft : undefined}
+                          contextTotalWithDraft={contextTotalWithDraft}
+                          estimatedContextTotal={estimatedContextTotal}
+                          reportedUsage={reportedUsage}
+                          contextSegments={contextSegments}
                         />
-                      </div>
+                      </Suspense>
                     </>
                   )}
                 </div>
               )}
 
+              <div className="composer-send-actions ml-auto flex shrink-0 items-center gap-2">
               {anyActive && (
-                <button
+                <Button variant="plain"
                   type="button"
                   onClick={() => void stopAll()}
                   className="inline-flex h-7 items-center gap-1.5 rounded-md bg-neg-soft px-2.5 text-xs font-medium text-neg transition-colors hover:bg-neg/20"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   <span className="max-sm:sr-only">Stop</span>
-                </button>
+                </Button>
               )}
-              <button
+              <Button variant="plain"
                 type="button"
-                title="Attach images or files"
+                tooltip="Attach images or files"
                 aria-label="Attach images or files"
-                disabled={sending || images.length >= 8}
+                disabled={sending || (images.length >= MAX_IMAGES + MAX_FILES)}
                 onClick={() => imageInput.current?.click()}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40"
               >
                 <Paperclip className="h-4 w-4" />
-              </button>
+              </Button>
               <input type="file" hidden multiple ref={imageInput}
                 onChange={(event) => {
                   addFiles(Array.from(event.currentTarget.files ?? []));
                   event.currentTarget.value = "";
                 }} />
-              <button
+              <Button variant="plain"
                 type="button"
                 aria-label="Send"
                 aria-busy={sending || undefined}
-                title="Send message"
+                tooltip="Send message"
                 disabled={!canSend}
                 onClick={() => void handleSend()}
-                className="composer-send-btn inline-flex h-7 items-center gap-1.5 rounded-md bg-brand px-3 text-xs font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-40 max-sm:gap-0 max-sm:px-0"
+                className="composer-send-btn inline-flex h-7 items-center gap-1.5 rounded-md bg-brand px-3 text-xs font-medium text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-40 max-sm:gap-0 max-sm:px-0"
               >
                 {sending ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 motion-safe:animate-spin" /> : <Send aria-hidden="true" className="h-3.5 w-3.5" />}
                 <span className="max-sm:hidden">{sending ? "Sending…" : "Send"}</span>
-                <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 text-2xs opacity-80 font-mono">
+                <kbd className="hidden sm:pointer-fine:inline-flex items-center gap-0.5 rounded-sm text-2xs opacity-80 font-mono">
                   <CornerDownLeft className="w-2.5 h-2.5" />
                 </kbd>
-              </button>
+              </Button>
+              </div>
             </div>
           </div>
         </div>
@@ -1678,89 +1664,5 @@ function ContextRing({ pct }: { pct: number }) {
         transform="rotate(-90 8 8)"
       />
     </svg>
-  );
-}
-
-function contextUsageSegments(breakdown: MemberContextBreakdown, draftTokens: number) {
-  const segments = [
-    {
-      label: "System & Persona",
-      tokens: breakdown.system_and_persona_tokens,
-      color: "bg-brand",
-    },
-    {
-      label: "Memory & Telemetry",
-      tokens: breakdown.memory_and_telemetry_tokens,
-      color: "bg-warn",
-    },
-    {
-      label: "Chat History",
-      tokens: breakdown.chat_history_tokens,
-      color: "bg-pos",
-    },
-    {
-      label: "Tool & Turn Output",
-      tokens: breakdown.agent_and_tool_tokens,
-      color: "bg-skill",
-    },
-  ];
-  if (breakdown.meta_harness_tokens) {
-    segments.splice(1, 0, { label: "Meta-Harness", tokens: breakdown.meta_harness_tokens, color: "bg-ink-muted" });
-  }
-  if (breakdown.is_exact) {
-    const remaining = breakdown.used_tokens - segments.reduce((sum, segment) => sum + segment.tokens, 0);
-    if (remaining > 0) segments.push({ label: "Unattributed harness context", tokens: remaining, color: "bg-ink-muted" });
-  }
-  if (draftTokens > 0) {
-    segments.push({ label: "Draft (estimated)", tokens: draftTokens, color: "bg-fuchsia-500" });
-  }
-  return segments;
-}
-
-function ContextBreakdownBar({
-  segments,
-  contextWindow,
-  reportedTotal,
-}: {
-  segments: ReturnType<typeof contextUsageSegments>;
-  contextWindow: number;
-  reportedTotal?: number;
-}) {
-  const estimatedTotal = segments.reduce((sum, segment) => sum + segment.tokens, 0);
-  const chartTotal = Math.min(estimatedTotal, reportedTotal ?? estimatedTotal);
-  const denom = Math.max(contextWindow, chartTotal, 1);
-  const scale = estimatedTotal ? chartTotal / estimatedTotal : 0;
-
-  return (
-    <div className="space-y-2.5">
-      <div className="h-2 w-full rounded-full bg-inset overflow-hidden border border-line flex">
-        {segments.map((s) => {
-          const widthPct = (s.tokens * scale / denom) * 100;
-          if (widthPct <= 0) return null;
-          return (
-            <div
-              key={s.label}
-              className={`h-full ${s.color}`}
-              style={{ width: `${widthPct}%` }}
-              title={`${s.label}: ${s.tokens} tokens`}
-            />
-          );
-        })}
-      </div>
-
-      <div className="space-y-1 text-xs">
-        {segments.map((s) => (
-          <div key={s.label} className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2 text-ink-soft">
-              <span className={`w-2 h-2 rounded-xs ${s.color}`} />
-              <span>{s.label}</span>
-            </span>
-            <span className="font-mono text-ink-muted">
-              {formatCompactTokens(s.tokens)}
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }

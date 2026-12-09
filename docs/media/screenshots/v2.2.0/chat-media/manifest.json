@@ -1,0 +1,140 @@
+{
+  "generatedAt": "2026-12-09T18:56:29.100Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/47-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "obsidian/49-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "obsidian/48-mobile-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "obsidian/50-mobile-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "tokyo-night/47-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "tokyo-night/49-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "tokyo-night/48-mobile-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "tokyo-night/50-mobile-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "catppuccin/47-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "catppuccin/49-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "catppuccin/48-mobile-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "catppuccin/50-mobile-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "daylight/47-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "daylight/49-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    },
+    {
+      "file": "daylight/48-mobile-link-actions.png",
+      "title": "Chat link actions",
+      "category": "Chat & Files",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Open the link or copy its address or text."
+    },
+    {
+      "file": "daylight/50-mobile-image-viewer.png",
+      "title": "Chat image viewer",
+      "category": "Chat & Files",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Full-resolution attachment preview with zoom, fit, copy, and download."
+    }
+  ]
+}

@@ -17,11 +17,11 @@ export function PostMergeCheckCard({ message, currentCommit }: { message: ChatMe
       setFix("idle");
     }
   };
-  return <aside className="mx-auto my-2 max-w-[50rem] space-y-2 rounded-xl border border-neg/25 bg-neg-soft p-3 text-xs">
+  return <aside className="mx-auto my-2 max-w-[50rem] space-y-2 rounded-lg border border-neg/25 bg-neg-soft p-3 text-xs">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="select-text font-semibold text-neg">{message.content}</p>
       {typeof commit === "string" && currentCommit === commit && <button type="button"
-        className="rounded-lg border border-line bg-panel px-3 py-1.5 font-medium text-ink disabled:opacity-60"
+        className="rounded-md border border-line bg-panel px-3 py-1.5 font-medium text-ink disabled:opacity-60"
         disabled={fix !== "idle"} onClick={() => void request()}>
         {fix === "requested" ? "Fix requested" : fix === "requesting" ? "Requesting fix…" : "Fix"}
       </button>}

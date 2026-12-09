@@ -315,10 +315,11 @@ export interface PackageStatus {
 }
 
 export const api = {
+  sendJobPushTest: () => apiFetch<{ sent: boolean }>("/api/job-push/test", { method: "POST" }),
   jobPushStatus: (signal?: AbortSignal) =>
-    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null }>("/api/job-push", { signal }),
+    apiFetch<{ public_key: string; events: import("../types/api").JobPushEvent[] | null; added_at?: number | null; any_devices?: boolean }>("/api/job-push", { signal }),
   saveJobPush: (subscription: PushSubscriptionJSON, events: import("../types/api").JobPushEvent[]) =>
-    apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
+    apiFetch<{ enabled: boolean; added_at?: number | null }>("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
 
   suggestedProjectFacts: (project: string, signal?: AbortSignal) =>

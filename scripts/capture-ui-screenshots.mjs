@@ -346,6 +346,49 @@ async function captureChatSurfaces(browser, baseUrl, workspace, theme, take, inc
   }
 }
 
+async function captureNotifications(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => {
+        localStorage.setItem("mh_theme", value);
+        Object.defineProperty(window, "Notification", { value: class { static permission = "granted"; }, configurable: true });
+        Object.defineProperty(window, "PushManager", { value: class {}, configurable: true });
+      }, theme);
+      await context.route("**/api/settings/notifications", route => route.fulfill({ json: {
+        enabled: true, approval_requests: true, turn_completions: true,
+      } }));
+      await context.route("**/api/job-push", route => route.fulfill({ json: {
+        public_key: "fixture", events: ["needs_review", "needs_approval", "failed"], any_devices: true,
+        added_at: Math.floor(new Date("2026-12-08T12:00:00Z").getTime() / 1000),
+      } }));
+      await context.route("**/api/auth/status*", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        await route.fulfill({ response, json: { ...body, remote: true } });
+      });
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Notifications", exact: true }).click();
+      await page.getByRole("region", { name: "This browser" }).waitFor();
+      await page.getByRole("switch", { name: "Mobile push notifications", checked: true }).waitFor();
+      await take(page, mobile ? "46-mobile-notifications.png" : "45-notifications.png", "Notification settings", "Settings",
+        mobile ? "390×844" : "1440×900", "Separate alert settings, status, and test actions for each channel.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function seedWorkspace(baseUrl, projectPath) {
   const starterDir = join(dirname(projectPath), "starter-app");
   mkdirSync(join(starterDir, "src"), { recursive: true });
@@ -493,7 +536,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   const shots = [];
   const take = async (page, filename, title, category, viewport, description) => {
     const target = join(themeDir, filename);
-    await page.screenshot({ path: target });
+    await page.screenshot({ path: target, animations: "disabled" });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
   };
   if (process.env.MH_SCREENSHOT_BASE_UPDATE) {
@@ -514,6 +557,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   }
   if (process.env.MH_SCREENSHOT_CHAT_SURFACES) {
     await captureChatSurfaces(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_NOTIFICATIONS) {
+    await captureNotifications(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
   }
 

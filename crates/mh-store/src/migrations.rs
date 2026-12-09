@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 37;
+pub const LATEST_SCHEMA_VERSION: i64 = 38;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -830,6 +830,14 @@ pub(crate) fn apply_migrations_through(
              );
              CREATE INDEX suggested_project_facts_project ON suggested_project_facts(project_id, created_at DESC);
              INSERT INTO schema_migrations (version) VALUES (37);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 38 && latest_version >= 38 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE notification_preferences ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1;
+             INSERT INTO schema_migrations(version) VALUES (38);
              COMMIT;",
         )?;
     }

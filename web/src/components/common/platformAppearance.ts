@@ -13,3 +13,12 @@ export function appearancePlatform(navigator: PlatformNavigator): AppearancePlat
   if (/Macintosh|MacIntel|macOS|Mac OS/i.test(identity)) return "macos";
   if (/Linux|X11/i.test(identity)) return "linux";
 }
+
+export function notificationDeviceLabel() {
+  const ua = navigator.userAgent;
+  const platform = appearancePlatform(navigator);
+  const browser = /Edg(e|A|iOS)?\//.test(ua) ? "Edge" : /Firefox|FxiOS/.test(ua) ? "Firefox"
+    : /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "Browser";
+  const platforms = { windows: "Windows", macos: "macOS", linux: "Linux", ios: "iOS", android: "Android" };
+  return platform ? browser + " on " + platforms[platform] : browser;
+}

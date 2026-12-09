@@ -514,6 +514,8 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
 
 ## 8. Scheduled Background Jobs and Push Approvals
 
+The Notifications settings group browser and desktop alerts separately from scheduled-job mobile push. The browser master preference preserves saved event choices. Mobile push status returns the enrollment time for the current signed-in device. `POST /api/job-push/test` sends only to that device and is independent of event subscriptions.
+
 [ADR 0002](adr/0002-scheduled-jobs-and-web-push.md) records the design decisions.
 
 ### 8.1 Job definitions

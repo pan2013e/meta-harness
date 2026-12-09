@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Give browser alerts and scheduled-job mobile push separate controls, status, and test actions.
 - Apply the platform radius scale to the composer, chat bubbles, code blocks, menus, and modal actions.
 - Size and place new Sketchboard cards from their content and dependencies. Preview task order on the canvas and stream plan progress over WebSocket.
 - Improve Project Memory summaries and recall ranking, add a suggested-facts inbox, and offer a scheduled Memory tidy job.

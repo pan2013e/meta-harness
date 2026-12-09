@@ -579,8 +579,14 @@ pub struct ProjectFact {
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NotificationPreferences {
+    #[serde(default = "legacy_notifications_enabled")]
+    pub enabled: bool,
     pub approval_requests: bool,
     pub turn_completions: bool,
+}
+
+fn legacy_notifications_enabled() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

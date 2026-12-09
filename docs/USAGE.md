@@ -275,7 +275,7 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 - **Authentication** *(remote container)*: Enroll, name, or remove WebAuthn passkeys for the current HTTPS origin, inspect and **Revoke** **Signed-in devices**, or **Log out** of the current browser session. [Pairing, passkeys and logout](REMOTE.md#pairing-passkeys-and-logout)
 - **Packages** *(remote container)*: Search and install approved conda-forge command-line tools (24 preconfigured developer tools by default) via Pixi into the persistent container volume. [Install development tools](REMOTE.md#install-development-tools)
 - **Appearance.** Choose **Obsidian Studio** (default), **Tokyo Night**, **Catppuccin Mocha**, or **Paper Daylight**. **Follow System** uses Paper Daylight in light mode and lets you choose the dark theme. Under **Code Editor**, adjust the font size used by the workspace editor and diff viewer, or enable **Auto-save edited files**.
-- **Notifications:** Status updates and errors appear in dismissible pop-ups in the app. Opt in to system or browser notifications for approval requests and finished turns while away from the chat. In the standalone web app, click **Enable browser notifications** and keep the tab open to receive them.
+- **Notifications:** Turn on **This browser** or **This desktop app** for approval requests and turn results while away from the chat. Each card has a **Send test** action. On HTTPS container deployments, **Mobile push (scheduled jobs)** has its own switch, delivery events, and test action. Open Meta-Harness from the iPhone Home Screen before enabling push.
 - **Storage & Data:**
   - Open **Advanced options → Harness conversations** to review each harness’s conversation count and any storage size it reports. You can also choose **Manage** under the harness’s **Advanced options** in **Harnesses & Models**. On mobile, the manager opens as a scrollable bottom sheet. Review the selected conversations in the confirmation dialog before deleting. Outside history can be displayed on the default profile and stays protected.
   - View itemized disk usage across the session database (including upgrade backups), active project worktrees, Quick Sessions, archived sessions, blob cache, and orphan caches.
@@ -309,7 +309,7 @@ You can ask an agent to propose a job. Review the instruction and schedule on it
 
 Each run opens a new group chat from the current base branch. **Run history** links to the chat when the work needs review or the job stops. Review the changes through **Review & Promote**, then mark the run reviewed to allow the next scheduled run. Opt in to draft pull requests from a local GitHub HTTPS checkout after signing in to GitHub CLI.
 
-On an HTTPS Docker deployment, open **Settings → Notifications → Enable mobile push** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
+On an HTTPS Docker deployment, turn on **Mobile push (scheduled jobs)** under **Settings → Notifications** on the device you want to receive alerts. On iPhone, open Meta-Harness from the Home Screen before enabling it. Tapping an approval notification opens the permission card in the authenticated workspace.
 
 ### Sharing a diagnostics report
 

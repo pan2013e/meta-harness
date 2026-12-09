@@ -212,6 +212,12 @@ async fn push_worker_is_public_but_subscription_api_requires_login() {
         .await
         .unwrap();
     assert_eq!(api.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let test_push = reqwest::Client::new()
+        .post(format!("{base}/api/job-push/test"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(test_push.status(), reqwest::StatusCode::UNAUTHORIZED);
     server.abort();
 }
 

@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { JobPushEvent } from "../../types/api";
-import { Checkbox } from "../common/FormControls";
+import { Switch } from "../common/FormControls";
+import { Button } from "../common/Button";
+import { LoadingRows } from "../common/LoadingRows";
+import { notifyInApp } from "../../inAppNotifications";
+import { notificationDeviceLabel } from "../common/platformAppearance";
 
 const labels: Record<JobPushEvent, string> = {
   needs_review: "Ready for review",
@@ -10,17 +14,23 @@ const labels: Record<JobPushEvent, string> = {
   failed: "Failed or timed out",
   skipped: "Skipped",
 };
+const descriptions: Record<JobPushEvent, string> = {
+  needs_review: "Results are ready for you to inspect.",
+  needs_approval: "The run is waiting for a decision.",
+  failed: "The run encountered an error or exceeded its time limit.",
+  skipped: "A scheduled run could not start.",
+};
 const supported = () => window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window &&
   "Notification" in window;
 
 export function MobileJobPushSettings() {
   const remote = useAppStore(state => state.remoteAccess);
-  const [state, setState] = useState<{ public_key: string; events: JobPushEvent[] | null } | null>(null);
+  const [state, setState] = useState<Awaited<ReturnType<typeof api.jobPushStatus>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!remote || !supported()) return;
+    if (!remote) return;
     const controller = new AbortController();
     void api.jobPushStatus(controller.signal).then(info => {
       if (!controller.signal.aborted) setState(info);
@@ -29,7 +39,10 @@ export function MobileJobPushSettings() {
   }, [remote]);
 
   if (!remote) return null;
-  if (!supported()) return <p className="text-xs text-ink-muted">Mobile push needs a supported browser over HTTPS. On iPhone, open Meta-Harness from the Home Screen.</p>;
+  const available = supported();
+  const enabled = state?.events != null;
+  const date = state?.added_at ? new Date(state.added_at * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+
 
   const update = async (events: JobPushEvent[] | null) => {
     if (!state || busy) return;
@@ -50,9 +63,11 @@ export function MobileJobPushSettings() {
         const key = Uint8Array.from(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")), byte => byte.charCodeAt(0));
         const subscription = await entry.pushManager.getSubscription() ??
           await entry.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-        await api.saveJobPush(subscription.toJSON(), events);
+        const saved = await api.saveJobPush(subscription.toJSON(), events);
+        setState({ ...state, events, added_at: saved.added_at });
+        return;
       }
-      setState({ ...state, events });
+      setState(await api.jobPushStatus());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -60,26 +75,39 @@ export function MobileJobPushSettings() {
     }
   };
 
-  return (
-    <section className="space-y-2 border-t border-line pt-3">
-      <h4 className="settings-group-label">Mobile push for scheduled jobs</h4>
-      {state?.events ? (
-        <>
-          {Object.entries(labels).map(([id, title]) => {
-            const key = id as JobPushEvent;
-            return <label className="flex items-center gap-2" key={key}>
-              <Checkbox checked={state.events?.includes(key) ?? false} disabled={busy}
-                onChange={on => void update(on ? [...(state.events ?? []), key] : (state.events ?? []).filter(value => value !== key))} />
-              {title}
-            </label>;
-          })}
-          <button className="settings-button" type="button" disabled={busy} onClick={() => void update(null)}>Disable mobile push</button>
-        </>
-      ) : (
-        <button className="settings-button" type="button" disabled={!state || busy}
-          onClick={() => void update(Object.keys(labels) as JobPushEvent[])}>Enable mobile push</button>
-      )}
-      {error && <p role="alert" className="text-neg">{error}</p>}
-    </section>
-  );
+  const sendTest = async () => {
+    setBusy(true);
+    setError("");
+    try { await api.sendJobPushTest(); notifyInApp("Test mobile push sent.", "success"); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  };
+
+  return <section className="settings-card space-y-3 text-sm" aria-label="Mobile push (scheduled jobs)">
+    <div className="flex items-start justify-between gap-2">
+      <div className="space-y-1">
+        <h3 className="settings-heading">Mobile push (scheduled jobs)</h3>
+        <p className="text-xs text-ink-muted">{enabled ? `On · ${notificationDeviceLabel()}${date ? ", added " + date : ""}`
+          : state ? state.any_devices ? "Off on this device" : "Not set up on any device" : "Status unavailable"}</p>
+      </div>
+      <Switch ariaLabel="Mobile push notifications" checked={enabled} disabled={!available || !state || busy}
+        onChange={value => void update(value ? Object.keys(labels) as JobPushEvent[] : null)} />
+    </div>
+    {!available && <p className="text-xs text-ink-muted">Mobile push needs a supported browser over HTTPS. On iPhone, open Meta-Harness from the Home Screen.</p>}
+    {!state && available && !error && <LoadingRows label="Loading mobile push settings" rows={4} />}
+    {(state || !available || error) && <fieldset disabled={!enabled || busy} className="divide-y divide-line disabled:opacity-50">
+      {Object.entries(labels).map(([id, title]) => {
+        const key = id as JobPushEvent;
+        const description = "mobile-push-" + key;
+        return <div className="flex items-center justify-between gap-4 py-2" key={key}>
+          <div><label htmlFor={description + "-toggle"} className="font-medium">{title}</label>
+            <p id={description} className="text-xs text-ink-muted">{descriptions[key]}</p></div>
+          <Switch id={description + "-toggle"} ariaDescribedBy={description} checked={state?.events?.includes(key) ?? false}
+            disabled={!enabled || busy} onChange={on => void update(on ? [...(state?.events ?? []), key] : (state?.events ?? []).filter(value => value !== key))} />
+        </div>;
+      })}
+    </fieldset>}
+    <Button disabled={!enabled || busy} onClick={() => void sendTest()}>Send test</Button>
+    {error && <p role="alert" className="text-xs text-neg">{error}</p>}
+  </section>;
 }

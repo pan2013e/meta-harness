@@ -516,6 +516,7 @@ export interface ProjectFact {
 }
 
 export interface NotificationPreferences {
+  enabled?: boolean;
   approval_requests: boolean;
   turn_completions: boolean;
 }

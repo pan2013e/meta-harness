@@ -871,7 +871,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
     pickingFolder: false,
     quotasRefreshing: false,
     pendingPermissionPolicy: "approve_for_me",
-    notificationPreferences: { approval_requests: false, turn_completions: false },
+    notificationPreferences: { enabled: false, approval_requests: false, turn_completions: false },
 
     adapters: {},
     adapterCatalogs: {},
@@ -2282,7 +2282,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
         const state = get();
         if (state.remoteAccess) return;
         const prefs = state.notificationPreferences;
-        const enabled = ev.kind === "needs_approval" ? prefs.approval_requests : prefs.turn_completions;
+        const enabled = prefs.enabled !== false && (ev.kind === "needs_approval" ? prefs.approval_requests : prefs.turn_completions);
         if (enabled) {
           const status = { needs_review: "is ready for review", needs_approval: "needs approval",
             failed: "failed or timed out", skipped: "was skipped" };
@@ -2297,7 +2297,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
       if (ev.type === "activity.notification") {
         const { notificationPreferences: prefs, activeTabId } = get();
         const approval = ev.kind === "approval_required";
-        const enabled = approval ? prefs.approval_requests : prefs.turn_completions;
+        const enabled = prefs.enabled !== false && (approval ? prefs.approval_requests : prefs.turn_completions);
         const viewingSession = activeTabId === `session:${ev.session_id}` && document.visibilityState === "visible" && document.hasFocus();
         if (enabled && !viewingSession) {
           const status = approval ? "is waiting for approval" : ev.kind === "turn_failed" ? "could not finish a turn" : "finished a turn";

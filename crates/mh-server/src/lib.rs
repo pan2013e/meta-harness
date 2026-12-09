@@ -176,6 +176,7 @@ pub fn build_router(state: AppState) -> Router {
                 .delete(job_push::remove),
         )
         .route("/api/job-push/snooze", post(job_push::snooze))
+        .route("/api/job-push/test", post(job_push::test_push))
         .route(
             "/api/auth/session",
             post(create_auth_session).layer(DefaultBodyLimit::max(8192)),

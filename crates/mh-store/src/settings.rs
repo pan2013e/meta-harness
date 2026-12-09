@@ -130,8 +130,8 @@ impl Store {
 
 fn read_notifications(conn: &Connection) -> Result<Option<NotificationPreferences>, StoreError> {
     Ok(conn.query_row(
-        "SELECT approval_requests, turn_completions FROM notification_preferences WHERE singleton = 1",
-        [], |row| Ok(NotificationPreferences { approval_requests: row.get(0)?, turn_completions: row.get(1)? }),
+        "SELECT approval_requests, turn_completions, enabled FROM notification_preferences WHERE singleton = 1",
+        [], |row| Ok(NotificationPreferences { approval_requests: row.get(0)?, turn_completions: row.get(1)?, enabled: row.get(2)? }),
     ).optional()?)
 }
 
@@ -140,9 +140,10 @@ fn write_notifications(
     prefs: NotificationPreferences,
 ) -> Result<(), StoreError> {
     conn.execute(
-        "INSERT INTO notification_preferences VALUES (1, ?1, ?2)
-         ON CONFLICT(singleton) DO UPDATE SET approval_requests = excluded.approval_requests, turn_completions = excluded.turn_completions",
-        params![prefs.approval_requests, prefs.turn_completions],
+        "INSERT INTO notification_preferences (singleton, approval_requests, turn_completions, enabled) VALUES (1, ?1, ?2, ?3)
+         ON CONFLICT(singleton) DO UPDATE SET approval_requests = excluded.approval_requests,
+            turn_completions = excluded.turn_completions, enabled = excluded.enabled",
+        params![prefs.approval_requests, prefs.turn_completions, prefs.enabled],
     )?;
     Ok(())
 }
@@ -187,4 +188,28 @@ fn write_persona(conn: &Connection, persona: &GlobalPersona) -> Result<(), Store
             serde_json::to_string(&access.writable_paths)?, serde_json::to_string(&access.read_only_paths)?],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    #[test]
+    fn older_notification_preferences_restore_with_saved_events_enabled() {
+        let old: NotificationPreferences =
+            serde_json::from_str(r#"{"approval_requests":true,"turn_completions":false}"#).unwrap();
+        assert!(old.enabled);
+        let store = Store::open_in_memory().unwrap();
+        assert!(!store.notification_preferences().unwrap().enabled);
+        store
+            .set_notification_preferences(NotificationPreferences {
+                enabled: false,
+                ..old
+            })
+            .unwrap();
+        let restored = store.notification_preferences().unwrap();
+        assert!(!restored.enabled);
+        assert!(restored.approval_requests);
+        assert!(!restored.turn_completions);
+    }
 }

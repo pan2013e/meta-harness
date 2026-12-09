@@ -9012,7 +9012,10 @@ async fn settings_backup_and_global_personas_preserve_session_choices() {
         .json()
         .await
         .unwrap();
-    assert_eq!(restored["preferences"]["notifications"], notification_prefs);
+    assert_eq!(
+        restored["preferences"]["notifications"],
+        json!({ "enabled": true, "approval_requests": true, "turn_completions": false })
+    );
     assert!(switch.store.get_member(existing_id, "reviewer").is_err());
 
     let add = || http.post(format!("{sessions_url}/{existing_id}/personas/reviewer"));

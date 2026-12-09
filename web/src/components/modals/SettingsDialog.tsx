@@ -4,31 +4,19 @@ import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   Archive,
-  Bell,
-  CalendarClock,
   Check,
   ChevronRight,
   Crown,
-  Github,
-  Globe,
-  HardDrive,
-  Info,
-  KeyRound,
   Keyboard,
-  Package,
-  Palette,
   Plus,
   RefreshCw,
-  Sliders,
-  Sparkles,
-  Terminal,
   Trash2,
   UserPlus,
   X,
 } from "lucide-react";
 import { api } from "../../api/client";
 import type { DarkThemeId, SessionMember } from "../../types/api";
-import { chatAdapterAvailable, DEFAULT_EDITOR_FONT_SIZE, useAppStore, type SettingsSection } from "../../store/useAppStore";
+import { chatAdapterAvailable, DEFAULT_EDITOR_FONT_SIZE, useAppStore } from "../../store/useAppStore";
 import { HarnessAvatar, QuotaSnapshotSummary, THEMES } from "../common/Badges";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { Disclosure, Select, Switch } from "../common/FormControls";
@@ -38,6 +26,7 @@ import { HarnessConfigEditor } from "./HarnessConfigEditor";
 import { PersonaModelFields, type PersonaModel } from "./PersonaModelFields";
 import { GlobalPersonas } from "./GlobalPersonas";
 import { MemberAccessEditor } from "../common/AccessScopeFields";
+import { SettingsNavigation, settingsSectionLabel } from "./SettingsNavigation";
 import { SettingsBackup } from "./SettingsBackup";
 import { SkillsSettings } from "./SkillsSettings";
 import { AboutUpdates } from "./AboutUpdates";
@@ -51,41 +40,6 @@ import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { JobsSettings } from "./JobsSettings";
 import { version } from "../../../package.json";
-
-type SectionItem = readonly [SettingsSection, string, typeof X];
-
-const sectionGroups: ReadonlyArray<{ label: string; items: readonly SectionItem[] }> = [
-  {
-    label: "Workspace",
-    items: [
-      ["session", "Session", Sliders],
-      ["jobs", "Jobs", CalendarClock],
-      ["harnesses", "Harnesses & Models", Terminal],
-      ["personas", "Global Personas", UserPlus],
-      ["skills", "Skills", Sparkles],
-    ],
-  },
-  {
-    label: "Integrations",
-    items: [
-      ["github", "GitHub", Github],
-      ["network", "Network", Globe],
-      ["authentication", "Authentication", KeyRound],
-      ["packages", "Packages", Package],
-    ],
-  },
-  {
-    label: "Application",
-    items: [
-      ["appearance", "Appearance", Palette],
-      ["notifications", "Notifications", Bell],
-      ["storage", "Storage & Data", HardDrive],
-      ["about", "About", Info],
-    ],
-  },
-];
-
-const allSections: readonly SectionItem[] = sectionGroups.flatMap((group) => group.items);
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -101,10 +55,6 @@ function formatBytes(bytes: number): string {
 
 export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
   const remote = useAppStore((state) => state.remoteAccess);
-  const visibleGroups = sectionGroups.map((group) => ({
-    ...group,
-    items: group.items.filter(([id]) => remote || (id !== "authentication" && id !== "packages")),
-  }));
   const section = useAppStore((state) => state.settingsSection);
   const setSection = useAppStore((state) => state.setSettingsSection);
   const [showLicenses, setShowLicenses] = useState(false);
@@ -404,45 +354,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
         {/* 2-Column Body */}
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
-          <nav
-            ref={sectionNav}
-            aria-label="Settings sections"
-            className="w-full sm:w-52 shrink-0 border-b sm:border-b-0 sm:border-r border-line bg-inset/45 p-2.5 flex sm:flex-col gap-1 overflow-x-auto sm:overflow-y-auto"
-          >
-            {visibleGroups.map((group, groupIndex) => (
-              <div key={group.label} className={groupIndex > 0 ? "flex gap-1 sm:block sm:mt-2" : "flex gap-1 sm:block"}>
-                <div className="hidden sm:block settings-group-label">{group.label}</div>
-                <div className="flex sm:flex-col gap-0.5">
-                  {group.items.map(([id, label, Icon]) => {
-                    const active = section === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => { setShowLicenses(false); setSection(id); }}
-                        className={`relative inline-flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs font-medium shrink-0 text-left transition-colors ${
-                          active
-                            ? "bg-brand-soft/80 text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-full sm:before:bg-brand"
-                            : "text-ink-soft hover:bg-hover hover:text-ink"
-                        }`}
-                      >
-                        <Icon size={14} className="shrink-0" />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </nav>
+          <SettingsNavigation navRef={sectionNav} remote={remote} section={section}
+            onSelect={(id) => { setShowLicenses(false); setSection(id); }} />
 
           <div ref={page} className="flex-1 min-w-0 overflow-y-auto bg-app/55 px-5 py-4 sm:px-6 sm:py-5">
             {section === "personas" ? <GlobalPersonas /> : section === "skills" ?
               <SkillsSettings key={activeProjectId ?? "standalone"} /> : <header className="mb-4 border-b border-line pb-3">
               <div className="flex items-center gap-1">
                 <h2 className="text-[15px] font-semibold leading-tight tracking-tight text-ink">
-                  {allSections.find(([id]) => id === section)?.[1]}
+                  {settingsSectionLabel(section)}
                 </h2>
               </div>
               {section === "session" && activeSession && <p className="mt-0.5 truncate text-xs text-ink-muted">{activeSession.title}</p>}

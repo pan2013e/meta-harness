@@ -162,7 +162,7 @@ jobs:
           name: digest-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/digest-${{ matrix.arch }}
-            ${{ runner.temp }}/acp-${{ matrix.arch }}
+            ${{ runner.temp }}/acp-${{ matrix.arch }}.json
           if-no-files-found: error
           retention-days: 1
 

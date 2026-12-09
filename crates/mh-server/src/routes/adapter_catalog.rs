@@ -38,12 +38,21 @@ pub async fn list_adapters(
             let engine = std::sync::Arc::clone(&state.switch);
             let workspace_root = state.auth.workspace_root.clone();
             probes.spawn(async move {
-                let remote_paths = workspace_root
-                    .as_deref()
-                    .map(|root| (&engine.app_paths, root));
+                let remote = workspace_root.as_deref().map(|workspace_root| {
+                    mh_acp::supervisor::RemoteCatalogProbe {
+                        workspace_root,
+                        worker_executable: &engine.self_exe,
+                    }
+                });
                 let catalog = engine
                     .supervisor
-                    .resolve_adapter_catalog(&id, &adapter, query.refresh, remote_paths)
+                    .resolve_adapter_catalog(
+                        &id,
+                        &adapter,
+                        query.refresh,
+                        &engine.app_paths,
+                        remote,
+                    )
                     .await;
                 (id, catalog)
             });

@@ -320,6 +320,8 @@ export interface ModelChoiceDetail {
 }
 
 export interface AdapterModelCatalog {
+  live_catalog?: boolean;
+  default_model_label?: string | null;
   adapter_id: string;
   models: ConfigOptionChoice[];
   model_details?: ModelChoiceDetail[];

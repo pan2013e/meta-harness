@@ -83,6 +83,20 @@ pub async fn run_mock_acp_agent_stdio(supports_fork: bool) {
                 }
             }
             "session/new" | "session/load" | "session/fork" => {
+                if let Some(dir) = std::env::var_os("MH_TEST_REQUIRE_NEW_TEMP_DIR")
+                    && let Some(id) = &id
+                    && let Err(error) = tokio::fs::create_dir(dir).await
+                {
+                    eprintln!("mock ACP could not create its new temporary directory: {error}");
+                    write_json(
+                        &stdout,
+                        json!({"jsonrpc":"2.0", "id":id, "error":{
+                            "code": -32603, "message": format!("Temporary directory unavailable: {error}")
+                        }}),
+                    )
+                    .await;
+                    continue;
+                }
                 let cwd = params
                     .get("cwd")
                     .and_then(|v| v.as_str())

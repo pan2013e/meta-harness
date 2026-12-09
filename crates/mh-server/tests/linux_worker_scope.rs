@@ -123,6 +123,8 @@ async fn packaged_development_tools_run_offline_in_a_worker_scope() {
         workspace_boundaries: vec![checkout.clone()],
         writable_worktree: Some(checkout.clone()),
         git_common_dir: None,
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: None,
         ssh_config_dir: None,
         data_dir: data,
@@ -356,6 +358,8 @@ async fn github_workers_have_read_only_auth_and_revoke_detached_processes() {
         workspace_boundaries: vec![],
         writable_worktree: Some(workspace.clone()),
         git_common_dir: None,
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: Some(profile.clone()),
         ssh_config_dir: None,
         data_dir: data.clone(),
@@ -459,6 +463,8 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
         workspace_boundaries: Vec::new(),
         writable_worktree: None,
         git_common_dir: None,
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: Some(mine.clone()),
         ssh_config_dir: None,
         data_dir: data.clone(),
@@ -530,70 +536,132 @@ async fn worker_filesystem_policy_hides_app_state_and_sibling_profiles() {
 }
 
 #[tokio::test]
-async fn a_profile_directly_under_tmp_preserves_temp_writes_and_private_paths() {
+async fn shared_temporary_directories_allow_new_entries_and_reject_protected_children() {
     if !linux_scope_available() {
         return;
     }
-    use mh_acp::FsIsolationPolicy;
-
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
-    let profile = tempfile::tempdir_in("/tmp").unwrap();
-    let scratch = tempfile::tempdir_in("/tmp").unwrap();
-    let root = fixture.path().join("projects");
-    let current = root.join("current");
-    let sibling = root.join("sibling");
-    let data = fixture.path().join("data");
-    for dir in [&current, &sibling, &data] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    for dir in [&current, &sibling, &data] {
-        std::fs::write(dir.join("marker"), "fixture").unwrap();
-    }
-
-    let policy = FsIsolationPolicy {
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let workspace = root.join("projects/workspace");
+    let sibling = root.join("projects/sibling");
+    let paths = mh_core::AppPaths {
+        config_dir: root.join("config"),
+        data_dir: root.join("data"),
+        workspaces_dir: root.join("workspaces"),
+    };
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::create_dir_all(&paths.data_dir).unwrap();
+    std::fs::write(sibling.join("secret"), b"private").unwrap();
+    std::fs::write(paths.data_dir.join("secret"), b"private").unwrap();
+    let harness_home =
+        mh_core::paths::managed_harness_directory(&paths.data_dir, "harness-homes", "claude")
+            .unwrap();
+    let policy = mh_acp::FsIsolationPolicy {
         read_only_workspace: true,
-        workspace_root: current.clone(),
-        workspace_boundaries: vec![root],
+        workspace_root: workspace.clone(),
+        workspace_boundaries: vec![root.join("projects")],
         writable_worktree: None,
         git_common_dir: None,
-        allowed_profile_dir: Some(profile.path().into()),
+        allowed_profile_dir: None,
+        harness_home: Some(harness_home.clone()),
+        harness_scratch: None,
         ssh_config_dir: None,
-        data_dir: data.clone(),
+        data_dir: paths.data_dir.clone(),
         worktree_git_dir: None,
         worker_git: None,
         github: None,
         tool_cache: None,
     };
-    let executable = Path::new(env!("CARGO_BIN_EXE_meta-harness"));
-    let scope = WorkerScope::start(executable).unwrap();
+    let temp_profile = tempfile::tempdir_in("/tmp").unwrap();
+    let mut overlapping = policy.clone();
+    overlapping.allowed_profile_dir = Some(temp_profile.path().to_owned());
+    let scope = WorkerScope::start(Path::new(env!("CARGO_BIN_EXE_meta-harness"))).unwrap();
+    let launch = scope
+        .spawn_with_policy(
+            "/bin/true".as_ref(),
+            vec![],
+            workspace.clone(),
+            &[],
+            Some(&overlapping),
+        )
+        .await;
+    let Err(error) = launch else {
+        panic!("worker accepted a protected directory under /tmp")
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("overlaps shared temporary directory"),
+        "{error}"
+    );
+
     let mut worker = scope.spawn_with_policy(
         "/bin/sh".as_ref(),
-        vec![
-            "-c".into(),
-            "set -e; cat marker; touch \"$1\" \"$2\"; if cat \"$3\" || cat \"$4\"; then exit 1; fi".into(),
-            "fixture".into(),
-            profile.path().join("profile").to_string_lossy().into_owned(),
-            scratch.path().join("temp").to_string_lossy().into_owned(),
-            data.join("marker").to_string_lossy().into_owned(),
-            sibling.join("marker").to_string_lossy().into_owned(),
-        ],
-        current,
-        &[],
-        Some(&policy),
+        [
+            "-ec",
+            r#"one=$(mktemp /tmp/mh-worker.XXXXXX); two=$(mktemp /dev/shm/mh-worker.XXXXXX); rm "$one" "$two"; test "$HOME" = "$3"; test "$XDG_DATA_HOME" = "$HOME/.local/share"; mkdir -p "$XDG_CACHE_HOME"; echo ready > "$XDG_CACHE_HOME/check"; if cat "$1" || cat "$2"; then exit 1; fi"#,
+            "fixture",
+            &sibling.join("secret").to_string_lossy(),
+            &paths.data_dir.join("secret").to_string_lossy(),
+            &harness_home.to_string_lossy(),
+        ].into_iter().map(str::to_owned).collect(),
+        workspace, &[], Some(&policy),
     ).await.unwrap();
-    let mut stdout = String::new();
     let mut stderr = String::new();
-    let (_, _, status) = tokio::try_join!(
-        worker.stdout.read_to_string(&mut stdout),
+    let (_, status) = tokio::try_join!(
         worker.stderr.read_to_string(&mut stderr),
-        worker.child.wait(),
+        worker.child.wait()
     )
     .unwrap();
     assert_eq!(status, 0, "{stderr}");
-    assert_eq!(stdout, "fixture");
-    assert!(profile.path().join("profile").is_file());
-    assert!(scratch.path().join("temp").is_file());
+    assert_eq!(
+        std::fs::read_to_string(harness_home.join(".cache/check")).unwrap(),
+        "ready\n"
+    );
     assert_eq!(stderr.matches("Permission denied").count(), 2);
+}
+
+#[tokio::test]
+async fn remote_claude_catalog_can_create_its_first_temporary_directory() {
+    if !linux_scope_available() {
+        return;
+    }
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
+    let paths = mh_core::AppPaths {
+        config_dir: fixture.path().join("config"),
+        data_dir: fixture.path().join("data"),
+        workspaces_dir: fixture.path().join("workspaces"),
+    };
+    let scratch = paths.harness_scratch_dir("claude").unwrap();
+    let mock = scratch.join("fixture");
+    std::fs::copy(env!("CARGO_BIN_EXE_mh-test-fixture"), &mock).unwrap();
+    let temp = std::path::PathBuf::from(format!("/tmp/mh-catalog-{}", uuid::Uuid::new_v4()));
+    assert!(!temp.exists());
+    let adapter = mh_core::AdapterConfig {
+        enabled: true,
+        command: mock.to_string_lossy().into_owned(),
+        args: vec!["mock-agent".into()],
+        quota_provider: "claude_local".into(),
+        profile_dir: Some(fixture.path().join("claude-profile")),
+        extra_env: [(
+            "MH_TEST_REQUIRE_NEW_TEMP_DIR".into(),
+            temp.to_string_lossy().into_owned(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let remote = mh_acp::supervisor::RemoteCatalogProbe {
+        workspace_root: &paths.workspaces_dir,
+        worker_executable: Path::new(env!("CARGO_BIN_EXE_meta-harness")),
+    };
+    let catalog = mh_acp::AcpSupervisor::new(300)
+        .resolve_adapter_catalog("claude", &adapter, true, &paths, Some(remote))
+        .await;
+    assert!(temp.is_dir());
+    std::fs::remove_dir(temp).unwrap();
+    assert!(catalog.live_catalog);
+    assert_eq!(catalog.models[0].value, "mock-fast");
 }
 
 #[tokio::test]
@@ -621,6 +689,8 @@ async fn ssh_transport_reads_its_config_without_granting_it_to_other_workers() {
             workspace_boundaries: vec![root.to_path_buf()],
             writable_worktree: None,
             git_common_dir: None,
+            harness_home: None,
+            harness_scratch: None,
             allowed_profile_dir: None,
             ssh_config_dir: transport.then(|| ssh.clone()),
             data_dir: root.join("data"),
@@ -671,7 +741,7 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
     }
     use mh_acp::{FsIsolationPolicy, run_post_merge_check, worktree::*};
 
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
     let projects = fixture.path().join("projects");
     let project = projects.join("current");
     let sibling = projects.join("sibling");
@@ -706,6 +776,8 @@ async fn post_merge_check_can_use_integration_git_and_cannot_read_private_state(
         workspace_boundaries: vec![projects],
         writable_worktree: Some(integration.path.clone()),
         git_common_dir: Some(common.clone()),
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: None,
         ssh_config_dir: None,
         data_dir: data.clone(),
@@ -767,7 +839,7 @@ async fn executor_can_commit_but_cannot_update_peer_refs_or_delete_shared_object
     if !linux_scope_available() {
         return;
     }
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
     let root = fixture.path().join("project");
     let marker = root.join("tracked.txt");
     std::fs::create_dir(&root).unwrap();
@@ -855,6 +927,8 @@ async fn executor_can_commit_but_cannot_update_peer_refs_or_delete_shared_object
         workspace_boundaries: vec![fixture.path().to_owned()],
         writable_worktree: Some(executor.path.clone()),
         git_common_dir: Some(common.clone()),
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: None,
         ssh_config_dir: None,
         data_dir: data.clone(),
@@ -955,7 +1029,7 @@ async fn private_git_stage_retains_aborted_work_and_rejects_invalid_or_stale_pub
     if !linux_scope_available() {
         return;
     }
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
     let root = fixture.path().join("project");
     let data = fixture.path().join("data");
     std::fs::create_dir(&root).unwrap();
@@ -998,6 +1072,8 @@ async fn private_git_stage_retains_aborted_work_and_rejects_invalid_or_stale_pub
         workspace_boundaries: vec![fixture.path().to_owned()],
         writable_worktree: Some(checkout.path.clone()),
         git_common_dir: Some(verified.common_dir().into()),
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: None,
         ssh_config_dir: None,
         data_dir: data.clone(),
@@ -1109,7 +1185,7 @@ async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
     if !linux_scope_available() {
         return;
     }
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
     let root = fixture.path().join("shared");
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("existing"), "old").unwrap();
@@ -1122,6 +1198,8 @@ async fn a_shared_checkout_grants_no_native_writes_inside_dot_git() {
         workspace_boundaries: Vec::new(),
         writable_worktree: Some(root.clone()),
         git_common_dir: None,
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: None,
         ssh_config_dir: None,
         data_dir: fixture.path().join("data"),
@@ -1149,7 +1227,7 @@ async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
     if !linux_scope_available() {
         return;
     }
-    let fixture = tempfile::tempdir_in("/tmp").unwrap();
+    let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
     let root = dunce::canonicalize(fixture.path()).unwrap();
     let checkout = root.join("checkout");
     let data = root.join("data");
@@ -1176,6 +1254,8 @@ async fn scoped_workers_inherit_only_allowlisted_environment_variables() {
         workspace_boundaries: vec![checkout.clone()],
         writable_worktree: Some(checkout.clone()),
         git_common_dir: None,
+        harness_home: None,
+        harness_scratch: None,
         allowed_profile_dir: Some(profile.clone()),
         ssh_config_dir: None,
         data_dir: data,

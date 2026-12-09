@@ -57,9 +57,56 @@ impl AppPaths {
         self.data_dir.join("skills")
     }
 
+    /// Stable working directory for disposable adapter sessions.
+    pub fn harness_scratch_dir(&self, adapter_id: &str) -> std::io::Result<PathBuf> {
+        managed_harness_directory(&self.data_dir, "harness-scratch", adapter_id)
+    }
+
     pub fn standalone_session_root(&self, session_id: &str) -> PathBuf {
         self.workspaces_dir.join(session_id)
     }
+}
+
+/// Creates a single adapter directory without following substitutions under the data root.
+#[doc(hidden)]
+pub fn managed_harness_directory(
+    data_dir: &Path,
+    category: &str,
+    adapter_id: &str,
+) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind};
+    if adapter_id.is_empty()
+        || !adapter_id
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"-_".contains(&ch))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid adapter directory name.",
+        ));
+    }
+    if !matches!(category, "harness-scratch" | "harness-homes") {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "Invalid adapter directory type.",
+        ));
+    }
+    let data = normalize_for_create(data_dir)?;
+    let directory = data.join(category).join(adapter_id);
+    if normalize_for_create(&directory)? != directory {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "The adapter directory was redirected.",
+        ));
+    }
+    std::fs::create_dir_all(&directory)?;
+    if normalize_path(&directory)? != directory {
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "The adapter directory was redirected.",
+        ));
+    }
+    Ok(directory)
 }
 
 /// Normalizes and expands user-supplied path strings across Windows, macOS, and Linux:

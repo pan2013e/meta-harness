@@ -1624,10 +1624,11 @@ mod tests {
         let git = project.join("private-git-metadata");
         let marker = member.join("allowed.txt");
         let project_file = project.join("elsewhere.txt");
+        let peer_file = peer.join("shared.txt");
         let skill = data.join("skills/selected/SKILL.md");
         let profile = data.join("profiles/selected/current");
         let denied = [
-            peer.join("private.txt"),
+            peer.join(".git"),
             sibling.join("private.txt"),
             data.join("private.txt"),
             data.join("tmp/snapshot"),
@@ -1637,7 +1638,7 @@ mod tests {
         ];
         for target in denied
             .iter()
-            .chain([&marker, &project_file, &skill, &profile])
+            .chain([&marker, &project_file, &peer_file, &skill, &profile])
         {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, "fixture").unwrap();
@@ -1648,6 +1649,8 @@ mod tests {
             workspace_boundaries: vec![boundary],
             writable_worktree: Some(member.clone()),
             git_common_dir: Some(git),
+            harness_home: None,
+            harness_scratch: None,
             allowed_profile_dir: profile.parent().map(Path::to_owned),
             ssh_config_dir: Some(ssh),
             data_dir: data.clone(),
@@ -1706,6 +1709,23 @@ mod tests {
             tool_call: json!({"kind":kind,"rawInput":details}),
             options: vec![json!({"optionId":"once","kind":"allow_once"})],
         };
+        assert_eq!(
+            broker
+                .handle_read_text_file(read(&peer_file))
+                .await
+                .unwrap()["content"],
+            "fixture"
+        );
+        assert!(matches!(
+            broker.handle_write_text_file(write(&peer_file)).await,
+            Err(AcpError::PermissionDenied(_))
+        ));
+        assert!(matches!(
+            broker
+                .handle_request_permission(permission("write", json!({"filePath":peer_file})))
+                .await,
+            Err(AcpError::PermissionDenied(_))
+        ));
         for target in &denied {
             assert!(
                 matches!(
@@ -1849,10 +1869,15 @@ mod tests {
                 .await,
             Err(AcpError::PermissionDenied(_))
         ));
-        assert!(matches!(
+        assert_eq!(
             shared
-                .handle_read_text_file(read(&peer.join("private.txt")))
-                .await,
+                .handle_read_text_file(read(&peer_file))
+                .await
+                .unwrap()["content"],
+            "fixture"
+        );
+        assert!(matches!(
+            shared.handle_write_text_file(write(&peer_file)).await,
             Err(AcpError::PermissionDenied(_))
         ));
         let new_file = project.join("created-at-shared-root.txt");

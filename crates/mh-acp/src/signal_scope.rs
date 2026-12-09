@@ -92,11 +92,17 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     let data = mh_core::normalize_for_create(&policy.data_dir)?;
     let scratch = mh_core::normalize_for_create(&data.join("tmp"))?;
     let workspace = mh_core::normalize_path(&policy.workspace_root)?;
-    let profile = policy
+    let configured_profile = policy
         .allowed_profile_dir
         .as_deref()
-        .and_then(|path| mh_core::normalize_path(path).ok())
+        .map(mh_core::normalize_for_create)
+        .transpose()?;
+    let profile = configured_profile
+        .as_ref()
         .filter(|path| !path.starts_with(&scratch));
+    let harness_home = harness_directory(&data, "harness-homes", policy.harness_home.as_deref())?;
+    let harness_scratch =
+        harness_directory(&data, "harness-scratch", policy.harness_scratch.as_deref())?;
     let common = policy
         .git_common_dir
         .as_deref()
@@ -156,12 +162,26 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         .map(|boundary| mh_core::normalize_for_create(boundary))
         .collect::<io::Result<Vec<_>>>()?;
     protected.extend(boundaries.iter().cloned());
-    let temporary_roots = [Path::new("/tmp"), Path::new("/var/tmp")];
-    if let Some(profile_parent) = profile.as_deref().and_then(Path::parent)
-        && profile_parent.parent().is_some()
-        && !temporary_roots
+    for temp in [Path::new("/tmp"), Path::new("/var/tmp")] {
+        let temp = mh_core::normalize_for_create(temp)?;
+        if let Some(path) = protected
             .iter()
-            .any(|temp| mh_core::normalize_path(temp).is_ok_and(|temp| temp == profile_parent))
+            .chain(configured_profile.iter())
+            .find(|path| path.starts_with(&temp) || temp.starts_with(path))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "Protected path {} overlaps shared temporary directory {}",
+                    path.display(),
+                    temp.display()
+                ),
+            ));
+        }
+        grant_if_present(&ruleset, &temp, READ | WRITE, &[])?;
+    }
+    if let Some(profile_parent) = profile.and_then(|path| path.parent())
+        && profile_parent.parent().is_some()
     {
         protected.push(profile_parent.to_path_buf());
     }
@@ -170,11 +190,18 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
     ] {
         grant_if_present(&ruleset, Path::new(path), READ, &protected)?;
     }
-    for path in temporary_roots {
-        grant_if_present(&ruleset, path, READ | WRITE, &protected)?;
+    // SAFETY: geteuid takes no arguments and returns this process's effective UID.
+    let uid = unsafe { libc::geteuid() };
+    for path in [
+        PathBuf::from("/dev/shm"),
+        PathBuf::from(format!("/run/user/{uid}")),
+    ] {
+        grant_if_present(&ruleset, &path, READ | WRITE, &protected)?;
     }
     let device_io = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE;
-    grant_if_present(&ruleset, Path::new("/dev/null"), device_io, &protected)?;
+    for path in ["/dev/null", "/dev/tty"] {
+        grant_if_present(&ruleset, Path::new(path), device_io, &protected)?;
+    }
     grant_pty_io(&ruleset, &protected, device_io)?;
     grant_if_present(&ruleset, &workspace, READ, &private)?;
     if let Some(ssh) = &policy.ssh_config_dir {
@@ -185,8 +212,8 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             std::slice::from_ref(&data),
         )?;
     }
-    if let Some(profile) = &profile {
-        // A profile under the data directory is the one explicitly allowed exception.
+    if let Some(profile) = profile {
+        // A selected adapter profile can live in the server's data directory.
         let exclude = private
             .iter()
             .filter(|path| path.starts_with(profile) || path.as_path() != data)
@@ -198,6 +225,23 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
             .chain(std::iter::once(workspace.clone()))
             .collect::<Vec<_>>();
         grant_if_present(&ruleset, profile, READ | WRITE, &exclude)?;
+    }
+    for (directory, rights) in [
+        (harness_home.as_deref(), READ | WRITE),
+        (harness_scratch.as_deref(), READ),
+    ] {
+        if let Some(directory) = directory {
+            let exclude = private
+                .iter()
+                .filter(|path| path.as_path() != data)
+                .chain(common.iter())
+                .chain(worktree_git.iter())
+                .chain(checkout_git.iter())
+                .chain(boundaries.iter())
+                .cloned()
+                .collect::<Vec<_>>();
+            grant_if_present(&ruleset, directory, rights, &exclude)?;
+        }
     }
     if !policy.read_only_workspace {
         if let Some(cache) = &policy.tool_cache {
@@ -259,6 +303,23 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
         grant_if_present(&ruleset, git_dir, READ, &private)?;
     }
     Ok(ruleset)
+}
+
+fn harness_directory(
+    data: &Path,
+    category: &str,
+    path: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
+    let Some(path) = path else { return Ok(None) };
+    let root = data.join(category);
+    let canonical = mh_core::normalize_path(path)?;
+    if canonical != path || canonical.parent() != Some(root.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Invalid harness directory.",
+        ));
+    }
+    Ok(Some(canonical))
 }
 
 fn grant_pty_io(ruleset: &OwnedFd, protected: &[PathBuf], rights: u32) -> io::Result<()> {
@@ -454,7 +515,7 @@ mod tests {
             return;
         }
         assert!(abi >= 3, "Landlock ABI 3 or newer is required");
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture = tempfile::tempdir_in(dirs::home_dir().unwrap()).unwrap();
         let workspace = fixture.path().join("checkout");
         let data = fixture.path().join("app-data");
         fs::create_dir(&workspace).unwrap();
@@ -469,6 +530,8 @@ mod tests {
             workspace_boundaries: vec![],
             writable_worktree: None,
             git_common_dir: None,
+            harness_home: None,
+            harness_scratch: None,
             allowed_profile_dir: None,
             ssh_config_dir: None,
             data_dir: data,

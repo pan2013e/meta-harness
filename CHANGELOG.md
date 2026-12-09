@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix Claude model discovery in fresh Linux containers. The adapters API identifies built-in catalogs and Claude falls back to the short model aliases.
+- Give sandboxed harnesses a writable home and access to standard temp and shared-memory directories. Surface filesystem launch errors and allow brokered reads of sibling worktrees in the same repository.
+
 - Make Sketchboard plan execution opt-in under **Settings → Application → Experimental** and center its preview dialog.
 - Keep Settings navigation groups from overlapping on narrow screens.
 

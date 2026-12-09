@@ -642,6 +642,10 @@ pub struct ModelChoiceDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AdapterModelCatalog {
     pub adapter_id: String,
+    #[serde(default)]
+    pub live_catalog: bool,
+    #[serde(default)]
+    pub default_model_label: Option<String>,
     pub models: Vec<ConfigOptionChoice>,
     #[serde(default)]
     pub model_details: Vec<ModelChoiceDetail>,

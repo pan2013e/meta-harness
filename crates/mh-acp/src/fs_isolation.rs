@@ -12,6 +12,10 @@ pub struct FsIsolationPolicy {
     pub git_common_dir: Option<PathBuf>,
     pub allowed_profile_dir: Option<PathBuf>,
     #[serde(default)]
+    pub harness_home: Option<PathBuf>,
+    #[serde(default)]
+    pub harness_scratch: Option<PathBuf>,
+    #[serde(default)]
     pub ssh_config_dir: Option<PathBuf>,
     pub data_dir: PathBuf,
     pub worktree_git_dir: Option<PathBuf>,
@@ -84,7 +88,9 @@ impl FsIsolationPolicy {
         }
         let worktrees = self.workspace_root.join(".meta-harness/worktrees");
         if contains(&worktrees, target) {
-            return contains(&worktrees, member) && contains(member, target);
+            return !self.workspace_boundaries.iter().any(|boundary| {
+                contains(boundary, target) && !contains(boundary, &self.workspace_root)
+            });
         }
         if contains(member, target) || contains(&self.workspace_root, target) {
             return true;
@@ -133,6 +139,8 @@ impl FsIsolationPolicy {
         let mut policy = self.clone();
         policy.read_only_workspace = true;
         policy.allowed_profile_dir = None;
+        policy.harness_home = None;
+        policy.harness_scratch = None;
         policy.worker_git = None;
         policy.github = None;
         policy.tool_cache = None;

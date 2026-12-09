@@ -484,6 +484,8 @@ mod tests {
                 workspace_boundaries: vec![workspace.clone()],
                 writable_worktree: (!access.read_only).then(|| workspace.clone()),
                 git_common_dir: None,
+                harness_home: None,
+                harness_scratch: None,
                 allowed_profile_dir: None,
                 ssh_config_dir: None,
                 data_dir: paths.data_dir.clone(),

@@ -11,7 +11,7 @@ use mh_core::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdout, Command};
+use tokio::process::Command;
 use tokio::sync::{Mutex, RwLock, watch};
 use tracing::{debug, info};
 
@@ -25,7 +25,7 @@ use crate::quota::{AdapterProbeStatus, probe_installed_adapters};
 use crate::{AcpError, TurnActivity};
 
 mod catalog;
-pub use catalog::builtin_adapter_catalog;
+pub use catalog::{RemoteCatalogProbe, builtin_adapter_catalog};
 
 #[derive(Debug, Clone)]
 pub struct MemberSpawnSpec {
@@ -49,6 +49,7 @@ pub struct MemberSpawnSpec {
 }
 
 pub struct EphemeralPrompt<'a> {
+    pub adapter_id: &'a str,
     pub cwd: &'a Path,
     pub effort: Option<&'a str>,
     pub prompt_text: &'a str,
@@ -405,6 +406,16 @@ impl AcpSupervisor {
         {
             extra_env.extend(crate::read_only_command::environment());
         }
+        let mut fs_isolation = spec.fs_isolation.clone();
+        if let Some(policy) = &mut fs_isolation {
+            crate::profile::configure_worker_profile(
+                policy,
+                &spec.adapter_id,
+                &spec.adapter,
+                &command,
+                &mut extra_env,
+            )?;
+        }
         let active_turn_id = Arc::new(RwLock::new(None));
         let broker_ctx = MemberBrokerContext {
             session_id: spec.session_id.clone(),
@@ -416,11 +427,7 @@ impl AcpSupervisor {
             active_turn_id: Arc::clone(&active_turn_id),
             rules: spec.rules,
             effective_scope: Arc::new(RwLock::new(spec.effective_scope.clone())),
-            fs_isolation: spec.fs_isolation.clone().map(|mut policy| {
-                policy.allowed_profile_dir =
-                    crate::profile::worker_profile_dir(&spec.adapter, &command, &extra_env);
-                policy
-            }),
+            fs_isolation,
             adapter_outbound_proxy: spec.adapter.outbound_proxy.clone(),
             adapter_identity_env: crate::profile::adapter_identity_env(&spec.adapter),
         };
@@ -817,6 +824,7 @@ impl AcpSupervisor {
 
     pub async fn native_fork_available(
         &self,
+        adapter_id: &str,
         adapter: &AdapterConfig,
         cwd: &Path,
         fs_isolation: Option<crate::FsIsolationPolicy>,
@@ -824,6 +832,7 @@ impl AcpSupervisor {
         self.run_ephemeral(
             adapter,
             EphemeralPrompt {
+                adapter_id,
                 cwd,
                 effort: None,
                 prompt_text: "",
@@ -844,6 +853,7 @@ impl AcpSupervisor {
         initialize_only: bool,
     ) -> Result<(String, bool), AcpError> {
         let EphemeralPrompt {
+            adapter_id,
             cwd,
             effort,
             prompt_text,
@@ -867,8 +877,13 @@ impl AcpSupervisor {
         extra_env.extend(crate::profile::adapter_network_and_identity_env(adapter));
         if let Some(policy) = &mut fs_isolation {
             policy.read_only_workspace |= read_only;
-            policy.allowed_profile_dir =
-                crate::profile::worker_profile_dir(adapter, &command, &extra_env);
+            crate::profile::configure_worker_profile(
+                policy,
+                adapter_id,
+                adapter,
+                &command,
+                &mut extra_env,
+            )?;
         }
         let effective_scope = mh_core::EffectiveAccessScope::resolve(
             &mh_core::AccessScopeSpec {
@@ -1227,7 +1242,7 @@ pub(crate) fn codex_model_command(adapter: &AdapterConfig) -> Option<Command> {
 }
 
 async fn read_rpc_result(
-    lines: &mut Lines<BufReader<ChildStdout>>,
+    lines: &mut Lines<impl tokio::io::AsyncBufRead + Unpin>,
     id: i64,
 ) -> Result<Value, AcpError> {
     while let Some(line) = lines.next_line().await? {

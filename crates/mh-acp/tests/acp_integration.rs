@@ -96,6 +96,7 @@ async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
             .run_ephemeral_prompt(
                 &adapter,
                 EphemeralPrompt {
+                    adapter_id: "mock",
                     cwd: tmp.path(),
                     effort: None,
                     prompt_text: &format!("[MOCK:WRITE path=\"{file}\" content=\"test\"]"),
@@ -115,15 +116,21 @@ async fn claude_catalog_uses_acp_model_choices_and_falls_back_when_unavailable()
     let tmp = tempfile::tempdir().unwrap();
     let supervisor = AcpSupervisor::new(300);
     let profile = tmp.path().join("separate-claude");
+    let paths = mh_core::AppPaths {
+        config_dir: tmp.path().join("config"),
+        data_dir: tmp.path().join("data"),
+        workspaces_dir: tmp.path().join("workspaces"),
+    };
     let mut adapter = AdapterConfig {
         quota_provider: "claude_local".into(),
         profile_dir: Some(profile.clone()),
         ..mock_adapter_config()
     };
     let catalog = supervisor
-        .resolve_adapter_catalog("claude", &adapter, false, None)
+        .resolve_adapter_catalog("claude", &adapter, false, &paths, None)
         .await;
     assert!(profile.is_dir());
+    assert!(catalog.live_catalog);
     assert_eq!(
         catalog
             .models
@@ -140,11 +147,16 @@ async fn claude_catalog_uses_acp_model_choices_and_falls_back_when_unavailable()
         .extra_env
         .insert("MH_TEST_OMIT_MODELS_FOR".into(), "session/new".into());
     let refreshed = supervisor
-        .resolve_adapter_catalog("claude", &adapter, true, None)
+        .resolve_adapter_catalog("claude", &adapter, true, &paths, None)
         .await;
+    assert!(!refreshed.live_catalog);
     assert_eq!(
-        refreshed.models[0].value,
-        mh_acp::supervisor::builtin_adapter_catalog("claude").models[0].value,
+        refreshed
+            .models
+            .iter()
+            .map(|choice| choice.value.as_str())
+            .collect::<Vec<_>>(),
+        ["opus", "sonnet", "haiku", "fable"],
     );
 }
 
@@ -171,8 +183,13 @@ async fn antigravity_profile_is_verified_by_acp_without_a_token_file() {
     let before = supervisor.adapter_probe_status(&config).await;
     assert!(before[0].installed);
     assert!(!before[0].auth_detected);
+    let paths = mh_core::AppPaths {
+        config_dir: tmp.path().join("config"),
+        data_dir: tmp.path().join("data"),
+        workspaces_dir: tmp.path().join("workspaces"),
+    };
     supervisor
-        .resolve_adapter_catalog("antigravity", &adapter, true, None)
+        .resolve_adapter_catalog("antigravity", &adapter, true, &paths, None)
         .await;
     let verified = supervisor.adapter_probe_status(&config).await;
     assert!(verified[0].auth_detected, "{:?}", verified[0]);

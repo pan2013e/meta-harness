@@ -41,6 +41,7 @@ impl SwitchEngine {
             .run_ephemeral_prompt(
                 &adapter,
                 mh_acp::supervisor::EphemeralPrompt {
+                    adapter_id: &member.adapter_id,
                     cwd: &cwd,
                     effort: Some("low"),
                     prompt_text: &prompt,
@@ -84,9 +85,6 @@ impl SwitchEngine {
         if session.title != "New session" {
             return;
         }
-        let Ok(repo_root) = self.resolve_session_repo_root(&session) else {
-            return;
-        };
         let generated = if let Ok(target_member) = self.store.get_member(session_id, title_member)
             && let Ok(_activity) = self
                 .supervisor
@@ -101,19 +99,6 @@ impl SwitchEngine {
                 .get(&target_member.adapter_id)
                 .cloned()
         {
-            let cwd = session
-                .integration_wt_path
-                .as_deref()
-                .map(PathBuf::from)
-                .filter(|p| p.is_dir())
-                .filter(|_| repo_root.exists())
-                .unwrap_or_else(|| {
-                    if repo_root.is_dir() {
-                        repo_root.clone()
-                    } else {
-                        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-                    }
-                });
             let prompt = format!(
                 "<session_title_request>\n\
                  Write a concise 3 to 6 word title (plain text only, no quotes, no trailing period) \
@@ -122,15 +107,13 @@ impl SwitchEngine {
                  </session_title_request>",
                 truncate_str(user_prompt, 500)
             );
-            match self
-                .worker_fs_policy(&session, &repo_root, &cwd, true)
-                .await
-            {
-                Ok(policy) => self
+            match self.harness_scratch(&target_member.adapter_id).await {
+                Ok((cwd, policy)) => self
                     .supervisor
                     .run_ephemeral_prompt(
                         &adapter_cfg,
                         mh_acp::supervisor::EphemeralPrompt {
+                            adapter_id: &target_member.adapter_id,
                             cwd: &cwd,
                             effort: Some("low"),
                             prompt_text: &prompt,

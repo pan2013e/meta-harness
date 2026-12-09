@@ -194,6 +194,8 @@ pub(crate) fn model_catalog(text: &str, adapter_id: &str) -> Option<AdapterModel
         return None;
     }
     Some(AdapterModelCatalog {
+        live_catalog: true,
+        default_model_label: None,
         adapter_id: adapter_id.into(),
         models: details
             .iter()

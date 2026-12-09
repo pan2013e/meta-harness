@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mh_core::{
-    AdapterConfig, AdapterModelCatalog, ConfigOptionChoice, DiscoveredConfigOption,
+    AdapterConfig, AdapterModelCatalog, AppPaths, ConfigOptionChoice, DiscoveredConfigOption,
     ModelChoiceDetail, PermissionPolicy,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::RwLock;
-use tracing::debug;
+use tracing::warn;
 
 use crate::AcpError;
 use crate::broker::MemberBrokerContext;
@@ -22,6 +22,11 @@ use super::{
     read_rpc_result, resolve_adapter_command,
 };
 
+pub struct RemoteCatalogProbe<'a> {
+    pub workspace_root: &'a Path,
+    pub worker_executable: &'a Path,
+}
+
 impl AcpSupervisor {
     /// Resolves and caches model choices for the selected harness profile.
     pub async fn resolve_adapter_catalog(
@@ -29,7 +34,8 @@ impl AcpSupervisor {
         adapter_id: &str,
         adapter: &AdapterConfig,
         refresh: bool,
-        remote_paths: Option<(&mh_core::AppPaths, &Path)>,
+        paths: &AppPaths,
+        remote: Option<RemoteCatalogProbe<'_>>,
     ) -> AdapterModelCatalog {
         {
             let cache = self.catalog_cache.lock().await;
@@ -48,7 +54,9 @@ impl AcpSupervisor {
             return catalog;
         };
         if adapter.quota_provider == "codex_local" && adapter.enabled {
-            if let Some(live) = probe_codex_models(adapter).await {
+            if let Some(live) =
+                probe_codex_models(adapter, adapter_id, paths, remote.as_ref()).await
+            {
                 catalog = live;
                 catalog.adapter_id = adapter_id.to_string();
             }
@@ -79,26 +87,37 @@ impl AcpSupervisor {
             }
         }
         if adapter.quota_provider == "claude_local" && adapter.enabled {
-            if let Ok(Some(live)) = probe_claude_catalog(
+            match probe_claude_catalog(
                 adapter,
                 adapter_id,
                 catalog.default_context_window,
-                remote_paths,
+                paths,
+                remote.as_ref(),
             )
             .await
             {
-                catalog = live;
-            } else {
-                debug!(adapter_id, "Claude model catalog unavailable");
-                retry_soon = true;
+                Ok(live) => catalog = live,
+                Err(error) => {
+                    warn!(adapter_id, %error, "Claude model catalog unavailable");
+                    retry_soon = true;
+                }
             }
         }
         if adapter.quota_provider == "google_local"
             && let Ok((command, args)) = resolve_adapter_command(adapter)
             && crate::profile::is_agy(&command)
         {
-            let live = if adapter.profile_dir.is_some() {
-                match probe_agy_profile_catalog(adapter, adapter_id, &command, args).await {
+            let live = if adapter.profile_dir.is_some() || remote.is_some() {
+                match probe_agy_profile_catalog(
+                    adapter,
+                    adapter_id,
+                    &command,
+                    args,
+                    paths,
+                    remote.as_ref(),
+                )
+                .await
+                {
                     Ok(live) => {
                         agy_auth = Some(AgyProfileAuth::Verified);
                         live
@@ -141,11 +160,11 @@ async fn probe_claude_catalog(
     adapter: &AdapterConfig,
     adapter_id: &str,
     default_context_window: u64,
-    remote_paths: Option<(&mh_core::AppPaths, &Path)>,
-) -> Result<Option<AdapterModelCatalog>, AcpError> {
+    paths: &AppPaths,
+    remote: Option<&RemoteCatalogProbe<'_>>,
+) -> Result<AdapterModelCatalog, AcpError> {
     let (command, mut args) = resolve_adapter_command(adapter)?;
-    let temp = tempfile::tempdir()?;
-    let cwd = dunce::canonicalize(temp.path())?;
+    let cwd = paths.harness_scratch_dir(adapter_id)?;
     let mut env: Vec<_> = adapter
         .extra_env
         .iter()
@@ -153,46 +172,70 @@ async fn probe_claude_catalog(
         .collect();
     crate::profile::apply_profile(adapter, &command, &mut args, &mut env).await?;
     env.extend(crate::profile::adapter_network_and_identity_env(adapter));
-    let fs_isolation = remote_paths.map(|(paths, root)| crate::FsIsolationPolicy {
-        read_only_workspace: true,
-        workspace_root: cwd.clone(),
-        workspace_boundaries: vec![root.to_path_buf(), paths.workspaces_dir.clone()],
-        writable_worktree: None,
-        git_common_dir: None,
-        allowed_profile_dir: crate::profile::worker_profile_dir(adapter, &command, &env),
-        ssh_config_dir: None,
-        data_dir: paths.data_dir.clone(),
-        worktree_git_dir: None,
-        worker_git: None,
-        github: None,
-        tool_cache: None,
-    });
-    #[cfg(target_os = "linux")]
-    let scope = fs_isolation
-        .is_some()
-        .then(|| crate::worker_scope::WorkerScope::start(&std::env::current_exe()?))
-        .transpose()?
-        .map(Arc::new);
-    let client = AcpClient::spawn_in_scope(
-        &command,
-        &args,
-        &cwd,
-        &env,
-        catalog_probe_context(adapter, adapter_id, &cwd, fs_isolation),
-        Arc::new(EphemeralCallbacks::default()),
-        #[cfg(target_os = "linux")]
-        scope.as_ref(),
+    let connection = spawn_catalog_agent(
+        adapter,
+        adapter_id,
+        CatalogProcess {
+            command: &command,
+            args: &args,
+            cwd: &cwd,
+            env,
+        },
+        paths,
+        remote,
     )
     .await?;
+    let client = &connection.client;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         client.initialize().await?;
-        client.new_session(&cwd, Vec::new()).await?;
+        let response = client.new_session(&cwd, Vec::new()).await?;
         let options = client.config_options.read().await;
-        Ok::<_, AcpError>(claude_catalog(&options, adapter_id, default_context_window))
+        let mut catalog =
+            claude_catalog(&options, adapter_id, default_context_window).ok_or_else(|| {
+                AcpError::ModelUnavailable("Claude did not advertise model choices".into())
+            })?;
+        if let Some(label) = claude_default_description(&response.config_options) {
+            catalog.default_model_label = Some(label);
+        }
+        Ok(catalog)
     })
-    .await;
+    .await
+    .map_err(|_| AcpError::Timeout("Claude model discovery".into()))
+    .and_then(|result| result);
+    if let Err(error) = &result {
+        let stderr = client.recent_stderr().await;
+        if !stderr.is_empty() {
+            warn!(adapter_id, %error, stderr = %stderr, "Claude model discovery stderr");
+        }
+    }
     client.shutdown().await;
-    result.map_err(|_| AcpError::Timeout("Claude model discovery".into()))?
+    result
+}
+
+fn claude_default_description(config: &[Value]) -> Option<String> {
+    fn from_options(options: &[Value]) -> Option<&str> {
+        for option in options {
+            if option.get("value").and_then(Value::as_str) == Some("default") {
+                return option.get("description").and_then(Value::as_str);
+            }
+            if let Some(options) = option.get("options").and_then(Value::as_array)
+                && let Some(description) = from_options(options)
+            {
+                return Some(description);
+            }
+        }
+        None
+    }
+
+    let option = config.iter().find(|option| {
+        ["id", "configId", "category"]
+            .into_iter()
+            .any(|key| option.get(key).and_then(Value::as_str) == Some("model"))
+    })?;
+    from_options(option.get("options")?.as_array()?)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn claude_catalog(
@@ -221,7 +264,7 @@ fn claude_catalog(
         .filter(|choice| choice.value != "default")
         .cloned()
         .collect();
-    let model_details = models
+    let model_details: Vec<_> = models
         .iter()
         .map(|choice| {
             let is_default = model.current_value.as_deref() == Some(choice.value.as_str());
@@ -239,8 +282,21 @@ fn claude_catalog(
             }
         })
         .collect();
+    let default_model_label = model
+        .choices
+        .iter()
+        .find(|choice| choice.value == "default" && !choice.label.eq_ignore_ascii_case("default"))
+        .map(|choice| choice.label.clone())
+        .or_else(|| {
+            model_details
+                .iter()
+                .find(|choice| choice.is_default)
+                .map(|choice| choice.label.clone())
+        });
     Some(AdapterModelCatalog {
         adapter_id: adapter_id.to_string(),
+        live_catalog: true,
+        default_model_label,
         models,
         model_details,
         efforts,
@@ -253,28 +309,34 @@ async fn probe_agy_profile_catalog(
     adapter_id: &str,
     command: &str,
     mut args: Vec<String>,
+    paths: &AppPaths,
+    remote: Option<&RemoteCatalogProbe<'_>>,
 ) -> Result<Option<AdapterModelCatalog>, AcpError> {
     // Windows agy can authenticate through Credential Manager without a profile token file.
-    let temp = tempfile::tempdir()?;
+    let cwd = paths.harness_scratch_dir(adapter_id)?;
     let mut env = vec![
         ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
         ("AGY_CLI_NONINTERACTIVE_HEADLESS".into(), "true".into()),
     ];
     crate::profile::apply_profile(adapter, command, &mut args, &mut env).await?;
     env.extend(crate::profile::adapter_network_and_identity_env(adapter));
-    let cwd = temp.path();
-    let client = AcpClient::spawn(
-        command,
-        &args,
-        cwd,
-        &env,
-        catalog_probe_context(adapter, adapter_id, cwd, None),
-        Arc::new(EphemeralCallbacks::default()),
+    let connection = spawn_catalog_agent(
+        adapter,
+        adapter_id,
+        CatalogProcess {
+            command,
+            args: &args,
+            cwd: &cwd,
+            env,
+        },
+        paths,
+        remote,
     )
     .await?;
+    let client = &connection.client;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         client.initialize().await?;
-        client.new_session(cwd, Vec::new()).await
+        client.new_session(&cwd, Vec::new()).await
     })
     .await;
     client.shutdown().await;
@@ -297,6 +359,85 @@ async fn probe_agy_profile_catalog(
         crate::antigravity::model_catalog(&rows, adapter_id)
     });
     Ok(catalog)
+}
+
+fn catalog_policy(
+    cwd: &Path,
+    paths: &AppPaths,
+    remote: Option<&RemoteCatalogProbe<'_>>,
+) -> Option<crate::FsIsolationPolicy> {
+    remote.map(|remote| crate::FsIsolationPolicy {
+        read_only_workspace: true,
+        workspace_root: cwd.to_path_buf(),
+        workspace_boundaries: vec![
+            remote.workspace_root.to_path_buf(),
+            paths.workspaces_dir.clone(),
+        ],
+        writable_worktree: None,
+        git_common_dir: None,
+        allowed_profile_dir: None,
+        harness_scratch: Some(cwd.to_path_buf()),
+        harness_home: None,
+        ssh_config_dir: None,
+        data_dir: paths.data_dir.clone(),
+        worktree_git_dir: None,
+        worker_git: None,
+        github: None,
+        tool_cache: None,
+    })
+}
+
+struct CatalogProcess<'a> {
+    command: &'a str,
+    args: &'a [String],
+    cwd: &'a Path,
+    env: Vec<(String, String)>,
+}
+
+struct CatalogConnection {
+    client: Arc<AcpClient>,
+    #[cfg(target_os = "linux")]
+    _scope: Option<Arc<crate::worker_scope::WorkerScope>>,
+}
+
+async fn spawn_catalog_agent(
+    adapter: &AdapterConfig,
+    adapter_id: &str,
+    process: CatalogProcess<'_>,
+    paths: &AppPaths,
+    remote: Option<&RemoteCatalogProbe<'_>>,
+) -> Result<CatalogConnection, AcpError> {
+    let CatalogProcess {
+        command,
+        args,
+        cwd,
+        mut env,
+    } = process;
+    let mut fs_isolation = catalog_policy(cwd, paths, remote);
+    if let Some(policy) = &mut fs_isolation {
+        crate::profile::configure_worker_profile(policy, adapter_id, adapter, command, &mut env)?;
+    }
+    #[cfg(target_os = "linux")]
+    let scope = remote
+        .map(|remote| crate::worker_scope::WorkerScope::start(remote.worker_executable))
+        .transpose()?
+        .map(Arc::new);
+    let client = AcpClient::spawn_in_scope(
+        command,
+        args,
+        cwd,
+        &env,
+        catalog_probe_context(adapter, adapter_id, cwd, fs_isolation),
+        Arc::new(EphemeralCallbacks::default()),
+        #[cfg(target_os = "linux")]
+        scope.as_ref(),
+    )
+    .await?;
+    Ok(CatalogConnection {
+        client,
+        #[cfg(target_os = "linux")]
+        _scope: scope,
+    })
 }
 
 fn catalog_probe_context(
@@ -333,14 +474,92 @@ fn format_effort_label(val: &str) -> String {
     }
 }
 
-async fn probe_codex_models(adapter: &AdapterConfig) -> Option<AdapterModelCatalog> {
+async fn probe_codex_models(
+    adapter: &AdapterConfig,
+    adapter_id: &str,
+    paths: &AppPaths,
+    remote: Option<&RemoteCatalogProbe<'_>>,
+) -> Option<AdapterModelCatalog> {
     let mut cmd = codex_app_server_command(adapter, adapter.profile_dir.as_deref())?;
+    let cwd = paths.harness_scratch_dir(adapter_id).ok()?;
+    #[cfg(target_os = "linux")]
+    if let Some(remote) = remote {
+        match probe_scoped_codex(&cmd, adapter, adapter_id, &cwd, paths, remote).await {
+            Ok(catalog) => return catalog,
+            Err(error) => {
+                warn!(adapter_id, %error, "Codex model catalog unavailable");
+                return None;
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = remote;
 
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.current_dir(cwd).spawn().ok()?;
     let mut guard = ProcessTreeGuard::attach(&child);
-    let mut stdin = child.stdin.take()?;
+    let stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
+    let catalog = query_codex_models(stdin, stdout).await;
+    guard.kill_tree();
+    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+    catalog
+}
 
+#[cfg(target_os = "linux")]
+async fn probe_scoped_codex(
+    cmd: &tokio::process::Command,
+    adapter: &AdapterConfig,
+    adapter_id: &str,
+    cwd: &Path,
+    paths: &AppPaths,
+    remote: &RemoteCatalogProbe<'_>,
+) -> Result<Option<AdapterModelCatalog>, AcpError> {
+    let command = cmd.as_std();
+    let mut env = command
+        .get_envs()
+        .filter_map(|(key, value)| {
+            value.map(|value| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.to_string_lossy().into_owned(),
+                )
+            })
+        })
+        .collect();
+    let mut policy = catalog_policy(cwd, paths, Some(remote)).expect("remote policy");
+    crate::profile::configure_worker_profile(
+        &mut policy,
+        adapter_id,
+        adapter,
+        &command.get_program().to_string_lossy(),
+        &mut env,
+    )?;
+    let scope = crate::worker_scope::WorkerScope::start(remote.worker_executable)?;
+    let worker = scope
+        .spawn_with_policy(
+            command.get_program(),
+            command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+            cwd.to_path_buf(),
+            &env,
+            Some(&policy),
+        )
+        .await?;
+    let mut stderr = worker.stderr;
+    let drain =
+        tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
+    let catalog = query_codex_models(worker.stdin, worker.stdout).await;
+    worker.child.stop();
+    drain.abort();
+    Ok(catalog)
+}
+
+async fn query_codex_models(
+    mut stdin: impl AsyncWrite + Unpin,
+    stdout: impl AsyncRead + Unpin,
+) -> Option<AdapterModelCatalog> {
     let rpc_fut = async {
         stdin
             .write_all(crate::protocol::CODEX_APP_SERVER_INITIALIZE.as_bytes())
@@ -385,14 +604,10 @@ async fn probe_codex_models(adapter: &AdapterConfig) -> Option<AdapterModelCatal
         None
     };
 
-    let catalog = tokio::time::timeout(Duration::from_secs(8), rpc_fut)
+    tokio::time::timeout(Duration::from_secs(8), rpc_fut)
         .await
         .ok()
-        .flatten();
-
-    guard.kill_tree();
-    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
-    catalog
+        .flatten()
 }
 
 fn parse_codex_models_result(result: &Value) -> Option<AdapterModelCatalog> {
@@ -487,6 +702,11 @@ fn parse_codex_models_result(result: &Value) -> Option<AdapterModelCatalog> {
 
     Some(AdapterModelCatalog {
         adapter_id: "codex".into(),
+        live_catalog: true,
+        default_model_label: model_details
+            .iter()
+            .find(|choice| choice.is_default)
+            .map(|choice| choice.label.clone()),
         models,
         model_details,
         efforts: effort_union,
@@ -540,9 +760,10 @@ pub fn builtin_adapter_catalog(adapter_id: &str) -> AdapterModelCatalog {
                 })
                 .collect();
             let entries = [
-                ("claude-sonnet-4-6", "Claude Sonnet 4.6", true),
-                ("claude-opus-4-6", "Claude Opus 4.6", false),
-                ("claude-haiku-4-5", "Claude Haiku 4.5", false),
+                ("opus", "Claude Opus", false),
+                ("sonnet", "Claude Sonnet", false),
+                ("haiku", "Claude Haiku", false),
+                ("fable", "Claude Fable", false),
             ];
             let m = entries
                 .iter()
@@ -574,6 +795,8 @@ pub fn builtin_adapter_catalog(adapter_id: &str) -> AdapterModelCatalog {
 
     AdapterModelCatalog {
         adapter_id: adapter_id.to_string(),
+        live_catalog: false,
+        default_model_label: None,
         models,
         model_details,
         efforts,

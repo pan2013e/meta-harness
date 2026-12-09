@@ -213,9 +213,20 @@ impl WorkerScope {
             [&child_in, &child_out, &child_err, &child_life],
         )?;
         drop((child_in, child_out, child_err, child_life));
-        if tokio::time::timeout(Duration::from_secs(10), lifetime.read_u8()).await?? != 1 {
-            return Err(io::Error::other("Could not start the scoped ACP process"));
-        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            match lifetime.read_u8().await? {
+                1 => Ok(()),
+                0 => {
+                    let mut details = Vec::new();
+                    (&mut lifetime).take(4096).read_to_end(&mut details).await?;
+                    Err(io::Error::other(
+                        String::from_utf8_lossy(&details).into_owned(),
+                    ))
+                }
+                _ => Err(io::Error::other("Invalid scoped worker launch response")),
+            }
+        })
+        .await??;
         Ok(ScopedIo {
             child: ScopedWorker {
                 lifetime: Arc::new(lifetime),
@@ -372,8 +383,10 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
     {
         Ok(ruleset) => ruleset,
         Err(error) => {
-            eprintln!("Could not apply the worker filesystem policy: {error}");
-            let _ = lifetime.write_all(&[0]);
+            send_launch_error(
+                &mut lifetime,
+                &format!("Could not apply the worker filesystem policy: {error}"),
+            );
             return None;
         }
     };
@@ -398,6 +411,14 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
         command.envs(git.environment());
     }
     if let Some(policy) = &request.fs_isolation {
+        if let Some(home) = &policy.harness_home {
+            command
+                .env("HOME", home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("XDG_CACHE_HOME", home.join(".cache"))
+                .env("XDG_DATA_HOME", home.join(".local/share"))
+                .env("XDG_STATE_HOME", home.join(".local/state"));
+        }
         for name in [
             "GH_TOKEN",
             "GITHUB_TOKEN",
@@ -448,24 +469,32 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
             Ok(())
         });
     }
-    let child = match command.spawn() {
-        Ok(child) => Some(child),
+    let mut child = match command.spawn() {
+        Ok(child) => child,
         Err(error) => {
-            eprintln!("meta-harness worker-scope failed to spawn ACP child: {error}");
-            None
+            send_launch_error(
+                &mut lifetime,
+                &format!("Could not start the scoped worker: {error}"),
+            );
+            return None;
         }
     };
-    let acknowledged = lifetime.write_all(&[u8::from(child.is_some())]).is_ok();
-    child.map(|mut child| {
-        if !acknowledged {
-            stop_foreground(&mut child);
-        }
-        Foreground {
-            child,
-            lifetime,
-            stopping: !acknowledged,
-        }
+    let acknowledged = lifetime.write_all(&[1]).is_ok();
+    if !acknowledged {
+        stop_foreground(&mut child);
+    }
+    Some(Foreground {
+        child,
+        lifetime,
+        stopping: !acknowledged,
     })
+}
+
+fn send_launch_error(lifetime: &mut StdStream, details: &str) {
+    if lifetime.write_all(&[0]).is_ok() {
+        let bytes = details.as_bytes();
+        let _ = lifetime.write_all(&bytes[..bytes.len().min(4096)]);
+    }
 }
 
 fn stop_foreground(child: &mut Child) {

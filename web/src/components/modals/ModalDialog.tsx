@@ -1,12 +1,13 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, type KeyboardEventHandler, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-export function ModalDialog({ label, describedBy, initialFocus, className, onClose, children, presentation = "centered" }: {
+export function ModalDialog({ label, describedBy, initialFocus, className, onClose, onKeyDown, children, presentation = "centered" }: {
   label: string;
   describedBy?: string;
   initialFocus?: RefObject<HTMLElement | null>;
   className: string;
   onClose: () => void;
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
   presentation?: "centered" | "mobile-sheet" | "responsive-panel";
 }) {
@@ -29,6 +30,7 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
       aria-modal="true"
       data-presentation={presentation}
       className={`mh-modal p-0 text-ink ${className}`}
+      onKeyDown={onKeyDown}
       onCancel={(event) => event.stopPropagation()}
       onClose={(event) => { event.stopPropagation(); onClose(); }}
       onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}

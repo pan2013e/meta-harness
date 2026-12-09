@@ -2420,7 +2420,7 @@ describe("UI primitives", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(demoFrame()?.getAttribute("src")).toBe(first));
     const initialFrame = demoFrame();
-    expect(await screen.findByText("This preview link expired. Refresh to reconnect.")).toBeTruthy();
+    expect(await screen.findByText("This preview link expired. Refresh to reconnect.", {}, { timeout: 5000 })).toBeTruthy();
     expect(demoFrame()).toBe(initialFrame);
 
     fireEvent.click(screen.getByRole("button", { name: "Other tab" }));

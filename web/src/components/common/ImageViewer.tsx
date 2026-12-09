@@ -63,10 +63,12 @@ export function ImageViewer({ images, startIndex, onClose }: { images: readonly 
         { x: (point.x + other.x) / 2, y: (point.y + other.y) / 2 });
     } else if (zoom !== 1) setOffset(current => ({ x: current.x + point.x - prior.x, y: current.y + point.y - prior.y }));
   };
-  return <ModalDialog label="Image viewer" className="image-viewer flex flex-col bg-app" initialFocus={closeButton} onClose={onClose}>
-    <div className="flex min-h-0 flex-1 flex-col" onKeyDown={event => {
+  return <ModalDialog label="Image viewer" className="image-viewer flex flex-col bg-app" initialFocus={closeButton} onClose={onClose} onKeyDown={event => {
       if (event.key === "ArrowLeft") { event.preventDefault(); changeImage(index - 1); }
       if (event.key === "ArrowRight") { event.preventDefault(); changeImage(index + 1); }
+    }}>
+    <div className="flex min-h-0 flex-1 flex-col" onClickCapture={event => {
+      if (event.target instanceof Element) event.target.closest<HTMLElement>("button, a[href]")?.focus({ preventScroll: true });
     }}>
       <header className="flex flex-wrap items-center justify-between gap-2 p-3">
         <div className="min-w-0 flex-1 text-sm"><span className="break-all">{image.name}</span>

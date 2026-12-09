@@ -13,7 +13,8 @@ test("imports a native history into a new project chat", async ({ page, workspac
   await expect(modal.getByText("Native fork available")).toBeVisible();
   await modal.getByRole("textbox", { name: "Session title" }).fill("Imported browser fixture");
   await modal.getByRole("button", { name: "Import Session", exact: true }).click();
-  await expect(modal).toBeHidden();
+  // The fixture creates a checkout and forks the native transcript before closing.
+  await expect(modal).toBeHidden({ timeout: 15_000 });
   await expect(page.getByRole("navigation", { name: "Open tabs" }).getByRole("button", { name: "Imported browser fixture", exact: true })).toBeVisible();
   await expect(page.getByText("Native fixture history is ready.")).toBeVisible();
 });

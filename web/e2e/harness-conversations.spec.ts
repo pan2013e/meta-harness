@@ -33,13 +33,13 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
     await page.getByRole("button", { name: "Usage and settings" }).click();
     await page.getByRole("button", { name: "Settings", exact: true }).click();
   }
-  await page.getByRole("button", { name: "Storage & Data", exact: true }).click();
-  await page.getByRole("button", { name: /^Advanced ·/ }).click();
+  await page.getByRole("button", { name: "Storage & data", exact: true }).click();
+  await page.getByRole("button", { name: /^Advanced\b/ }).click();
   await page.getByRole("button", { name: "Manage Claude conversations" }).click();
   const list = page.getByRole("dialog", { name: "Claude conversations and storage" });
   await expectConversationPosition(page, list, hasTouch);
   await expect(list.getByRole("button", { name: "Close", exact: true })).toHaveText("");
-  const mobileRadii = testInfo.project.name === "ios-webkit" ? { sheet: "24px", popup: "14px" }
+  const mobileRadii = testInfo.project.name === "ios-webkit" ? { sheet: "28px", popup: "32px" }
     : testInfo.project.name === "android-chromium" ? { sheet: "28px", popup: "28px" } : null;
   if (mobileRadii) {
     await expect(list).toHaveCSS("border-top-left-radius", mobileRadii.sheet);
@@ -68,9 +68,9 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
   await list.getByRole("button", { name: "Delete", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "Delete 2 conversations?" });
   await expectCentered(page, confirmation);
-  const popupRadius = await confirmation.evaluate(dialog => getComputedStyle(dialog).borderTopLeftRadius);
-  await expect(confirmation.getByRole("button", { name: "Cancel", exact: true })).toHaveCSS("border-top-left-radius", popupRadius);
-  await expect(confirmation.getByRole("button", { name: "Delete conversations" })).toHaveCSS("border-top-left-radius", popupRadius);
+  const controlRadius = await confirmation.evaluate(dialog => getComputedStyle(dialog).getPropertyValue("--corner-control").trim());
+  await expect(confirmation.getByRole("button", { name: "Cancel", exact: true })).toHaveCSS("border-top-left-radius", controlRadius);
+  await expect(confirmation.getByRole("button", { name: "Delete conversations" })).toHaveCSS("border-top-left-radius", controlRadius);
   if (mobileRadii) {
     await expect(confirmation).toHaveCSS("border-top-left-radius", mobileRadii.popup);
   }
@@ -81,16 +81,22 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
   expect(await protectedAttempt.json()).toEqual({ results: [{ id: "fixture-external", status: "protected" }] });
 });
 
-test("keeps the Settings dialog inside the visible viewport when the keyboard shrinks it", async ({ page, workspace, hasTouch }) => {
+test("keeps the Settings dialog inside the visible viewport when the keyboard shrinks it", async ({ page, workspace, hasTouch }, testInfo) => {
   await openWorkspace(page, workspace, hasTouch);
   await page.setViewportSize({ width: 390, height: 844 });
   await clickWorkspaceAction(page, "Settings", hasTouch);
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  await expectCentered(page, dialog);
+  const ios = testInfo.project.name === "ios-webkit";
+  await expectConversationPosition(page, dialog, ios);
   await page.setViewportSize({ width: 390, height: 510 });
-  await expectCentered(page, dialog);
-  const bounds = (await dialog.boundingBox())!;
-  expect(bounds.y + bounds.height).toBeLessThanOrEqual(495);
+  await expectConversationPosition(page, dialog, ios);
+  if (ios) {
+    await expect(dialog).toHaveCSS("border-top-left-radius", "28px");
+    await expect(dialog).toHaveCSS("border-bottom-left-radius", "0px");
+  } else {
+    const bounds = (await dialog.boundingBox())!;
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(495);
+  }
 });
 
 test("uses the desktop platform's radius for controls, cards, menus, and dialogs", async ({ page, workspace, hasTouch }) => {
@@ -123,13 +129,21 @@ test("uses the desktop platform's radius for controls, cards, menus, and dialogs
     expect(applied).toEqual(radii);
     const composer = page.locator(".composer-field");
     await expect(composer).toHaveCSS("border-top-left-radius", radii[1]);
-    await expect(composer.getByRole("button", { name: "Send", exact: true })).toHaveCSS("border-top-left-radius", radii[1]);
-    await expect(composer.getByRole("button", { name: "Attach images or files" })).toHaveCSS("border-top-left-radius", radii[1]);
+    await expect(composer.getByRole("button", { name: "Send", exact: true })).toHaveCSS("border-top-left-radius", radii[0]);
+    await expect(composer.getByRole("button", { name: "Attach images or files" })).toHaveCSS("border-top-left-radius", radii[0]);
   }
 });
 
 test("chat surfaces and menu overlays use the platform scale", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
+  if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+  await sidebar.getByRole("button", { name: `Session options for ${workspace.title}` }).click();
+  const menu = page.getByRole("menu", { name: "Session actions" });
+  await expect(menu.getByRole("menuitem", { name: "Export Markdown" })).toBeVisible();
+  expect((await menu.boundingBox())?.width).toBeLessThan(240);
+  await menu.press("Escape");
+  if (hasTouch) await sidebar.getByRole("button", { name: "Close sidebar" }).tap();
   await sendChatMessage(page, 'Check this formatting.\n\n```js\nconst radius = 8;\n```', hasTouch);
   const bubble = page.getByRole("article", { name: "Your message" }).locator(".rounded-message");
   const code = bubble.locator(".rounded-code").filter({ hasText: "const radius = 8;" });
@@ -139,8 +153,9 @@ test("chat surfaces and menu overlays use the platform scale", async ({ page, wo
   await expect(code).toHaveCSS("border-top-left-radius", radius);
   const composer = page.locator(".composer-field");
   await expect(composer).toHaveCSS("border-top-left-radius", radius);
-  await expect(composer.getByRole("button", { name: "Send", exact: true })).toHaveCSS("border-top-left-radius", radius);
-  const models = page.getByRole("button", { name: "Model and reasoning effort" });
+  const control = await page.locator("html").evaluate(root => getComputedStyle(root).getPropertyValue("--corner-control").trim());
+  await expect(composer.getByRole("button", { name: "Send", exact: true })).toHaveCSS("border-top-left-radius", control);
+  const models = page.getByRole("button", { name: /, model and reasoning effort$/ });
   await expect(models).toBeEnabled({ timeout: 15_000 });
   await models.click();
   const menuRadius = await page.locator("html").evaluate(root => getComputedStyle(root).getPropertyValue("--corner-menu").trim());

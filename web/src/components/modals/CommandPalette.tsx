@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -62,7 +63,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
       { id: "new", label: "New chat", run: state.startSessionDraft },
       { id: "import", label: "Import native harness session…", run: () => state.setImportModalOpen(true) },
       { id: "open", label: "Open project", run: state.openProjectWithNativeOrModal },
-      { id: "memory", label: "Project Memory", run: () => state.setMemoryModalOpen(true) },
+      { id: "memory", label: "Project memory", run: () => state.setMemoryModalOpen(true) },
       ...(onOpenShortcuts ? [{ id: "shortcuts", label: "Keyboard shortcuts", kbd: "?", run: onOpenShortcuts }] : []),
       ...(["harnesses", "appearance", "about"] as const).map((section) => ({
         id: `settings:${section}`, label: `Settings · ${section}`,
@@ -94,7 +95,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog label="Command palette" className="max-w-xl overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl" onClose={onClose}>
+    <ModalDialog label="Command palette" className="max-w-xl overflow-hidden border border-line-strong bg-panel shadow-2xl" onClose={onClose}>
       <div className="relative flex items-center border-b border-line bg-panel px-3">
         <Search aria-hidden="true" className="h-4 w-4 shrink-0 text-ink-muted" />
         <input
@@ -116,20 +117,20 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
           }}
         />
         {query && (
-          <button
+          <Button variant="plain"
             type="button"
             aria-label="Clear search"
             onClick={() => { setSelected(0); setQuery(""); inputRef.current?.focus(); }}
-            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+            className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         )}
       </div>
       <ul className="max-h-[55vh] space-y-0.5 overflow-y-auto p-1.5">
         {commands.map((command, index) => (
           <li key={command.id}>
-            <button
+            <Button variant="plain"
               type="button"
               className={`flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-2 text-left text-xs transition-colors ${
                 index === selected ? "bg-brand-soft text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"
@@ -142,7 +143,7 @@ export function CommandPalette({ onClose, onOpenShortcuts }: { onClose: () => vo
               ) : (
                 command.detail && <span className="shrink-0 text-xs text-ink-muted">{command.detail}</span>
               )}
-            </button>
+            </Button>
           </li>
         ))}
         {commands.length === 0 && (

@@ -86,10 +86,10 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
 
   return (
     <section className="space-y-6 text-sm">
-      <div className="flex flex-wrap items-start justify-between gap-2">
+      <div className="settings-card flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1 space-y-1">
-          <h3 className="text-lg font-semibold">Scheduled jobs</h3>
-          <p className="text-ink-soft">Run an instruction on a schedule. Jobs run {remote ? "in the background" : "while Meta-Harness is open"}.</p>
+          <h3 className="settings-heading">Scheduled jobs</h3>
+          <p className="text-xs text-ink-muted">Run an instruction on a schedule. Jobs run {remote ? "in the background" : "while Meta-Harness is open"}.</p>
         </div>
         <Button variant="primary" icon={Plus} disabled={busy} onClick={() => {
           setError(""); setEditor({ settings: initialJobSettings() });

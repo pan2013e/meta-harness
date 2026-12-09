@@ -1,4 +1,5 @@
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
+import { Button } from "../common/Button";
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -105,20 +106,6 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
   return (
     <div className="space-y-2 border-t border-line pt-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
-        {version && (
-          <span className="text-ink-muted">
-            Installed {version.installed ?? "unknown"}{version.published && ` · Published ${version.published}`}{imageManaged && " · Updated with the Docker image"}
-          </span>
-        )}
-        <button type="button" className={actionClass} disabled={working || running}
-          onClick={() => void run(async () => { setVersion((await api.checkHarnessVersion(adapterId)).version); })}>
-          Check CLI version
-        </button>
-        {!imageManaged && version?.can_upgrade && (
-          <button type="button" className={actionClass} disabled={working || running} onClick={() => void start("upgrade")}>
-            Upgrade CLI
-          </button>
-        )}
         {(version?.can_sign_in ?? offersSignIn) && (
           <div className="relative" onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) setSignInMenu(false);
@@ -129,16 +116,16 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
               event.currentTarget.querySelector("button")?.focus();
             }
           }}>
-            <button type="button" className={actionClass} disabled={working || running}
+            <button type="button" className="mh-btn-primary" disabled={working || running}
               aria-expanded={offersDeviceCode ? signInMenu : undefined}
               onClick={() => offersDeviceCode ? setSignInMenu(!signInMenu) : void start("sign_in")}>
               {profile || hasSavedProfile ? "Sign in to separate profile" : "Create profile & sign in"}
             </button>
             {signInMenu && offersDeviceCode && (
               <div className="absolute left-0 z-10 mt-1 w-max min-w-full space-y-0.5 rounded-menu border border-line bg-panel p-1 shadow-xl">
-                <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
+                <button type="button" className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-hover"
                   onClick={() => void start("sign_in")}>Sign in with browser</button>
-                <button type="button" className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
+                <button type="button" className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-hover"
                   onClick={() => void start("sign_in", "device_code")}>Use device code</button>
               </div>
             )}
@@ -151,6 +138,22 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
               setOperation(null);
             })}>
             {profile ? "Use default CLI profile" : "Use saved separate profile"}
+          </button>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line/70 pt-1.5">
+        {version && (
+          <span className="text-ink-muted">
+            Installed {version.installed ?? "unknown"}{version.published && ` · Published ${version.published}`}{imageManaged && " · Updated with the Docker image"}
+          </span>
+        )}
+        <Button size="sm" disabled={working || running}
+          onClick={() => void run(async () => { setVersion((await api.checkHarnessVersion(adapterId)).version); })}>
+          Check CLI version
+        </Button>
+        {!imageManaged && version?.can_upgrade && (
+          <button type="button" className={actionClass} disabled={working || running} onClick={() => void start("upgrade")}>
+            Upgrade CLI
           </button>
         )}
       </div>
@@ -180,7 +183,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
                 placeholder={authorization ? "Paste code or callback URL" : "Authorization code, if requested"}
-                className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1.5"
+                className="min-w-0 flex-1 rounded-md border border-line bg-panel px-2 py-1.5"
               />
               <button type="button" className={actionClass} disabled={working || !code.trim()}
                 onClick={() => void run(async () => {

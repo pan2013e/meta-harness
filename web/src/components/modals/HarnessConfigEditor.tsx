@@ -2,7 +2,8 @@ import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useState } from "react";
 import { api, type HarnessConfigDocument } from "../../api/client";
 import { notifyInApp } from "../../inAppNotifications";
-import { Disclosure } from "../common/FormControls";
+import { AdvancedSettings } from "../common/AdvancedSettings";
+import { Button } from "../common/Button";
 
 export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
   const [open, setOpen] = useState(false);
@@ -42,13 +43,7 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
   };
 
   return (
-    <Disclosure
-      label="Advanced · Harness configuration"
-      open={open}
-      onOpenChange={setOpen}
-      className="border-t border-line pt-2.5 text-xs"
-      contentClassName="mt-2.5 space-y-2"
-    >
+    <AdvancedSettings label="Harness configuration" open={open} onOpenChange={setOpen}>
       <p className="text-xs leading-relaxed text-warn">
         Changes affect the active profile. Incorrect settings may prevent the harness from starting or change its permissions, MCP servers, and commands.
       </p>
@@ -65,18 +60,16 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
             disabled={busy}
             className="mh-textarea resize-y py-2 font-mono"
           />
-          <button
-            type="button"
-            className="settings-button"
+          <Button
             disabled={busy || content === file.content}
             onClick={() => void save()}
           >
             {busy ? "Saving…" : "Save configuration"}
-          </button>
+          </Button>
         </>
       ) : (
         !error && <LoadingRows label="Loading configuration" rows={4} />
       )}
-    </Disclosure>
+    </AdvancedSettings>
   );
 }

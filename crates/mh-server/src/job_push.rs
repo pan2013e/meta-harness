@@ -280,8 +280,11 @@ pub async fn test_push(
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(8))
         .build()
-        .map_err(unavailable)?;
-    let reply = client.execute(request).await.map_err(unavailable)?;
+        .map_err(push_service_unreachable)?;
+    let reply = client
+        .execute(request)
+        .await
+        .map_err(push_service_unreachable)?;
     if matches!(reply.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
         state
             .switch
@@ -350,6 +353,13 @@ fn push_key(state: &AppState) -> Result<webpush::VapidKey, ()> {
         .job_push_key(|| webpush::VapidKey::generate().to_base64())
         .map_err(|_| ())?;
     value.parse().map_err(|_| ())
+}
+
+fn push_service_unreachable(_: reqwest::Error) -> (StatusCode, Json<Value>) {
+    err_resp(
+        StatusCode::BAD_GATEWAY,
+        "Could not reach the mobile push service. Check the server's network connection and try again.",
+    )
 }
 
 fn unavailable(_: impl Sized) -> (StatusCode, Json<Value>) {

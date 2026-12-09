@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Clarify quota windows and account details, keep workspace actions available on the Sketchboard tab, and make crowded tabs easier to navigate. Enlarge small controls and improve keyboard access to checklist items.
+- Give Settings more room on desktop. Keep primary controls and network diagnostics visible, and group secondary settings in single-level disclosures that start closed.
+- Give controls, cards, menus and dialogs consistent platform corner radii. Dock larger dialogs at the bottom of narrow iPhone screens.
+- Use in-page tooltips on workspace controls and improve the contrast of primary actions across themes. Show catalog model names and align actions on user and agent messages.
+- Allow up to 12 images and 12 other files per chat message, and show Claude reasoning effort in the composer when the adapter advertises it.
+- Improve composer button labels, avatar contrast, and selected states. Keep session menus compact and clear the previous section highlight on the mobile Settings list.
+- Keep Sketchboard arrows connected to collapsed cards, suppress empty merge notices, and distinguish mobile push network errors from settings errors.
 - Reduce Rust debug artifacts, reuse compiled dependencies in CI, and require sccache for local builds with a capped cache shared across worktrees.
 
 ## 2.1.0

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { browserNotificationPermission, showNotification } from "../../notifications";
 import { useAppStore } from "../../store/useAppStore";
 import { Button } from "../common/Button";
+import { SettingRow } from "../common/SettingRow";
 import { Switch } from "../common/FormControls";
 import { MobileJobPushSettings } from "./MobileJobPushSettings";
 import { notificationDeviceLabel } from "../common/platformAppearance";
@@ -52,11 +53,11 @@ export function NotificationSettings() {
           disabled={saving || (!desktop && (permission === "denied" || permission === "unavailable"))} onChange={value => void toggle(value)} />
       </div>
       <fieldset disabled={!on || saving} className="divide-y divide-line disabled:opacity-50">
-        {options.map(([key, label, description]) => <div key={key} className="flex items-center justify-between gap-4 py-2">
-          <div><label htmlFor={"notif-" + key} className="font-medium">{label}</label>
-            <p id={"desc-" + key} className="text-xs text-ink-muted">{description}</p></div>
-          <Switch id={"notif-" + key} ariaDescribedBy={"desc-" + key} checked={prefs[key]} disabled={!on || saving}
-            onChange={checked => void saveEvent(key, checked)} />
+        {options.map(([key, label, description]) => <div key={key} className="py-2.5">
+          <SettingRow label={label} htmlFor={"notif-" + key} description={description} descriptionId={"desc-" + key}>
+            <Switch id={"notif-" + key} ariaDescribedBy={"desc-" + key} checked={prefs[key]} disabled={!on || saving}
+              onChange={checked => void saveEvent(key, checked)} />
+          </SettingRow>
         </div>)}
       </fieldset>
       {!desktop && permission === "denied" && <p className="text-xs text-ink-muted">Your browser has blocked notifications for this site.</p>}

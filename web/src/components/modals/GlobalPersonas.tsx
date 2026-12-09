@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
 import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
@@ -7,6 +8,7 @@ import { Pencil, Plus, Trash2, UserRound } from "lucide-react";
 import { api } from "../../api/client";
 import { chatAdapterAvailable, useAppStore } from "../../store/useAppStore";
 import type { GlobalPersona } from "../../types/api";
+import { modelDisplayName } from "../common/ModelLabel";
 import { PersonaModelFields } from "./PersonaModelFields";
 import { AccessScopeBadges, AccessScopeFields, normalizeAccessScope } from "../common/AccessScopeFields";
 import { Select } from "../common/FormControls";
@@ -87,21 +89,21 @@ export function GlobalPersonas() {
 
   return (
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
-      <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
-        <div className="flex min-w-0 items-center gap-1">
-          <h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink">
+      <header className="settings-card flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex items-center gap-1"><h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink">
             Personas
           </h2>
           <HelpBubble topic="Global personas">
             New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
-          </HelpBubble>
+          </HelpBubble></div>
+          <p className="text-xs text-ink-muted">Reuse persona templates across sessions.</p>
         </div>
-        <button type="button" aria-label="New global persona" className={`${actionClass} shrink-0`}
+        <Button variant="primary" icon={Plus} aria-label="New global persona"
           disabled={saving || !adapterIds.length} onClick={startCreating}>
-          <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           <span className="sm:hidden">New</span>
           <span className="hidden sm:inline">New global persona</span>
-        </button>
+        </Button>
       </header>
       {editor && (
         <form className="settings-card space-y-3"
@@ -137,7 +139,7 @@ export function GlobalPersonas() {
           <PersonaModelFields label="Global persona" catalog={adapterCatalogs[editor.persona.adapter_id]}
             model={editor.persona.active_model} effort={editor.persona.active_effort}
             onChange={updateEditor} disabled={saving} />
-          <AdvancedSettings section="persona-editor" count={2} changed={Number(!!editor.persona.persona_prompt) + Number(!!editor.persona.read_only || !!editor.persona.read_only_paths?.length || !!editor.persona.writable_paths?.length)}
+          <AdvancedSettings changed={Number(!!editor.persona.persona_prompt) + Number(!!editor.persona.read_only || !!editor.persona.read_only_paths?.length || !!editor.persona.writable_paths?.length)}
             reset={() => updateEditor({ persona_prompt: "", read_only: false, read_only_paths: [], writable_paths: [] })}>
           <label className="block space-y-1">
             <span className="block text-xs font-medium text-ink-soft">Instructions</span>
@@ -192,7 +194,7 @@ export function GlobalPersonas() {
               </div>
             </div>
             {(persona.active_model || persona.active_effort) && (
-              <p className="break-words text-ink-soft">{[persona.active_model, persona.active_effort].filter(Boolean).join(" · ")}</p>
+              <p className="break-words text-ink-soft">{[persona.active_model && modelDisplayName(persona.active_model, adapterCatalogs[persona.adapter_id]), persona.active_effort].filter(Boolean).join(" · ")}</p>
             )}
             {persona.persona_prompt && <p className="line-clamp-2 select-text break-words text-ink-muted">{persona.persona_prompt}</p>}
             <AccessScopeBadges value={persona} />

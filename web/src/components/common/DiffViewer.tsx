@@ -126,7 +126,7 @@ export function DiffViewer({
         return (
           <div
             key={key}
-            className="rounded-xl border border-line bg-inset overflow-hidden min-w-0"
+            className="rounded-lg border border-line bg-inset overflow-hidden min-w-0"
           >
             <button
               type="button"
@@ -151,7 +151,7 @@ export function DiffViewer({
               </span>
               <span className="flex items-center gap-2 font-mono text-xs shrink-0">
                 {sec.binary ? (
-                  <span className="px-1.5 py-0.2 rounded bg-brand-soft text-brand-ink text-2xs">
+                  <span className="px-1.5 py-0.2 rounded-sm bg-brand-soft text-brand-ink text-2xs">
                     binary
                   </span>
                 ) : (

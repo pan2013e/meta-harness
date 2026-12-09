@@ -3103,7 +3103,10 @@ pub async fn post_message(
     if body.images.len() > mh_core::MAX_CHAT_IMAGES || body.content.len() > 2 * 1024 * 1024 {
         return Err(err_resp(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "A message can contain up to four images and 2 MiB of text.",
+            format!(
+                "A message can contain up to {} images and 2 MiB of text.",
+                mh_core::MAX_CHAT_IMAGES
+            ),
         ));
     }
     let images = body
@@ -3115,7 +3118,7 @@ pub async fn post_message(
     if body.attachments.len() > mh_core::MAX_CHAT_ATTACHMENTS {
         return Err(err_resp(
             StatusCode::PAYLOAD_TOO_LARGE,
-            "Attach up to four files.",
+            format!("Attach up to {} files.", mh_core::MAX_CHAT_ATTACHMENTS),
         ));
     }
     let mut bytes = 0usize;

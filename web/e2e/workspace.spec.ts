@@ -11,6 +11,41 @@ async function expectNoHorizontalOverflow(region: Locator) {
   await expect.poll(() => region.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
 }
 
+async function expectAccessible(page: Page, selector?: string) {
+  const scan = new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag21a", "wcag2aa", "wcag21aa", "wcag22aa"])
+    .disableRules(["meta-viewport"]);
+  if (selector) scan.include(selector);
+  const result = await scan.analyze();
+  expect(result.violations.map(({ id, nodes }) => ({
+    id, nodes: nodes.map(({ target, failureSummary }) => ({ target, failureSummary })),
+  }))).toEqual([]);
+}
+
+test("meets accessibility checks across chat, Sketchboard and project memory", async ({ page, workspace, hasTouch, browserName }) => {
+  test.skip(browserName === "firefox", "Firefox 159 crashed inside axe on Windows.");
+  await openWorkspace(page, workspace, hasTouch);
+  await sendChatMessage(page, '[MOCK:REPLY text="Accessibility review complete"]', hasTouch);
+  await expect(page.getByText("Accessibility review complete", { exact: true })).toBeVisible();
+  await expectAccessible(page);
+
+  await clickWorkspaceAction(page, "Sketchboard", hasTouch);
+  const canvas = page.getByRole("region", { name: /Sketchboard canvas/i });
+  await expect(canvas).toBeVisible();
+  await canvas.getByRole("button", { name: "Add checklist", exact: true }).first().click();
+  const remove = canvas.getByRole("button", { name: "Remove First step" });
+  await remove.focus();
+  await expect(remove).toHaveCSS("opacity", "1");
+  const size = await remove.boundingBox();
+  expect(size?.width).toBeGreaterThanOrEqual(24);
+  expect(size?.height).toBeGreaterThanOrEqual(24);
+  await expectAccessible(page);
+
+  await clickWorkspaceAction(page, "Memory", hasTouch);
+  await expect(page.getByRole("dialog", { name: "Project memory" })).toBeVisible();
+  await expectAccessible(page, 'dialog[aria-label="Project memory"]');
+});
+
 test("saves and restores workspace settings with readable, labeled controls", async ({ page, request, workspace, hasTouch, browserName }) => {
   await openWorkspace(page, workspace, hasTouch);
   if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
@@ -18,7 +53,7 @@ test("saves and restores workspace settings with readable, labeled controls", as
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Session", exact: true }).click();
-  const advanced = settings.getByRole("button", { name: /^Advanced ·/ });
+  const advanced = settings.getByRole("button", { name: /^Advanced\b/ });
   await advanced.nth(0).click();
   await advanced.nth(1).click();
   const session = settings.getByRole("form", { name: "This session" });
@@ -44,15 +79,7 @@ test("saves and restores workspace settings with readable, labeled controls", as
   await expect(mode).toHaveAccessibleName("Post-merge check");
   await expect(save).toHaveAccessibleName("Save session settings");
   // Firefox 159 crashed inside axe on Windows. Playwright checks roles, names and layout in all engines.
-  if (browserName !== "firefox") {
-    const accessibility = await new AxeBuilder({ page })
-      .include('dialog[aria-label="Settings"]')
-      .withTags(["wcag2a", "wcag21a"])
-      .analyze();
-    expect(accessibility.violations.map(({ id, nodes }) => ({
-      id, targets: nodes.map(({ target }) => target),
-    }))).toEqual([]);
-  }
+  if (browserName !== "firefox") await expectAccessible(page, 'dialog[aria-label="Settings"]');
   await chooseOption(page, mode, "Run a custom check");
   await expect(save).toBeDisabled();
   await session.getByRole("textbox", { name: "Session check command" }).fill("echo draft");
@@ -101,7 +128,7 @@ test("keeps Sketchboard navigation usable in desktop tabs and after mobile rotat
   await clickWorkspaceAction(page, "Sketchboard", hasTouch);
   const canvas = page.getByRole("region", { name: /Sketchboard canvas/i });
   await expect(canvas).toBeVisible();
-  const addNote = page.getByTitle("Add Markdown Note");
+  const addNote = page.getByRole("button", { name: "Add Markdown note" });
   await addNote.click();
   await expect(canvas.getByText("New Note", { exact: true })).toBeVisible();
   const back = page.getByRole("button", { name: "Return to chat" });

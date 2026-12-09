@@ -3090,6 +3090,66 @@ async fn opening_a_session_preserves_its_unavailable_orchestrator() {
 }
 
 #[tokio::test]
+async fn empty_executor_merge_advances_history_without_a_chat_notice() {
+    let (base, switch, server, _tmp, _) = start_test_server_with_paths().await;
+    switch.config.write().await.git.dehydrate_idle_executors = false;
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/sessions"))
+        .json(&json!({"title":"Empty merge", "orchestrator_member":"codex"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session = &created["session"];
+    let sid = session["id"].as_str().unwrap();
+    let integration = std::path::Path::new(session["integration_wt_path"].as_str().unwrap());
+    switch
+        .execute_member_turn(
+            sid,
+            "warmup",
+            task_for("claude", "Warm up"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let member = switch.store.get_member(sid, "claude").unwrap();
+    let checkout = std::path::Path::new(member.worktree_path.as_deref().unwrap());
+    recovery_fixture_git(
+        checkout,
+        &["commit", "--allow-empty", "-m", "Empty checkpoint"],
+    )
+    .await;
+    let checkpoint = mh_acp::get_head_sha(checkout).await.unwrap();
+    switch
+        .execute_member_turn(
+            sid,
+            "empty",
+            task_for("claude", "Verify checkpoint"),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        mh_acp::get_head_sha(integration).await.as_deref(),
+        Some(checkpoint.as_str())
+    );
+    assert!(
+        !switch
+            .store
+            .list_messages(sid, None, 20)
+            .unwrap()
+            .iter()
+            .any(|message| message.content.starts_with("Auto-merged"))
+    );
+    switch.supervisor.shutdown_all().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn disabled_auto_merge_saves_executor_edits_on_its_branch() {
     let (base, switch, server, _tmp, _) = start_test_server_with_paths().await;
     switch.config.write().await.git.auto_merge_clean_turns = false;
@@ -3397,8 +3457,25 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
         .await
         .unwrap();
     assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+    let png = json!({"mime_type":"image/png", "data":pixels});
+    let images = vec![png.clone(); mh_core::MAX_CHAT_IMAGES];
+    let too_many = http
+        .post(&messages)
+        .json(&json!({"content":"", "images":vec![png; images.len() + 1]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_many.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    let file = json!({"mime_type":"text/plain", "filename":"note.txt", "data":"aGk="});
+    let too_many = http
+        .post(&messages)
+        .json(&json!({"content":"", "attachments":vec![file; mh_core::MAX_CHAT_ATTACHMENTS + 1]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_many.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
     let client_message_id = uuid::Uuid::new_v4();
-    let payload = json!({"content":"/compact", "client_message_id":client_message_id, "client_time_zone":"Asia/Singapore", "images":[{"mime_type":"image/png", "data":pixels}]});
+    let payload = json!({"content":"/compact", "client_message_id":client_message_id, "client_time_zone":"Asia/Singapore", "images":images});
     let send = || async {
         http.post(&messages)
             .json(&payload)
@@ -3437,11 +3514,14 @@ async fn image_only_message_is_stored_and_delivered_as_an_acp_image() {
     );
     assert_eq!(
         response["message"]["metadata"]["images"],
-        json!(["image/png"])
+        json!(vec!["image/png"; mh_core::MAX_CHAT_IMAGES])
     );
     assert!(!response.to_string().contains(pixels));
     let image = http
-        .get(format!("{messages}/{id}/images/0"))
+        .get(format!(
+            "{messages}/{id}/images/{}",
+            mh_core::MAX_CHAT_IMAGES - 1
+        ))
         .send()
         .await
         .unwrap()

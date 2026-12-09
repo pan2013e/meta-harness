@@ -99,9 +99,9 @@ impl Store {
             return Ok(existing);
         }
         let default_title = if project_id.is_some() {
-            "Project Whiteboard"
+            "Project Sketchboard"
         } else {
-            "Session Whiteboard"
+            "Session Sketchboard"
         };
         let board = insert_whiteboard_in_tx(
             &tx,
@@ -1907,6 +1907,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .summary;
+        assert_eq!(board.title, "Project Sketchboard");
         let archive = UpdateWhiteboardMetaParams {
             archived_at: Some(Some(10)),
             ..Default::default()
@@ -2196,6 +2197,7 @@ mod tests {
             .ensure_default_whiteboard(None, Some(&quick.id), WhiteboardAuthorKind::User, "user")
             .unwrap()
             .unwrap();
+        assert_eq!(q_board.summary.title, "Session Sketchboard");
         assert_eq!(
             q_board.summary.session_id.as_deref(),
             Some(quick.id.as_str())

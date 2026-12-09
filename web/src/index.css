@@ -296,8 +296,12 @@ samp,
     @apply rounded-lg border border-line bg-elevated/50 p-3.5;
   }
 
+  .settings-inset {
+    @apply min-w-0 space-y-3 rounded-lg border border-line bg-inset/50 p-3;
+  }
+
   .settings-heading {
-    @apply text-sm font-semibold tracking-tight text-ink;
+    @apply text-base font-semibold tracking-tight text-ink;
   }
 
   .settings-group-label {
@@ -309,7 +313,7 @@ samp,
   }
 
   .mh-btn-primary {
-    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-brand px-3 text-xs font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-45;
+    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-brand px-3 text-xs font-medium text-on-brand transition-colors hover:bg-brand-hover disabled:opacity-45;
   }
 
   .mh-btn-ghost {
@@ -317,7 +321,7 @@ samp,
   }
 
   .mh-kbd {
-    @apply inline-flex items-center rounded border border-line-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-ink-soft shadow-[0_1px_0_var(--mh-line-strong)];
+    @apply inline-flex items-center rounded-sm border border-line-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-ink-soft shadow-[0_1px_0_var(--mh-line-strong)];
   }
 
   .mh-select-popover {
@@ -355,7 +359,7 @@ samp,
   }
 
   .terminal-key {
-    @apply flex min-w-0 items-center justify-center rounded-lg border border-line bg-elevated px-0.5 font-mono text-base text-ink active:bg-brand-soft aria-pressed:bg-brand-soft aria-pressed:text-brand-ink disabled:opacity-45;
+    @apply flex min-w-0 items-center justify-center rounded-md border border-line bg-elevated px-0.5 font-mono text-base text-ink active:bg-brand-soft aria-pressed:bg-brand-soft aria-pressed:text-brand-ink disabled:opacity-45;
     height: var(--terminal-key-height);
     touch-action: manipulation;
   }
@@ -370,7 +374,7 @@ samp,
   }
 
   .context-help-button {
-    @apply inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-hover hover:text-ink aria-expanded:bg-brand-soft aria-expanded:text-brand-ink;
+    @apply inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-hover hover:text-ink aria-expanded:bg-brand-soft aria-expanded:text-brand-ink;
     touch-action: manipulation;
   }
 
@@ -379,7 +383,7 @@ samp,
     --help-inset-right: env(safe-area-inset-right, 0px);
     --help-inset-bottom: env(safe-area-inset-bottom, 0px);
     --help-inset-left: env(safe-area-inset-left, 0px);
-    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-lg border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-sm leading-relaxed text-ink-soft shadow-xl outline-none;
+    @apply fixed inset-auto z-50 m-0 overflow-y-auto rounded-menu border border-line-strong bg-elevated px-3.5 pb-3.5 pt-2 text-sm leading-relaxed text-ink-soft shadow-xl outline-none;
     overscroll-behavior: contain;
   }
 
@@ -473,12 +477,12 @@ details[open] > summary .details-chevron {
   .workspace-header [data-header-menu] button { min-height: 36px; justify-content: space-between; }
   .workspace-header nav button { font-size: 13px; }
   .workspace-sidebar { width: min(82vw, 310px); }
-  .workspace-sidebar h1 { font-size: 15px; }
+  .workspace-brand { font-size: 15px; }
   .workspace-sidebar button { font-size: 13px; }
   .workspace-sidebar button svg { width: 16px; height: 16px; }
   .workspace-sidebar .group { padding-block: 3px; }
   .workspace-sidebar .group > button { min-height: 34px; }
-  .workspace-sidebar .group > button[aria-haspopup], .workspace-sidebar .group > button[title] { min-width: 32px; }
+  .workspace-sidebar .group > button[aria-haspopup], .workspace-sidebar .group > button[aria-label] { min-width: 32px; }
   .workspace-sidebar .uppercase { font-size: 11px; }
 
   .chat-prose { font-size: 15px; line-height: 1.55; }
@@ -497,29 +501,44 @@ details[open] > summary .details-chevron {
   .composer-toolbar { flex-wrap: nowrap; gap: 4px; border-top: 0; padding-top: 0; }
   .composer-routing { flex: 1; flex-wrap: nowrap; gap: 3px; }
   .composer-routing > div:first-child { min-width: 0; }
-  .composer-actions { flex-wrap: nowrap; gap: 3px; }
-  .composer-toolbar button[aria-label="Model and reasoning effort"] {
+  .composer-actions, .composer-send-actions { flex-wrap: nowrap; gap: 3px; }
+  .composer-model-trigger {
     max-width: 100%; min-height: 34px; font-size: 13px; padding-inline: 8px;
   }
   .composer-secondary { display: contents; }
   .composer-secondary > button { display: none; }
   .composer-meter { display: none; }
-  .composer-options, .composer-actions > button {
+  .composer-options, .composer-send-actions > button {
     width: 34px; height: 34px; padding: 0; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center; border-radius: var(--corner-control);
   }
   .composer-options { color: var(--mh-ink-soft); }
-  .composer-actions > button:last-child { margin-left: 3px; gap: 0; padding: 0; line-height: 0; }
-  .composer-actions > button > svg { width: 17px; height: 17px; }
-  .composer-actions > button.composer-send-btn:not([aria-busy="true"]) > svg { transform: translate(-1px, 0.5px); }
+  .composer-send-actions > button:last-child { margin-left: 3px; gap: 0; padding: 0; line-height: 0; }
+  .composer-send-actions > button > svg { width: 17px; height: 17px; }
+  .composer-send-actions > button.composer-send-btn:not([aria-busy="true"]) > svg { transform: translate(-1px, 0.5px); }
   .composer-toolbar [class*="bottom-full"] {
     max-height: min(calc(var(--workspace-height, 100dvh) * .48), 360px); overflow-y: auto; overscroll-behavior: contain; font-size: 13px;
   }
 }
 
+@media (min-width: 640px) {
+  @container (max-width: 30rem) {
+    .composer-secondary { display: contents; }
+    .composer-secondary > button, .composer-meter { display: none; }
+    .composer-options {
+      display: inline-grid;
+      width: 28px;
+      height: 28px;
+      flex-shrink: 0;
+      place-items: center;
+      color: var(--mh-ink-soft);
+    }
+  }
+}
+
 @media (pointer: coarse) {
   .action-sheet-backdrop { display: block; position: fixed; inset: 0; z-index: 99; background: rgb(0 0 0 / 38%); }
-  .action-menu {
+  .action-menu[data-touch-sheet] {
     left: 0 !important; right: 0;
     top: auto !important; bottom: 0; width: auto; max-width: none;
     max-height: 65dvh; padding: 8px 8px max(8px, env(safe-area-inset-bottom));
@@ -545,7 +564,7 @@ details[open] > summary .details-chevron {
   display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 44px;
   padding: 10px 16px; border-radius: var(--corner-control); font-weight: 600; font-size: 14px;
 }
-.sign-in-primary { color: white; background: var(--mh-brand); }
+.sign-in-primary { color: var(--mh-on-brand); background: var(--mh-brand); }
 .sign-in-primary:hover:enabled { background: var(--mh-brand-hover); }
 .sign-in-secondary { color: var(--mh-ink); background: var(--mh-elevated); border: 1px solid var(--mh-line-strong); }
 .sign-in-secondary:hover:enabled { background: var(--mh-hover); }
@@ -562,11 +581,10 @@ body { margin: 0; }
 }
 .composer-field { border-radius: var(--corner-composer); }
 .composer-toolbar .composer-options,
-.composer-toolbar .composer-actions > button,
-.composer-toolbar .composer-routing button[aria-haspopup] { border-radius: var(--corner-composer-action); }
+.composer-toolbar .composer-send-actions > button,
+.composer-toolbar .composer-routing button[aria-haspopup] { border-radius: var(--corner-control); }
 .mh-modal:modal {
   --dialog-radius: var(--corner-dialog);
-  --dialog-action-radius: var(--dialog-radius);
   --dialog-viewport-height: min(100dvh, var(--workspace-height, 100dvh));
   --dialog-viewport-top: var(--workspace-top, 0px);
   --dialog-top: calc(var(--dialog-chrome-height, 0px) + env(safe-area-inset-top) + 1rem);
@@ -582,7 +600,7 @@ body { margin: 0; }
   border-radius: var(--dialog-radius);
 }
 .mh-modal .dialog-actions button {
-  border-radius: var(--dialog-action-radius, var(--corner-control));
+  border-radius: var(--corner-control);
 }
 .mh-modal.image-viewer:modal {
   inset: var(--dialog-viewport-top) 0 auto;
@@ -598,9 +616,6 @@ body { margin: 0; }
   from { opacity: 0; transform: translateY(-3px); }
   to { opacity: 1; transform: translateY(0); }
 }
-.mh-modal[data-presentation="responsive-panel"]:modal {
-  --dialog-action-radius: var(--corner-control);
-}
 @media (min-width: 640px) {
   .mh-modal[data-presentation="responsive-panel"]:modal {
     margin-inline-end: 0;
@@ -610,9 +625,9 @@ body { margin: 0; }
   }
 }
 @media (max-width: 639px) {
+  :root[data-platform="ios"] .mh-modal[data-presentation="ios-sheet"]:modal,
   .mh-modal:is([data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
     --dialog-radius: var(--corner-sheet);
-    --dialog-action-radius: var(--corner-control);
     --dialog-left: 0px;
     --dialog-right: 0px;
     --dialog-bottom: env(safe-area-inset-bottom);
@@ -620,6 +635,12 @@ body { margin: 0; }
     margin-block-end: 0;
     border-end-start-radius: 0;
     border-end-end-radius: 0;
+  }
+  :root[data-platform="ios"] .mh-modal:is([data-presentation="ios-sheet"], [data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
+    --dialog-bottom: 0px;
+    padding-block-end: env(safe-area-inset-bottom);
+    border-inline-width: 0;
+    border-block-end-width: 0;
   }
 }
 .workspace-menu { max-height: min(65dvh, 32rem); }

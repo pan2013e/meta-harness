@@ -23,7 +23,7 @@ export function PersonaModelFields({ label, catalog, model, effort, disabled, on
   const efforts = useMemo(() => effortsFor(model), [catalog, model]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const modelOptions = useMemo(() => {
-    const items = [{ value: "", label: "Inherit harness default" }];
+    const items = [{ value: "", label: "Harness default" }];
     if (model && !models.some((choice) => choice.value === model)) {
       items.push({ value: model, label: model });
     }
@@ -34,7 +34,7 @@ export function PersonaModelFields({ label, catalog, model, effort, disabled, on
   }, [model, models]);
 
   const effortOptions = useMemo(() => {
-    const items = [{ value: "", label: "Inherit harness default" }];
+    const items = [{ value: "", label: "Harness default" }];
     if (effort && !efforts.some((choice) => choice.value === effort)) {
       items.push({ value: effort, label: effort });
     }

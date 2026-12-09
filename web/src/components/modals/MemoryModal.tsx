@@ -1,6 +1,7 @@
 import { MemoryJobCard } from "./MemoryJobCard";
 import { MemorySuggestions, useMemorySuggestions } from "./MemorySuggestions";
 import { Button } from "../common/Button";
+import { Badge } from "../common/Badge";
 import { Checkbox, Select } from "../common/FormControls";
 import { confirm } from "../common/confirm";
 import { SessionReference } from "../common/SessionReference";
@@ -66,7 +67,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
     if (!selected.length || deleting) return;
     const jobs = visibleJobs.filter(job => selected.includes(job.id));
     if (!jobs.length || !await confirm({ title: `Delete ${jobs.length} ${jobs.length === 1 ? "job record" : "job records"}?`,
-      body: "This removes the selected entries from Project Memory.", confirmLabel: "Delete records", tone: "danger" })) return;
+      body: "This removes the selected entries from Project memory.", confirmLabel: "Delete records", tone: "danger" })) return;
     setDeleting(true);
     try {
       const results = await Promise.allSettled(jobs.map(job => api.deleteJob(job.id)));
@@ -106,27 +107,27 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null;
 
   return (
-    <ModalDialog label="Project Memory" className=" max-w-3xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
+    <ModalDialog presentation="ios-sheet" label="Project memory" className="max-w-3xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>
       <div className="flex max-h-[calc(var(--workspace-height,100dvh)*0.84)] min-h-0 flex-col overflow-hidden">
         <header className="px-5 py-4 border-b border-line bg-elevated/60 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">
+            <div className="w-8 h-8 rounded-md bg-brand-soft border border-brand/30 flex items-center justify-center text-brand-ink">
               <Brain className="w-4 h-4" />
             </div>
             <div>
               <h2 id="project-memory-title" className="text-sm font-semibold text-ink">
-                Project Memory{activeProject ? ` · ${activeProject.name}` : ""}
+                Project memory{activeProject ? ` · ${activeProject.name}` : ""}
               </h2>
             </div>
           </div>
-          <button
+          <Button variant="plain"
             type="button"
             aria-label="Close memory"
             onClick={onClose}
-            className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors"
+            className="p-2 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors"
           >
             <X className="w-4 h-4" />
-          </button>
+          </Button>
         </header>
 
         {activeProjectId ? <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto p-4 sm:p-5 space-y-5 text-xs wrap-anywhere">
@@ -137,7 +138,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
               value={memQuery}
               onChange={(e) => setMemQuery(e.target.value)}
               placeholder="Search jobs and project facts"
-              className="w-full rounded-xl bg-inset border border-line focus:border-brand pl-9 pr-3 py-2 text-xs text-ink placeholder-ink-muted focus:outline-none"
+              className="w-full rounded-md bg-inset border border-line focus:border-brand pl-9 pr-3 py-2 text-xs text-ink placeholder-ink-muted focus:outline-none"
             />
           </div>
 
@@ -161,7 +162,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
               {selected.length > 0 && <Button variant="danger" disabled={deleting} onClick={() => void removeJobs()}>Delete selected</Button>}
             </div>
             <div className="flex items-center justify-between">
-              <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
+              <h3 className="text-xs text-ink-muted font-semibold">
                 Recent jobs
               </h3>
               <span className="text-xs text-ink-muted font-mono">
@@ -172,7 +173,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
             {query && !matches ? (
               <p role="status" className="py-2 text-ink-muted">Searching project memory…</p>
             ) : visibleJobs.length === 0 ? (
-              <div className="rounded-xl border border-line bg-inset/60 p-4 text-center text-ink-muted">
+              <div className="rounded-lg border border-line bg-inset/60 p-4 text-center text-ink-muted">
                 {matches?.failed ? "Could not search project memory." : query ? "No matching jobs." : "No curated jobs yet."}
               </div>
             ) : (
@@ -192,8 +193,8 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
 
           {/* Pinned Facts */}
           {tab === "facts" && <section className="space-y-2.5 pt-3 border-t border-line">
-            <h3 className="text-xs uppercase tracking-wider text-ink-muted font-semibold">
-              Pinned Architecture & Rules
+            <h3 className="text-xs text-ink-muted font-semibold">
+              Pinned architecture and rules
             </h3>
 
             {activeProjectId && (
@@ -205,7 +206,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                     ["harness_affinity", "Harness"],
                     ["convention", "Rule"],
                   ].map(([val, lbl]) => (
-                    <button
+                    <Button variant="plain"
                       key={val}
                       type="button"
                       onClick={() => setFactCategory(val)}
@@ -216,7 +217,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       }`}
                     >
                       {lbl}
-                    </button>
+                    </Button>
                   ))}
                 </div>
                 <form className="flex gap-1.5 text-xs" onSubmit={(event) => { event.preventDefault(); void saveFact(); }}>
@@ -226,20 +227,15 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                     value={newFact}
                     disabled={savingFact}
                     onChange={(e) => setNewFact(e.target.value)}
-                    placeholder="Add a project convention, owner rule, or architectural note..."
-                    className="flex-1 rounded-xl bg-inset border border-line focus:border-brand px-3 py-2 text-ink focus:outline-none"
+                    placeholder="Add a project convention, owner rule, or architectural note…"
+                    className="flex-1 rounded-md bg-inset border border-line focus:border-brand px-3 py-2 text-ink focus:outline-none"
                   />
-                  <button
-                    type="submit"
-                    disabled={savingFact || !newFact.trim()}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white font-medium"
-                  >
-                    {!editingFact && <Plus className="w-3.5 h-3.5" />}
-                    <span>{editingFact ? "Save" : "Pin"}</span>
-                  </button>
-                  {editingFact && <button type="button" disabled={savingFact}
+                  <Button variant="primary" type="submit" icon={editingFact ? undefined : Plus} disabled={savingFact || !newFact.trim()}>
+                    {editingFact ? "Save" : "Pin"}
+                  </Button>
+                  {editingFact && <Button variant="plain" type="button" disabled={savingFact}
                     onClick={() => { setEditingFact(null); setNewFact(""); }}
-                    className="rounded-lg border border-line px-2">Cancel</button>}
+                    className="rounded-md border border-line px-2">Cancel</Button>}
                 </form>
               </div>
             )}
@@ -248,25 +244,23 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
               {memoryFacts.map((f) => (
                 <div
                   key={f.id}
-                  className="rounded-xl border border-line bg-inset p-3 flex items-start justify-between gap-2"
+                  className="rounded-lg border border-line bg-inset p-3 flex items-start justify-between gap-2"
                 >
-                  <div className="space-y-1">
-                    <span className="text-2xs uppercase px-1.5 py-0.5 rounded bg-brand-soft text-brand-ink font-mono mr-2">
-                      {f.category}
-                    </span>
+                  <div className="flex min-w-0 flex-col items-start gap-1">
+                    <Badge tone="brand">{f.category.charAt(0).toUpperCase() + f.category.slice(1).replaceAll("_", " ")}</Badge>
                     <span className="select-text text-ink">{f.summary}</span>
                   </div>
                   {activeProjectId && (
                     <div className="flex shrink-0 gap-1">
-                    <button type="button" aria-label="Edit fact" disabled={savingFact}
+                    <Button variant="plain" type="button" aria-label="Edit fact" disabled={savingFact}
                       onClick={() => { setEditingFact(f); setFactCategory(f.category); setNewFact(f.summary); }}
-                      className="p-1 text-ink-muted hover:text-ink"><Pencil className="h-3.5 w-3.5" /></button>
-                    <button
+                      className="p-1 text-ink-muted hover:text-ink"><Pencil className="h-3.5 w-3.5" /></Button>
+                    <Button variant="plain"
                       type="button"
                       aria-label="Delete fact"
                       disabled={savingFact}
                       onClick={async () => {
-                        if (!await confirm({ title: "Delete this fact?", body: "This removes the fact from Project Memory.", confirmLabel: "Delete fact", tone: "danger" })) return;
+                        if (!await confirm({ title: "Delete this fact?", body: "This removes the fact from Project memory.", confirmLabel: "Delete fact", tone: "danger" })) return;
                         try {
                           await api.deleteFact(activeProjectId, f.id);
                           if (editingFact?.id === f.id) { setEditingFact(null); setNewFact(""); }
@@ -278,7 +272,7 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                       className="text-ink-muted hover:text-neg p-1"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    </Button>
                     </div>
                   )}
                 </div>

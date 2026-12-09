@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Download, Loader2, RefreshCw, X } from "lucide-react";
 import { api } from "../../api/client";
@@ -78,20 +80,20 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
   const profileOptions = results?.profiles[adapter || selected?.adapter_id || ""] ?? [];
 
   return (
-    <ModalDialog label="Import harness session" onClose={close}
-      className="max-w-4xl h-[min(80dvh,680px)] flex flex-col overflow-hidden rounded-xl border border-line-strong bg-panel shadow-2xl">
+    <ModalDialog presentation="ios-sheet" label="Import harness session" onClose={close}
+      className="max-w-4xl h-[min(80dvh,680px)] flex flex-col overflow-hidden border border-line-strong bg-panel shadow-2xl">
       <header className="h-12 shrink-0 px-4 border-b border-line flex items-center justify-between">
         <div className="flex items-baseline gap-2">
           <h2 className="text-sm font-semibold text-ink">Import Harness Session</h2>
           <span className="text-xs text-ink-muted">{results?.sessions.length ?? 0} sessions found</span>
         </div>
         <div className="flex items-center gap-1">
-          <button type="button" className="mh-btn-ghost p-1.5" title="Refresh list" aria-label="Refresh list" onClick={refresh} disabled={busy}>
+          <Button variant="plain" type="button" className="mh-btn-ghost p-1.5" tooltip="Refresh list" aria-label="Refresh list" onClick={refresh} disabled={busy}>
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-          </button>
-          <button type="button" className="mh-btn-ghost p-1.5" title="Close" aria-label="Close" onClick={close} disabled={busy}>
+          </Button>
+          <Button variant="plain" type="button" className="mh-btn-ghost p-1.5" tooltip="Close" aria-label="Close" onClick={close} disabled={busy}>
             <X className="h-4 w-4" />
-          </button>
+          </Button>
         </div>
       </header>
       <div className="px-4 py-2.5 border-b border-line bg-elevated/40 flex flex-wrap items-center gap-2">
@@ -99,9 +101,9 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
           placeholder="Filter by title, message, or folder…" value={query} onChange={(text) => { if (!busy) setQuery(text); }} onKeyDown={navigate} />
         <div role="group" aria-label="Harness" className="flex items-center gap-1">
           {adapters.map(({ value, label }) => (
-            <button key={value} type="button" aria-pressed={value === adapter}
+            <Button variant="plain" key={value} type="button" aria-pressed={value === adapter}
               className={`h-7 px-2.5 rounded-md text-xs font-medium border ${value === adapter ? "bg-brand-soft text-brand-ink border-brand/30" : "border-transparent text-ink-soft hover:bg-hover"}`}
-              onClick={() => { setAdapter(value); setProfile(""); setSelection(""); }} disabled={busy}>{label}</button>
+              onClick={() => { setAdapter(value); setProfile(""); setSelection(""); }} disabled={busy}>{label}</Button>
           ))}
         </div>
         {profileOptions.length > 1 && <Select size="sm" ariaLabel="Harness profile" value={profile} disabled={busy}
@@ -115,7 +117,7 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
         <div className="overflow-y-auto p-2 space-y-1" ref={list} onKeyDown={navigate} aria-label="Native sessions">
           {(listError || Boolean(results?.errors.length)) && <div role="alert" className="rounded-md bg-neg-soft px-3 py-2 text-xs text-neg">
             {listError || results?.errors.join(" · ")}
-            <button className="mh-btn-ghost ml-2" type="button" onClick={refresh}>Retry</button>
+            <Button variant="plain" className="mh-btn-ghost ml-2" type="button" onClick={refresh}>Retry</Button>
           </div>}
           {loading ? <LoadingRows label="Scanning native sessions" /> : !results?.sessions.length && !listError ? (
             <div className="flex h-full min-h-28 flex-col items-center justify-center gap-2 text-center text-xs text-ink-muted">
@@ -124,23 +126,23 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
               <p>Check the selected CLI profile and filters.</p>
             </div>
           ) : results?.sessions.map((row) => (
-            <button key={rowKey(row)} type="button" disabled={busy} data-native-session aria-pressed={selection === rowKey(row)}
+            <Button variant="plain" key={rowKey(row)} type="button" disabled={busy} data-native-session aria-pressed={selection === rowKey(row)}
               onClick={() => setSelection(rowKey(row))}
-              className={`w-full text-left rounded-lg px-3 py-2.5 border transition-colors ${selection === rowKey(row) ? "border-brand/40 bg-brand-soft/60" : "border-transparent hover:bg-hover"}`}>
+              className={`w-full text-left rounded-md px-3 py-2.5 border transition-colors ${selection === rowKey(row) ? "border-brand/40 bg-brand-soft/60" : "border-transparent hover:bg-hover"}`}>
               <div className="flex min-w-0 items-center gap-2">
                 <HarnessAvatar handle={row.adapter_id} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink">{row.title}</span>
                 <time className="shrink-0 text-xs text-ink-muted">{stamp(row.updated_at)}</time>
               </div>
-              <div className="truncate text-xs font-mono text-ink-soft" title={row.cwd ?? undefined}>{row.cwd || "No workspace path"}</div>
+              <Tooltip asChild text={row.cwd ?? undefined}><div className="truncate text-xs font-mono text-ink-soft" >{row.cwd || "No workspace path"}</div></Tooltip>
               <div className="flex items-center gap-1.5 truncate text-xs text-ink-muted">
                 <span>{row.message_count} messages</span>
-                <span className={`rounded px-1.5 ${row.matched_project ? "bg-pos-soft text-pos" : "bg-elevated"}`}>
+                <span className={`rounded-sm px-1.5 ${row.matched_project ? "bg-pos-soft text-pos" : "bg-elevated"}`}>
                   {row.matched_project ? "Matched project" : row.new_project_root ? "New project" : "Quick Session"}
                 </span>
-                {row.already_managed && <span className="rounded bg-elevated px-1.5">Imported</span>}
+                {row.already_managed && <span className="rounded-sm bg-elevated px-1.5">Imported</span>}
               </div>
-            </button>
+            </Button>
           ))}
         </div>
         <div className="overflow-y-auto p-4 space-y-4 bg-app/40">
@@ -153,10 +155,10 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
       <footer className="px-4 py-3 border-t border-line bg-panel flex items-center justify-between gap-3">
         <span className="text-xs text-ink-muted">Your original CLI session stays untouched.</span>
         <div className="dialog-actions flex shrink-0 items-center gap-2">
-          <button type="button" className="settings-button" onClick={close} disabled={busy}>Cancel</button>
-          <button type="submit" form="import-session-form" className="mh-btn-primary" disabled={!selected || !valid || busy}>
+          <Button variant="plain" type="button" className="settings-button" onClick={close} disabled={busy}>Cancel</Button>
+          <Button variant="plain" type="submit" form="import-session-form" className="mh-btn-primary" disabled={!selected || !valid || busy}>
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Import Session
-          </button>
+          </Button>
         </div>
       </footer>
     </ModalDialog>
@@ -261,7 +263,7 @@ function ImportInspector({ row, projects, busy, onBusy, onValid, onImported }: {
               if (!checked && orchestrator === handle) setOrchestrator(row.adapter_id);
             }} />
           {name}
-          {handle === row.adapter_id && <span className="rounded bg-brand-soft px-1.5 text-xs text-brand-ink">Source</span>}
+          {handle === row.adapter_id && <span className="rounded-sm bg-brand-soft px-1.5 text-xs text-brand-ink">Source</span>}
         </label>)}
         <label className="settings-group-label block" htmlFor="native-orchestrator">Orchestrator</label>
         <Select size="sm" id="native-orchestrator" value={orchestrator} onChange={setOrchestrator} disabled={busy}

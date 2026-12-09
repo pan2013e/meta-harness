@@ -116,7 +116,7 @@ export function MermaidDiagram({
           <button
             type="button"
             onClick={onOpenSource}
-            className="rounded border border-line bg-panel px-2 py-0.5 text-xs text-ink hover:bg-hover"
+            className="rounded-md border border-line bg-panel px-2 py-0.5 text-xs text-ink hover:bg-hover"
           >
             Edit source
           </button>

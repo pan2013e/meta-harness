@@ -1,3 +1,4 @@
+import { Tooltip } from "../common/Tooltip";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MoreHorizontal, Pin, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
@@ -75,7 +76,7 @@ export function MemoryJobCard({ job, sessionLink, onChanged }: {
       </div>
       {modules.length > 0 && <div className="flex flex-wrap items-center gap-1">
         {modules.slice(0, 6).map((module) => (
-          <span key={module} title={module} className="max-w-full truncate rounded-md bg-inset px-1.5 font-mono text-2xs text-ink-soft">{module}</span>
+          <Tooltip asChild text={module} key={module}><span className="max-w-full truncate rounded-md bg-inset px-1.5 font-mono text-2xs text-ink-soft">{module}</span></Tooltip>
         ))}
         {(modules.length > 6 || paths.length !== modules.length) && (
           <Button size="sm" variant="ghost" aria-expanded={pathsOpen} onClick={() => setPathsOpen(!pathsOpen)}>

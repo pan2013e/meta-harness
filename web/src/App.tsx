@@ -258,6 +258,7 @@ function AppContent() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <h1 className="sr-only">Meta-Harness</h1>
       {startupTasks.length > 0 && (
         <div role="status" aria-label="Workspace startup" className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
           <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />
@@ -267,7 +268,7 @@ function AppContent() {
 
       {(wsStatus === "disconnected" || (wsStatus === "connecting" && !startupTasks.length)) && <div role="status" aria-label="Live connection" className="flex items-center justify-center gap-2 border-b border-line bg-warn-soft px-3 py-1 text-xs text-warn">
         <span>{wsStatus === "connecting" ? "Connecting to live updates…" : "Live updates disconnected."}</span>
-        {wsStatus === "disconnected" && <button type="button" className="rounded px-2 py-1 underline"
+        {wsStatus === "disconnected" && <button type="button" className="rounded-md px-2 py-1 underline"
           onClick={() => useAppStore.getState().wsClient?.reconnectNow()}>Reconnect now</button>}
       </div>}
       <a href="#workspace-main" onClick={(event) => {
@@ -275,7 +276,7 @@ function AppContent() {
         if (!main || main.inert) return;
         event.preventDefault();
         main.focus();
-      }} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-panel focus:px-3 focus:py-2">
+      }} className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded-sm focus:bg-panel focus:px-3 focus:py-2">
         Skip to main content
       </a>
       <div className="relative isolate flex min-h-0 flex-1">

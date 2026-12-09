@@ -5026,19 +5026,21 @@ impl SwitchEngine {
                     if !git_touched.is_empty() {
                         merged_files = git_touched;
                     }
-                    notice(
-                        format!(
-                            "Auto-merged @{} ({} files, +{}/-{}) into `{int_br}`",
-                            member.handle,
-                            diff_stat.files_changed,
-                            diff_stat.insertions,
-                            diff_stat.deletions
-                        ),
-                        json!({
-                            "merged_sha": merged_sha,
-                            "diff_stat": diff_stat,
-                        }),
-                    );
+                    if diff_stat.files_changed > 0 {
+                        notice(
+                            format!(
+                                "Auto-merged @{} ({} files, +{}/-{}) into `{int_br}`",
+                                member.handle,
+                                diff_stat.files_changed,
+                                diff_stat.insertions,
+                                diff_stat.deletions
+                            ),
+                            json!({
+                                "merged_sha": merged_sha,
+                                "diff_stat": diff_stat,
+                            }),
+                        );
+                    }
                     let (ahead_commits, total_stat) = match get_session_diff_summary(
                         project_root,
                         &int_wt,

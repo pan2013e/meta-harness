@@ -160,8 +160,8 @@ describe("WhiteboardPane and integrations", () => {
     vi.spyOn(api, "listWhiteboardRevisions").mockResolvedValue({ revisions: [] });
     render(<WhiteboardPane />);
     const boardMenu = screen.getByRole("button", { name: /^Auth Design/ });
-    const history = screen.getByTitle("Revision history");
-    const exportMenu = screen.getByTitle("Export Sketchboard");
+    const history = screen.getByRole("button", { name: "Revision history" });
+    const exportMenu = screen.getByRole("button", { name: "Export Sketchboard" });
     for (const trigger of [boardMenu, exportMenu]) {
       trigger.focus();
       fireEvent.click(trigger);
@@ -250,7 +250,7 @@ describe("WhiteboardPane and integrations", () => {
       fireEvent(target, Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
         button: 0, pointerId, pointerType: "touch", clientX, clientY,
       }));
-    const zoom = screen.getByRole("button", { name: "100%" });
+    const zoom = screen.getByRole("button", { name: /^100%, reset zoom/ });
     pointer(canvas, "pointerdown", 1, 0, 0);
     pointer(canvas, "pointerdown", 2, 100, 0);
     pointer(canvas, "pointermove", 2, 150, 0);
@@ -278,7 +278,7 @@ describe("WhiteboardPane and integrations", () => {
   it("hides archive when the selected board is the only active board", () => {
     render(<WhiteboardPane />);
     fireEvent.click(screen.getByRole("button", { name: /^Auth Design/ }));
-    expect(screen.queryByTitle("Archive board")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Archive board" })).toBeNull();
   });
 
   it("opens the selected board in its own workspace tab", async () => {
@@ -365,7 +365,7 @@ describe("WhiteboardPane and integrations", () => {
     });
 
     // Add Note via creation dock
-    fireEvent.click(screen.getByTitle("Add Markdown Note"));
+    fireEvent.click(screen.getByRole("button", { name: "Add Markdown note" }));
     await waitFor(() => expect(mutateSpy).toHaveBeenCalledTimes(2));
     expect(mutateSpy.mock.calls[1][1][0]).toMatchObject({
       op: "add_node",
@@ -374,14 +374,14 @@ describe("WhiteboardPane and integrations", () => {
     });
 
     // Quoting adds a linked pill to the current composer draft.
-    const discussButtons = screen.getAllByTitle("Quote card in chat");
+    const discussButtons = screen.getAllByRole("button", { name: "Quote card in chat" });
     fireEvent.click(discussButtons[0]);
     expect(useAppStore.getState().composerDrafts.s_1?.quotes[0]).toMatchObject({
       text: "Token Policy", href: "#sketchboard/wb_1/n_note",
     });
 
-    // Promote to Project Memory fact
-    const promoteButtons = screen.getAllByTitle("Promote to Project Memory fact");
+    // Promote to Project memory fact
+    const promoteButtons = screen.getAllByRole("button", { name: "Promote to Project memory fact" });
     fireEvent.click(promoteButtons[0]);
     await waitFor(() => expect(promoteSpy).toHaveBeenCalledWith("wb_1", "n_note", {}));
   });
@@ -433,7 +433,7 @@ describe("WhiteboardPane and integrations", () => {
   it("normalizes wheel deltas and keeps one event from jumping across the zoom range", () => {
     render(<WhiteboardPane mode="tab" />);
     const canvas = screen.getByRole("region", { name: "Auth Design canvas" });
-    const indicator = screen.getByTitle("Reset zoom to 100%");
+    const indicator = screen.getByRole("button", { name: /reset zoom to 100%/ });
     fireEvent.wheel(canvas, { deltaY: 1, clientX: 40, clientY: 50 });
     expect(indicator.textContent).toBe("100%");
     fireEvent.wheel(canvas, { deltaY: 8000, clientX: 40, clientY: 50 });

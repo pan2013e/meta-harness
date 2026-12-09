@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useState } from "react";
 import { ArrowDownToLine, RefreshCw } from "lucide-react";
@@ -60,16 +61,16 @@ export function AboutUpdates({ container = false }: { container?: boolean }) {
       <h3 className="font-medium">Updates</h3>
       <div className="flex flex-wrap gap-2">
         <button type="button" disabled={busy !== null} onClick={() => void check()}
-          className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50">
+          className="inline-flex items-center gap-2 rounded-md border border-line px-3 py-1.5 text-xs hover:bg-hover disabled:opacity-50">
           <RefreshCw className={`h-3.5 w-3.5 ${busy === "checking" ? "animate-spin" : ""}`} />
           {busy === "checking" ? "Checking…" : container ? "Check for image update" : "Check for updates"}
         </button>
         {desktop && available && (
-          <button type="button" disabled={busy !== null} onClick={() => void install(available)}
-            className="inline-flex items-center gap-2 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-hover disabled:opacity-50">
+          <Button variant="plain" type="button" disabled={busy !== null} onClick={() => void install(available)}
+            className="inline-flex items-center gap-2 rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-on-brand hover:bg-brand-hover disabled:opacity-50">
             <ArrowDownToLine className="h-3.5 w-3.5" />
             {busy === "updating" ? "Downloading and verifying…" : "Update and quit"}
-          </button>
+          </Button>
         )}
       </div>
       {container && <div className="space-y-1 text-xs text-ink-soft">

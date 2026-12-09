@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { Keyboard, X } from "lucide-react";
 import { ModalDialog } from "./ModalDialog";
 
@@ -39,7 +40,7 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
       title: "Navigation",
       items: [
         { label: "Command palette", keys: [mod, "K"] },
-        { label: "Quick Open file", keys: [mod, "P"] },
+        { label: "Quick open file", keys: [mod, "P"] },
         { label: "Toggle sidebar", keys: [mod, "B"] },
         { label: "Switch tabs", keys: ["Alt", "1–9"] },
         ...(desktop ? [{ label: "Close active tab", keys: [mod, "W"] } as const] : []),
@@ -78,21 +79,21 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
     <ModalDialog
       label="Keyboard shortcuts"
       onClose={onClose}
-      className="max-w-2xl overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl"
+      className="max-w-2xl overflow-hidden border border-line-strong bg-panel shadow-2xl"
     >
       <header className="flex items-center justify-between gap-3 border-b border-line bg-elevated/40 px-4 py-3">
         <div className="flex items-center gap-2">
           <Keyboard className="h-4 w-4 text-brand-ink" aria-hidden="true" />
           <h2 className="text-sm font-semibold tracking-tight text-ink">Keyboard shortcuts</h2>
         </div>
-        <button
+        <Button variant="plain"
           type="button"
           aria-label="Close keyboard shortcuts"
           onClick={onClose}
           className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
         >
           <X size={15} />
-        </button>
+        </Button>
       </header>
       <div className="grid max-h-[70dvh] gap-4 overflow-y-auto p-4 sm:grid-cols-2">
         {groups.map((group) => (

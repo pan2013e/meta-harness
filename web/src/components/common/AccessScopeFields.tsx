@@ -77,7 +77,7 @@ export function MemberAccessEditor({ access, onSave, disabled }: {
     }
   };
   return (
-    <Disclosure label="Edit workspace access" className="border-t border-line pt-2" contentClassName="mt-2 space-y-2.5">
+    <Disclosure label="Edit workspace access" className="border-t border-line pt-2" contentClassName="settings-inset">
       <AccessScopeFields value={draft ?? access} onChange={setDraft} disabled={disabled || saving} />
       <button type="button" className="settings-button" disabled={disabled || saving || !draft} onClick={() => void save()}>
         Save workspace access
@@ -96,7 +96,7 @@ export function AccessScopeBadges({ value }: { value: AccessScope }) {
   return (
     <div className="flex flex-wrap gap-1">
       {labels.map((label) => (
-        <span key={label} className="rounded border border-line bg-panel px-1.5 py-0.5 text-xs text-ink-soft">
+        <span key={label} className="rounded-sm border border-line bg-panel px-1.5 py-0.5 text-xs text-ink-soft">
           {label}
         </span>
       ))}

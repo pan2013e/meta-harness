@@ -80,9 +80,9 @@ export function AuthenticationSettings() {
         {removing?.id === key.id && <div className="space-y-2 rounded-lg bg-inset p-3">
           <p className="text-sm">Verify your identity to remove {keyName(key)}.</p>
           {capable && <button className="settings-button" disabled={busy} onClick={() => void run(() => remove(key))}>Verify with a passkey</button>}
-          <AdvancedSettings label="Use pairing token instead" section="authentication-token">
+          <AdvancedSettings label="Use pairing token instead">
           <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); void run(() => remove(key, token.trim())); }}>
-            <input className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1 text-sm" type="password" autoComplete="off"
+            <input className="min-w-0 flex-1 rounded-md border border-line bg-panel px-2 py-1 text-sm" type="password" autoComplete="off"
               placeholder="Pairing token" aria-label="Pairing token for removal" value={token} onChange={e => setToken(e.target.value)} />
             <button className="settings-button" disabled={busy || !token.trim()}>Remove with token</button>
             <button type="button" className="settings-button" disabled={busy} onClick={() => { setRemoving(null); setToken(""); }}>Cancel</button>
@@ -92,17 +92,17 @@ export function AuthenticationSettings() {
       </div>)}
       {capable && !verifyEnrollment && <form className="flex flex-wrap gap-2 border-t border-line pt-3" onSubmit={e => { e.preventDefault(); void run(enroll); }}>
         <input aria-label="New passkey name" placeholder="Passkey name (optional)" maxLength={64} value={name} onChange={e => setName(e.target.value)}
-          className="min-w-0 flex-1 rounded-lg border border-line bg-inset px-2 py-1 text-sm" />
+          className="min-w-0 flex-1 rounded-md border border-line bg-inset px-2 py-1 text-sm" />
         <button className="settings-button" disabled={busy}>Add passkey</button>
       </form>}
       {verifyEnrollment && <div className="space-y-2 rounded-lg bg-inset p-3">
         <p className="text-sm">Verify this login before adding a passkey.</p>
         {capable && keys.length > 0 && <button className="settings-button" disabled={busy}
           onClick={() => void run(() => verify())}>Verify with an existing passkey</button>}
-        <AdvancedSettings label="Use pairing token instead" section="authentication-token">
+        <AdvancedSettings label="Use pairing token instead">
         <form className="flex flex-wrap gap-2" onSubmit={e => { e.preventDefault(); void run(() => verify(enrollmentToken.trim())); }}>
           <input type="password" autoComplete="off" aria-label="Pairing token for enrollment" placeholder="Pairing token"
-            className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1 text-sm"
+            className="min-w-0 flex-1 rounded-md border border-line bg-panel px-2 py-1 text-sm"
             value={enrollmentToken} onChange={e => setEnrollmentToken(e.target.value)} />
           <button className="settings-button" disabled={busy || !enrollmentToken.trim()}>Verify with token</button>
           <button type="button" className="settings-button" disabled={busy} onClick={() => { setVerifyEnrollment(false); setEnrollmentToken(""); }}>Cancel</button>

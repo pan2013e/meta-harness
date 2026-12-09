@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { IconButton } from "../common/IconButton";
 import { confirm } from "../common/confirm";
 import { useShallow } from "zustand/react/shallow";
@@ -46,6 +48,7 @@ import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { LoadingRows } from "../common/LoadingRows";
 import { AdvancedSettings } from "../common/AdvancedSettings";
+import { SettingRow } from "../common/SettingRow";
 import { version } from "../../../package.json";
 
 const JobsSettings = lazy(() => import("./JobsSettings").then(module => ({ default: module.JobsSettings })));
@@ -208,7 +211,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
     if (!nav) return;
     const reveal = () => {
       if (nav.scrollWidth > nav.clientWidth) {
-        nav.querySelector('[aria-pressed="true"]')?.scrollIntoView?.({ block: "nearest", inline: "center" });
+        nav.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest", inline: "center" });
       }
     };
     reveal();
@@ -350,26 +353,26 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] max-w-4xl rounded-lg border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog presentation="ios-sheet" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] sm:h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
-        <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
+        <div className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
           <div className="flex min-w-0 items-center gap-2">
             {mobileDetail && <div className="sm:hidden">
               <IconButton icon={ArrowLeft} label="Back to Settings sections" onClick={() => {
                 setMobileDetail(false);
                 requestAnimationFrame(() => sectionNav.current
-                  ?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
+                  ?.querySelector<HTMLElement>(`[data-settings-section="${section}"]`)?.focus({ preventScroll: true }));
               }} />
             </div>}
             <h1 id="settings-title" ref={heading} tabIndex={-1}
-              className="truncate text-lg font-semibold leading-tight text-ink outline-none">
-              <span className={mobileDetail ? "hidden sm:inline" : undefined}>Settings</span>
-              {mobileDetail && <span className="sm:hidden">{settingsSectionLabel(section)}</span>}
+              className={`truncate text-lg font-semibold leading-tight text-ink outline-none ${mobileDetail ? "sr-only sm:not-sr-only" : ""}`}>
+              Settings
             </h1>
+            {mobileDetail && <h2 className="truncate text-lg font-semibold leading-tight text-ink sm:hidden">{settingsSectionLabel(section)}</h2>}
           </div>
           <IconButton label="Close settings" icon={X} onClick={closeSettings} />
-        </header>
+        </div>
 
         {/* 2-Column Body */}
         <div className="flex flex-1 min-h-0 flex-col sm:flex-row">
@@ -382,7 +385,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 section === "session" && activeSession ? "" : "hidden sm:block"
               }`}>
               <div className="flex items-center gap-1">
-                <h2 className="hidden text-base font-semibold leading-tight tracking-tight text-ink sm:block">
+                <h2 className="hidden text-lg font-semibold leading-tight tracking-tight text-ink sm:block">
                   {settingsSectionLabel(section)}
                 </h2>
               </div>
@@ -422,10 +425,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   <div className="space-y-2 border-t border-line pt-4">
                     <h3 className="font-medium">Keyboard shortcuts</h3>
                     <div className="flex items-center gap-2.5">
-                      <button type="button" className="settings-button" onClick={onOpenShortcuts}>
+                      <Button variant="plain" type="button" className="settings-button" onClick={onOpenShortcuts}>
                         <Keyboard className="h-3.5 w-3.5" />
                         <span>View shortcuts</span>
-                      </button>
+                      </Button>
                       <kbd className="mh-kbd">?</kbd>
                     </div>
                   </div>
@@ -435,15 +438,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   <p className="text-xs text-ink-muted">Download system and app status to include in a support report.</p>
                   <div className="flex flex-wrap gap-2">
                     <ProblemReport build={buildInfo} fallbackVersion={version} />
-                    <button type="button" className="settings-button" disabled={exportingDiagnostics}
+                    <Button variant="plain" type="button" className="settings-button" disabled={exportingDiagnostics}
                       onClick={() => void exportDiagnostics()}>
                       {exportingDiagnostics ? "Preparing diagnostics…" : "Export diagnostics"}
-                    </button>
+                    </Button>
                   </div>
                 </div>
                 <div className="space-y-2 border-t border-line pt-4">
                   <h3 className="font-medium">Licenses</h3>
-                  <button type="button" className="settings-button" onClick={() => setShowLicenses(true)}>Third-party license notices</button>
+                  <Button variant="plain" type="button" className="settings-button" onClick={() => setShowLicenses(true)}>Third-party license notices</Button>
                 </div>
               </section>
             ))}
@@ -459,7 +462,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   <h2 className="settings-heading">
                     Disk Usage &amp; Cleanup
                   </h2>
-                  <button
+                  <Button variant="plain"
                     type="button"
                     disabled={storageLoading}
                     onClick={() => void loadStorage()}
@@ -470,7 +473,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       className={storageLoading ? "animate-spin" : ""}
                     />
                     <span>{storageLoading ? "Scanning…" : "Recalculate"}</span>
-                  </button>
+                  </Button>
                 </div>
 
                 {storageSummary ? (
@@ -485,12 +488,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         </div>
                       </div>
                       <div className="text-right font-mono text-xs text-ink-muted space-y-0.5 min-w-0">
-                        <div className="truncate" title={storageSummary.data_dir}>
+                        <Tooltip asChild text={storageSummary.data_dir}><div className="truncate" >
                           Data: {storageSummary.data_dir}
-                        </div>
-                        <div className="truncate" title={storageSummary.workspaces_dir}>
+                        </div></Tooltip>
+                        <Tooltip asChild text={storageSummary.workspaces_dir}><div className="truncate" >
                           Workspaces: {storageSummary.workspaces_dir}
-                        </div>
+                        </div></Tooltip>
                       </div>
                     </div>
 
@@ -498,7 +501,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       <p className="text-ink-muted text-xs">Storage totals may omit database backups or workspace recovery files that could not be read.</p>
                     )}
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line">
-                      <button
+                      <Button variant="plain"
                         type="button"
                         disabled={storageLoading}
                         onClick={async () => {
@@ -508,10 +511,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       >
                         <Trash2 className="w-3.5 h-3.5 text-brand-ink" />
                         <span>Clean up</span>
-                      </button>
+                      </Button>
 
                     </div>
-                    <AdvancedSettings section="storage" count={4}>
+                    <AdvancedSettings>
                   <section aria-label="Harness conversations" className="settings-card space-y-2">
                     <h3 className="settings-heading">Harness conversations</h3>
                     <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
@@ -578,19 +581,19 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                   <div className="select-text break-all font-mono text-xs text-ink-muted">{bundle.path}</div>
                                 </div>
                                 {confirmRecovery !== bundle.id && (
-                                  <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
+                                  <Button variant="plain" type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(bundle.id)}
                                     className="settings-button h-7 text-neg">
                                     Discard
-                                  </button>
+                                  </Button>
                                 )}
                               </div>
                               {confirmRecovery === bundle.id && (
                                 <div className="flex flex-wrap items-center gap-2 text-xs">
                                   <span>Permanently discard this recovery bundle?</span>
-                                  <button type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(null)}
-                                    className="settings-button h-7">Cancel</button>
-                                  <button type="button" disabled={discardingRecovery} onClick={() => void discardRecovery(bundle.id)}
-                                    className="inline-flex h-7 items-center rounded-md bg-neg-soft px-2.5 text-xs font-medium text-neg hover:bg-neg/20">Discard bundle</button>
+                                  <Button variant="plain" type="button" disabled={discardingRecovery} onClick={() => setConfirmRecovery(null)}
+                                    className="settings-button h-7">Cancel</Button>
+                                  <Button variant="plain" type="button" disabled={discardingRecovery} onClick={() => void discardRecovery(bundle.id)}
+                                    className="inline-flex h-7 items-center rounded-md bg-neg-soft px-2.5 text-xs font-medium text-neg hover:bg-neg/20">Discard bundle</Button>
                                 </div>
                               )}
                             </div>
@@ -620,7 +623,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                     </div>
 
-                      <button
+                      <Button variant="plain"
                         type="button"
                         disabled={
                           storageLoading || storageSummary.archived_sessions_count === 0
@@ -632,13 +635,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         <span>
                           Delete Archived Sessions ({storageSummary.archived_sessions_count})
                         </span>
-                      </button>
+                      </Button>
                     {confirmArchivedDelete && (
                       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-neg/30 bg-neg-soft p-3">
                         <p>Permanently delete the archived sessions and their linked conversations in supported harnesses?</p>
                         <div className="flex gap-2">
-                          <button type="button" onClick={() => setConfirmArchivedDelete(false)} className="settings-button">Cancel</button>
-                          <button
+                          <Button variant="plain" type="button" onClick={() => setConfirmArchivedDelete(false)} className="settings-button">Cancel</Button>
+                          <Button variant="plain"
                             type="button"
                             disabled={storageLoading || storageSummary.archived_sessions_count === 0}
                             onClick={() => {
@@ -648,7 +651,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             className="inline-flex h-8 items-center rounded-md bg-neg px-3 text-xs font-medium text-white disabled:opacity-40"
                           >
                             Delete sessions
-                          </button>
+                          </Button>
                         </div>
                       </div>
                     )}
@@ -681,12 +684,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         ? `Light: Paper Daylight · Dark: ${selectedDarkTheme.label}`
                         : choice.desc;
                       return (
-                      <button
+                      <Button variant="plain"
                         key={choice.id}
                         type="button"
                         aria-pressed={theme === choice.id}
                         onClick={() => setTheme(choice.id)}
-                        className={`flex items-center gap-3 rounded-lg border p-3 text-left transition-colors ${
+                        className={`flex items-center gap-3 rounded-md border p-3 text-left transition-colors ${
                           theme === choice.id
                             ? "border-brand/55 bg-brand-soft"
                             : "border-line bg-elevated hover:bg-hover"
@@ -700,7 +703,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         {theme === choice.id && (
                           <Check size={15} className="text-brand-ink shrink-0" />
                         )}
-                      </button>
+                      </Button>
                       );
                     })}
                   </div>
@@ -716,7 +719,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                       <div className="grid gap-2 sm:grid-cols-3" role="group" aria-label="Follow system dark theme">
                         {darkThemeOptions.map((option) => (
-                          <button
+                          <Button variant="plain"
                             key={option.id}
                             type="button"
                             aria-pressed={systemDarkTheme === option.id}
@@ -732,7 +735,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             {systemDarkTheme === option.id && (
                               <Check size={13} className="text-brand-ink shrink-0" />
                             )}
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     </div>
@@ -743,13 +746,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="settings-heading">Code Editor</h2>
                     {editorFontSize !== DEFAULT_EDITOR_FONT_SIZE && (
-                      <button
+                      <Button variant="plain"
                         type="button"
                         onClick={() => setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE)}
                         className="text-xs font-medium text-brand-ink hover:underline"
                       >
                         Reset to {DEFAULT_EDITOR_FONT_SIZE}px
-                      </button>
+                      </Button>
                     )}
                   </div>
                   <div className="space-y-2">
@@ -758,7 +761,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         Editor font size
                       </label>
                       <div className="flex items-center gap-1.5">
-                        <button
+                        <Button variant="plain"
                           type="button"
                           aria-label="Decrease editor font size"
                           disabled={editorFontSize <= 10}
@@ -766,7 +769,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           className="settings-button h-7 w-7 justify-center px-0 font-mono"
                         >
                           −
-                        </button>
+                        </Button>
                         <input
                           id="editor-font-size"
                           type="range"
@@ -779,7 +782,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           onChange={(event) => setEditorFontSize(event.currentTarget.valueAsNumber)}
                           className="w-32 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-ink sm:w-40"
                         />
-                        <button
+                        <Button variant="plain"
                           type="button"
                           aria-label="Increase editor font size"
                           disabled={editorFontSize >= 24}
@@ -787,7 +790,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           className="settings-button h-7 w-7 justify-center px-0 font-mono"
                         >
                           +
-                        </button>
+                        </Button>
                         <span className="w-11 text-right font-mono text-xs text-ink-soft">
                           {editorFontSize}px
                         </span>
@@ -830,7 +833,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   <h2 className="settings-heading">
                     Installed harnesses
                   </h2>
-                  <button
+                  <Button variant="plain"
                     type="button"
                     disabled={quotasRefreshing || saving !== null}
                     aria-busy={quotasRefreshing || undefined}
@@ -842,7 +845,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       className={quotasRefreshing ? "motion-safe:animate-spin" : ""}
                     />
                     {quotasRefreshing ? "Refreshing…" : "Refresh models and quotas"}
-                  </button>
+                  </Button>
                 </div>
 
                 {installedProbes.length === 0 ? (
@@ -878,14 +881,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             <div className="flex items-center gap-2 flex-wrap">
                               <h3 className="text-sm font-semibold">{probe.display_name}</h3>
                               {quota?.plan_label && (
-                                <span className="rounded-md bg-inset border border-line px-1.5 py-0.5 text-2xs font-mono text-ink-soft">
-                                  {quota.plan_label}
-                                </span>
+                                <Badge>{quota.plan_label}</Badge>
                               )}
                             </div>
-                            <p className="mt-0.5 text-xs text-ink-muted">
-                              {probe.auth_hint}
-                            </p>
+                            <p className="mt-0.5 text-xs text-ink-muted">{probe.auth_hint}</p>
+                            {adapter?.profile_dir && <p className="mt-0.5 text-xs text-ink-muted">Separate profile in use</p>}
                           </div>
                           <Badge tone={needsSignIn ? "warn" : probe.auth_detected ? "pos" : "neutral"}>
                             {needsSignIn ? "Sign-in required" : probe.auth_detected ? "Available" : "Sign-in unverified"}
@@ -910,31 +910,27 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                           onRetry={() => void retryAdapterCatalogs()}
                           onChange={(values) => void handleDefaultChange(probe.adapter_id, values)}
                         />
-                        <AdvancedSettings section={`harness.${probe.adapter_id}`} count={4} changed={Number(!!adapter?.profile_dir)}>
-                            {adapter?.profile_dir && <ProfilePath path={adapter.profile_dir} />}
-                            {identityDetails.length > 0 && (
-                              <p
-                                className="mt-1 truncate text-xs text-ink-muted"
-                                title={identityDetails.join(" · ")}
-                              >
-                                {identityDetails.join(" · ")}
-                              </p>
-                            )}
-                            {probe.resolved_command && (
-                              <p
-                                className="mt-1 truncate font-mono text-xs text-ink-muted"
-                                title={probe.resolved_command}
-                              >
-                                {probe.resolved_command}
-                              </p>
-                            )}
-                          {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
-                          {adapter?.enabled && <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
-                            <HarnessConversations adapter={probe.adapter_id} name={adapter.display_name} />
-                          </Suspense>}
-                          {quota && <QuotaControls key={probe.adapter_id} quota={quota} />}
+                        {adapter?.enabled && <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                          <HarnessConversations adapter={probe.adapter_id} name={adapter.display_name} />
+                        </Suspense>}
+                        {quota && <QuotaControls key={probe.adapter_id} quota={quota} />}
+                        <AdvancedSettings>
+                          <dl className="space-y-2">
+                            <div>
+                              <dt className="text-sm font-medium">Profile path</dt>
+                              {adapter?.profile_dir
+                                ? <dd><ProfilePath path={adapter.profile_dir} /></dd>
+                                : <dd className="text-xs text-ink-muted">Default CLI profile</dd>}
+                            </div>
+                            {probe.resolved_command && <div>
+                              <dt className="text-sm font-medium">CLI binary path</dt>
+                              <dd><ProfilePath path={probe.resolved_command} /></dd>
+                            </div>}
+                          </dl>
+                          {identityDetails.length > 0 && <p className="break-words text-xs text-ink-muted">{identityDetails.join(" · ")}</p>}
                           {isAntigravityCli && adapter?.profile_dir && <SharedAntigravityUsage adapterId={probe.adapter_id} />}
                         </AdvancedSettings>
+                        {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
                       </section>
                     );
                   })
@@ -942,7 +938,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 
                 {uninstalledProbes.length > 0 && (
                   <div className="pt-2">
-                    <button
+                    <Button variant="plain"
                       type="button"
                       onClick={() => setShowUninstalled((v) => !v)}
                       className="inline-flex items-center gap-1.5 text-xs text-ink-muted hover:text-ink transition-colors"
@@ -952,7 +948,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         className={`transition-transform ${showUninstalled ? "rotate-90" : ""}`}
                       />
                       <span>Not installed ({uninstalledProbes.length})</span>
-                    </button>
+                    </Button>
 
                     {showUninstalled && (
                       <div className="mt-2.5 space-y-2">
@@ -977,7 +973,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 </p>
                               </div>
                             </div>
-                            <span className="rounded-full bg-elevated px-2 py-0.5 text-xs text-ink-muted shrink-0">
+                            <span className="rounded-sm bg-elevated px-2 py-0.5 text-xs text-ink-muted shrink-0">
                               Not Installed
                             </span>
                             </div>
@@ -989,7 +985,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                   </div>
                 )}
                 <Suspense fallback={<LoadingRows label="Loading background settings" rows={1} />}>
-                  <BackgroundTaskSettings catalogs={adapterCatalogs} />
+                  <BackgroundTaskSettings catalogs={adapterCatalogs} adapters={adapters} />
                 </Suspense>
               </div>
             )}
@@ -1028,7 +1024,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                   <span className="font-mono font-semibold text-ink">
                                     @{m.handle}
                                   </span>
-                                  <span className="text-ink-muted">({m.adapter_id})</span>
+                                  {m.handle !== m.adapter_id && <span className="text-ink-muted">({adapters[m.adapter_id]?.display_name ?? m.adapter_id})</span>}
                                 </div>
                                 {m.persona_prompt && (
                                   <p className="text-xs text-ink-muted truncate mt-0.5">
@@ -1037,7 +1033,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 )}
                               </div>
 
-                              <button
+                              <Button variant="plain"
                                 type="button"
                                 aria-pressed={isOrch}
                                 onClick={() => void updateSession((id) => api.patchSession(id, {
@@ -1050,10 +1046,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                 }`}
                               >
                                 <Crown className="w-3 h-3" />
-                                <span>{isOrch ? "Orchestrator" : "Make Orchestrator"}</span>
-                              </button>
+                                <span>{isOrch ? "Orchestrator" : "Make orchestrator"}</span>
+                              </Button>
                               {(m.handle !== m.adapter_id || Boolean(m.persona_prompt)) && (
-                                <button type="button" aria-label={"Remove persona @" + m.handle}
+                                <Button variant="plain" type="button" aria-label={"Remove persona @" + m.handle}
                                   disabled={saving !== null} onClick={async () => {
                                     if (await confirm({
                                       title: `Remove @${m.handle} from this session?`,
@@ -1064,17 +1060,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                                   }}
                                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-muted hover:bg-neg-soft hover:text-neg">
                                   <Trash2 className="h-3.5 w-3.5" />
-                                </button>
+                                </Button>
                               )}
                               </div>
                               <PersonaModelFields label={"@" + m.handle} catalog={adapterCatalogs[m.adapter_id]}
                                 model={m.active_model} effort={m.active_effort} disabled={saving !== null}
                                 onChange={(values) => void changePersona(m.handle, values)} />
-                              <AdvancedSettings label="More" section={`member.${activeSession.id}.${m.handle}`} count={2}>
                               <MemberIdentityEditor sessionId={activeSession.id} member={m} />
                               <MemberAccessEditor access={m} disabled={saving !== null}
                                 onSave={(access) => updateMemberConfig(m.handle, access)} />
-                              </AdvancedSettings>
                             </div>
                           );
                         })}
@@ -1085,7 +1079,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         <div className="settings-card space-y-3">
                           <div className="flex items-center gap-1.5 font-medium text-ink">
                             <UserPlus className="w-3.5 h-3.5 text-brand-ink" />
-                            <span>Add Custom Persona</span>
+                            <span>Add custom persona</span>
                           </div>
                           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                             <label className="block space-y-1">
@@ -1132,12 +1126,12 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               aria-label="Persona guidance"
                               value={personaPrompt}
                               onChange={(e) => setPersonaPrompt(e.target.value)}
-                              placeholder="Persona system guidance..."
+                              placeholder="Persona system guidance…"
                               className="mh-textarea"
                             />
                           </label>
                           <div className="flex justify-end pt-0.5">
-                            <button
+                            <Button variant="plain"
                               type="button"
                               disabled={saving !== null || !personaHandle.trim()}
                               onClick={() => void addPersona()}
@@ -1145,7 +1139,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                             >
                               <Plus className="h-3.5 w-3.5" />
                               <span>Add persona</span>
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       )}
@@ -1159,7 +1153,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         hopTimer.current = window.setTimeout(() => saveHops(draft), 250);
                       }} />
                       {permissionRules.length > 0 && (
-                        <AdvancedSettings section="approved-commands" label="Approved commands" count={permissionRules.length}>
+                        <AdvancedSettings label="Approved commands">
                           {permissionRules.map((r) => (
                             <div
                               key={r.id}
@@ -1168,14 +1162,14 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                               <span className="min-w-0 break-all">
                                 {r.tool_kind}: {r.pattern}
                               </span>
-                              <button
+                              <Button variant="plain"
                                 type="button"
                                 aria-label={`Remove approval for ${r.pattern}`}
                                 onClick={() => void updateSession((id) => api.deletePermissionRule(id, r.id))}
                                 className="text-ink-muted hover:text-neg"
                               >
                                 <Trash2 className="w-3 h-3" />
-                              </button>
+                              </Button>
                             </div>
                           ))}
                         </AdvancedSettings>
@@ -1194,10 +1188,10 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
 function ProfilePath({ path }: { path: string }) {
   const boundary = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
   return (
-    <p className="mt-1 flex min-w-0 text-xs text-ink-muted" title={path}>
+    <Tooltip asChild text={path}><p className="mt-1 flex min-w-0 font-mono text-xs text-ink-muted" >
       <span className="truncate">{path.slice(0, boundary)}</span>
       <span className="max-w-full shrink-0 truncate">{path.slice(boundary)}</span>
-    </p>
+    </p></Tooltip>
   );
 }
 
@@ -1258,27 +1252,21 @@ function QuotaControls({ quota }: { quota: import("../../types/api").QuotaSnapsh
           <span aria-hidden="true" className="pointer-events-none absolute right-2 font-mono text-xs text-ink-muted">%</span>
         </div>
       </label>
-      <button type="submit" className="settings-button" disabled={saving}>Save calibration</button>
+      <Button variant="plain" type="submit" className="settings-button" disabled={saving}>Save calibration</Button>
     </form>
   );
 
   return (
     <div className="mt-2.5 space-y-2.5 border-t border-line pt-2.5 text-xs">
-      <div className="flex items-center justify-between gap-3">
-        <label htmlFor={liveId} className="cursor-pointer font-medium text-ink-soft">
-          Use live provider quota
-        </label>
-        <Switch
-          id={liveId}
-          checked={quota.exact_probe_opt_in}
-          disabled={saving}
-          onChange={(checked) => void save({ exact_probe_opt_in: checked })}
-        />
-      </div>
+      <SettingRow htmlFor={liveId} label="Use live provider quota"
+        description="Read quota windows from the signed-in provider when available.">
+        <Switch id={liveId} checked={quota.exact_probe_opt_in} disabled={saving}
+          onChange={checked => void save({ exact_probe_opt_in: checked })} />
+      </SettingRow>
       {liveActive ? (
-        <Disclosure label="Manual calibration" buttonClassName="text-ink-muted hover:text-ink" contentClassName="mt-2">
+        <AdvancedSettings label="Manual quota calibration">
           {calibrationForm}
-        </Disclosure>
+        </AdvancedSettings>
       ) : (
         calibrationForm
       )}
@@ -1315,8 +1303,8 @@ function MemberIdentityEditor({ sessionId, member }: { sessionId: string; member
         }
         setOpen(next);
       }}
-      className="text-xs"
-      contentClassName="mt-2"
+      className="border-t border-line pt-2 text-xs"
+      contentClassName="settings-inset"
     >
       <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label className="block space-y-1">
@@ -1329,7 +1317,7 @@ function MemberIdentityEditor({ sessionId, member }: { sessionId: string; member
           <textarea rows={3} maxLength={16000} className="mh-textarea" value={guidance}
             onChange={(event) => setGuidance(event.currentTarget.value)} disabled={saving} />
         </label>
-        <button type="submit" className="settings-button" disabled={saving || !name.trim()}>Save member details</button>
+        <Button variant="plain" type="submit" className="settings-button" disabled={saving || !name.trim()}>Save member details</Button>
       </form>
     </Disclosure>
   );

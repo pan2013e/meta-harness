@@ -37,10 +37,10 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
     }
   };
 
+  const changed = Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== 6);
   if (advanced) return <>
-    <AdvancedSettings section="session" count={session.isolation_mode === "worktree_per_member" ? 4 : 2}
-      changed={Number((session.guidance_mode ?? "queue") !== "queue") + Number(hops !== 6) + Number(!!session.workspace_backend_override) + Number(session.check_command_override != null)}
-      reset={() => { onHopsChange(6); void update({ guidance_mode: "queue" }); }}>
+    <AdvancedSettings changed={changed}
+      reset={changed ? () => { onHopsChange(6); void update({ guidance_mode: "queue" }); } : undefined}>
       <div className="grid gap-2 sm:grid-cols-2 sm:items-center">
         <label htmlFor="session-guidance">Direct guidance <HelpBubble topic="Direct guidance">Choose how messages beginning with a busy agent’s handle are delivered.</HelpBubble></label>
         <Select id="session-guidance" disabled={saving} value={session.guidance_mode ?? "queue"} options={guidanceOptions}

@@ -139,6 +139,7 @@ pub enum JobRunStatus {
     Completed,
     Failed,
     TimedOut,
+    Cancelled,
     Skipped,
 }
 
@@ -152,6 +153,7 @@ impl JobRunStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::TimedOut => "timed_out",
+            Self::Cancelled => "cancelled",
             Self::Skipped => "skipped",
         }
     }

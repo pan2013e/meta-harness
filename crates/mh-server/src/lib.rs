@@ -374,6 +374,14 @@ pub fn build_router(state: AppState) -> Router {
             get(scheduled_jobs::history),
         )
         .route(
+            "/api/projects/{id}/jobs/{job_id}/run",
+            post(scheduled_jobs::run_now),
+        )
+        .route(
+            "/api/projects/{id}/jobs/{job_id}/runs/{run_id}/cancel",
+            post(scheduled_jobs::cancel_run),
+        )
+        .route(
             "/api/projects/{id}/jobs/{job_id}/runs/{run_id}/review",
             post(scheduled_jobs::reviewed),
         )

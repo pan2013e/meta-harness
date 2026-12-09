@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add owner endpoints to run a scheduled job on demand and to cancel queued or active runs.
 - Simplify mobile Settings and Sketchboard navigation, group Git upstream actions and counts in the Files toolbar, and add touch hold actions.
 - Align quota usage rows and shorten Project Memory entries with expandable summaries and paths.
 

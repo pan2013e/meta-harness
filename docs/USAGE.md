@@ -288,6 +288,8 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ### Schedule a background job
 
+The owner API can queue a manual run for a scheduled job and cancel a queued or active run. Manual runs respect the job's quota settings, and a cancelled run keeps its workspace available for review.
+
 In a Git project, open **Settings → Jobs**. Choose a five-field cron schedule, an IANA time zone, and the harness or persona to run. For a weekly schedule, you can also enter `/schedule weekly mon 03:00 @codex` followed by the instruction in the composer. The desktop and native CLI run jobs while Meta-Harness is open.
 
 Each run opens a new group chat from the current base branch. **Run history** links to the chat when the work needs review or the job stops. Review the changes through **Review & Promote**, then mark the run reviewed to allow the next scheduled run. Opt in to draft pull requests from a local GitHub HTTPS checkout after signing in to GitHub CLI.

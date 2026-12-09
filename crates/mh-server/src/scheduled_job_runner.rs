@@ -24,7 +24,12 @@ pub fn start_scheduler(state: AppState, shutdown: CancellationToken) -> JoinHand
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = interval.tick() => {
+                _ = async {
+                    tokio::select! {
+                        _ = interval.tick() => {},
+                        _ = state.switch.scheduled_run_wake.notified() => {},
+                    }
+                } => {
                     if let Err(error) = tick(&state, &shutdown, &mut workers).await {
                         tracing::warn!(%error, "Could not schedule due jobs");
                     }
@@ -84,7 +89,7 @@ async fn tick(
                         None,
                         Some(&message),
                     ) {
-                        Ok(()) => notify(
+                        Ok(true) => notify(
                             &state,
                             JobEventKind::Failed,
                             job.project_id,
@@ -92,6 +97,7 @@ async fn tick(
                             session,
                             None,
                         ),
+                        Ok(false) => {}
                         Err(error) => {
                             tracing::warn!(%error, "Could not record scheduled job failure")
                         }
@@ -182,6 +188,14 @@ async fn run_job(
     if !project.is_git_repo {
         return Err("Scheduled work requires a Git project.".into());
     }
+    if !state
+        .switch
+        .store
+        .scheduled_run_is_running(id)
+        .map_err(display)?
+    {
+        return Ok(());
+    }
     let mut warning = if job.settings.fetch_and_fast_forward {
         let root = state
             .switch
@@ -201,6 +215,14 @@ async fn run_job(
     };
     if shutdown.is_cancelled() {
         return Err("The scheduler stopped before creating the session.".into());
+    }
+    if !state
+        .switch
+        .store
+        .scheduled_run_is_running(id)
+        .map_err(display)?
+    {
+        return Ok(());
     }
     let member = roster(state, job)?;
     let recipient = member.as_ref().map(|member| member.handle.clone());
@@ -225,11 +247,20 @@ async fn run_job(
             .to_owned()
     })?;
     let session: Session = serde_json::from_value(created.0["session"].clone()).map_err(display)?;
+    let gate = state.switch.scheduled_run_gate.lock().await;
     state
         .switch
         .store
-        .update_scheduled_run(id, JobRunStatus::Running, Some(&session.id), None)
+        .link_scheduled_run_session(id, &session.id)
         .map_err(display)?;
+    if !state
+        .switch
+        .store
+        .scheduled_run_is_running(id)
+        .map_err(display)?
+    {
+        return Ok(());
+    }
     if shutdown.is_cancelled() {
         return Err("The scheduler stopped after creating the review session.".into());
     }
@@ -243,37 +274,55 @@ async fn run_job(
         .handle_user_message(&session.id, instruction)
         .await
         .map_err(display)?;
+    drop(gate);
     let status = wait_for_turns(
         state,
         job,
         &session,
         job.settings.approval_timeout_minutes,
+        id,
         shutdown,
     )
     .await?;
+    if status == JobRunStatus::Cancelled {
+        return Ok(());
+    }
     if status == JobRunStatus::NeedsReview {
         verify_integration(state, &session).await?;
-        if job.settings.draft_pull_request {
-            let root = state
-                .switch
-                .project_workspace_root(&project)
-                .map_err(display)?;
-            let draft = tokio::select! {
-                _ = shutdown.cancelled() => Err("The scheduler stopped before creating the draft.".into()),
-                draft = crate::github::open_scheduled_draft(state, &root, &session, id) => draft,
-            };
-            let note = match draft {
-                Ok(url) => format!("Draft PR: {url}"),
-                Err(error) => error,
-            };
-            warning = Some(warning.map_or(note.clone(), |existing| format!("{existing} {note}")));
+    }
+    {
+        let _gate = state.switch.scheduled_run_gate.lock().await;
+        if !state
+            .switch
+            .store
+            .update_scheduled_run(id, status, None, warning.as_deref())
+            .map_err(display)?
+        {
+            return Ok(());
         }
     }
-    state
-        .switch
-        .store
-        .update_scheduled_run(id, status, None, warning.as_deref())
-        .map_err(display)?;
+    if status == JobRunStatus::NeedsReview && job.settings.draft_pull_request {
+        let root = state
+            .switch
+            .project_workspace_root(&project)
+            .map_err(display)?;
+        let draft = tokio::select! {
+            _ = shutdown.cancelled() => Err("The scheduler stopped before creating the draft.".into()),
+            draft = crate::github::open_scheduled_draft(state, &root, &session, id) => draft,
+        };
+        let note = match draft {
+            Ok(url) => format!("Draft PR: {url}"),
+            Err(error) => error,
+        };
+        let detail = warning
+            .take()
+            .map_or(note.clone(), |existing| format!("{existing} {note}"));
+        state
+            .switch
+            .store
+            .record_scheduled_review_detail(id, &detail)
+            .map_err(display)?;
+    }
     let event = if status == JobRunStatus::NeedsReview {
         JobEventKind::NeedsReview
     } else {
@@ -331,6 +380,7 @@ async fn wait_for_turns(
     job: &ScheduledJob,
     session: &Session,
     approval_minutes: u32,
+    run_id: &str,
     shutdown: &CancellationToken,
 ) -> Result<JobRunStatus, String> {
     let mut deadlines = HashMap::new();
@@ -338,6 +388,14 @@ async fn wait_for_turns(
     let started = Instant::now();
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     loop {
+        if !state
+            .switch
+            .store
+            .scheduled_run_is_running(run_id)
+            .map_err(display)?
+        {
+            return Ok(JobRunStatus::Cancelled);
+        }
         tokio::select! {
             _ = shutdown.cancelled() => {
                 state.switch.cancel_all_in_session(&session.id).await;

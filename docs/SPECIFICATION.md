@@ -507,10 +507,12 @@ Submit the matching Windows AppX version to Partner Center. Once the Store listi
   - an approval timeout (8 hours by default);
   - an optional `git fetch` with fast-forward of the base branch;
   - an optional draft PR.
-- Only schedules can trigger a job in this version. There are no GitHub or webhook triggers.
+- The authenticated owner can queue a manual run with `POST /api/projects/{id}/jobs/{job_id}/run`. Manual runs can run a paused job, respect quota and active-run limits, and leave the next scheduled occurrence intact.
 - The job's time zone affects only when it runs. It is separate from the proxy-matched prompt `<client_time_zone>` and worker `TZ` ([Proxy-matched prompt and worker timezones](REMOTE.md#proxy-matched-prompt-and-worker-timezones)).
 
 ### 8.2 Run lifecycle
+
+The owner can cancel an active run through `POST /api/projects/{id}/jobs/{job_id}/runs/{run_id}/cancel`. Cancellation fences the launch and signals any associated session. Its workspace stays available for review.
 
 1. **Due check.** If the previous run of the same job is still active or awaiting review, the new run is skipped, the skip is recorded, and the `skipped` event is sent.
 2. **Quota reserve.** The run starts only while every adapter it needs has remaining quota above the owner's per-adapter reserve, using the live probes and shared pools from §5.1. Otherwise it waits until the next quota window resets, then checks again.

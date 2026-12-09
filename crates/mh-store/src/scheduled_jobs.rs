@@ -81,12 +81,114 @@ impl Store {
         Ok(())
     }
 
+    pub fn enqueue_manual_job_run(
+        &self,
+        project: &str,
+        job: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ScheduledJobRun, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_jobs WHERE project_id = ?1 AND id = ?2)",
+            params![project, job],
+            |row| row.get(0),
+        )? {
+            return Err(StoreError::NotFound("No such scheduled job.".into()));
+        }
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_job_runs WHERE job_id = ?1
+             AND status IN ('queued', 'waiting_for_quota', 'running', 'needs_review'))",
+            [job],
+            |row| row.get(0),
+        )? {
+            return Err(StoreError::Conflict(
+                "This job has an active run or a run awaiting review.".into(),
+            ));
+        }
+        let id = format!("run_{}", uuid::Uuid::new_v4().simple());
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO scheduled_job_runs (id, job_id, scheduled_at, status, manual)
+             VALUES (?1, ?2, ?3, 'queued', 1)",
+            params![id, job, now.timestamp()],
+        )?;
+        if inserted == 0 {
+            return Err(StoreError::Conflict(
+                "This job already started a manual run in the current second. Retry shortly."
+                    .into(),
+            ));
+        }
+        let run = tx.query_row(
+            "SELECT id, job_id, session_id, scheduled_at, started_at, status, detail
+             FROM scheduled_job_runs WHERE id = ?1",
+            [&id],
+            read_run,
+        )?;
+        tx.commit()?;
+        Ok(run)
+    }
+
+    pub fn cancel_scheduled_run(
+        &self,
+        project: &str,
+        job: &str,
+        id: &str,
+    ) -> Result<ScheduledJobRun, StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let run = tx.query_row(
+            "SELECT r.id, r.job_id, r.session_id, r.scheduled_at, r.started_at, r.status, r.detail
+             FROM scheduled_job_runs r JOIN scheduled_jobs j ON j.id = r.job_id
+             WHERE r.id = ?1 AND j.id = ?2 AND j.project_id = ?3",
+            params![id, job, project], read_run,
+        ).optional()?.ok_or_else(|| StoreError::NotFound("No such scheduled run.".into()))?;
+        match run.status {
+            JobRunStatus::Cancelled => return Ok(run),
+            JobRunStatus::Queued | JobRunStatus::WaitingForQuota | JobRunStatus::Running => {}
+            _ => return Err(StoreError::Conflict("This run has already ended.".into())),
+        }
+        let detail = "Cancelled by the owner.";
+        tx.execute(
+            "UPDATE scheduled_job_runs SET status = 'cancelled', detail = ?2 WHERE id = ?1",
+            params![id, detail],
+        )?;
+        tx.commit()?;
+        Ok(ScheduledJobRun {
+            status: JobRunStatus::Cancelled,
+            detail: Some(detail.into()),
+            ..run
+        })
+    }
+
+    pub fn scheduled_run_is_running(&self, id: &str) -> Result<bool, StoreError> {
+        self.conn()?.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_job_runs WHERE id = ?1 AND status = 'running')",
+            [id], |row| row.get(0),
+        ).map_err(Into::into)
+    }
+
+    pub fn link_scheduled_run_session(&self, id: &str, session: &str) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE scheduled_job_runs SET session_id = ?2 WHERE id = ?1 AND status IN ('running', 'cancelled')",
+            params![id, session],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_scheduled_review_detail(&self, id: &str, detail: &str) -> Result<(), StoreError> {
+        self.conn()?.execute(
+            "UPDATE scheduled_job_runs SET detail = ?2 WHERE id = ?1 AND status IN ('needs_review', 'completed')",
+            params![id, detail],
+        )?;
+        Ok(())
+    }
+
     pub fn runnable_jobs(&self) -> Result<Vec<(ScheduledJob, String)>, StoreError> {
         let conn = self.conn()?;
         let mut query = conn.prepare(
             "SELECT j.id, j.project_id, j.next_at, j.settings_json, r.id
              FROM scheduled_jobs j JOIN scheduled_job_runs r ON r.job_id = j.id
-             WHERE j.enabled = 1 AND r.status IN ('queued', 'waiting_for_quota')
+             WHERE (j.enabled = 1 OR r.manual = 1) AND r.status IN ('queued', 'waiting_for_quota')
              ORDER BY r.scheduled_at",
         )?;
         Ok(query
@@ -103,7 +205,7 @@ impl Store {
         Ok(self.conn()?.execute(
             "UPDATE scheduled_job_runs SET status = 'running', started_at = ?2, detail = NULL
              WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota')
-             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND enabled = 1 AND settings_json = ?3)",
+             AND EXISTS (SELECT 1 FROM scheduled_jobs WHERE id = job_id AND (enabled = 1 OR scheduled_job_runs.manual = 1) AND settings_json = ?3)",
             params![id, now.timestamp(), serde_json::to_string(settings)?],
         )? == 1)
     }
@@ -114,16 +216,16 @@ impl Store {
         status: JobRunStatus,
         session_id: Option<&str>,
         detail: Option<&str>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute(
+        let changed = tx.execute(
             "UPDATE scheduled_job_runs SET status = ?2, session_id = COALESCE(?3, session_id), detail = ?4
              WHERE id = ?1 AND status IN ('queued', 'waiting_for_quota', 'running')",
             params![id, status.as_str(), session_id, detail],
         )?;
         tx.commit()?;
-        Ok(())
+        Ok(changed == 1)
     }
 
     pub fn review_scheduled_run(

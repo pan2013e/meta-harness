@@ -143,6 +143,36 @@ async fn save(
         .map_err(store_error)
 }
 
+pub async fn run_now(
+    State(state): State<AppState>,
+    Path((project, job)): Path<(String, String)>,
+) -> ApiResult<ScheduledJobRun> {
+    let run = state
+        .switch
+        .store
+        .enqueue_manual_job_run(&project, &job, chrono::Utc::now())
+        .map_err(store_error)?;
+    state.switch.scheduled_run_wake.notify_one();
+    Ok(Json(run))
+}
+
+pub async fn cancel_run(
+    State(state): State<AppState>,
+    Path((project, job, run)): Path<(String, String, String)>,
+) -> ApiResult<ScheduledJobRun> {
+    let _gate = state.switch.scheduled_run_gate.lock().await;
+    let cancelled = state
+        .switch
+        .store
+        .cancel_scheduled_run(&project, &job, &run)
+        .map_err(store_error)?;
+    if let Some(session) = &cancelled.session_id {
+        state.switch.cancel_all_in_session(session).await;
+    }
+    state.switch.scheduled_run_wake.notify_one();
+    Ok(Json(cancelled))
+}
+
 pub async fn reviewed(
     State(state): State<AppState>,
     Path((project, job, run)): Path<(String, String, String)>,

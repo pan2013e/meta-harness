@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 32;
+pub const LATEST_SCHEMA_VERSION: i64 = 33;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -752,6 +752,30 @@ pub(crate) fn apply_migrations_through(
              DROP TABLE status_page_alert_keys;
              DROP TABLE session_monitors;
              INSERT INTO schema_migrations (version) VALUES (32);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 33 && latest_version >= 33 {
+        conn.execute_batch(
+            "BEGIN;
+             DROP INDEX idx_job_runs_status;
+             ALTER TABLE scheduled_job_runs RENAME TO scheduled_job_runs_v32;
+             CREATE TABLE scheduled_job_runs (
+                 id TEXT PRIMARY KEY,
+                 job_id TEXT NOT NULL REFERENCES scheduled_jobs(id) ON DELETE CASCADE,
+                 session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                 scheduled_at INTEGER NOT NULL,
+                 started_at INTEGER,
+                 status TEXT NOT NULL,
+                 detail TEXT,
+                 manual INTEGER NOT NULL DEFAULT 0,
+                 UNIQUE(job_id, scheduled_at, manual)
+             );
+             INSERT INTO scheduled_job_runs (id, job_id, session_id, scheduled_at, started_at, status, detail)
+             SELECT id, job_id, session_id, scheduled_at, started_at, status, detail FROM scheduled_job_runs_v32;
+             DROP TABLE scheduled_job_runs_v32;
+             CREATE INDEX idx_job_runs_status ON scheduled_job_runs(status);
+             INSERT INTO schema_migrations (version) VALUES (33);
              COMMIT;",
         )?;
     }

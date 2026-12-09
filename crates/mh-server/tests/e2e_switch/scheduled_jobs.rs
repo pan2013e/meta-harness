@@ -212,3 +212,117 @@ async fn push_worker_is_public_but_subscription_api_requires_login() {
     assert_eq!(api.status(), reqwest::StatusCode::UNAUTHORIZED);
     server.abort();
 }
+
+#[tokio::test]
+async fn owner_can_run_a_paused_job_and_cancel_its_active_turn() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let repo = dunce::canonicalize(temp.path()).unwrap().join("manual-job");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("README.md"), "Manual job fixture").unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Manual job", repo.to_str().unwrap(), true)
+        .unwrap();
+    let job = engine
+        .store
+        .save_scheduled_job(
+            &project.id,
+            None,
+            ScheduledJobSettings {
+                title: "Manual review".into(),
+                instruction: "[MOCK:SLEEP ms=60000] [MOCK:WRITE path=manual.txt content=late]"
+                    .into(),
+                enabled: false,
+                schedule: JobSchedule {
+                    cron: "0 9 * * *".into(),
+                    time_zone: "UTC".into(),
+                    catch_up_minutes: 360,
+                },
+                target: ScheduledJobTarget::Adapter {
+                    adapter_id: "codex".into(),
+                },
+                approval_timeout_minutes: 480,
+                quota_reserve_percent: Default::default(),
+                fetch_and_fast_forward: false,
+                draft_pull_request: false,
+            },
+            chrono::Utc::now(),
+        )
+        .unwrap();
+
+    let stop = tokio_util::sync::CancellationToken::new();
+    let scheduler = mh_server::start_scheduled_jobs(
+        AppState {
+            switch: Arc::clone(&engine),
+            auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
+            harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
+        },
+        stop.clone(),
+    );
+    let http = reqwest::Client::new();
+    let path = format!("{base}/api/projects/{}/jobs/{}", project.id, job.id);
+    let response = http.post(format!("{path}/run")).send().await.unwrap();
+    assert!(response.status().is_success());
+    let run: mh_core::job_schedule::ScheduledJobRun = response.json().await.unwrap();
+    assert_eq!(run.status, JobRunStatus::Queued);
+    let duplicate = http.post(format!("{path}/run")).send().await.unwrap();
+    assert_eq!(duplicate.status(), reqwest::StatusCode::CONFLICT);
+    let sid = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let rows = engine
+                .store
+                .scheduled_job_runs(&project.id, &job.id)
+                .unwrap();
+            if let Some(sid) = rows
+                .iter()
+                .find(|row| row.id == run.id)
+                .and_then(|row| row.session_id.as_ref())
+                && engine
+                    .get_member_statuses(sid)
+                    .await
+                    .get("codex")
+                    .is_some_and(|(_, turn)| turn.is_some())
+            {
+                break sid.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let cancel = http
+        .post(format!("{path}/runs/{}/cancel", run.id))
+        .send()
+        .await
+        .unwrap();
+    assert!(cancel.status().is_success());
+    let cancelled: mh_core::job_schedule::ScheduledJobRun = cancel.json().await.unwrap();
+    assert_eq!(cancelled.status, JobRunStatus::Cancelled);
+    assert_eq!(cancelled.session_id.as_deref(), Some(sid.as_str()));
+    stop.cancel();
+    tokio::time::timeout(FIXTURE_TIMEOUT, scheduler)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!repo.join("manual.txt").exists());
+    let latest = engine
+        .store
+        .scheduled_jobs(&project.id)
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(latest.next_at, job.next_at);
+    assert!(!latest.settings.enabled);
+    assert_eq!(
+        engine
+            .store
+            .scheduled_job_runs(&project.id, &job.id)
+            .unwrap()[0]
+            .status,
+        JobRunStatus::Cancelled
+    );
+    server.abort();
+}

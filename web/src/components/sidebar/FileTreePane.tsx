@@ -214,7 +214,7 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
             </label>
           )}
           {error && <p role="alert" className="text-sm text-neg">{error}</p>}
-          <div className="flex justify-end gap-2">
+          <div className="dialog-actions flex justify-end gap-2">
             <button type="button" className="settings-button px-3" disabled={busy} onClick={() => setAction(null)}>Cancel</button>
             <button type="submit" className="mh-btn-primary px-3" disabled={busy}>
               {busy ? "Working…" : action.operation === "delete" ? "Delete" : action.operation === "rename" ? "Rename" : "Create"}

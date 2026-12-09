@@ -37,6 +37,8 @@ use axum::{
     middleware,
     routing::{delete, get, patch, post},
 };
+mod harness_conversations;
+
 use rust_embed::RustEmbed;
 
 use mh_switch::SwitchEngine;
@@ -258,6 +260,18 @@ pub fn build_router(state: AppState) -> Router {
             post(settings::add_persona_to_session),
         )
         .route("/api/adapters/{id}/version", get(harness_jobs::version))
+        .route(
+            "/api/adapters/{id}/conversations",
+            get(harness_conversations::list),
+        )
+        .route(
+            "/api/adapters/{id}/conversations/actions",
+            post(harness_conversations::actions),
+        )
+        .route(
+            "/api/adapters/{id}/conversations/retention",
+            axum::routing::put(harness_conversations::retention),
+        )
         .route(
             "/api/adapters/{id}/config",
             get(harness_config::read).put(harness_config::save),

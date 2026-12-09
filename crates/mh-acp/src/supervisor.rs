@@ -166,6 +166,12 @@ pub struct AcpSupervisor {
     adapter_activity: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     idle_ttl: Duration,
     idle_observer: OnceLock<Arc<dyn IdleMemberObserver>>,
+    conversation_observer: OnceLock<Arc<dyn OneOffConversationObserver>>,
+}
+
+pub trait OneOffConversationObserver: Send + Sync {
+    fn created(&self, adapter: &str, reference: &str);
+    fn cleaned(&self, adapter: &str, reference: &str);
 }
 
 impl AcpSupervisor {
@@ -183,6 +189,7 @@ impl AcpSupervisor {
             adapter_activity: Mutex::new(HashMap::new()),
             idle_ttl: Duration::from_secs(idle_process_ttl_secs.max(30)),
             idle_observer: OnceLock::new(),
+            conversation_observer: OnceLock::new(),
         });
 
         let weak = Arc::downgrade(&sup);
@@ -202,6 +209,30 @@ impl AcpSupervisor {
 
     pub fn set_idle_member_observer(&self, observer: Arc<dyn IdleMemberObserver>) {
         let _ = self.idle_observer.set(observer);
+    }
+
+    pub fn set_conversation_observer(&self, observer: Arc<dyn OneOffConversationObserver>) {
+        let _ = self.conversation_observer.set(observer);
+    }
+
+    pub async fn conversation_is_loaded(&self, adapter_id: &str, reference: &str) -> bool {
+        let clients: Vec<_> = self
+            .clients
+            .lock()
+            .await
+            .values()
+            .filter(|client| client.adapter_id == adapter_id)
+            .cloned()
+            .collect();
+        for client in clients {
+            if let Some(id) = client.client.acp_session_id.read().await.as_deref()
+                && crate::profile::store_profile_session(client.profile_dir.as_deref(), id)
+                    == reference
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub async fn get_or_spawn(
@@ -868,7 +899,8 @@ impl AcpSupervisor {
             if initialize_only {
                 return Ok((String::new(), fork));
             }
-            client.new_session(cwd, Vec::new()).await?;
+            let created = client.new_session(cwd, Vec::new()).await?;
+            self.track_one_off(adapter_id, adapter, &created.session_id);
             if read_only
                 && let Some(provider) =
                     crate::approval::acp_provider(&adapter.quota_provider, &command, &args)
@@ -886,10 +918,44 @@ impl AcpSupervisor {
             Ok::<_, AcpError>((out.final_text, fork))
         })
         .await;
+        self.cleanup_one_off(adapter_id, adapter, &client).await;
         client.shutdown().await;
         match res {
             Ok(inner) => inner,
             Err(_) => Err(AcpError::Timeout("ephemeral prompt timed out".into())),
+        }
+    }
+
+    fn track_one_off(&self, adapter_id: &str, adapter: &AdapterConfig, id: &str) {
+        if let Some(observer) = self.conversation_observer.get() {
+            observer.created(
+                adapter_id,
+                &crate::profile::store_profile_session(adapter.profile_dir.as_deref(), id),
+            );
+        }
+    }
+
+    async fn cleanup_one_off(&self, adapter_id: &str, adapter: &AdapterConfig, client: &AcpClient) {
+        let Some(id) = client.acp_session_id.read().await.clone() else {
+            return;
+        };
+        let (method, field) = if adapter.quota_provider == "codex_local" {
+            ("thread/delete", "threadId")
+        } else {
+            ("session/delete", "sessionId")
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.request(method, json!({(field):id})),
+        )
+        .await;
+        if result.is_ok_and(|result| result.is_ok())
+            && let Some(observer) = self.conversation_observer.get()
+        {
+            observer.cleaned(
+                adapter_id,
+                &crate::profile::store_profile_session(adapter.profile_dir.as_deref(), &id),
+            );
         }
     }
 
@@ -1355,6 +1421,69 @@ async fn change_profile_conversations(
             "Harness session lifecycle request".into(),
         ))
     })
+}
+
+pub async fn list_profile_conversations(
+    adapter: &AdapterConfig,
+    cursor: Option<&str>,
+) -> Result<Value, AcpError> {
+    let codex = adapter.quota_provider == "codex_local";
+    let mut cmd = if codex {
+        codex_app_server_command(adapter, adapter.profile_dir.as_deref())
+            .ok_or_else(|| AcpError::CommandNotFound("codex".into()))?
+    } else {
+        let (command, mut args) = resolve_adapter_command(adapter)?;
+        let mut env = Vec::new();
+        crate::profile::apply_profile(adapter, &command, &mut args, &mut env).await?;
+        let (executable, args) = resolve_command(&command, &args)?;
+        let mut cmd = Command::new(executable);
+        crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
+        cmd.args(args)
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        prepare_isolated_command(&mut cmd);
+        crate::profile::apply_adapter_command_env(&mut cmd, adapter);
+        cmd
+    };
+    let mut child = cmd.spawn()?;
+    let mut guard = ProcessTreeGuard::attach(&child);
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| AcpError::ProcessExited("Missing harness stdin".into()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AcpError::ProcessExited("Missing harness stdout".into()))?;
+    let result = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut lines = BufReader::new(stdout).lines();
+        let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"meta-harness","version":env!("CARGO_PKG_VERSION")}}});
+        if codex {
+            stdin.write_all(crate::protocol::CODEX_APP_SERVER_INITIALIZE.as_bytes()).await?;
+        } else {
+            stdin.write_all(format!("{initialize}\n").as_bytes()).await?;
+        }
+        let initialized = read_rpc_result(&mut lines, 1).await?;
+        let method = if codex {
+            stdin.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n").await?;
+            "thread/list"
+        } else if initialized.pointer("/agentCapabilities/sessionCapabilities/list").is_some_and(|value| value.is_object() || value.as_bool() == Some(true)) {
+            "session/list"
+        } else {
+            return Err(AcpError::Rpc { code: -32601, message: "The harness does not advertise conversation listing.".into(), data: None });
+        };
+        let mut params = if codex { json!({"limit":100}) } else { json!({}) };
+        if let Some(cursor) = cursor { params["cursor"] = json!(cursor); }
+        let request = json!({"jsonrpc":"2.0","id":2,"method":method,"params":params});
+        stdin.write_all(format!("{request}\n").as_bytes()).await?;
+        read_rpc_result(&mut lines, 2).await
+    }).await;
+    guard.kill_tree();
+    let _ = tokio::time::timeout(Duration::from_millis(200), child.wait()).await;
+    result.unwrap_or_else(|_| Err(AcpError::Timeout("Harness conversation list".into())))
 }
 
 fn conversation_method(

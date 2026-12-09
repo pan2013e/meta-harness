@@ -321,6 +321,19 @@ export const api = {
     apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
 
+  harnessConversations: (adapter: string, showExternal = false, cursor?: string, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ show_external: String(showExternal) });
+    if (cursor) query.set("cursor", cursor);
+    return apiFetch<import("../types/api").HarnessConversationPage>(`/api/adapters/${encodeURIComponent(adapter)}/conversations?${query}`, { signal });
+  },
+  manageHarnessConversations: (adapter: string, action: "archive" | "delete", ids: string[]) =>
+    apiFetch<{ results: { id: string; status: "done" | "queued" | "busy" | "protected" }[] }>(
+      `/api/adapters/${encodeURIComponent(adapter)}/conversations/actions`, { method: "POST", body: JSON.stringify({ action, ids }) },
+    ),
+  saveHarnessConversationRetention: (adapter: string, retention: import("../types/api").HarnessConversationPage["retention"]) =>
+    apiFetch<import("../types/api").HarnessConversationPage["retention"]>(
+      `/api/adapters/${encodeURIComponent(adapter)}/conversations/retention`, { method: "PUT", body: JSON.stringify(retention) },
+    ),
   sessionBaseStatus: (session: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/base-status`, { signal }),
   updateSessionFromBase: (session: string, expectedBaseHead: string) =>

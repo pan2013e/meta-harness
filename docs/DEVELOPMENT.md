@@ -20,6 +20,12 @@ Open the local sign-in URL printed by the CLI for the embedded UI. The link expi
 
 To keep a development instance separate from an existing app, set `MH_DATA_DIR`, `MH_CONFIG_DIR`, and `MH_WORKSPACE_DIR` to temporary directories and choose another loopback port with `--bind`. When using Vite with that instance, point the proxy targets in [the Vite configuration](../web/vite.config.ts) at the same test port.
 
+## UI corner radii
+
+Platform values live in `web/src/platform-corners.css`. The browser identifies the client platform, so a Linux server can still show the iOS style on an iPhone. Use `rounded-sm` for small details, `rounded-md` for controls, `rounded-lg` for cards, `rounded-xl` for menus, and `rounded-full` for pills or circles. `ModalDialog` and coarse-pointer context menus apply the dialog and sheet values directly. Use the `dialog-actions` wrapper for actions that should share the dialog’s radius. Apply theme colors independently.
+
+Windows follows Fluent geometry. macOS and iOS use app-defined values informed by Apple’s controls and sheets. Android uses a Material 3-inspired scale. Linux uses an Adwaita-inspired default because Linux desktop environments use different themes.
+
 ## Verification
 
 Run the checks from the repository root in this order. The web build must finish before Cargo embeds its assets.

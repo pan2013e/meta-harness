@@ -152,7 +152,7 @@ export function ImportSessionModal({ onClose }: { onClose: () => void }) {
       </div>
       <footer className="px-4 py-3 border-t border-line bg-panel flex items-center justify-between gap-3">
         <span className="text-xs text-ink-muted">Your original CLI session stays untouched.</span>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="dialog-actions flex shrink-0 items-center gap-2">
           <button type="button" className="settings-button" onClick={close} disabled={busy}>Cancel</button>
           <button type="submit" form="import-session-form" className="mh-btn-primary" disabled={!selected || !valid || busy}>
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />} Import Session

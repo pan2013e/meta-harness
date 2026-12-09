@@ -918,6 +918,9 @@ impl SwitchEngine {
             .set_idle_member_observer(Arc::new(crate::workspace::WorkspaceReaper(Arc::downgrade(
                 &engine,
             ))));
+        engine.supervisor.set_conversation_observer(Arc::new(
+            crate::conversation_cleanup::ConversationRecorder(engine.store.clone()),
+        ));
         engine
     }
 

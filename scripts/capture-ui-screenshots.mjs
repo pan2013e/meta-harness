@@ -81,6 +81,7 @@ async function startFixtureServer(executable) {
     cwd: root,
     windowsHide: true,
     detached: process.platform !== "win32",
+    env: { ...process.env, ...(process.env.MH_SCREENSHOT_CONVERSATIONS ? { MH_TEST_CONVERSATION_FIXTURES: "1" } : {}) },
   });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => {
@@ -178,6 +179,55 @@ async function captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, 
       await selectSidebarProject(sidebar, workspace.project.name);
       await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
       await captureBaseUpdate(page, take, mobile);
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function captureConversationTheme(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const desktopPlatform = process.env.MH_SCREENSHOT_DESKTOP_PLATFORM;
+  const desktopIdentity = {
+    windows: ["Win32", "Windows NT 10.0; Win64; x64"],
+    macos: ["MacIntel", "Macintosh; Intel Mac OS X 10_15_7"],
+    linux: ["Linux x86_64", "X11; Linux x86_64"],
+  }[desktopPlatform];
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices[process.env.MH_SCREENSHOT_CONVERSATIONS === "android" ? "Pixel 7" : "iPhone 15"],
+      viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      if (!mobile && desktopIdentity) {
+        await context.addInitScript(([platform, identity]) => {
+          Object.defineProperty(navigator, "platform", { get: () => platform });
+          Object.defineProperty(navigator, "userAgentData", { get: () => undefined });
+          Object.defineProperty(navigator, "userAgent", { get: () => `Mozilla/5.0 (${identity})` });
+        }, desktopIdentity);
+      }
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      else await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("button", { name: "Storage & Data", exact: true }).click();
+      await page.getByRole("button", { name: "Advanced options", exact: true }).click();
+      await page.getByRole("button", { name: "Manage Claude conversations" }).click();
+      const manager = page.getByRole("dialog", { name: "Claude conversations and storage" });
+      await manager.getByRole("switch", { name: "Show conversations from outside Meta-Harness" }).check();
+      await manager.getByText("Outside fixture conversation").waitFor();
+      await take(page, mobile ? "34-mobile-conversations.png" : "33-conversations.png", "Harness conversation storage",
+        "Settings", mobile ? "390×844" : "1440×900", "Review owned conversations and identify protected outside history.");
+      await manager.getByRole("button", { name: /Clean up orphaned and one-off/ }).click();
+      await page.getByRole("dialog", { name: "Delete 2 conversations?" }).waitFor();
+      await take(page, mobile ? "36-mobile-conversation-confirmation.png" : "35-conversation-confirmation.png",
+        "Conversation cleanup confirmation", "Settings", mobile ? "390×844" : "1440×900",
+        "Confirm the cleanup in a centered popup over the conversation manager.");
     } finally {
       await context.close();
     }
@@ -318,7 +368,7 @@ async function selectSidebarProject(sidebar, projectName) {
   await sidebar.getByRole("button", { name: projectName, exact: false }).first().click();
 }
 
-async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile) {
+async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile, devices) {
   const prefix = multiTheme ? `${theme}/` : "";
   const themeDir = multiTheme ? join(outDir, theme) : outDir;
   mkdirSync(themeDir, { recursive: true });
@@ -336,6 +386,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   };
   if (process.env.MH_SCREENSHOT_BASE_UPDATE) {
     await captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, includeMobile);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_CONVERSATIONS) {
+    await captureConversationTheme(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
   }
 
@@ -1017,7 +1071,7 @@ async function main() {
       server = await startFixtureServer(executable);
       console.log(`  Theme: ${theme} (${server.url})`);
       const workspace = await seedWorkspace(server.url, server.projectPath);
-      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile);
+      const captured = await captureTheme(browser, server.url, workspace, theme, outDir, multiTheme, args.mobile, playwright.devices);
       screenshots.push(...captured);
       await server.stop();
       server = undefined;

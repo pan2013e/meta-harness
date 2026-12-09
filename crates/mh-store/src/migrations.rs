@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 35;
+pub const LATEST_SCHEMA_VERSION: i64 = 36;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -794,6 +794,27 @@ pub(crate) fn apply_migrations_through(
             "BEGIN;
              ALTER TABLE projects ADD COLUMN keep_idle_sessions_up_to_date INTEGER NOT NULL DEFAULT 0;
              INSERT INTO schema_migrations (version) VALUES (35);
+             COMMIT;",
+        )?;
+    }
+    if current_ver < 36 && latest_version >= 36 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE harness_conversation_cleanup (
+                 adapter_id TEXT NOT NULL,
+                 reference TEXT NOT NULL,
+                 kind TEXT NOT NULL CHECK(kind IN ('ephemeral','orphan','chat')),
+                 action TEXT NOT NULL CHECK(action IN ('archive','delete','restore')),
+                 attempts INTEGER NOT NULL DEFAULT 0,
+                 last_error TEXT,
+                 next_attempt_at INTEGER NOT NULL,
+                 PRIMARY KEY (adapter_id, reference)
+             );
+             CREATE INDEX harness_conversation_cleanup_due ON harness_conversation_cleanup(next_attempt_at);
+             CREATE TABLE harness_conversation_retention (
+                 adapter_id TEXT PRIMARY KEY, one_off INTEGER NOT NULL DEFAULT 1
+             );
+             INSERT INTO schema_migrations(version) VALUES (36);
              COMMIT;",
         )?;
     }

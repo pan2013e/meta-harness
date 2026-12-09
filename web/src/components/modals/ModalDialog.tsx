@@ -1,13 +1,14 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
-export function ModalDialog({ label, describedBy, initialFocus, className, onClose, children }: {
+export function ModalDialog({ label, describedBy, initialFocus, className, onClose, children, presentation = "centered" }: {
   label: string;
   describedBy?: string;
   initialFocus?: RefObject<HTMLElement | null>;
   className: string;
   onClose: () => void;
   children: ReactNode;
+  presentation?: "centered" | "mobile-sheet";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedBackdrop = useRef(false);
@@ -26,7 +27,8 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
       aria-label={label}
       aria-describedby={describedBy}
       aria-modal="true"
-      className={`mh-modal m-auto w-[calc(100%-2rem)] p-0 text-ink ${className}`}
+      data-presentation={presentation}
+      className={`mh-modal p-0 text-ink ${className}`}
       onCancel={(event) => event.stopPropagation()}
       onClose={(event) => { event.stopPropagation(); onClose(); }}
       onPointerDown={(event) => { pressedBackdrop.current = event.target === event.currentTarget; }}

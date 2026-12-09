@@ -20,6 +20,7 @@ pub struct NativeSession {
     pub updated_at: i64,
     pub message_count: usize,
     pub step_count: usize,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone)]

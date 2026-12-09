@@ -100,7 +100,7 @@ function PreparedDownload({ source, onClose }: { source: DownloadSource; onClose
       {file && <p className="text-sm text-ink-soft">{shareable ? "Choose Save to Files in the share sheet."
         : "url" in source ? "Copy the download link and open it in Safari." : "Copy the exported JSON to save it."}</p>}
       {error && <p role="alert" className="text-sm text-neg">{error}</p>}
-      <div className="flex justify-end gap-2">
+      <div className="dialog-actions flex justify-end gap-2">
         <button type="button" className="settings-button" onClick={onClose}>Close</button>
         {file && (shareable ? <button type="button" className="settings-button" onClick={() => share(file)}><Share size={16} />Share file</button>
           : <button type="button" className="settings-button" onClick={() => {

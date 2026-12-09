@@ -868,7 +868,7 @@ impl AcpClient {
             .join("\n")
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
+    pub(crate) async fn request(&self, method: &str, params: Value) -> Result<Value, AcpError> {
         // Apply setter results on the reader so a later notification cannot be
         // overwritten by an earlier response handled on a different task.
         let config_change = if method == "session/set_config_option"

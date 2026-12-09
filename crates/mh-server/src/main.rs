@@ -487,8 +487,13 @@ async fn run(
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
-                    _ = interval.tick() => if let Err(error) = engine.poll_session_bases().await {
-                        warn!(%error, "Could not check project base branches");
+                    _ = interval.tick() => {
+                        if let Err(error) = engine.poll_session_bases().await {
+                            warn!(%error, "Could not check project base branches");
+                        }
+                        if let Err(error) = engine.retry_harness_conversation_cleanup().await {
+                            warn!(%error, "Could not retry harness conversation cleanup");
+                        }
                     },
                 }
             }

@@ -86,6 +86,53 @@ fn mock_adapter_config() -> AdapterConfig {
     }
 }
 
+#[derive(Default)]
+struct EphemeralConversationLog(std::sync::Mutex<Vec<(String, String)>>);
+
+impl mh_acp::supervisor::OneOffConversationObserver for EphemeralConversationLog {
+    fn created(&self, _: &str, conversation: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(("created".into(), conversation.into()));
+    }
+
+    fn cleaned(&self, _: &str, conversation: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(("cleaned".into(), conversation.into()));
+    }
+}
+
+#[tokio::test]
+async fn one_off_prompt_records_and_deletes_its_native_conversation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let supervisor = AcpSupervisor::new(300);
+    let log = Arc::new(EphemeralConversationLog::default());
+    supervisor.set_conversation_observer(log.clone());
+    supervisor
+        .run_ephemeral_prompt(
+            &mock_adapter_config(),
+            EphemeralPrompt {
+                adapter_id: "mock",
+                cwd: tmp.path(),
+                effort: None,
+                prompt_text: "Review fixture",
+                timeout: Duration::from_secs(10),
+                read_only: true,
+                fs_isolation: None,
+            },
+        )
+        .await
+        .unwrap();
+    let events = log.0.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].0, "created");
+    assert_eq!(events[1].0, "cleaned");
+    assert_eq!(events[0].1, events[1].1);
+}
+
 #[tokio::test]
 async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
     let tmp = tempfile::tempdir().unwrap();

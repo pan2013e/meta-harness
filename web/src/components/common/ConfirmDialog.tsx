@@ -26,7 +26,7 @@ export function ConfirmDialog({ title, body, confirmLabel, tone, details, onDeci
           {details.map((detail) => <li key={detail}>{detail}</li>)}
         </ul>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="dialog-actions flex flex-wrap items-center justify-end gap-2">
         <Button ref={danger ? initialFocus : undefined} size="lg" onClick={() => onDecide(false)}>Cancel</Button>
         <Button ref={danger ? undefined : initialFocus} size="lg"
           variant={danger ? "danger" : "primary"} onClick={() => onDecide(true)}>

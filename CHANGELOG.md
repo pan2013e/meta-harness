@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Clean up disposable harness conversations, retry lifecycle failures, and let owners review and manage conversation storage from Settings.
+- Center popup dialogs and nested confirmations on the available mobile screen. Keep the Conversations manager as a mobile bottom sheet.
+- Use a consistent corner-radius scale for controls, cards, menus, dialogs, and sheets on Windows, macOS, Linux, iOS, and Android.
 - Let owners update open sessions from their base branch while preserving session commits. Add an opt-in setting to fast-forward clean idle sessions.
 - Add an easy schedule editor, a three-run preview, job cards with run history, and in-chat owner approval for agent job proposals.
 - Add owner endpoints to run a scheduled job on demand and to cancel queued or active runs.

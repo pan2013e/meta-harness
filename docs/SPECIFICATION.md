@@ -204,6 +204,14 @@ Read-only turns cannot launch arbitrary brokered terminals. In local workspaces,
 
 ---
 
+### Harness conversation lifecycle
+
+Disposable utility runs and catalog probes use stable harness scratch directories. New native conversation IDs are recorded before the utility prompt completes. The supervisor attempts native deletion on the current connection and clears the cleanup record on success. A retry worker uses the same profile reference and obtains exclusive access to the adapter before running a queued operation. Failed archive, restore, or delete requests retry with backoff, and exhausted retries remain visible in Settings.
+
+Owners can list and manage conversations through `/api/adapters/{id}/conversations`, `/conversations/actions`, and `/conversations/retention`. The inventory uses the harness’s list method and can fall back to scanning a separate profile created by Meta-Harness. Actions require a linked conversation or a durable cleanup record. Outside conversations can be viewed on the default profile and remain protected from mutations.
+
+Popup dialogs and confirmations center within the visible viewport and keep their edges inside the mobile safe area. The Conversations manager and scheduled job editor declare a bottom sheet presentation on mobile. Confirmations opened over a sheet remain centered. Dialog and sheet action buttons use their container’s corner radius.
+
 ## 4. Network Switch, Parallel Routing & Inter-Harness Tools (`mh-switch`)
 
 ### 4.1 Mention Routing & Delta Context Envelopes

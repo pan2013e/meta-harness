@@ -404,11 +404,11 @@ export function Checkbox({
         aria-label={ariaLabel}
         aria-describedby={ariaDescribedBy}
         onChange={(event) => onChange(event.currentTarget.checked)}
-        className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer appearance-none rounded-[4px] opacity-0 disabled:cursor-not-allowed"
+        className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer appearance-none rounded-sm opacity-0 disabled:cursor-not-allowed"
       />
       <span
         aria-hidden="true"
-        className="pointer-events-none flex h-4 w-4 items-center justify-center rounded-[4px] border border-line-strong bg-inset text-transparent transition-colors peer-hover:border-ink-muted peer-checked:border-brand peer-checked:bg-brand peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-ink peer-disabled:opacity-45"
+        className="pointer-events-none flex h-4 w-4 items-center justify-center rounded-sm border border-line-strong bg-inset text-transparent transition-colors peer-hover:border-ink-muted peer-checked:border-brand peer-checked:bg-brand peer-checked:text-white peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-ink peer-disabled:opacity-45"
       >
         <Check className="h-3 w-3" strokeWidth={3} />
       </span>

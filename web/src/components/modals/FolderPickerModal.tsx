@@ -694,7 +694,7 @@ export function FolderPickerModal({
             {footerPath ? <span className="select-text">Target: {footerPath}</span>
               : remote ? null : cloning ? "Use a new or empty folder" : "Select a folder above or paste path"}
           </span>
-          <div className="ml-auto flex shrink-0 items-center gap-2">
+          <div className="dialog-actions ml-auto flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={onClose}

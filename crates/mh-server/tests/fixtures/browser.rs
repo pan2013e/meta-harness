@@ -76,6 +76,23 @@ pub(super) async fn serve() -> FixtureResult {
         ..Default::default()
     };
     let store = Store::open(&paths.db_path())?;
+    if std::env::var_os("MH_TEST_CONVERSATION_FIXTURES").is_some() {
+        let now = chrono::Utc::now().timestamp_millis();
+        store.enqueue_conversation_cleanup(
+            "claude",
+            "fixture-orphan-one",
+            "orphan",
+            "delete",
+            now,
+        )?;
+        store.enqueue_conversation_cleanup(
+            "claude",
+            "fixture-orphan-two",
+            "orphan",
+            "delete",
+            now,
+        )?;
+    }
     let engine = SwitchEngine::new_with_paths(
         config,
         store,

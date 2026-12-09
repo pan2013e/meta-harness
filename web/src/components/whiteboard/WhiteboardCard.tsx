@@ -297,7 +297,7 @@ export function WhiteboardCard({
           e.stopPropagation();
           beginEdit();
         }}
-        className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-[9px] border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
+        className={`flex shrink-0 cursor-grab items-center gap-1.5 rounded-t-lg border-b border-line px-2.5 py-1.5 active:cursor-grabbing ${colorMeta.headerBg}`}
       >
         <Icon className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
         {editing && node.kind !== "mermaid" ? (

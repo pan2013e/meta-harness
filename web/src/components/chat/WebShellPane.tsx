@@ -440,7 +440,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
             onFocus={event => { if (clipboard.kind === "copy") event.currentTarget.select(); }}
             onChange={event => setClipboard({ ...clipboard, text: event.target.value })} />
         </label>
-        <div className="flex justify-end gap-2">
+        <div className="dialog-actions flex justify-end gap-2">
           {clipboard.kind === "paste" && <button type="button" className="settings-button" onClick={() => setClipboard(null)}>Cancel</button>}
           <button className="settings-button" disabled={clipboard.kind === "paste" && !clipboard.text}>
             {clipboard.kind === "copy" ? "Done" : "Paste into terminal"}
@@ -539,7 +539,7 @@ export const WebShellPane = memo(function WebShellPane({
             <input autoFocus maxLength={60} className="mh-input" value={rename.label}
               onChange={(event) => setRename({ ...rename, label: event.currentTarget.value })} />
           </label>
-          <div className="flex justify-end">
+          <div className="dialog-actions flex justify-end">
             <button type="submit" className="mh-btn-primary" disabled={!rename.label.trim()}>Save name</button>
           </div>
         </form>

@@ -88,6 +88,7 @@ impl AcpSupervisor {
         }
         if adapter.quota_provider == "claude_local" && adapter.enabled {
             match probe_claude_catalog(
+                self,
                 adapter,
                 adapter_id,
                 catalog.default_context_window,
@@ -109,6 +110,7 @@ impl AcpSupervisor {
         {
             let live = if adapter.profile_dir.is_some() || remote.is_some() {
                 match probe_agy_profile_catalog(
+                    self,
                     adapter,
                     adapter_id,
                     &command,
@@ -157,6 +159,7 @@ impl AcpSupervisor {
 }
 
 async fn probe_claude_catalog(
+    supervisor: &AcpSupervisor,
     adapter: &AdapterConfig,
     adapter_id: &str,
     default_context_window: u64,
@@ -189,6 +192,7 @@ async fn probe_claude_catalog(
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         client.initialize().await?;
         let response = client.new_session(&cwd, Vec::new()).await?;
+        supervisor.track_one_off(adapter_id, adapter, &response.session_id);
         let options = client.config_options.read().await;
         let mut catalog =
             claude_catalog(&options, adapter_id, default_context_window).ok_or_else(|| {
@@ -208,6 +212,9 @@ async fn probe_claude_catalog(
             warn!(adapter_id, %error, stderr = %stderr, "Claude model discovery stderr");
         }
     }
+    supervisor
+        .cleanup_one_off(adapter_id, adapter, client)
+        .await;
     client.shutdown().await;
     result
 }
@@ -305,6 +312,7 @@ fn claude_catalog(
 }
 
 async fn probe_agy_profile_catalog(
+    supervisor: &AcpSupervisor,
     adapter: &AdapterConfig,
     adapter_id: &str,
     command: &str,
@@ -336,9 +344,14 @@ async fn probe_agy_profile_catalog(
     let client = &connection.client;
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         client.initialize().await?;
-        client.new_session(&cwd, Vec::new()).await
+        let response = client.new_session(&cwd, Vec::new()).await?;
+        supervisor.track_one_off(adapter_id, adapter, &response.session_id);
+        Ok::<_, AcpError>(response)
     })
     .await;
+    supervisor
+        .cleanup_one_off(adapter_id, adapter, client)
+        .await;
     client.shutdown().await;
     let response =
         result.map_err(|_| AcpError::Timeout("Antigravity profile verification".into()))??;

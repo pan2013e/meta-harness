@@ -1,14 +1,17 @@
 import { isIOS } from "./FileDownload";
+import { appearancePlatform } from "./platformAppearance";
 
 const KEYBOARD_INPUT = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
 
 export function trackWorkspaceViewport() {
-  const viewport = window.visualViewport;
-  if (!viewport) return;
-  const ios = isIOS();
-  const mobile = ios || window.matchMedia?.("(any-pointer: coarse)").matches;
   const root = document.documentElement;
-  if (mobile) root.setAttribute("data-workspace-viewport", "");
+  const ios = isIOS();
+  const platform = appearancePlatform(navigator);
+  if (platform) root.dataset.platform = platform;
+  const viewport = window.visualViewport;
+  const clearPlatform = () => { if (platform) delete root.dataset.platform; };
+  if (!viewport) return clearPlatform;
+  const mobile = ios || window.matchMedia?.("(any-pointer: coarse)").matches;
   let height = 0, top = 0;
   const resize = () => {
     if (Math.abs(viewport.scale - 1) > 0.02 || viewport.height <= 0 ||
@@ -98,6 +101,6 @@ export function trackWorkspaceViewport() {
     document.removeEventListener("touchmove", move);
     root.style.removeProperty("--workspace-height");
     root.style.removeProperty("--workspace-top");
-    root.removeAttribute("data-workspace-viewport");
+    clearPlatform();
   };
 }

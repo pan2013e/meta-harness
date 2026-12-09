@@ -126,7 +126,7 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
             <MermaidDiagram code={preview} className="min-h-40" />
           </div>
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="dialog-actions flex justify-end gap-2">
           <button type="button" className="settings-button" onClick={onClose}>Cancel</button>
           <button type="button" className="mh-btn-primary" disabled={saving} onClick={() => void save()}>Save diagram</button>
         </div>

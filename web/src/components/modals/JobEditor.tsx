@@ -100,8 +100,8 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
     .map(zone => ({ label: zone.replaceAll("_", " "), value: zone }));
 
   return <ModalDialog label={editing ? "Edit scheduled job" : "New scheduled job"} onClose={onCancel}
-    className="max-h-[90dvh] max-w-2xl overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl max-sm:mb-0 max-sm:w-full">
-    <form className="flex max-h-[90dvh] flex-col" onSubmit={event => {
+    presentation="mobile-sheet" className="max-w-2xl overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl">
+    <form className="flex max-h-[inherit] flex-col" onSubmit={event => {
       event.preventDefault();
       if (preview && settings.title.trim() && settings.instruction.trim()) onSave({ ...settings, schedule });
     }}>
@@ -207,7 +207,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
           {previewError && <p className="text-neg">{previewError}</p>}
           {!preview && !previewError && <LoadingRows label="Checking schedule" rows={2} />}
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="dialog-actions flex justify-end gap-2">
           <Button size="lg" onClick={onCancel}>Cancel</Button>
           <Button size="lg" type="submit" variant="primary" disabled={!preview} loading={saving}>
             {editing ? "Save job" : "Create job"}

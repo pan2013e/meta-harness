@@ -1,5 +1,6 @@
 import { IconButton } from "../common/IconButton";
 import { Badge } from "../common/Badge";
+import { confirm } from "../common/confirm";
 import { LongPressArea } from "../common/LongPressArea";
 import { Button } from "../common/Button";
 import { SessionActivityBadge } from "../common/SessionActivityBadge";
@@ -113,8 +114,6 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
-  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
-  const deleteDialog = useRef<HTMLDialogElement>(null);
   const collapseButton = useRef<HTMLButtonElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
   const { openMenu: openNewChatMenu, contextMenu: newChatMenu } = useContextMenu("New chat options");
@@ -147,15 +146,11 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   };
 
   useEffect(() => {
-    if (deleteTarget && !deleteDialog.current?.open) deleteDialog.current?.showModal();
-  }, [deleteTarget]);
-
-  useEffect(() => {
     if (drawer) collapseButton.current?.focus();
   }, [drawer]);
 
   useEffect(() => {
-    if (!drawer || contextMenu || deleteTarget) return;
+    if (!drawer || contextMenu) return;
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (projDropdownOpen) setProjDropdownOpen(false);
@@ -163,13 +158,16 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [drawer, onClose, contextMenu, projDropdownOpen, deleteTarget]);
+  }, [drawer, onClose, contextMenu, projDropdownOpen]);
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return;
-    const { id, title } = deleteTarget;
-    deleteDialog.current?.close();
-    setDeleteTarget(null);
+  const confirmDelete = async ({ id, title }: Session) => {
+    const approved = await confirm({
+      title: "Delete session?",
+      body: `This deletes “${title}”, its worktrees, and linked conversations in supported harnesses.`,
+      confirmLabel: "Delete session",
+      tone: "danger",
+    });
+    if (!approved) return;
     void deleteSessionById(id).catch((error: unknown) => {
       setError(`Could not delete “${title}”. ${error instanceof Error ? error.message : String(error)}`);
     });
@@ -624,34 +622,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               : { label: "Archive", icon: Archive, tone: "muted", action: () => runSessionAction(archiveSession(contextTarget.id, true)) },
             {
               label: "Delete", icon: Trash2, tone: "danger",
-              action: () => setDeleteTarget({ id: contextTarget.id, title: contextTarget.title }),
+              action: () => void confirmDelete(contextTarget),
             },
           ]}
         />
-      )}
-      {deleteTarget && (
-        <dialog
-          ref={deleteDialog}
-          aria-labelledby="delete-session-title"
-          aria-describedby="delete-session-description"
-          onClose={() => setDeleteTarget(null)}
-          className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-lg border border-line-strong bg-panel p-5 text-ink shadow-2xl"
-        >
-          <h2 id="delete-session-title" className="font-semibold">Delete session?</h2>
-          <p id="delete-session-description" className="mt-2 break-words text-sm text-ink-soft">
-            Delete “{deleteTarget.title}”, its worktrees, and linked conversations in supported harnesses?
-          </p>
-          <div className="mt-5 flex justify-end gap-2 text-sm">
-            <button type="button" autoFocus onClick={() => deleteDialog.current?.close()}
-              className="settings-button">
-              Cancel
-            </button>
-            <button type="button" onClick={confirmDelete}
-              className="inline-flex h-8 items-center rounded-md bg-neg-soft px-3 text-xs font-medium text-neg hover:bg-neg/20">
-              Delete session
-            </button>
-          </div>
-        </dialog>
       )}
     </aside>
   );

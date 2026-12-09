@@ -929,6 +929,28 @@ export interface SessionBaseStatus {
   blocked_reason: string | null;
 }
 
+export interface HarnessConversation {
+  id: string;
+  title: string;
+  kind: "active" | "archived" | "orphan" | "ephemeral" | "external";
+  session_id: string | null;
+  chat_title: string | null;
+  updated_at: number | null;
+  size: number | null;
+  error: string | null;
+}
+
+export interface HarnessConversationPage {
+  conversations: HarnessConversation[];
+  counts: Partial<Record<HarnessConversation["kind"], number>>;
+  total_size: number;
+  next_cursor: string | null;
+  can_archive: boolean;
+  default_profile: boolean;
+  listing_error: string | null;
+  retention: { one_off: boolean };
+}
+
 export interface SchedulePreview {
   cron: string;
   description: string;

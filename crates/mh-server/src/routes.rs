@@ -2305,9 +2305,38 @@ async fn sync_harness_conversations(
                 .supervisor
                 .adapter_activity(&id)
                 .await
-                .read_owned()
+                .write_owned()
                 .await;
-            if !update_harness_conversations(adapter, action, &references).await {
+            let mut failed = false;
+            for reference in &references {
+                if update_harness_conversations(adapter, action, std::slice::from_ref(reference))
+                    .await
+                {
+                    if let Err(error) = state
+                        .switch
+                        .store
+                        .cancel_conversation_cleanup(&id, reference)
+                    {
+                        tracing::warn!(%error, %id, "Could not clear obsolete harness conversation retries");
+                    }
+                } else {
+                    failed = true;
+                    if let Err(error) = state.switch.store.enqueue_conversation_cleanup(
+                        &id,
+                        reference,
+                        if matches!(action, HarnessConversationAction::Delete) {
+                            "orphan"
+                        } else {
+                            "chat"
+                        },
+                        verb,
+                        chrono::Utc::now().timestamp_millis() + 60_000,
+                    ) {
+                        tracing::warn!(%error, %id, "Could not queue a harness conversation retry");
+                    }
+                }
+            }
+            if failed {
                 warnings.push(format!(
                     "{} couldn’t {verb} all linked conversations.",
                     adapter.display_name

@@ -22,11 +22,7 @@ impl SwitchEngine {
             .adapters
             .get(&member.adapter_id)?
             .clone();
-        let root = self.resolve_session_repo_root(session).ok()?;
-        let cwd = match session.integration_wt_path.as_deref() {
-            Some(path) => PathBuf::from(path),
-            None => root.clone(),
-        };
+        let (cwd, isolation) = self.harness_scratch(&member.adapter_id).await.ok()?;
         let input = json!({ "candidates": candidates, "message": message });
         let prompt = format!(
             "<recipient_routing_request>\n\
@@ -47,10 +43,7 @@ impl SwitchEngine {
                     prompt_text: &prompt,
                     timeout: Duration::from_secs(8),
                     read_only: true,
-                    fs_isolation: self
-                        .worker_fs_policy(session, &root, &cwd, true)
-                        .await
-                        .ok()?,
+                    fs_isolation: isolation,
                 },
             )
             .await

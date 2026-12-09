@@ -45,9 +45,11 @@ import { GitHubSettings } from "./GitHubSettings";
 import { LicenseNotices } from "./LicenseNotices";
 import { SharedAntigravityUsage } from "./SharedAntigravityUsage";
 import { LoadingRows } from "../common/LoadingRows";
+import { AdvancedSettings } from "../common/AdvancedSettings";
 import { version } from "../../../package.json";
 
 const JobsSettings = lazy(() => import("./JobsSettings").then(module => ({ default: module.JobsSettings })));
+const HarnessConversations = lazy(() => import("./HarnessConversations").then(module => ({ default: module.HarnessConversations })));
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
@@ -452,6 +454,15 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             {section === "storage" && (
               <div className="space-y-4 text-xs">
                 <SettingsBackup />
+                <AdvancedSettings>
+                  <section aria-label="Harness conversations" className="settings-card space-y-2">
+                    <h3 className="settings-heading">Harness conversations</h3>
+                    <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                      {Object.entries(adapters).filter(([, adapter]) => adapter.enabled).map(([id, adapter]) =>
+                        <HarnessConversations key={id} adapter={id} name={adapter.display_name} showName />)}
+                    </Suspense>
+                  </section>
+                </AdvancedSettings>
                 <div className="flex items-center justify-between gap-2">
                   <h2 className="settings-heading">
                     Disk Usage &amp; Cleanup
@@ -903,6 +914,11 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                         />
 
                         {adapter?.config_file_editable && <HarnessConfigEditor key={adapter.profile_dir ?? "default"} adapterId={probe.adapter_id} />}
+                        {adapter?.enabled && <AdvancedSettings>
+                          <Suspense fallback={<LoadingRows label="Loading harness conversations" />}>
+                            <HarnessConversations adapter={probe.adapter_id} name={adapter.display_name} />
+                          </Suspense>
+                        </AdvancedSettings>}
 
                         {quota && (
                           <div className="border-t border-line pt-3">

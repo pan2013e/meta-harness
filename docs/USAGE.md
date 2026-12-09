@@ -287,6 +287,10 @@ Settings groups controls under **Workspace**, **Integrations**, and **Applicatio
 
 ![Session settings showing direct guidance, the six-hop limit, and the selected approval mode](media/session-settings.png)
 
+### Review project memory
+
+Open **Memory** to browse completed jobs, accepted facts, and suggested facts. Accept, edit, or dismiss an agent’s suggestion in **Suggested**. To periodically consolidate exact duplicates and stale unpinned job entries, create a scheduled job and choose **Memory tidy** under **Who runs it?**.
+
 ### Update a session from its base branch
 
 When the base branch advances, the chat shows the new commits. Choose **View commits** to inspect them and **Update session** to confirm. Git fast-forwards a session where possible and merges when the session has commits of its own. Dirty agent worktrees wait until they can update safely. Review & Promote uses the updated base so it shows the session’s changes.

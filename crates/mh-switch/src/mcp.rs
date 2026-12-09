@@ -239,7 +239,7 @@ pub fn list_switch_tools() -> Vec<Value> {
         }),
         json!({
             "name": "memory_record_fact",
-            "description": "Save a durable project fact. To correct an outdated agent-authored fact, pass its ID and updated_at from memory_recall so the correction replaces it.",
+            "description": "Suggest a durable project fact for owner review. To correct an outdated agent-authored fact, pass its ID and updated_at from memory_recall so the correction replaces it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -709,6 +709,19 @@ pub async fn execute_mcp_tool(
                 .get("summary")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| SwitchError::Validation("missing `summary`".into()))?;
+            let turn = active_turn.as_ref().ok_or(SwitchError::Cancelled)?;
+            if args.get("fact_id").is_none() {
+                let category = category.unwrap_or("architecture");
+                engine
+                    .with_active_mcp_turn(session_id, caller, turn, || {
+                        engine
+                            .store
+                            .suggest_project_fact(project_id, category, summary, caller)?;
+                        Ok(())
+                    })
+                    .await?;
+                return Ok(json!({"status":"suggested", "summary":summary}));
+            }
             let fact = if let Some(fact_id) = args.get("fact_id").and_then(Value::as_str) {
                 let updated_at = args.get("expected_updated_at").and_then(Value::as_i64)
                     .ok_or_else(|| SwitchError::Validation("Read the fact with memory_recall and supply its updated_at as expected_updated_at.".into()))?;
@@ -721,12 +734,7 @@ pub async fn execute_mcp_tool(
                     updated_at,
                 )?
             } else {
-                engine.store.record_fact(
-                    project_id,
-                    category.unwrap_or("architecture"),
-                    summary,
-                    caller,
-                )?
+                return Err(SwitchError::Validation("Supply a valid fact ID.".into()));
             };
             let _ = engine
                 .events_tx
@@ -900,40 +908,54 @@ pub async fn execute_mcp_tool(
                 )));
             }
 
-            let job = engine.store.record_curated_job(RecordEpisodicJobParams {
-                project_id: project_id.to_owned(),
-                session_id: Some(session_id.to_string()),
-                turn_id,
-                member_handle: member_handle.clone(),
-                adapter_id: member
-                    .as_ref()
-                    .map(|m| m.adapter_id.clone())
-                    .unwrap_or_else(|| member_handle.clone()),
-                model: traj
-                    .as_ref()
-                    .and_then(|t| t.model.clone())
-                    .or_else(|| member.as_ref().and_then(|m| m.active_model.clone())),
-                effort: traj
-                    .as_ref()
-                    .and_then(|t| t.effort.clone())
-                    .or_else(|| member.as_ref().and_then(|m| m.active_effort.clone())),
-                task_brief: truncate_str(&task_brief, 240),
-                curated_summary: truncate_str(&curated_summary, 400),
-                touched_modules,
-                outcome,
-                curated_by: caller.to_string(),
-                pinned: false,
-            })?;
+            let mut job = None;
+            let turn = active_turn.as_ref().ok_or(SwitchError::Cancelled)?;
+            engine
+                .with_active_mcp_turn(session_id, caller, turn, || {
+                    job =
+                        Some(
+                            engine.store.record_curated_job(RecordEpisodicJobParams {
+                                project_id: project_id.to_owned(),
+                                session_id: Some(session_id.to_string()),
+                                turn_id,
+                                member_handle: member_handle.clone(),
+                                adapter_id: member
+                                    .as_ref()
+                                    .map(|m| m.adapter_id.clone())
+                                    .unwrap_or_else(|| member_handle.clone()),
+                                model: traj.as_ref().and_then(|t| t.model.clone()).or_else(|| {
+                                    member.as_ref().and_then(|m| m.active_model.clone())
+                                }),
+                                effort: traj.as_ref().and_then(|t| t.effort.clone()).or_else(
+                                    || member.as_ref().and_then(|m| m.active_effort.clone()),
+                                ),
+                                task_brief: truncate_str(&task_brief, 240),
+                                curated_summary: truncate_str(&curated_summary, 400),
+                                touched_modules: touched_modules
+                                    .into_iter()
+                                    .filter(|module| !module.trim().is_empty())
+                                    .take(8)
+                                    .collect(),
+                                outcome,
+                                curated_by: caller.to_string(),
+                                pinned: false,
+                            })?,
+                        );
 
-            if let Some(fact_text) = args.get("project_fact").and_then(|v| v.as_str())
-                && !fact_text.trim().is_empty()
-                && let Ok(fact) =
-                    engine
-                        .store
-                        .record_fact(project_id, "ownership", fact_text, caller)
-            {
-                let _ = engine.events_tx.send(WsEvent::MemoryFactUpdated { fact });
-            }
+                    if let Some(fact_text) = args.get("project_fact").and_then(|v| v.as_str())
+                        && !fact_text.trim().is_empty()
+                    {
+                        engine.store.suggest_project_fact(
+                            project_id,
+                            "ownership",
+                            fact_text,
+                            caller,
+                        )?;
+                    }
+                    Ok(())
+                })
+                .await?;
+            let job = job.ok_or(SwitchError::Cancelled)?;
 
             let _ = engine
                 .events_tx

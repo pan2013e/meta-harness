@@ -15,6 +15,7 @@ pub mod sessions;
 pub mod settings;
 mod sketchboard_plans;
 pub mod skills;
+mod suggested_facts;
 pub mod trajectories;
 pub mod whiteboards;
 

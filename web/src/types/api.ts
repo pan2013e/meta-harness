@@ -896,6 +896,7 @@ export interface NativeImportPreview {
 export type NativeImportTarget = { kind: "auto" | "quick" } | { kind: "project"; project_id: string };
 
 export type ScheduledJobTarget = { kind: "orchestrator" }
+  | { kind: "memory_tidy" }
   | { kind: "adapter"; adapter_id: string }
   | { kind: "persona"; handle: string };
 

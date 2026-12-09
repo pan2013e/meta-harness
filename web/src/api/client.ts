@@ -321,6 +321,12 @@ export const api = {
     apiFetch("/api/job-push", { method: "PUT", body: JSON.stringify({ subscription, events }) }),
   removeJobPush: () => apiRequest("/api/job-push", { method: "DELETE" }),
 
+  suggestedProjectFacts: (project: string, signal?: AbortSignal) =>
+    apiFetch<ProjectFact[]>(`/api/projects/${encodeURIComponent(project)}/memory/suggestions`, { signal }),
+  decideProjectFact: (project: string, suggestion: string, accept: boolean, summary?: string) =>
+    apiRequest(`/api/projects/${encodeURIComponent(project)}/memory/suggestions/${encodeURIComponent(suggestion)}`, {
+      method: "POST", body: JSON.stringify({ accept, summary }),
+    }),
   harnessConversations: (adapter: string, showExternal = false, cursor?: string, signal?: AbortSignal) => {
     const query = new URLSearchParams({ show_external: String(showExternal) });
     if (cursor) query.set("cursor", cursor);

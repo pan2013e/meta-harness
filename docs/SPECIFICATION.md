@@ -285,6 +285,7 @@ When an unmentioned user prompt arrives:
 ---
 
 ## 6. Curated Episodic Memory & SQLite Schema (`mh-store`)
+Deterministic fallback records use the task brief, the Git commit subject when available, and up to eight module directories. The curator keeps durable decisions, conventions, ownership, and rationale. New agent facts enter the Suggested inbox, where the owner can accept, edit, or dismiss them. Search ranks matching jobs by text relevance, recency, and pinning. The owner can opt in to a scheduled Memory tidy job that removes exact duplicates and stale unpinned job records and suggests recurring curated findings for review.
 
 ### 6.1 Orchestrator LLM Memory Curation Pass
 To keep memory high-signal without low-level clutter:

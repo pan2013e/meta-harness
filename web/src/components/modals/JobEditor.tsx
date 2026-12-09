@@ -94,7 +94,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
     easy({ days: selected.includes(day) ? selected.filter(value => value !== day) : [...selected, day] });
   };
   const target = settings.target.kind === "adapter" ? "adapter:" + settings.target.adapter_id
-    : settings.target.kind === "persona" ? "persona:" + settings.target.handle : "";
+    : settings.target.kind === "persona" ? "persona:" + settings.target.handle : settings.target.kind === "memory_tidy" ? "memory_tidy" : "";
   const zoneOptions = [...new Set([descriptor.time_zone, ...(Intl.supportedValuesOf?.("timeZone") ?? [])])]
     .filter(zone => zone === descriptor.time_zone || zone.toLowerCase().includes(zoneQuery.trim().toLowerCase()))
     .map(zone => ({ label: zone.replaceAll("_", " "), value: zone }));
@@ -160,8 +160,8 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
         </section>
         <section className="space-y-2">
           <h3 className="font-medium">Who runs it?</h3>
-          <Select ariaLabel="Who runs it?" value={target} options={[{ value: "", label: "Orchestrator decides" }, ...targets]}
-            onChange={value => field("target", value.startsWith("adapter:") ? { kind: "adapter", adapter_id: value.slice(8) }
+          <Select ariaLabel="Who runs it?" value={target} options={[{ value: "", label: "Orchestrator decides" }, ...targets, { value: "memory_tidy", label: "Memory tidy" }]}
+            onChange={value => field("target", value === "memory_tidy" ? { kind: "memory_tidy" } : value.startsWith("adapter:") ? { kind: "adapter", adapter_id: value.slice(8) }
               : value.startsWith("persona:") ? { kind: "persona", handle: value.slice(8) } : { kind: "orchestrator" })} />
           <div className="flex items-center justify-between gap-2"><label htmlFor={enabledId}>Enable this job</label>
             <Switch id={enabledId} checked={settings.enabled} onChange={value => field("enabled", value)} /></div>

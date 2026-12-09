@@ -218,6 +218,7 @@ impl SwitchEngine {
             .map_err(invalid)?;
         let adapter = match &settings.target {
             ScheduledJobTarget::Orchestrator => None,
+            ScheduledJobTarget::MemoryTidy => None,
             ScheduledJobTarget::Adapter { adapter_id } => Some(adapter_id.clone()),
             ScheduledJobTarget::Persona { handle } => Some(
                 self.store
@@ -403,6 +404,7 @@ impl SwitchEngine {
             .map_err(invalid)?;
         let target = match &settings.target {
             ScheduledJobTarget::Orchestrator => "Orchestrator decides".into(),
+            ScheduledJobTarget::MemoryTidy => "Project Memory".into(),
             ScheduledJobTarget::Adapter { adapter_id } => adapter_id.clone(),
             ScheduledJobTarget::Persona { handle } => format!("@{handle}"),
         };

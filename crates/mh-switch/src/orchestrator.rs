@@ -169,12 +169,12 @@ pub fn build_memory_curation_prompt(input: MemoryCurationPromptInput<'_>) -> Str
          Touched modules: {}\n\
          Summary excerpt: {}\n\
          Decide whether the exchange is worth recalling in a future project task. Greetings, \
-         routine acknowledgments, and transient conversation should be skipped. File changes are \
+         routine acknowledgments, troubleshooting chatter, environment mishaps, and restated task text should be skipped. File changes are \
          optional when an exchange contains a durable decision, finding, or useful completed work. \
          If there is nothing worth saving, reply exactly SKIP without calling a memory write tool.\n\
          Otherwise call `memory_curate_job` with turn_id=\"{}\", member_handle=\"{}\", touched_modules, \
          and a crisp 1-2 sentence `curated_summary` capturing who did what job, \
-         which modules changed, and any notable outcome (plus optional `project_fact`).\n\
+         which modules changed, and any durable decision, convention, gotcha, ownership, or rationale. Use module directories instead of full file lists. Add an optional `project_fact` for the owner to review.\n\
          Use `memory_recall` before saving durable project facts. When verified work replaces an older agent-authored fact, call `memory_record_fact` with its `fact_id` and `expected_updated_at` to revise it.\n\
          </memory_curation_request>",
         input.member_handle,

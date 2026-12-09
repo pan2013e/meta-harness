@@ -1621,6 +1621,10 @@ pub async fn worktree_contains_commit(path: &Path, commit: &str) -> Result<bool,
     Ok(ok)
 }
 
+pub async fn head_subject(worktree: &Path) -> Result<String, AcpError> {
+    git_value(worktree, &["log", "-1", "--format=%s", "HEAD", "--"]).await
+}
+
 pub async fn get_head_sha(wt_path: &Path) -> Option<String> {
     verify_managed_head_if_owned(wt_path).await.ok()?;
     run_git(wt_path, &["rev-parse", "HEAD"])

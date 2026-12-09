@@ -110,6 +110,9 @@ async fn tick(
 }
 
 async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
+    if matches!(job.settings.target, ScheduledJobTarget::MemoryTidy) {
+        return true;
+    }
     let adapters = state.switch.config.read().await.adapters.clone();
     for (id, &reserve) in &job.settings.quota_reserve_percent {
         if reserve == 0 {
@@ -139,7 +142,7 @@ async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
 
 fn roster(state: &AppState, job: &ScheduledJob) -> Result<Option<CreateMemberInput>, String> {
     let member = match &job.settings.target {
-        ScheduledJobTarget::Orchestrator => return Ok(None),
+        ScheduledJobTarget::Orchestrator | ScheduledJobTarget::MemoryTidy => return Ok(None),
         ScheduledJobTarget::Adapter { adapter_id } => CreateMemberInput {
             handle: adapter_id.clone(),
             adapter_id: adapter_id.clone(),
@@ -194,6 +197,41 @@ async fn run_job(
         .scheduled_run_is_running(id)
         .map_err(display)?
     {
+        return Ok(());
+    }
+    if matches!(job.settings.target, ScheduledJobTarget::MemoryTidy) {
+        let _gate = state.switch.scheduled_run_gate.lock().await;
+        if shutdown.is_cancelled() {
+            state
+                .switch
+                .store
+                .update_scheduled_run(
+                    id,
+                    JobRunStatus::Cancelled,
+                    None,
+                    Some("The app is shutting down."),
+                )
+                .map_err(display)?;
+        } else if state
+            .switch
+            .store
+            .scheduled_run_is_running(id)
+            .map_err(display)?
+        {
+            let (removed, duplicates) = state
+                .switch
+                .store
+                .consolidate_project_memory(&job.project_id, chrono::Utc::now().timestamp_millis())
+                .map_err(display)?;
+            let detail = format!(
+                "Removed {removed} old or duplicate entries, including {duplicates} duplicates."
+            );
+            state
+                .switch
+                .store
+                .update_scheduled_run(id, JobRunStatus::Completed, None, Some(&detail))
+                .map_err(display)?;
+        }
         return Ok(());
     }
     let mut warning = if job.settings.fetch_and_fast_forward {

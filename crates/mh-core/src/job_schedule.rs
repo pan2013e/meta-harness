@@ -185,6 +185,7 @@ pub enum ScheduledJobTarget {
     Orchestrator,
     Persona { handle: String },
     Adapter { adapter_id: String },
+    MemoryTidy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

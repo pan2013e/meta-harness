@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Improve Project Memory summaries and recall ranking, add a suggested-facts inbox, and offer a scheduled Memory tidy job.
 - Clean up disposable harness conversations, retry lifecycle failures, and let owners review and manage conversation storage from Settings.
 - Center popup dialogs and nested confirmations on the available mobile screen. Keep the Conversations manager as a mobile bottom sheet.
 - Use a consistent corner-radius scale for controls, cards, menus, dialogs, and sheets on Windows, macOS, Linux, iOS, and Android.

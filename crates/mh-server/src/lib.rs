@@ -38,6 +38,7 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 mod harness_conversations;
+mod memory_suggestions;
 
 use rust_embed::RustEmbed;
 
@@ -363,6 +364,14 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::serve_project_file),
         )
         .route("/api/projects/{id}/memory", get(routes::get_project_memory))
+        .route(
+            "/api/projects/{id}/memory/suggestions",
+            get(memory_suggestions::list),
+        )
+        .route(
+            "/api/projects/{id}/memory/suggestions/{suggestion_id}",
+            post(memory_suggestions::decide),
+        )
         .route(
             "/api/projects/{id}/memory/facts",
             post(routes::create_project_fact),

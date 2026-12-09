@@ -34,6 +34,54 @@ pub struct AdapterQuotaPref {
 }
 
 impl Store {
+    pub fn consolidate_project_memory(
+        &self,
+        project: &str,
+        now: i64,
+    ) -> Result<(usize, usize), StoreError> {
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO suggested_project_facts(id, project_id, category, summary, author_id, created_at)
+             SELECT 'suggestion_' || lower(hex(randomblob(16))), ?1, 'convention', trim(curated_summary), 'memory-tidy', ?2
+             FROM episodic_jobs j WHERE j.project_id = ?1 AND j.curated_by <> 'system' AND length(trim(j.curated_summary)) BETWEEN 15 AND 400
+             AND NOT EXISTS (SELECT 1 FROM project_facts f WHERE f.project_id = ?1 AND f.summary = trim(j.curated_summary) COLLATE NOCASE)
+             GROUP BY lower(trim(curated_summary)) HAVING count(DISTINCT member_handle) >= 2 ORDER BY count(*) DESC LIMIT 10",
+            params![project, now],
+        )?;
+        let duplicated = {
+            let mut query = tx.prepare(
+                "SELECT id FROM (
+                SELECT id, pinned, row_number() OVER (
+                    PARTITION BY lower(trim(curated_summary)), touched_modules, outcome
+                    ORDER BY pinned DESC, created_at DESC, id DESC) AS duplicate_rank
+                FROM episodic_jobs WHERE project_id = ?1
+            ) WHERE duplicate_rank > 1 AND pinned = 0",
+            )?;
+            query
+                .query_map([project], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let stale = {
+            let mut query = tx.prepare("SELECT id FROM episodic_jobs WHERE project_id = ?1 AND pinned = 0 AND created_at < ?2")?;
+            query
+                .query_map(params![project, now - 180 * 86_400_000i64], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        let mut removed = 0;
+        for id in duplicated.iter().chain(&stale) {
+            tx.execute("DELETE FROM episodic_jobs_fts WHERE job_id = ?1", [id])?;
+            removed += tx.execute(
+                "DELETE FROM episodic_jobs WHERE id = ?1 AND project_id = ?2 AND pinned = 0",
+                params![id, project],
+            )?;
+        }
+        tx.commit()?;
+        Ok((removed, duplicated.len()))
+    }
+
     pub fn record_curated_job(
         &self,
         p: RecordEpisodicJobParams,
@@ -124,10 +172,15 @@ impl Store {
                  FROM episodic_jobs_fts f
                  JOIN episodic_jobs j ON j.id = f.job_id
                  WHERE f.project_id = ?1 AND episodic_jobs_fts MATCH ?2
-                 ORDER BY j.pinned DESC, bm25(episodic_jobs_fts) ASC, j.created_at DESC
+                 ORDER BY -bm25(episodic_jobs_fts) + 0.35 * j.pinned
+                          + 0.2 / (1.0 + max(0, ?4 - j.created_at) / 2592000000.0) DESC,
+                          j.created_at DESC, j.id
                  LIMIT ?3",
             )?;
-            let rows = stmt.query_map(params![project_id, expr, limit_i], map_job_row)?;
+            let rows = stmt.query_map(
+                params![project_id, expr, limit_i, now_millis()],
+                map_job_row,
+            )?;
             let matches: Vec<EpisodicJob> = rows.collect::<Result<Vec<_>, _>>()?;
             if !matches.is_empty() {
                 return Ok(matches);
@@ -560,5 +613,54 @@ pub fn build_safe_fts_query(raw: &str) -> Option<String> {
         None
     } else {
         Some(terms.join(" OR "))
+    }
+}
+
+#[cfg(test)]
+mod tidy_tests {
+    use super::*;
+
+    #[test]
+    fn memory_tidy_preserves_pins_and_suggests_repeated_curated_findings() {
+        let store = Store::open_in_memory().unwrap();
+        let project = store.upsert_project("Memory tidy", "/tidy", true).unwrap();
+        for (member, pinned) in [("codex", false), ("claude", true)] {
+            store
+                .record_curated_job(RecordEpisodicJobParams {
+                    project_id: project.id.clone(),
+                    session_id: None,
+                    turn_id: None,
+                    member_handle: member.into(),
+                    adapter_id: member.into(),
+                    model: None,
+                    effort: None,
+                    task_brief: "Review fixtures".into(),
+                    curated_summary: "Run fixtures before promoting work.".into(),
+                    touched_modules: vec!["tests".into()],
+                    outcome: "completed".into(),
+                    curated_by: member.into(),
+                    pinned,
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .consolidate_project_memory(&project.id, now_millis())
+                .unwrap(),
+            (1, 1)
+        );
+        assert!(
+            store
+                .recall_jobs(&project.id, Some("fixtures"), 10)
+                .unwrap()[0]
+                .pinned
+        );
+        assert_eq!(store.suggested_project_facts(&project.id).unwrap().len(), 1);
+        assert!(
+            store
+                .recall_facts(&project.id, None, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

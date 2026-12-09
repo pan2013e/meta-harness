@@ -1,5 +1,6 @@
 mod consult;
 mod ephemeral;
+mod memory_curation;
 mod plans;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
@@ -5091,6 +5092,11 @@ impl SwitchEngine {
         let should_curate = !conflict_triggered
             && (!matches!(purpose, TurnPurpose::OrchestratorTriage) || !already_dispatched);
         if should_curate {
+            let subject = if merged_files.is_empty() {
+                None
+            } else {
+                mh_acp::worktree::head_subject(work_cwd).await.ok()
+            };
             self.trigger_post_job_memory_curation(
                 session,
                 member,
@@ -5099,184 +5105,11 @@ impl SwitchEngine {
                 task_brief,
                 reply_text,
                 &merged_files,
+                subject,
                 purpose,
                 turn,
             )
             .await;
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn trigger_post_job_memory_curation(
-        self: &Arc<Self>,
-        session: &Session,
-        member: &SessionMember,
-        chain_id: &str,
-        turn_id: &str,
-        task_brief: &str,
-        reply_text: &str,
-        touched_files: &[String],
-        purpose: &TurnPurpose,
-        turn: &ActiveMemberTurn,
-    ) {
-        let Some(ref project_id) = session.project_id else {
-            return;
-        };
-        let curation_mode = self.config.read().await.memory.curation_mode.clone();
-        let Some(runtime) = self.get_runtime(&session.id).await else {
-            return;
-        };
-        if runtime.turn_cancelled(turn).await {
-            return;
-        }
-
-        // If this was ConflictResolution, Orchestrator already had `memory_curate_job` in its prompt;
-        // ensure a deterministic fallback record lands if `memory_curate_job` was skipped.
-        if let TurnPurpose::ConflictResolution(conflict) = purpose {
-            if !self
-                .store
-                .has_job_for_turn(&conflict.source_turn_id)
-                .unwrap_or(false)
-                && !self.store.has_job_for_turn(turn_id).unwrap_or(false)
-            {
-                self.record_job_with_summary(
-                    project_id,
-                    &session.id,
-                    turn_id,
-                    member,
-                    task_brief,
-                    reply_text,
-                    touched_files,
-                    "system",
-                );
-            }
-            return;
-        }
-
-        if curation_mode == "orchestrator_llm"
-            && let Some(orch) = session.orchestrator_member.clone()
-        {
-            let Ok(queued) = runtime.chain_task(chain_id, session.max_hops.max(1)).await else {
-                return;
-            };
-            let prompt = build_memory_curation_prompt(MemoryCurationPromptInput {
-                member_handle: &member.handle,
-                adapter_id: &member.adapter_id,
-                model: member.active_model.as_deref(),
-                effort: member.active_effort.as_deref(),
-                turn_id,
-                task_brief,
-                touched_modules: touched_files,
-                reply_summary: reply_text,
-            });
-            let engine = Arc::clone(self);
-            let sid = session.id.clone();
-            let pid = project_id.clone();
-            let cid = chain_id.to_string();
-            let m_clone = member.clone();
-            let tid = turn_id.to_string();
-            let brief = task_brief.to_string();
-            let reply = reply_text.to_string();
-            let files = touched_files.to_vec();
-            let orch_handle = orch.clone();
-            let turn = turn.clone();
-
-            tokio::spawn(async move {
-                let _task = queued;
-                if runtime.turn_cancelled(&turn).await {
-                    return;
-                }
-                let res = engine
-                    .execute_member_turn(
-                        &sid,
-                        &cid,
-                        DispatchTaskSpec {
-                            access: Default::default(),
-                            target: orch,
-                            model: None,
-                            effort: Some("low".into()),
-                            task_brief: prompt,
-                            mode: "parallel".into(),
-                        },
-                        TurnPurpose::MemoryCuration,
-                    )
-                    .await;
-
-                if matches!(
-                    res,
-                    Err(SwitchError::Cancelled | SwitchError::Acp(AcpError::Cancelled))
-                ) || runtime.turn_cancelled(&turn).await
-                    || engine.store.has_job_for_turn(&tid).unwrap_or(false)
-                {
-                    return;
-                }
-
-                match res {
-                    Ok((_, decision)) if decision.trim().eq_ignore_ascii_case("SKIP") => {}
-                    outcome => {
-                        let reason = match &outcome {
-                            Ok(_) => {
-                                "The curator returned without saving a record or choosing SKIP"
-                                    .to_owned()
-                            }
-                            Err(error) => error.to_string(),
-                        };
-                        warn!(session_id = %sid, source_turn_id = %tid, orchestrator = %orch_handle,
-                            %reason, "The project memory curator could not make a decision");
-                        if !files.is_empty() {
-                            engine.record_job_with_summary(
-                                &pid, &sid, &tid, &m_clone, &brief, &reply, &files, "system",
-                            );
-                        }
-                    }
-                }
-            });
-            return;
-        }
-
-        if touched_files.is_empty() {
-            return;
-        }
-        self.record_job_with_summary(
-            project_id,
-            &session.id,
-            turn_id,
-            member,
-            task_brief,
-            reply_text,
-            touched_files,
-            "system",
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn record_job_with_summary(
-        &self,
-        project_id: &str,
-        session_id: &str,
-        turn_id: &str,
-        member: &SessionMember,
-        task_brief: &str,
-        curated_summary: &str,
-        touched_files: &[String],
-        curated_by: &str,
-    ) {
-        if let Ok(job) = self.store.record_curated_job(RecordEpisodicJobParams {
-            project_id: project_id.to_string(),
-            session_id: Some(session_id.to_string()),
-            turn_id: Some(turn_id.to_string()),
-            member_handle: member.handle.clone(),
-            adapter_id: member.adapter_id.clone(),
-            model: member.active_model.clone(),
-            effort: member.active_effort.clone(),
-            task_brief: truncate_str(task_brief, 240),
-            curated_summary: truncate_str(curated_summary, 400),
-            touched_modules: touched_files.to_vec(),
-            outcome: "completed".into(),
-            curated_by: curated_by.to_string(),
-            pinned: false,
-        }) {
-            let _ = self.events_tx.send(WsEvent::MemoryJobCurated { job });
         }
     }
 

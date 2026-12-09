@@ -234,6 +234,41 @@ async function captureConversationTheme(browser, baseUrl, workspace, theme, take
   }
 }
 
+async function captureMemoryReview(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const args = JSON.stringify({ category: "convention", summary: "Run the project checks before promotion" });
+  await apiJson(baseUrl, `/api/sessions/${workspace.primary.id}/messages`, { method: "POST",
+    body: JSON.stringify({ content: `@codex [MOCK:MCP tool="memory_record_fact" args=${args}]` }) });
+  const suggestionsPath = `/api/projects/${workspace.project.id}/memory/suggestions`;
+  const deadline = Date.now() + 15_000;
+  while (!(await apiJson(baseUrl, suggestionsPath)).length) {
+    if (Date.now() >= deadline) throw new Error("The mock agent did not record a suggested fact.");
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["iPhone 15"], viewport: { width: 390, height: 844 }, deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: workspace.primary.title, exact: true }).click();
+      if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
+      await page.getByRole("button", { name: "Memory", exact: true }).click();
+      const memory = page.getByRole("dialog", { name: "Project Memory" });
+      await memory.getByRole("button", { name: /Suggested \([1-9]/ }).click();
+      await memory.getByText("Run the project checks before promotion", { exact: true }).waitFor();
+      await take(page, mobile ? "38-mobile-memory-review.png" : "37-memory-review.png", "Suggested Project Memory fact",
+        "Workspace", mobile ? "390×844" : "1440×900", "Edit, accept or dismiss an agent's suggested fact.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function seedWorkspace(baseUrl, projectPath) {
   const starterDir = join(dirname(projectPath), "starter-app");
   mkdirSync(join(starterDir, "src"), { recursive: true });
@@ -390,6 +425,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   }
   if (process.env.MH_SCREENSHOT_CONVERSATIONS) {
     await captureConversationTheme(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
+  if (process.env.MH_SCREENSHOT_MEMORY_REVIEW) {
+    await captureMemoryReview(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
   }
 

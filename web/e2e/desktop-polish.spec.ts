@@ -135,7 +135,11 @@ test("keeps quota resets and profile controls readable", async ({ page, workspac
   const remaining = await menu.getByText("92% left").boundingBox();
   const reset = await menu.getByText("Resets soon").boundingBox();
   expect(reset?.y).toBeGreaterThan(remaining?.y ?? -1);
+  // Some WebKit builds leave focus outside the popover after a pointer click.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(usage).toBeFocused();
   await usage.press("Enter");
   await expect(menu.getByRole("button", { name: "Settings", exact: true })).toBeFocused();
   await menu.getByRole("button", { name: "Settings", exact: true }).click();

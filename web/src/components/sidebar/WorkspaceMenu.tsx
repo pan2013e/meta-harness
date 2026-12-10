@@ -26,16 +26,25 @@ export function WorkspaceMenu() {
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
     };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target.closest("dialog[open]")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.focus();
+    };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    document.addEventListener("keydown", onEscape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", onEscape);
+    };
   }, [open, remote, refreshHarnessProbes]);
   const rows = Object.values(quotas).filter(q => (!remote && q.source !== "unavailable") ||
     probes.some(p => p.adapter_id === q.adapter_id && chatAdapterAvailable(p, remote)));
-  return <div ref={root} className="relative shrink-0 border-t border-line p-2" onKeyDown={e => {
-    if (open && e.key === "Escape") {
-      e.preventDefault(); e.stopPropagation(); setOpen(false); trigger.current?.focus();
-    }
-  }} onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
+  return <div ref={root} className="relative shrink-0 border-t border-line p-2"
+    onBlur={e => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false); }}>
     {open && <div role="dialog" aria-label="Usage and settings menu" className="workspace-menu absolute bottom-full left-2 w-[calc(100%-1rem)] min-w-72 z-40 mb-1 flex flex-col overflow-hidden rounded-menu border border-line-strong bg-panel shadow-xl">
       <div tabIndex={0} aria-label="Subscription usage" className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-3 pb-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink">
         <h2 className="text-xs font-semibold text-ink-soft">Subscription usage</h2>

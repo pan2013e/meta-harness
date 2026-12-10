@@ -38,6 +38,22 @@ test("opens Markdown link actions and previews attached images", async ({ page, 
   await opener.click();
   const viewer = page.getByRole("dialog", { name: "Image viewer" });
   await expect(viewer).toBeVisible();
+  if (hasTouch) {
+    await page.setViewportSize({ width: 393, height: 839 });
+    const close = viewer.getByRole("button", { name: "Close image viewer" });
+    const toolbar = viewer.getByRole("toolbar", { name: "Image controls" });
+    const zoom = toolbar.getByRole("button", { name: "Zoom out" });
+    const open = toolbar.getByRole("button", { name: "Open image in new tab" });
+    await expect.poll(async () => {
+      const [closeBox, zoomBox, openBox] = await Promise.all([
+        close.boundingBox(), zoom.boundingBox(), open.boundingBox(),
+      ]);
+      return !!closeBox && !!zoomBox && !!openBox &&
+        closeBox.width >= 44 && closeBox.height >= 44 &&
+        closeBox.y + closeBox.height <= zoomBox.y &&
+        Math.abs(zoomBox.y - openBox.y) <= 1;
+    }).toBe(true);
+  }
   await expect(viewer.getByText("1 / 2", { exact: true })).toBeVisible();
   await viewer.getByRole("button", { name: "Zoom in" }).click();
   await expect(viewer.getByRole("button", { name: /^\d+%$/ })).not.toHaveText("100%");

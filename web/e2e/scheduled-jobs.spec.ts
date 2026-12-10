@@ -74,10 +74,9 @@ test("an agent can schedule a one-off follow-up for itself in the same chat", as
   const job = page.getByRole("article").filter({ hasText: "Check the deployment" });
   await expect(job.getByText(/^Runs once · /)).toBeVisible({ timeout: 15_000 });
   const runTime = job.locator("time");
-  const instant = new Date((await runTime.getAttribute("datetime"))!);
-  const localTime = instant.toLocaleString("en-US", {
+  const localTime = await runTime.evaluate((time: HTMLTimeElement) => new Date(time.dateTime).toLocaleString([], {
     timeZone: "America/Los_Angeles", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-  });
+  }));
   await expect(runTime).toHaveText(localTime);
   await expect(job.getByText("Follow-up for @codex")).toBeVisible();
   await expect(job.getByRole("switch")).toBeChecked();

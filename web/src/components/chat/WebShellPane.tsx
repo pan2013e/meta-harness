@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PromptEcho } from "./promptEcho";
@@ -346,28 +348,28 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
     {active && toolbar && createPortal(<>
         {notice && <span role="status" className="sr-only">{notice}</span>}
         {tab.status === "reconnecting" && <Loader2 aria-hidden="true" className="mx-1 h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />}
-        {tab.status === "closed" && !failure && <button type="button" onClick={() => retryRef.current?.()}
-          aria-label="Reconnect" title={notice || "Reconnect"} className="terminal-toolbar-button text-brand-ink">
+        {tab.status === "closed" && !failure && <Button variant="plain" type="button" onClick={() => retryRef.current?.()}
+          aria-label="Reconnect" tooltip={notice || "Reconnect"} className="terminal-toolbar-button text-brand-ink">
           <RotateCw aria-hidden="true" className="h-3.5 w-3.5" /><span className="hidden lg:inline">Reconnect</span>
-        </button>}
-        <button type="button" className="terminal-toolbar-button" aria-label="Search terminal output"
-          title="Search terminal output (Ctrl/⌘ Shift F)" disabled={!rendered} onClick={() => setSearchOpen((open) => !open)}>
+        </Button>}
+        <Button variant="plain" type="button" className="terminal-toolbar-button" aria-label="Search terminal output"
+          tooltip="Search terminal output (Ctrl/⌘ Shift F)" disabled={!rendered} onClick={() => setSearchOpen((open) => !open)}>
           <Search size={14} />
-        </button>
-        <button type="button" className="terminal-toolbar-button" disabled={!rendered}
-          onClick={() => termRef.current?.clear()}>Clear</button>
-        <button type="button" className="terminal-toolbar-button" disabled={!hasSelection} onClick={() => {
+        </Button>
+        <Button variant="plain" type="button" className="terminal-toolbar-button" disabled={!rendered}
+          onClick={() => termRef.current?.clear()}>Clear</Button>
+        <Button variant="plain" type="button" className="terminal-toolbar-button" disabled={!hasSelection} onClick={() => {
           const selection = termRef.current?.getSelection().slice(0, 12_000) ?? "";
           if (!selection) return;
           const fence = "`".repeat(Math.max(3, ...Array.from(selection.matchAll(/`+/g), ([run]) => run.length + 1)));
           void useAppStore.getState().openSessionTab(sessionId).then(() => {
             useAppStore.getState().insertComposerText(`${fence}text\n${selection}\n${fence}`, false, sessionId);
           });
-        }}>Send selection to chat</button>
-        {!touchKeyboard && <button type="button" aria-label={terminalKeyLabel(interruptKey)} title={terminalKeyLabel(interruptKey)}
-          className="terminal-toolbar-button hidden lg:inline-flex" disabled={!canType} onClick={() => sendKey(interruptKey)}>Ctrl+C</button>}
-        <button type="button" aria-label={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"}
-          title={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"} disabled={!canType}
+        }}>Send selection to chat</Button>
+        {!touchKeyboard && <Button variant="plain" type="button" aria-label={terminalKeyLabel(interruptKey)} tooltip={terminalKeyLabel(interruptKey)}
+          className="terminal-toolbar-button hidden lg:inline-flex" disabled={!canType} onClick={() => sendKey(interruptKey)}>Ctrl+C</Button>}
+        <Button variant="plain" type="button" aria-label={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"}
+          tooltip={touchKeyboard ? "Toggle terminal keyboard" : "Terminal shortcuts"} disabled={!canType}
           aria-expanded={touchKeyboard ? keyboardVisible : undefined} aria-haspopup={touchKeyboard ? undefined : "menu"}
           className="terminal-toolbar-button" onClick={event => {
             if (touchKeyboard) setKeyboardOpen(value => !value);
@@ -376,17 +378,17 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
             })));
           }}>
           <Keyboard aria-hidden="true" className="h-4 w-4" />
-        </button>
-        <button type="button" aria-label="Copy terminal selection" title="Copy selection (Ctrl or ⌘+C)"
+        </Button>
+        <Button variant="plain" type="button" aria-label="Copy terminal selection" tooltip="Copy selection (Ctrl or ⌘+C)"
           disabled={!hasSelection} onClick={() => void copy(termRef.current?.getSelection() ?? "")}
           className="terminal-toolbar-button">
           <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-        </button>
-        <button type="button" aria-label="Paste into terminal" title="Paste (Ctrl or ⌘+V)"
+        </Button>
+        <Button variant="plain" type="button" aria-label="Paste into terminal" tooltip="Paste (Ctrl or ⌘+V)"
           disabled={!canType} onClick={() => void pasteClipboard()}
           className="terminal-toolbar-button">
           <Clipboard aria-hidden="true" className="h-3.5 w-3.5" />
-        </button>
+        </Button>
     </>, toolbar)}
     {searchOpen && <form className="flex items-center gap-1.5 border-b border-line bg-panel/80 px-2.5 py-1.5" onSubmit={(event) => {
       event.preventDefault(); if (searchText) searchRef.current?.findNext(searchText);
@@ -408,8 +410,8 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
           if (event.key === "Enter" && event.shiftKey) { event.preventDefault(); searchRef.current?.findPrevious(searchText); }
         }}
       />
-      <button type="submit" className="terminal-toolbar-button h-7">Next</button>
-      <button type="button" className="terminal-toolbar-button h-7" onClick={() => setSearchOpen(false)}>Close search</button>
+      <Button variant="plain" type="submit" className="terminal-toolbar-button h-7">Next</Button>
+      <Button variant="plain" type="button" className="terminal-toolbar-button h-7" onClick={() => setSearchOpen(false)}>Close search</Button>
     </form>}
     {failure && <p role="alert" className="p-3 text-sm text-ink-muted">{failure}</p>}
     <div ref={hostRef} data-testid={`xterm-pane-${tab.id}`} className="relative min-h-0 w-full flex-1 px-2 py-1.5"
@@ -428,7 +430,7 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
     {(!rendered || tab.status === "connecting") && tab.status !== "closed" && !failure && <div className="pointer-events-none absolute inset-x-3 top-10 z-10"><LoadingRows label="Opening terminal" rows={2} /></div>}
     {active && contextMenu}
     {active && clipboard && <ModalDialog label={clipboard.kind === "copy" ? "Copy terminal text" : "Paste terminal text"}
-      className="max-w-md overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
+      className="max-w-md overflow-hidden border border-line-strong bg-panel shadow-2xl" onClose={() => setClipboard(null)}>
       <form className="space-y-3 p-4" method="dialog" onSubmit={() => {
         if (clipboard.kind === "paste") paste(clipboard.text, clipboard.socket);
         setClipboard(null);
@@ -441,10 +443,10 @@ function TerminalTabPane({ sessionId, tab, active, theme, remote, toolbar, touch
             onChange={event => setClipboard({ ...clipboard, text: event.target.value })} />
         </label>
         <div className="dialog-actions flex justify-end gap-2">
-          {clipboard.kind === "paste" && <button type="button" className="settings-button" onClick={() => setClipboard(null)}>Cancel</button>}
-          <button className="settings-button" disabled={clipboard.kind === "paste" && !clipboard.text}>
+          {clipboard.kind === "paste" && <Button variant="plain" type="button" className="settings-button" onClick={() => setClipboard(null)}>Cancel</Button>}
+          <Button type="submit" disabled={clipboard.kind === "paste" && !clipboard.text}>
             {clipboard.kind === "copy" ? "Done" : "Paste into terminal"}
-          </button>
+          </Button>
         </div>
       </form>
     </ModalDialog>}
@@ -527,7 +529,7 @@ export const WebShellPane = memo(function WebShellPane({
       className={`min-h-0 flex-1 flex-col bg-inset ${visible ? "flex" : "hidden"}`}
     >
       {rename && <ModalDialog label="Rename terminal tab" onClose={() => setRename(null)}
-        className="max-w-sm overflow-hidden rounded-lg border border-line-strong bg-panel shadow-2xl">
+        className="max-w-sm overflow-hidden border border-line-strong bg-panel shadow-2xl">
         <form className="space-y-3 p-4" onSubmit={(event) => {
           event.preventDefault();
           const label = rename.label.trim();
@@ -540,7 +542,7 @@ export const WebShellPane = memo(function WebShellPane({
               onChange={(event) => setRename({ ...rename, label: event.currentTarget.value })} />
           </label>
           <div className="dialog-actions flex justify-end">
-            <button type="submit" className="mh-btn-primary" disabled={!rename.label.trim()}>Save name</button>
+            <Button variant="plain" type="submit" className="mh-btn-primary" disabled={!rename.label.trim()}>Save name</Button>
           </div>
         </form>
       </ModalDialog>}
@@ -564,11 +566,11 @@ export const WebShellPane = memo(function WebShellPane({
                       : "bg-panel border-line text-ink-muted hover:text-ink"
                   }`}
                 >
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-pressed={isActive}
                     onClick={() => setActiveTabId(tab.id)}
-                    title={tab.cwd ?? tab.label}
+                    tooltip={tab.cwd ?? tab.label}
                     onDoubleClick={() => setRename({ id: tab.id, label: tab.label })}
                     className="inline-flex min-h-7 items-center gap-1 sm:gap-1.5"
                   >
@@ -582,15 +584,15 @@ export const WebShellPane = memo(function WebShellPane({
                       }`}
                     />
                     <span className="max-w-[6.5rem] truncate sm:max-w-32">{tab.label}</span>
-                  </button>
-                  <button
+                  </Button>
+                  <Button variant="plain"
                     type="button"
                     aria-label={`Close terminal ${tab.label}`}
                     onClick={() => closeTab(tab.id)}
                     className="grid h-7 w-5 place-items-center opacity-65 hover:opacity-100 hover:text-neg"
                   >
                     <X className="w-2.5 h-2.5" />
-                  </button>
+                  </Button>
                 </div>
               );
             })}
@@ -598,16 +600,16 @@ export const WebShellPane = memo(function WebShellPane({
 
           {/* New Terminal Target Menu */}
           <div className="shrink-0">
-            <button
+            <Button variant="plain"
               type="button"
               aria-label="New terminal tab"
               aria-expanded={newMenuOpen}
-              title="Open another terminal"
+              tooltip="Open another terminal"
               onClick={() => setNewMenuOpen((v) => !v)}
               className="terminal-toolbar-button"
             >
               <Plus className="w-3.5 h-3.5" />
-            </button>
+            </Button>
             {newMenuOpen && (
               <>
                 <div
@@ -618,31 +620,31 @@ export const WebShellPane = memo(function WebShellPane({
                   <div className="px-2.5 py-1 text-2xs uppercase tracking-wider font-semibold text-ink-muted">
                     Launch terminal in
                   </div>
-                  <button
+                  <Button variant="plain"
                     type="button"
                     onClick={() => addTab(null, workspaceLabel)}
                     className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink hover:bg-hover"
                   >
                     {workspaceLabel}
-                  </button>
+                  </Button>
                   {hasProject && !shared && (
-                    <button
+                    <Button variant="plain"
                       type="button"
                       onClick={() => addTab({ projectCheckout: true }, "Project checkout")}
                       className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink hover:bg-hover"
                     >
                       Project checkout
-                    </button>
+                    </Button>
                   )}
                   {worktreeMembers.map((m) => (
-                    <button
+                    <Button variant="plain"
                       key={m.handle}
                       type="button"
                       onClick={() => addTab({ member: m.handle }, `@${m.handle}`)}
                       className="w-full rounded-md px-2.5 py-1.5 text-left font-mono text-xs text-ink-soft hover:bg-hover"
                     >
                       @{m.handle}
-                    </button>
+                    </Button>
                   ))}
                 </div>
               </>
@@ -651,12 +653,12 @@ export const WebShellPane = memo(function WebShellPane({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <span
+          <Tooltip asChild text={targetLabel}><span
             className="hidden max-w-[160px] truncate font-mono text-xs text-ink-muted 2xl:inline"
-            title={targetLabel}
+
           >
             {workspacePathLabel(targetLabel)}
-          </span>
+          </span></Tooltip>
           <div ref={setToolbar} role="group" aria-label="Terminal controls" className="flex items-center gap-0.5 text-xs text-ink-muted sm:gap-1" />
         </div>
       </header>

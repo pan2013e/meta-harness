@@ -42,14 +42,14 @@ fn unsupported(error: &io::Error) -> bool {
     }
 }
 
-fn clone_entry(source: &Path, dest: &Path) -> io::Result<()> {
+fn clone_entry(source: &Path, dest: &Path, preserve_modified: bool) -> io::Result<()> {
     let info = fs::symlink_metadata(source)?;
     if info.is_symlink() {
         #[cfg(unix)]
         return scoped_file::symlink(&fs::read_link(source)?, dest);
     }
     let file = scoped_file::open_read(source)?;
-    native_clone(&file, dest)?;
+    native_clone(&file, dest, preserve_modified)?;
     fs::set_permissions(dest, file.metadata()?.permissions())
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn try_cow_clone_paths(src: &Path, dst: &Path, paths: &[PathBuf]) -> 
                 "unsafe tracked clone path",
             ));
         }
-        clone_entry(&src.join(path), &dst.join(path))
+        clone_entry(&src.join(path), &dst.join(path), false)
     });
     result.into()
 }
@@ -139,7 +139,7 @@ pub fn try_cow_clone_tree(src_root: &Path, dst_root: &Path, skip_rel: &[&str]) -
                     }
                 }
             } else if ty.is_file() {
-                clone_entry(&entry.path(), &dst.join(&path))?;
+                clone_entry(&entry.path(), &dst.join(&path), true)?;
             }
         }
         Ok(())
@@ -177,9 +177,13 @@ fn clone_into_new_file(dest: &Path, clone: impl FnOnce(&File) -> io::Result<()>)
 }
 
 #[cfg(target_os = "linux")]
-fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
+fn native_clone(source: &File, dest: &Path, preserve_modified: bool) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     const FICLONE: libc::Ioctl = libc::FICLONE;
+    // Build tools compare timestamps within a seed tree to decide what is fresh.
+    let modified = preserve_modified
+        .then(|| source.metadata()?.modified())
+        .transpose()?;
     clone_into_new_file(dest, |target| {
         // SAFETY: Both descriptors are live. FICLONE reads the source descriptor
         // from ioctl's unsigned-long variadic argument.
@@ -191,7 +195,7 @@ fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
             )
         } == 0
         {
-            Ok(())
+            modified.map_or(Ok(()), |time| target.set_modified(time))
         } else {
             Err(io::Error::last_os_error())
         }
@@ -199,8 +203,14 @@ fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
-    scoped_file::clone_file(source, dest)
+fn native_clone(source: &File, dest: &Path, preserve_modified: bool) -> io::Result<()> {
+    let modified = preserve_modified
+        .then(|| source.metadata()?.modified())
+        .transpose()?;
+    scoped_file::clone_file(source, dest)?;
+    modified.map_or(Ok(()), |time| {
+        scoped_file::open_read(dest)?.set_modified(time)
+    })
 }
 
 #[cfg(windows)]
@@ -290,7 +300,7 @@ fn mark_sparse(file: &File) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
+fn native_clone(source: &File, dest: &Path, preserve_modified: bool) -> io::Result<()> {
     use std::{
         os::windows::{fs::MetadataExt, io::AsRawHandle},
         ptr,
@@ -306,6 +316,7 @@ fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let metadata = source.metadata()?;
+    let modified = preserve_modified.then(|| metadata.modified()).transpose()?;
     let len = metadata.len();
     clone_into_new_file(dest, |target| {
         let cluster = cluster_size(dest)?;
@@ -350,12 +361,12 @@ fn native_clone(source: &File, dest: &Path) -> io::Result<()> {
             }
             offset += count;
         }
-        Ok(())
+        modified.map_or(Ok(()), |time| target.set_modified(time))
     })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn native_clone(_source: &File, _dest: &Path) -> io::Result<()> {
+fn native_clone(_source: &File, _dest: &Path, _preserve_modified: bool) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -369,10 +380,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let target = dunce::canonicalize(root.path()).unwrap().join("target");
         let source = File::open("/dev/null").unwrap();
-        assert!(native_clone(&source, &target).is_err());
+        assert!(native_clone(&source, &target, false).is_err());
         assert!(!target.exists());
         fs::write(&target, "existing").unwrap();
-        let error = native_clone(&source, &target).unwrap_err();
+        let error = native_clone(&source, &target, false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(&target).unwrap(), b"existing");
     }
@@ -448,7 +459,7 @@ mod tests {
         source.seek(SeekFrom::Start(cluster * 3)).unwrap();
         source.write_all(b"end").unwrap();
         let target = root.join("new_parent").join("target");
-        native_clone(&source, &target).unwrap();
+        native_clone(&source, &target, false).unwrap();
         let info = fs::metadata(&target).unwrap();
         assert_ne!(info.file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE, 0);
         assert_eq!(info.len(), cluster * 3 + 3);
@@ -458,14 +469,28 @@ mod tests {
     #[test]
     fn clone_uses_shared_extents_when_supported_and_preserves_source_writes() {
         let root = tempfile::tempdir().unwrap();
-        let source = root.path().join("src");
-        let target = root.path().join("dst");
+        let directory = dunce::canonicalize(root.path()).unwrap();
+        let source = directory.join("src");
+        let target = directory.join("dst");
         fs::create_dir(&source).unwrap();
         fs::create_dir(&target).unwrap();
         let fixture = vec![42; 128 * 1024 + 17];
-        fs::write(source.join("file"), &fixture).unwrap();
+        let input = source.join("file");
+        fs::write(&input, &fixture).unwrap();
+        let timestamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        scoped_file::open_write(&input)
+            .unwrap()
+            .set_modified(timestamp)
+            .unwrap();
         match try_cow_clone_tree(&source, &target, &[]) {
             CowCloneResult::Cloned => {
+                assert_eq!(
+                    fs::metadata(target.join("file"))
+                        .unwrap()
+                        .modified()
+                        .unwrap(),
+                    timestamp
+                );
                 assert_eq!(fs::read(target.join("file")).unwrap(), fixture);
                 fs::write(target.join("file"), "changed").unwrap();
                 assert_eq!(fs::read(source.join("file")).unwrap(), fixture);

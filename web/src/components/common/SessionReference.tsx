@@ -1,3 +1,4 @@
+import { Button } from "./Button";
 import { useEffect, useState } from "react";
 import { sessionReference } from "../../sessionReferences";
 import { useAppStore } from "../../store/useAppStore";
@@ -28,9 +29,9 @@ export function SessionReference({ id }: { id: string }) {
   };
 
   return (
-    <button type="button" title={id} onClick={() => void open()}
+    <Button variant="plain" type="button" tooltip={id} onClick={() => void open()}
       className="inline rounded-md bg-brand-soft px-1.5 text-brand-ink hover:underline">
       {knownTitle ?? title ?? id}
-    </button>
+    </Button>
   );
 }

@@ -110,6 +110,12 @@ pub fn build_router(state: AppState) -> Router {
                     diagnostics::record(diagnostics::EventCode::WorkspaceMaintenanceFailed);
                     tracing::warn!(%error, "Integration dehydration scan failed");
                 }
+                if let Err(error) = engine.prune_archived_session_tool_caches().await {
+                    tracing::warn!(%error, "Archived session cache cleanup failed");
+                }
+                if let Err(error) = engine.evict_old_shared_dependency_caches().await {
+                    tracing::warn!(%error, "Shared dependency cache cleanup failed");
+                }
             }
         });
     }
@@ -267,6 +273,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/adapters/{id}/version", get(harness_jobs::version))
         .route(
+            "/api/adapters/{id}/conversations/summary",
+            get(harness_conversations::summary),
+        )
+        .route(
             "/api/adapters/{id}/conversations",
             get(harness_conversations::list),
         )
@@ -323,6 +333,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/projects/ssh-init",
             post(routes::initialize_ssh_project),
+        )
+        .route(
+            "/api/projects/{id}/seed-suggestions",
+            get(routes::project_seed_suggestions),
         )
         .route(
             "/api/projects/{id}",
@@ -497,6 +511,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/storage", get(routes::get_storage_handler))
         .route(
+            "/api/storage/build-outputs",
+            get(routes::build_outputs::list).post(routes::build_outputs::clean),
+        )
+        .route(
+            "/api/storage/dependency-caches",
+            delete(routes::clean_dependency_caches),
+        )
+        .route(
             "/api/storage/recovery/{id}",
             delete(storage_recovery::discard),
         )
@@ -536,6 +558,14 @@ pub fn build_router(state: AppState) -> Router {
             get(routes::get_message_image),
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
+        .route(
+            "/api/sessions/{id}/interrupted-git",
+            get(routes::interrupted_git::list),
+        )
+        .route(
+            "/api/sessions/{id}/interrupted-git/{turn}",
+            post(routes::interrupted_git::recover),
+        )
         .route(
             "/api/sessions/{id}/base-status",
             get(routes::session_base::status),

@@ -261,6 +261,14 @@ The idle workspace scan can remove a clean local integration checkout and recrea
 
 Git worktrees hosted in the container can use native reflinks when the workspace filesystem supports them. Their post-merge checks run under Landlock in the integration checkout. Keep check inputs in the project and write build outputs in that checkout or temporary storage. A seed directory can only include links that stay within that seed and outside Git and Meta-Harness metadata. Configure check commands and seed directories through the app, where Meta-Harness saves them in SQLite.
 
+Dependency downloads share a cache per project. **Project defaults → Advanced → Dependency cache sharing** lets you isolate a project's caches per agent or share downloads with other projects that choose the same option. Agent logins and package-manager settings use private paths. Projects should use committed lockfiles and their package manager's locked install mode. Enable sharing for unverified downloads or compiler outputs only across projects and agents you trust to write to the same cache.
+
+The compiler-cache option shares Go's build cache and the ccache directory. Each Rust worker runs its own sccache daemon with a 5 GiB disk limit, because that daemon starts the compiler with the filesystem permissions of its owner. Use copy-on-write seeding to reuse compiled Rust dependencies across workers.
+
+Shared cache totals and a per-tool breakdown are available in **Settings → Storage & Data → Advanced**. Set `server.shared_dependency_cache_max_gib` in the server TOML to change the 20 GiB limit. Idle maintenance evicts the least recently used scopes first and defers work while a worker holds the shared-cache lease. A running build may temporarily take the cache beyond the limit.
+
+Rust build seeds can reuse compiled dependencies across private Cargo homes with a toolchain that includes the [Cargo fingerprint fix](https://github.com/rust-lang/cargo/pull/17556). Set `trim-paths = "all"` in the project's Cargo profile and use that same profile and toolchain in the integration checkout and its member worktrees. Earlier Cargo versions can still reuse the dependency downloads. Each worktree keeps its own live `target/` directory.
+
 ### Enable virtual worktrees in Docker
 
 The Docker image includes `fusermount3`. The host running Docker, or its Linux VM, must expose `/dev/fuse`. Keep your deployment directory, project name, transport, profiles, and site-specific files such as custom mounts. Start with your existing ordered file list, add `compose.fuse.yaml`, and put any file that sets app security options last.
@@ -411,7 +419,9 @@ In the remote folder picker, **Shared workspace** and `~` refer to `/workspace`.
 
 The image includes GitHub CLI, sccache, and stable Rust with Cargo, rustfmt, and Clippy on AMD64 and ARM64. The toolchain is part of the read-only image. Upgrade the image to update it. Package downloads and build products need writable space. Allow several GiB for a clean build. [Rust build cache](https://github.com/pan2013e/meta-harness/blob/main/docs/DEVELOPMENT.md#toolchain)
 
-Ordinary local coding turns get their own Cargo and npm caches, separate from the owner's shell and from other members. A change in GitHub access can also start a fresh cache. **Storage & Data** includes these files in its totals. Cache cleanup preserves active worker caches and can reclaim caches from previous backend runs and retired GitHub grants. Build output in a checkout, such as `target` and `node_modules`, still occupies workspace space.
+Ordinary local coding turns share dependency downloads within their project. The owner’s shell, per-agent configuration and credentials remain isolated. **Project defaults → Advanced** can isolate downloads by agent or share them across opted-in projects. Anyone who can write a shared cache can affect other workers using it. Keep weakly verified package caches and compiled-output caches isolated unless you trust the other writers. Use project lockfiles and verified package sources. **Storage & Data** reports shared usage and offers cleanup when agent turns, detached services and shells are idle. Deleting a chat removes its private tool cache. Archived chats retain private tool caches for seven days. Worktrees keep separate output directories such as `target` and `node_modules`.
+
+Idle maintenance targets 20 GiB of shared cache storage and evicts the least recently used project or global cache scope first. Configure the target with `server.shared_dependency_cache_max_gib` in the server configuration. It can be exceeded while workers hold cache leases. Set it to 0 to disable automatic eviction.
 
 Use **Settings → GitHub** to sign in on the container, then **Clone repository** to open a project under `/workspace`. A public repository also works by URL without signing in. GitHub CLI can store the login in plaintext in the persistent runtime volume. Protect that volume. Leave agent access off unless you intend to delegate the account's repository permissions. See the [GitHub connection guide](https://github.com/pan2013e/meta-harness/blob/main/docs/USAGE.md#connect-github).
 

@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { saveGeneratedFile } from "../common/FileDownload";
 import { useCallback, useRef, useEffect, useState } from "react";
 import { Loader2, Plus } from "lucide-react";
@@ -336,13 +337,13 @@ export function WhiteboardPane({ mode = "tab", boardId }: { mode?: "tab" | "spli
           <p className="max-w-sm text-xs text-ink-muted">
             Create a new Sketchboard or toggle "Show archived boards" to restore an earlier sketch.
           </p>
-          <button
+          <Button variant="plain"
             type="button"
             onClick={() => void handleCreateBoard("Project Sketchboard")}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-hover"
+            className="inline-flex items-center gap-1.5 rounded-md bg-brand px-3 py-1.5 text-xs font-medium text-on-brand hover:bg-brand-hover"
           >
             <Plus className="h-3.5 w-3.5" /> Create Sketchboard
-          </button>
+          </Button>
         </div>
       ) : (
         <WhiteboardCanvas

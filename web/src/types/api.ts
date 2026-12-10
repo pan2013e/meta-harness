@@ -59,8 +59,15 @@ export type TrajectoryEventKind =
   | "error";
 export type PromoteMode = "merge" | "squash" | "patch";
 
+export interface ProjectCacheSettings {
+  scope: "project" | "isolated" | "global";
+  allow_unverified: boolean;
+  compiled_outputs: boolean;
+}
+
 export interface Project {
   keep_idle_sessions_up_to_date?: boolean;
+  cache_settings?: ProjectCacheSettings;
   in_recents?: boolean;
   id: string;
   name: string;
@@ -342,6 +349,9 @@ export interface StorageSummary {
   archived_bytes: number;
   cache_and_orphans_bytes: number;
   blob_cache_bytes?: number;
+  shared_dependency_cache_bytes?: number;
+  shared_dependency_cache_by_tool?: Record<string, number>;
+  shared_dependency_cache_max_gib?: number | null;
   recovered_workspace_bytes?: number;
   workspace_recovery_bytes?: number;
   workspace_recovery_bundles?: { id: string; path: string; bytes: number }[];
@@ -503,6 +513,7 @@ export interface EpisodicJob {
   outcome: string;
   curated_by: string;
   pinned: boolean;
+  recall_reason?: string;
   created_at: number;
 }
 
@@ -692,6 +703,7 @@ export type WsEvent =
   | { type: "scheduled_job.notification"; id: string; job_id: string; project_id: string; session_id: string | null; kind: JobPushEvent }
   | { type: "activity.notification"; id: string; session_id: string; member_handle: string; kind: ActivityNotificationKind }
   | { type: "session.updated"; session: Session }
+  | { type: "session.base_update_progress"; session_id: string; phase: BaseUpdatePhase }
   | { type: "session.base_status"; session_id: string; behind: number }
   | { type: "sketchboard.plan_updated"; session_id: string; run: SketchboardPlanRun }
   | { type: "session.deleted"; session_id: string }
@@ -929,6 +941,21 @@ export interface JobSchedule {
   descriptor?: ScheduleDescriptor | null;
 }
 
+export interface InterruptedGitStage {
+  turn_id: string;
+  base: string;
+  head: string;
+  index_changed: boolean;
+  can_apply: boolean;
+  commits: string;
+  changes?: string;
+  readable?: boolean;
+  member: string | null;
+  started_at: number | null;
+  message?: { id: string; seq: number } | null;
+}
+
+export type BaseUpdatePhase = { step: "integration" } | { step: "agents"; total: number } | { step: "done" };
 export interface SessionBaseStatus {
   session_id: string;
   base_branch: string;
@@ -960,7 +987,7 @@ export interface HarnessConversationPage {
   can_archive: boolean;
   default_profile: boolean;
   listing_error: string | null;
-  retention: { one_off: boolean };
+  retention: { one_off: boolean; orphaned?: boolean };
 }
 
 export interface SchedulePreview {

@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { LoadingRows } from "../common/LoadingRows";
 import { useShallow } from "zustand/react/shallow";
@@ -57,7 +59,7 @@ export function SkillsSettings() {
   const headingId = useId();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
-  const [installOpen, setInstallOpen] = useState(() => localStorage.getItem("mh.settings.advanced.skills") === "true");
+  const [installOpen, setInstallOpen] = useState(false);
   const [installMode, setInstallMode] = useState<"none" | "git" | "custom">("none");
   const [gitUrl, setGitUrl] = useState("");
   const [gitSubpath, setGitSubpath] = useState("");
@@ -280,11 +282,11 @@ export function SkillsSettings() {
                     <span className="rounded-md bg-skill-soft border border-skill/35 px-1.5 py-0.2 font-mono text-xs font-semibold text-skill">
                       /{skill.id}
                     </span>
-                    <span className={`rounded-full border px-2 py-0.2 text-2xs font-medium ${badge.cls}`}>
+                    <span className={`rounded-sm border px-2 py-0.2 text-2xs font-medium ${badge.cls}`}>
                       {badge.text}
                     </span>
                     {skill.builtin_modified && (
-                      <span className="rounded-full border border-warn/30 bg-warn-soft px-2 py-0.2 text-2xs font-medium text-warn">
+                      <span className="rounded-sm border border-warn/30 bg-warn-soft px-2 py-0.2 text-2xs font-medium text-warn">
                         Modified
                       </span>
                     )}
@@ -295,9 +297,9 @@ export function SkillsSettings() {
                       {skill.files.length} file{skill.files.length === 1 ? "" : "s"}
                     </span>
                     {skill.origin && skill.origin !== "embedded" && (
-                      <span className="truncate max-w-sm select-text font-mono" title={skill.origin}>
+                      <Tooltip asChild text={skill.origin}><span className="truncate max-w-sm select-text font-mono" >
                         {skill.origin}
-                      </span>
+                      </span></Tooltip>
                     )}
                   </div>
                 </div>
@@ -310,7 +312,7 @@ export function SkillsSettings() {
                     aria-label={`Enable skill ${skill.name}`}
                     disabled={busy}
                     onClick={() => void runAction(() => toggleSkill(skill.id, !skill.enabled))}
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
+                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-md border transition-colors ${
                       skill.enabled
                         ? "bg-brand border-brand"
                         : "bg-inset border-line-strong"
@@ -348,7 +350,7 @@ export function SkillsSettings() {
                       type="button"
                       disabled={busy}
                       onClick={() => void handleResetBuiltin(skill.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-inset px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
+                      className="inline-flex items-center gap-1 rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>Reset to Built-in</span>
@@ -361,7 +363,7 @@ export function SkillsSettings() {
                         <button
                           type="button"
                           onClick={() => setConfirmUninstallId(null)}
-                          className="rounded px-2 py-0.5 text-xs text-ink-muted hover:bg-hover"
+                          className="rounded-md px-2 py-0.5 text-xs text-ink-muted hover:bg-hover"
                         >
                           Cancel
                         </button>
@@ -369,7 +371,7 @@ export function SkillsSettings() {
                           type="button"
                           disabled={busy}
                           onClick={() => void handleUninstall(skill.id)}
-                          className="rounded bg-neg px-2 py-0.5 text-xs font-medium text-white"
+                          className="rounded-md bg-neg px-2 py-0.5 text-xs font-medium text-white"
                         >
                           Confirm Uninstall
                         </button>
@@ -380,7 +382,7 @@ export function SkillsSettings() {
                         aria-label={`Uninstall skill ${skill.name}`}
                         disabled={busy}
                         onClick={() => setConfirmUninstallId(skill.id)}
-                        className="inline-flex items-center gap-1 rounded-lg p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
+                        className="inline-flex items-center gap-1 rounded-md p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -428,22 +430,22 @@ export function SkillsSettings() {
                         readOnly={isProject || busy}
                         value={draftContent}
                         onChange={(e) => setDraftContent(e.target.value)}
-                        className="w-full rounded-lg border border-line bg-app p-2.5 font-mono text-xs text-ink leading-relaxed focus:outline-none focus:border-brand"
+                        className="w-full rounded-md border border-line bg-app p-2.5 font-mono text-xs text-ink leading-relaxed focus:outline-none focus:border-brand"
                       />
                       {!isProject && (
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate select-text font-mono text-2xs text-ink-muted">
                             {detail.skill.skill_dir}/{detail.file_path}
                           </span>
-                          <button
+                          <Button variant="plain"
                             type="button"
                             disabled={busy || draftContent === detail.content}
                             onClick={() => void handleSaveContent()}
-                            className="inline-flex items-center gap-1 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1 font-medium text-white disabled:opacity-40"
+                            className="inline-flex items-center gap-1 rounded-md bg-brand hover:bg-brand-hover px-3 py-1 font-medium text-on-brand disabled:opacity-40"
                           >
                             <Save className="h-3 w-3" />
                             <span>Save</span>
-                          </button>
+                          </Button>
                         </div>
                       )}
                     </>
@@ -455,13 +457,13 @@ export function SkillsSettings() {
         })}
 
         {!skills.length && !skillsLoading && (
-          <p className="rounded-xl border border-line bg-inset p-4 text-center text-ink-muted">
+          <p className="rounded-lg border border-line bg-inset p-4 text-center text-ink-muted">
             No skills found.
           </p>
         )}
       </div>
 
-      <AdvancedSettings section="skills" count={3} open={installOpen} onOpenChange={setInstallOpen}>
+      <AdvancedSettings open={installOpen} onOpenChange={setInstallOpen}>
       {skillsDir && (
         <p className="min-w-0 text-ink-muted">
           Global directory: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code>
@@ -545,14 +547,14 @@ export function SkillsSettings() {
             >
               Cancel
             </button>
-            <button
+            <Button variant="plain"
               type="submit"
               disabled={busy || !gitUrl.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-white disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-on-brand disabled:opacity-50"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
               <span>Clone &amp; Install</span>
-            </button>
+            </Button>
           </div>
         </form>
       )}
@@ -625,14 +627,14 @@ export function SkillsSettings() {
             >
               Cancel
             </button>
-            <button
+            <Button variant="plain"
               type="submit"
               disabled={busy || !customName.trim() || !customDesc.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-white disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-on-brand disabled:opacity-50"
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>Create Skill</span>
-            </button>
+            </Button>
           </div>
         </form>
       )}

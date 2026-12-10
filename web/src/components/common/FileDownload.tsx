@@ -92,7 +92,7 @@ function PreparedDownload({ source, onClose }: { source: DownloadSource; onClose
     });
   }
 
-  return <ModalDialog label="Save file" onClose={onClose} className="max-w-sm rounded-2xl border border-line bg-panel shadow-xl">
+  return <ModalDialog label="Save file" onClose={onClose} className="max-w-sm border border-line bg-panel shadow-xl">
     <section className="space-y-4 p-5">
       <h2 className="flex items-center gap-2 font-semibold"><Download className="h-5 w-5 text-brand-ink" />Save file</h2>
       <p className="break-words text-sm">{file?.name ?? source.name}</p>

@@ -130,6 +130,18 @@ pub fn sync_directory(directory: &File) -> io::Result<()> {
     dir.open_with(".", &options)?.sync_all()
 }
 
+#[cfg(target_os = "linux")]
+pub fn make_directory_owner_writable(path: &Path) -> io::Result<()> {
+    use cap_std::fs::PermissionsExt;
+    let (parent, name) = parent(path, false)?;
+    let dir = parent.open_dir_nofollow(name)?;
+    let mode = dir.dir_metadata()?.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        dir.set_permissions(".", cap_std::fs::Permissions::from_mode(mode | 0o700))?;
+    }
+    Ok(())
+}
+
 pub fn create_private_directory(path: &Path) -> io::Result<()> {
     let (dir, name) = parent(path, false)?;
     let mut builder = cap_std::fs::DirBuilder::new();
@@ -219,6 +231,15 @@ fn create_new_with_parent(path: &Path, create_parents: bool) -> io::Result<File>
 pub fn symlink(target: &Path, path: &Path) -> io::Result<()> {
     let (dir, name) = parent(path, true)?;
     dir.symlink(target, name)
+}
+
+#[cfg(unix)]
+pub fn symlink_to_absolute_path(target: &Path, path: &Path) -> io::Result<()> {
+    if !target.is_absolute() {
+        return Err(invalid());
+    }
+    let (dir, name) = parent(path, true)?;
+    dir.symlink_contents(target, name)
 }
 
 #[cfg(windows)]

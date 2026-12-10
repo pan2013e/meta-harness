@@ -147,7 +147,7 @@ export function WhiteboardToolbar({
       <div className="flex min-w-0 items-center gap-1.5">
         {/* Board selector dropdown */}
         <div className="relative min-w-0" ref={boardMenu}>
-          <button
+          <Button variant="plain"
             type="button"
             aria-expanded={boardMenuOpen}
             onClick={() => {
@@ -164,7 +164,7 @@ export function WhiteboardToolbar({
               </span>
             )}
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-          </button>
+          </Button>
 
           {boardMenuOpen && (
             <div className="absolute left-0 top-full z-40 mt-1.5 w-72 rounded-menu border border-line-strong bg-panel p-1.5 shadow-xl">
@@ -196,38 +196,38 @@ export function WhiteboardToolbar({
                             autoFocus
                             value={renameText}
                             onChange={(e) => setRenameText(e.target.value)}
-                            className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink"
+                            className="min-w-0 flex-1 rounded-md border border-line bg-inset px-1.5 py-0.5 text-xs text-ink"
                           />
-                          <button type="submit" className="rounded bg-brand px-1.5 py-0.5 text-2xs text-white">
+                          <Button variant="plain" type="submit" className="rounded-md bg-brand px-1.5 py-0.5 text-2xs text-on-brand">
                             Save
-                          </button>
+                          </Button>
                         </form>
                       ) : confirmingDelete ? (
                         <div className="flex flex-1 items-center justify-between gap-2">
                           <span className="truncate text-xs text-neg">Delete “{b.title}”?</span>
                           <div className="flex items-center gap-1">
-                            <button
+                            <Button variant="plain"
                               type="button"
                               onClick={() => {
                                 setConfirmDeleteId(null);
                                 void onDeleteBoard(b.id);
                               }}
-                              className="rounded bg-neg px-1.5 py-0.5 text-2xs font-medium text-white"
+                              className="rounded-md bg-neg px-1.5 py-0.5 text-2xs font-medium text-white"
                             >
                               Delete
-                            </button>
-                            <button
+                            </Button>
+                            <Button variant="plain"
                               type="button"
                               onClick={() => setConfirmDeleteId(null)}
-                              className="rounded border border-line px-1.5 py-0.5 text-2xs"
+                              className="rounded-md border border-line px-1.5 py-0.5 text-2xs"
                             >
                               Keep
-                            </button>
+                            </Button>
                           </div>
                         </div>
                       ) : (
                         <>
-                          <button
+                          <Button variant="plain"
                             type="button"
                             onClick={() => {
                               setBoardMenuOpen(false);
@@ -242,36 +242,36 @@ export function WhiteboardToolbar({
                             <span className="shrink-0 font-mono text-2xs text-ink-muted">
                               {b.node_count}
                             </span>
-                          </button>
+                          </Button>
                           <div className="flex shrink-0 items-center gap-0.5 opacity-60 group-hover:opacity-100">
-                            <button
+                            <Button variant="plain"
                               type="button"
-                              title="Rename board"
+                              tooltip="Rename board" aria-label="Rename board"
                               onClick={() => {
                                 setRenamingId(b.id);
                                 setRenameText(b.title);
                               }}
-                              className="rounded p-1 hover:bg-panel"
+                              className="rounded-md p-1 hover:bg-panel"
                             >
                               <Pencil className="h-3 w-3" />
-                            </button>
-                            {(b.archived_at != null || boards.some((other) => other.id !== b.id && other.archived_at == null)) && <button
+                            </Button>
+                            {(b.archived_at != null || boards.some((other) => other.id !== b.id && other.archived_at == null)) && <Button variant="plain"
                               type="button"
-                              title={b.archived_at != null ? "Restore board" : "Archive board"}
+                              tooltip={b.archived_at != null ? "Restore board" : "Archive board"} aria-label={b.archived_at != null ? "Restore board" : "Archive board"}
                               onClick={() => void onArchiveBoard(b.id, b.archived_at == null)}
-                              className="rounded p-1 hover:bg-panel"
+                              className="rounded-md p-1 hover:bg-panel"
                             >
                               {b.archived_at != null ? <ArchiveRestore className="h-3 w-3" /> : <Archive className="h-3 w-3" />}
-                            </button>}
+                            </Button>}
                             {!b.is_default && (
-                              <button
+                              <Button variant="plain"
                                 type="button"
-                                title="Delete board"
+                                tooltip="Delete board" aria-label="Delete board"
                                 onClick={() => setConfirmDeleteId(b.id)}
-                                className="rounded p-1 hover:bg-neg-soft hover:text-neg"
+                                className="rounded-md p-1 hover:bg-neg-soft hover:text-neg"
                               >
                                 <Trash2 className="h-3 w-3" />
-                              </button>
+                              </Button>
                             )}
                           </div>
                         </>
@@ -299,12 +299,12 @@ export function WhiteboardToolbar({
                   onChange={(e) => setCreatingTitle(e.target.value)}
                   className="mh-input h-7 min-w-0 flex-1"
                 />
-                <button
+                <Button variant="plain"
                   type="submit"
                   className="mh-btn-primary h-7 px-2"
                 >
                   <Plus className="h-3 w-3" /> Create
-                </button>
+                </Button>
               </form>
 
               <label className="mt-1.5 flex cursor-pointer items-center gap-2 border-t border-line px-2 pt-1.5 text-xs text-ink-muted">
@@ -364,7 +364,7 @@ export function WhiteboardToolbar({
       </div>
       {contextMenu}
       {mobileHistory && activeBoard && (
-        <ModalDialog label="Sketchboard history" className="max-w-lg rounded-xl border border-line bg-panel"
+        <ModalDialog label="Sketchboard history" className="max-w-lg border border-line bg-panel"
           onClose={() => setMobileHistory(false)}>
           <HistoryPopover revisions={revisions} currentRevision={activeBoard.revision} loading={revisionsLoading}
             floating={false} onRestore={onRestoreRevision} onClose={() => setMobileHistory(false)} />
@@ -372,43 +372,43 @@ export function WhiteboardToolbar({
       )}
       {/* Desktop action bar */}
       <div className="hidden items-center gap-1 sm:flex">
-        <button
+        <Button variant="plain"
           type="button"
           aria-label="Undo"
-          title="Undo (Ctrl+Z)"
+          tooltip="Undo (Ctrl+Z)"
           disabled={!canUndo}
           onClick={onUndo}
           className="rounded-md p-1.5 text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-35"
         >
           <Undo2 className="h-3.5 w-3.5" />
-        </button>
-        <button
+        </Button>
+        <Button variant="plain"
           type="button"
           aria-label="Redo"
-          title="Redo (Ctrl+Shift+Z)"
+          tooltip="Redo (Ctrl+Shift+Z)"
           disabled={!canRedo}
           onClick={onRedo}
           className="rounded-md p-1.5 text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-35"
         >
           <Redo2 className="h-3.5 w-3.5" />
-        </button>
+        </Button>
 
-        <button
+        <Button variant="plain"
           type="button"
-          title="Auto-arrange cards cleanly"
+          tooltip="Auto-arrange cards cleanly" aria-label="Auto-arrange cards cleanly"
           disabled={!activeBoard || activeBoard.node_count === 0}
           onClick={onAutoArrange}
           className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-40"
         >
           <LayoutGrid className="h-3.5 w-3.5" />
           <span className="sketchboard-label">Arrange</span>
-        </button>
+        </Button>
 
         <div className="relative" ref={historyMenu}>
-          <button
+          <Button variant="plain"
             type="button"
             aria-expanded={historyOpen}
-            title="Revision history"
+            tooltip="Revision history" aria-label="Revision history"
             disabled={!activeBoard}
             onClick={() => {
               const next = !historyOpen;
@@ -421,7 +421,7 @@ export function WhiteboardToolbar({
           >
             <History className="h-3.5 w-3.5" />
             <span className="sketchboard-label">History</span>
-          </button>
+          </Button>
           {historyOpen && activeBoard && (
             <HistoryPopover
               revisions={revisions}
@@ -437,10 +437,10 @@ export function WhiteboardToolbar({
         </div>
 
         <div className="relative" ref={exportMenu}>
-          <button
+          <Button variant="plain"
             type="button"
             aria-expanded={exportOpen}
-            title="Export Sketchboard"
+            tooltip="Export Sketchboard" aria-label="Export Sketchboard"
             disabled={!activeBoard}
             onClick={() => {
               setExportOpen((o) => !o);
@@ -451,18 +451,18 @@ export function WhiteboardToolbar({
           >
             <Download className="h-3.5 w-3.5" />
             <span className="sketchboard-label">Export</span>
-          </button>
+          </Button>
           {exportOpen && activeBoard && (
             <div className="absolute right-0 top-full z-40 mt-1.5 w-48 rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
-              <button type="button" onClick={() => { setExportOpen(false); onCopyLink(); }}
+              <Button variant="plain" type="button" onClick={() => { setExportOpen(false); onCopyLink(); }}
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
                 <Link2 className="h-3.5 w-3.5" /> Copy board link
-              </button>
-              <button type="button" onClick={() => { setExportOpen(false); onQuote(); }}
+              </Button>
+              <Button variant="plain" type="button" onClick={() => { setExportOpen(false); onQuote(); }}
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover">
                 <MessageSquareQuote className="h-3.5 w-3.5" /> Quote board in chat
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 onClick={() => {
                   setExportOpen(false);
@@ -471,8 +471,8 @@ export function WhiteboardToolbar({
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Copy className="h-3.5 w-3.5" /> Copy Markdown
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 onClick={() => {
                   setExportOpen(false);
@@ -481,8 +481,8 @@ export function WhiteboardToolbar({
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Download className="h-3.5 w-3.5" /> Download .md
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 onClick={() => {
                   setExportOpen(false);
@@ -491,33 +491,33 @@ export function WhiteboardToolbar({
                 className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Download className="h-3.5 w-3.5" /> Download .json
-              </button>
+              </Button>
             </div>
           )}
         </div>
 
         {canSplit && (
-          <button
+          <Button variant="plain"
             type="button"
-            title={isSplit ? "Open Sketchboard as full tab" : "Dock Sketchboard beside chat"}
+            tooltip={isSplit ? "Open Sketchboard as full tab" : "Dock Sketchboard beside chat"} aria-label={isSplit ? "Full tab, open Sketchboard" : "Split Sketchboard beside chat"}
             onClick={onToggleSplit}
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
           >
             {isSplit ? <Maximize2 className="h-3.5 w-3.5" /> : <Columns2 className="h-3.5 w-3.5" />}
             <span className="hidden lg:inline">{isSplit ? "Full tab" : "Split"}</span>
-          </button>
+          </Button>
         )}
 
         {isSplit && onCloseSplit && (
-          <button
+          <Button variant="plain"
             type="button"
             aria-label="Close Sketchboard split"
-            title="Close Sketchboard pane"
+            tooltip="Close Sketchboard pane"
             onClick={onCloseSplit}
             className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
           >
             <X className="h-3.5 w-3.5" />
-          </button>
+          </Button>
         )}
       </div>
     </div>

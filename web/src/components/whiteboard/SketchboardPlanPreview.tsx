@@ -108,7 +108,7 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
       {plan?.board_id === board.id && (
         <div className="space-y-1 py-1 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full bg-skill-soft px-2 py-1 text-skill">
+            <span className="rounded-sm bg-skill-soft px-2 py-1 text-skill">
               {active ? `Plan ${plan.tasks.filter(task => task.status === "done" || task.status === "skipped").length}/${plan.tasks.length}` : `Plan ${plan.status}`}
             </span>
             <Button size="sm" variant="ghost" aria-expanded={showRun} onClick={() => setShowRun(value => !value)}>{showRun ? "Hide" : "View"}</Button>
@@ -140,7 +140,7 @@ export function SketchboardPlanPreview({ sessionId, board, members, onPlanChange
         </div>
       )}
       {open && <ModalDialog label="Sketchboard plan preview" onClose={() => setOpen(false)} presentation="responsive-panel"
-        className="max-w-sm space-y-3 overflow-y-auto rounded-xl border border-line bg-panel p-4 shadow-xl">
+        className="max-w-sm space-y-3 overflow-y-auto border border-line bg-panel p-4 shadow-xl">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-ink">Plan preview</h2>
           <div className="dialog-actions"><IconButton icon={X} label="Close plan preview" onClick={() => setOpen(false)} /></div>

@@ -207,6 +207,7 @@ impl SwitchEngine {
             worker_git: None,
             github: None,
             tool_cache: None,
+            shared_tool_cache: None,
             git_common_dir: None,
             harness_home: None,
             harness_scratch: None,

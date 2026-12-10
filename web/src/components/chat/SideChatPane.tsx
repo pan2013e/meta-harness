@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MessageCircle, Plus, Trash2 } from "lucide-react";
 import { api } from "../../api/client";
@@ -190,18 +191,18 @@ function SideChatsMenuForParent({
   return (
     <div className="relative" ref={menu}>
       {!hideTrigger && (
-        <button
+        <Button variant="plain"
           type="button"
           aria-label="Side chats"
           aria-expanded={open}
-          title="Side chats"
+          tooltip="Side chats"
           className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${open ? "bg-hover text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"} ${triggerClassName}`}
           onClick={() => setOpen((value) => !value)}
         >
           <MessageCircle className="h-3.5 w-3.5" />
           <span className="hidden lg:inline">Side chats</span>
-          {items.length > 0 && <span className="rounded bg-elevated px-1 font-mono text-2xs text-ink-muted">{items.length}</span>}
-        </button>
+          {items.length > 0 && <span className="rounded-sm bg-elevated px-1 font-mono text-2xs text-ink-muted">{items.length}</span>}
+        </Button>
       )}
       {open && (
         <div
@@ -228,7 +229,7 @@ function SideChatsMenuForParent({
                     <button
                       type="button"
                       disabled={loading}
-                      className="rounded px-1.5 py-0.5 text-xs font-medium text-neg hover:bg-neg-soft"
+                      className="rounded-md px-1.5 py-0.5 text-xs font-medium text-neg hover:bg-neg-soft"
                       onClick={() => void remove(item.id)}
                     >
                       Delete
@@ -238,7 +239,7 @@ function SideChatsMenuForParent({
                       type="button"
                       disabled={loading}
                       aria-label={`Delete ${item.title}`}
-                      className="rounded p-1 text-ink-muted opacity-70 hover:text-neg hover:opacity-100"
+                      className="rounded-md p-1 text-ink-muted opacity-70 hover:text-neg hover:opacity-100"
                       onClick={() => setDeleting(item.id)}
                     >
                       <Trash2 className="h-3 w-3" />

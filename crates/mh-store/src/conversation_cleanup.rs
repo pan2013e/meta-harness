@@ -1,8 +1,28 @@
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use crate::{Store, StoreError};
 
 const MAX_ATTEMPTS: u32 = 6;
+
+pub(crate) fn record_orphan(
+    conn: &Connection,
+    adapter: &str,
+    reference: &str,
+    now: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO harness_conversation_cleanup(adapter_id, reference, kind, action, next_attempt_at, recorded_at)
+         VALUES (?1, ?2, 'orphan', 'delete', ?3, ?3)
+         ON CONFLICT(adapter_id, reference) DO UPDATE SET
+            kind = 'orphan', action = 'delete', next_attempt_at = excluded.next_attempt_at,
+            recorded_at = excluded.recorded_at, attempts = 0, last_error = NULL
+         WHERE harness_conversation_cleanup.action <> 'delete'
+           AND NOT EXISTS (SELECT 1 FROM session_harness_conversations c
+               WHERE c.adapter_id = excluded.adapter_id AND c.acp_session_id = excluded.reference)",
+        params![adapter, reference, now],
+    )?;
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct CleanupEntry {
@@ -28,11 +48,16 @@ pub struct ConversationOwnership {
 #[serde(deny_unknown_fields)]
 pub struct ConversationRetention {
     pub one_off: bool,
+    #[serde(default)]
+    pub orphaned: bool,
 }
 
 impl Default for ConversationRetention {
     fn default() -> Self {
-        Self { one_off: true }
+        Self {
+            one_off: true,
+            orphaned: false,
+        }
     }
 }
 
@@ -45,11 +70,12 @@ impl Store {
         Ok(self
             .conn()?
             .query_row(
-                "SELECT one_off FROM harness_conversation_retention WHERE adapter_id = ?1",
+                "SELECT one_off, orphaned FROM harness_conversation_retention WHERE adapter_id = ?1",
                 [adapter],
                 |row| {
                     Ok(ConversationRetention {
                         one_off: row.get(0)?,
+                        orphaned: row.get(1)?,
                     })
                 },
             )
@@ -63,9 +89,9 @@ impl Store {
         retention: ConversationRetention,
     ) -> Result<(), StoreError> {
         self.conn()?.execute(
-            "INSERT INTO harness_conversation_retention(adapter_id, one_off) VALUES (?1, ?2)
-             ON CONFLICT(adapter_id) DO UPDATE SET one_off = excluded.one_off",
-            params![adapter, retention.one_off],
+            "INSERT INTO harness_conversation_retention(adapter_id, one_off, orphaned) VALUES (?1, ?2, ?3)
+             ON CONFLICT(adapter_id) DO UPDATE SET one_off = excluded.one_off, orphaned = excluded.orphaned",
+            params![adapter, retention.one_off, retention.orphaned],
         )?;
         Ok(())
     }
@@ -169,10 +195,21 @@ impl Store {
         self.conn()?.execute(
             "INSERT INTO harness_conversation_cleanup(adapter_id, reference, kind, action, next_attempt_at)
              VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(adapter_id, reference) DO UPDATE SET
-             kind = excluded.kind, action = excluded.action, attempts = 0, last_error = NULL, next_attempt_at = excluded.next_attempt_at",
+             kind = excluded.kind, action = excluded.action, attempts = 0, last_error = NULL, next_attempt_at = excluded.next_attempt_at, recorded_at = NULL",
             params![adapter, reference, kind, action, now],
         )?;
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn conversation_summary(&self, adapter: &str) -> Result<(usize, usize), StoreError> {
+        let conn = self.conn()?;
+        Ok(conn.query_row(
+            "SELECT (SELECT COUNT(DISTINCT acp_session_id) FROM session_harness_conversations WHERE adapter_id = ?1),
+                    (SELECT COUNT(*) FROM harness_conversation_cleanup r WHERE adapter_id = ?1
+                     AND NOT EXISTS (SELECT 1 FROM session_harness_conversations c
+                         WHERE c.adapter_id = r.adapter_id AND c.acp_session_id = r.reference))",
+            [adapter], |row| Ok((row.get(0)?, row.get(1)?)))?)
     }
 
     pub fn next_conversation_cleanup(&self, now: i64) -> Result<Vec<CleanupEntry>, StoreError> {
@@ -182,6 +219,14 @@ impl Store {
              FROM harness_conversation_cleanup WHERE next_attempt_at <= ?1 AND attempts < ?2
              AND (kind <> 'ephemeral' OR COALESCE((SELECT one_off FROM harness_conversation_retention r
                  WHERE r.adapter_id = harness_conversation_cleanup.adapter_id), 1) = 1)
+             AND (kind <> 'orphan' OR recorded_at IS NULL OR (
+                 COALESCE((SELECT orphaned FROM harness_conversation_retention r
+                       WHERE r.adapter_id = harness_conversation_cleanup.adapter_id), 0) = 1
+                 AND recorded_at + 2592000000 <= ?1
+                 AND NOT EXISTS (SELECT 1 FROM session_harness_conversations c
+                       WHERE c.adapter_id = harness_conversation_cleanup.adapter_id
+                       AND c.acp_session_id = harness_conversation_cleanup.reference)
+             ))
              ORDER BY next_attempt_at LIMIT 32",
         )?;
         Ok(query
@@ -226,6 +271,42 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_orphans_require_owner_opt_in_and_a_thirty_day_age() {
+        let store = Store::open_in_memory().unwrap();
+        let deadline = 100 + 2_592_000_000;
+        store
+            .conn()
+            .and_then(|conn| record_orphan(&conn, "claude", "old", 100))
+            .unwrap();
+        assert_eq!(store.conversation_summary("claude").unwrap(), (0, 1));
+        assert!(
+            store
+                .next_conversation_cleanup(deadline)
+                .unwrap()
+                .is_empty()
+        );
+        store
+            .save_conversation_retention(
+                "claude",
+                ConversationRetention {
+                    one_off: true,
+                    orphaned: true,
+                },
+            )
+            .unwrap();
+        assert!(
+            store
+                .next_conversation_cleanup(deadline - 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            store.next_conversation_cleanup(deadline).unwrap()[0].reference,
+            "old"
+        );
+    }
 
     #[test]
     fn cleanup_retries_later_and_cannot_remove_a_superseding_request() {

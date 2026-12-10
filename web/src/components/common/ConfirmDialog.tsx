@@ -15,14 +15,14 @@ export function ConfirmDialog({ title, body, confirmLabel, tone, details, onDeci
       describedBy={descriptionId}
       initialFocus={initialFocus}
       onClose={() => onDecide(false)}
-      className="max-w-md space-y-4 rounded-xl border border-line-strong bg-panel p-4 shadow-xl sm:p-6"
+      className="max-w-md space-y-4 border border-line-strong bg-panel p-4 shadow-xl sm:p-6"
     >
       <div className="space-y-2">
         <h2 className="text-lg font-semibold">{title}</h2>
         <div id={descriptionId} className="text-base text-ink-soft">{body}</div>
       </div>
       {details && details.length > 0 && (
-        <ul className="max-h-40 space-y-1 overflow-auto rounded-md bg-inset p-3 text-xs text-ink-soft">
+        <ul className="max-h-40 space-y-1 overflow-auto rounded-lg bg-inset p-3 text-xs text-ink-soft">
           {details.map((detail) => <li key={detail}>{detail}</li>)}
         </ul>
       )}

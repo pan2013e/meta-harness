@@ -29,7 +29,7 @@ describe("worktree settings", () => {
     const patch = vi.spyOn(api, "patchProject").mockResolvedValue({ project: updated });
     vi.spyOn(api, "listProjects").mockResolvedValue({ projects: [updated] });
     render(<ProjectGitSettings project={project} />);
-    const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+    const advanced = screen.getByRole("button", { name: /^Advanced\b/ });
     if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
     fireEvent.change(screen.getByLabelText("Project check command"), { target: { value: " npm test " } });
     fireEvent.change(screen.getByLabelText("Copy-on-write seed directories"), { target: { value: "node_modules\n\nweb/.cache" } });
@@ -98,7 +98,7 @@ describe("worktree settings", () => {
     });
     vi.spyOn(api, "listProjects").mockResolvedValue({ projects: [] });
     const view = render(<ProjectGitSettings project={{ ...project, workspace_backend: "native" }} />);
-    const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+    const advanced = screen.getByRole("button", { name: /^Advanced\b/ });
     if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
     const picker = screen.getByRole("combobox", { name: "Project workspace backend" });
     expect(picker.getAttribute("data-value")).toBe("native");
@@ -114,7 +114,7 @@ describe("worktree settings", () => {
   it("explains where SSH checks run and why seed directories are unavailable", () => {
     const ssh = { ...project, kind: "ssh" } satisfies Project;
     render(<><SessionGitSettings session={session} project={ssh} /><ProjectGitSettings project={ssh} /></>);
-    const advanced = screen.getByRole("button", { name: /^Advanced ·/ });
+    const advanced = screen.getByRole("button", { name: /^Advanced\b/ });
     if (advanced.getAttribute("aria-expanded") !== "true") fireEvent.click(advanced);
     expect(screen.getByText(/integration worktree on the SSH host/)).toBeTruthy();
     expect(screen.getByText(/Seed directories are unavailable for SSH projects/)).toBeTruthy();

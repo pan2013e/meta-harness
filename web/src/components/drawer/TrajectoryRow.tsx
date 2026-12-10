@@ -1,3 +1,4 @@
+import { Tooltip } from "../common/Tooltip";
 import { InlineImage } from "../common/InlineImage";
 import { memo, useState } from "react";
 import { ChevronRight, FileCode, LayoutTemplate, ListChecks, MessageCircleQuestion, Network, Terminal, Wrench } from "lucide-react";
@@ -14,8 +15,8 @@ function QuestionStep({ message }: { message: ChatMessage }) {
   const fields = Array.isArray(message.metadata.fields) ? message.metadata.fields as QuestionField[] : [];
   const answers = asRecord(message.metadata.answer);
   return (
-    <details className="group rounded-xl border border-line bg-elevated/50 text-xs">
-      <summary className="flex list-none items-center gap-2 rounded-xl px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
+    <details className="group rounded-lg border border-line bg-elevated/50 text-xs">
+      <summary className="flex list-none items-center gap-2 rounded-md px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
         <MessageCircleQuestion size={15} aria-hidden="true" className="shrink-0 text-brand-ink" />
         <span className="flex-1 font-medium">Question for you</span>
         <span className="text-ink-muted">{status}</span>
@@ -69,7 +70,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
         ? result.changed_node_ids.filter((item): item is string => typeof item === "string") : [];
       return (
         <button type="button" onClick={() => void useAppStore.getState().openWhiteboard({ boardId, focusNodeIds })}
-          className="flex w-full items-start gap-2 rounded-xl border border-line bg-elevated/40 px-3 py-2 text-left text-xs hover:bg-hover">
+          className="flex w-full items-start gap-2 rounded-md border border-line bg-elevated/40 px-3 py-2 text-left text-xs hover:bg-hover">
           <LayoutTemplate aria-hidden="true" size={15} className="shrink-0 text-brand-ink" />
           <span className="min-w-0 space-y-0.5 break-words">
             <span className="block font-medium">{sketchboardTitle(String(result.board_title ?? "Sketchboard"))}</span>
@@ -81,7 +82,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     const activity = switchToolLabel(entry, actor);
     if (activity) {
       return (
-        <div className="flex items-center gap-2 rounded-xl border border-line bg-elevated/40 px-3 py-2.5 text-xs">
+        <div className="flex items-center gap-2 rounded-lg border border-line bg-elevated/40 px-3 py-2.5 text-xs">
           <Network size={15} aria-hidden="true" className="shrink-0 text-brand-ink" />
           <span className={`flex-1 font-medium ${entry.status === "failed" ? "text-neg" : ""}`}>{activity}</span>
           {entry.status && entry.status !== "failed" && entry.status !== "completed" && (
@@ -103,14 +104,14 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
     const output = entry.output || entry.content.join("\n") || (typeof entry.result === "string" ? entry.result : "");
     return (
       <details
-        className="group rounded-xl border border-line bg-elevated/50 text-xs"
+        className="group rounded-lg border border-line bg-elevated/50 text-xs"
         onToggle={(event) => setExpanded(event.currentTarget.open)}
       >
-        <summary className="flex list-none items-center gap-2 rounded-xl px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
+        <summary className="flex list-none items-center gap-2 rounded-md px-3 py-2.5 hover:bg-hover [&::-webkit-details-marker]:hidden">
           <Icon size={15} className="shrink-0 text-brand-ink" />
-          <span className={`min-w-0 flex-1 truncate ${terminal ? "font-mono" : "font-medium"}`} title={title}>
+          <Tooltip asChild text={title}><span className={`min-w-0 flex-1 truncate ${terminal ? "font-mono" : "font-medium"}`} >
             {subagent ? `Subagent${typeof input.Role === "string" && input.Role ? ` · ${input.Role}` : ""}` : title}
-          </span>
+          </span></Tooltip>
           {status && <span className={`shrink-0 capitalize ${failed ? "text-neg" : "text-ink-muted"}`}>{status}</span>}
           <ChevronRight size={13} className="shrink-0 text-ink-muted group-open:rotate-90" />
         </summary>
@@ -171,7 +172,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
   const plan = event.event_kind === "plan" && Array.isArray(payload.entries) ? payload.entries.map(asRecord) : null;
   if (event.event_kind === "thought" && typeof payload.text === "string") {
     const text = payload.text.trim();
-    return <details className="group rounded px-3 py-2 text-xs text-ink-soft">
+    return <details className="group rounded-sm px-3 py-2 text-xs text-ink-soft">
       <summary className="cursor-pointer">
         <span className="font-medium text-ink-muted">{payload.kind === "narration" ? "Progress note" : "Reasoning"}</span>
         <span className="mt-0.5 line-clamp-2 break-words group-open:hidden">{text}</span>
@@ -182,7 +183,7 @@ export const TrajectoryRow = memo(function TrajectoryRow({ entry, sessionId, act
   const label = payload.kind === "network" ? "Connection"
     : payload.kind === "narration" ? "Progress note" : event.event_kind.replaceAll("_", " ");
   return (
-    <div className="space-y-1.5 rounded-xl border border-line bg-elevated/40 px-3 py-2 text-xs">
+    <div className="space-y-1.5 rounded-lg border border-line bg-elevated/40 px-3 py-2 text-xs">
       <div className="flex items-center justify-between gap-2 text-ink-muted">
         <span className="font-medium capitalize">{label}</span>
         <time className="text-2xs">{new Date(event.created_at).toLocaleTimeString()}</time>

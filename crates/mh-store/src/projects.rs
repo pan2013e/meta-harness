@@ -1,6 +1,6 @@
 use rusqlite::{OptionalExtension, params};
 
-use mh_core::{Project, ProjectKind, WorkspaceBackendKind};
+use mh_core::{Project, ProjectCacheSettings, ProjectKind, WorkspaceBackendKind};
 
 use crate::{Store, StoreError, from_json_column, now_millis};
 
@@ -10,9 +10,10 @@ pub struct PatchProjectParams {
     pub cow_seed_dirs: Option<Vec<String>>,
     pub workspace_backend: Option<WorkspaceBackendKind>,
     pub keep_idle_sessions_up_to_date: Option<bool>,
+    pub cache_settings: Option<ProjectCacheSettings>,
 }
 
-const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend, kind, ssh_target, ssh_remote_path, keep_idle_sessions_up_to_date";
+const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend, kind, ssh_target, ssh_remote_path, keep_idle_sessions_up_to_date, cache_settings_json";
 
 impl Store {
     pub fn upsert_project(
@@ -69,6 +70,7 @@ impl Store {
             ssh_target: None,
             ssh_remote_path: None,
             keep_idle_sessions_up_to_date: false,
+            cache_settings: Default::default(),
         })
     }
 
@@ -151,7 +153,8 @@ impl Store {
                 check_command = CASE WHEN ?2 THEN ?3 ELSE check_command END,
                 cow_seed_dirs_json = COALESCE(?4, cow_seed_dirs_json),
                 workspace_backend = COALESCE(?5, workspace_backend),
-                keep_idle_sessions_up_to_date = COALESCE(?6, keep_idle_sessions_up_to_date)
+                keep_idle_sessions_up_to_date = COALESCE(?6, keep_idle_sessions_up_to_date),
+                cache_settings_json = COALESCE(?7, cache_settings_json)
              WHERE id = ?1 RETURNING {PROJECT_COLUMNS}"
                 ),
                 params![
@@ -161,6 +164,10 @@ impl Store {
                     cow_seeds,
                     patch.workspace_backend.map(WorkspaceBackendKind::as_str),
                     patch.keep_idle_sessions_up_to_date,
+                    patch
+                        .cache_settings
+                        .map(|settings| serde_json::to_string(&settings))
+                        .transpose()?,
                 ],
                 map_project_row,
             )
@@ -217,6 +224,7 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         ssh_target: row.get(11)?,
         ssh_remote_path: row.get(12)?,
         keep_idle_sessions_up_to_date: row.get(13)?,
+        cache_settings: from_json_column(row.get_ref(14)?.as_str()?, 14)?,
     })
 }
 

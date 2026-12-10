@@ -15,6 +15,12 @@ use crate::AcpError;
 
 use super::{VerifiedCheckout, git_command_with_stdin, turn_commit_message};
 
+mod retained;
+pub use retained::{
+    InterruptedGitStage, interrupted_stages, recover_interrupted_branch, save_interrupted_branch,
+};
+pub(super) use retained::{pending_stages, preserve_stage, remove_exported_stage};
+
 type GitEnvironment = Vec<(OsString, OsString)>;
 
 const MAX_METADATA: u64 = 32 * 1024 * 1024;
@@ -207,19 +213,7 @@ impl WorkerGitStage {
                         "The retained Git stage has a different public base.",
                     ));
                 } else {
-                    let retained = optional_metadata(&path.join("retained"))?;
-                    let git_dir = match retained {
-                        Some(name) => {
-                            let name = std::str::from_utf8(&name).map_err(io::Error::other)?;
-                            let name = valid_id(name)?;
-                            if !name.starts_with("sealed-") {
-                                return Err(git_error("Invalid retained Git view."));
-                            }
-                            path.join(name)
-                        }
-                        None => path.join("private"),
-                    };
-                    Some(git_dir)
+                    Some(retained::snapshot_path(&path)?)
                 }
             } else {
                 None
@@ -1015,7 +1009,7 @@ pub(crate) fn cleanup_inactive_stage(stage: &Path) -> Result<(), AcpError> {
         .and_then(OsStr::to_str)
         .is_some_and(|name| name.starts_with("check-"))
         || optional_metadata(&stage.join("published"))?.is_some();
-    if completed && stage.exists() {
+    if stage.exists() && (completed || retained::stage_is_empty(stage, None).unwrap_or(false)) {
         release_journal_keep(stage)?;
         remove_stage_dir(stage)?;
     }
@@ -1023,21 +1017,7 @@ pub(crate) fn cleanup_inactive_stage(stage: &Path) -> Result<(), AcpError> {
 }
 
 pub fn has_pending_stage(verified: &VerifiedCheckout, data_dir: &Path) -> Result<bool, AcpError> {
-    let root = checkout_stage_root(verified, data_dir)?;
-    let names = match scoped_file::read_dir_names(&root) {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error.into()),
-    };
-    for name in names {
-        if name.to_str().is_some_and(|name| name.starts_with("check-")) {
-            continue;
-        }
-        if optional_metadata(&root.join(name).join("published"))?.is_none() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(!pending_stages(verified, data_dir)?.is_empty())
 }
 
 fn checkout_stage_root(verified: &VerifiedCheckout, data: &Path) -> Result<PathBuf, AcpError> {
@@ -1566,14 +1546,23 @@ async fn pack_accepted_objects(
     pack: &Path,
     roots: &str,
 ) -> Result<(), AcpError> {
+    pack_objects(identity, git_dir, pack, roots, true).await
+}
+
+async fn pack_objects(
+    identity: &Identity,
+    git_dir: &Path,
+    pack: &Path,
+    roots: &str,
+    local: bool,
+) -> Result<(), AcpError> {
     use tokio::io::AsyncWriteExt;
     let path = pack.to_path_buf();
     let file = blocking(move || Ok(scoped_file::create_new(&path)?)).await?;
-    let mut command = view_command(
-        identity,
-        git_dir,
-        &["pack-objects", "--stdout", "--revs", "--local"],
-    );
+    let mut command = view_command(identity, git_dir, &["pack-objects", "--stdout", "--revs"]);
+    if local {
+        command.arg("--local");
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::from(file))

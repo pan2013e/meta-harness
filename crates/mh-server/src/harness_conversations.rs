@@ -104,6 +104,16 @@ fn known(
     Ok(rows)
 }
 
+pub async fn summary(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Value> {
+    let config = adapter(&state, &id).await?;
+    let known = known(&state, &id, &config).map_err(stored_error)?;
+    let cleanable = known
+        .values()
+        .filter(|row| matches!(row.kind.as_str(), "orphan" | "ephemeral"))
+        .count();
+    Ok(Json(json!({"count": known.len(), "cleanable": cleanable})))
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -197,6 +207,35 @@ pub async fn list(
                 }
             }
             listing_error = Some(error.to_string());
+        }
+    }
+    if let Some(profile) = adapter.profile_dir.as_deref().filter(|_| {
+        crate::harness_jobs::has_saved_profile(
+            &state.switch.app_paths.data_dir,
+            &id,
+            adapter.profile_dir.as_deref(),
+        )
+    }) {
+        let ids = rows
+            .values()
+            .filter(|row| row.size.is_none())
+            .map(|row| row.id.clone())
+            .collect::<HashSet<_>>();
+        if !ids.is_empty() {
+            let profile = profile.to_owned();
+            let adapter_id = id.clone();
+            if let Ok(Ok(sizes)) = tokio::task::spawn_blocking(move || {
+                let profile = mh_core::normalize_path(&profile)?;
+                mh_acp::native_import::managed_transcript_sizes(&adapter_id, &profile, &ids)
+            })
+            .await
+            {
+                for (id, size) in sizes {
+                    if let Some(row) = rows.get_mut(&id) {
+                        row.size = Some(size);
+                    }
+                }
+            }
         }
     }
     let mut counts = BTreeMap::<String, usize>::new();

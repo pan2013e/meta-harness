@@ -1,3 +1,4 @@
+import { History } from "lucide-react";
 import { IconButton } from "../common/IconButton";
 import { Badge } from "../common/Badge";
 import { confirm } from "../common/confirm";
@@ -47,8 +48,10 @@ import { ContextMenu, contextMenuLocation, useContextMenu, type MenuLocation } f
 const FileTreePane = lazy(() => import("./FileTreePane").then(({ FileTreePane }) => ({ default: FileTreePane })));
 
 function SshBadge() {
-  return <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 font-mono text-2xs text-brand-ink">SSH</span>;
+  return <span className="shrink-0 rounded-sm bg-brand-soft px-1.5 py-0.5 font-mono text-2xs text-brand-ink">SSH</span>;
 }
+
+const InterruptedGitDialog = lazy(() => import("../modals/InterruptedGitDialog").then(module => ({ default: module.InterruptedGitDialog })));
 
 export function Sidebar({ drawer = false, onClose, onNavigate }: {
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
@@ -111,6 +114,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const pushingProject = useProjectPush(state => activeProjectId != null && state.pending.has(activeProjectId));
   const pushProject = useProjectPush(state => state.push);
 
+  const [interrupted, setInterrupted] = useState<{ id: string; archived: boolean } | null>(null);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -234,7 +238,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
           setEditingSessionId(null);
         }
       }}
-      className="h-6 w-full rounded border border-brand bg-inset px-1.5 text-xs text-ink focus:outline-none"
+      className="h-6 w-full rounded-md border border-brand bg-inset px-1.5 text-xs text-ink focus:outline-none"
     />
   ) : <>
     <span className="truncate">{session.title}</span>
@@ -250,46 +254,44 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
       event.preventDefault();
       filterInput.current.focus();
       filterInput.current.select();
-    }} className={`workspace-sidebar flex h-full w-[248px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
+    }} className={`workspace-sidebar flex h-full w-[264px] shrink-0 select-none flex-col border-r border-line bg-panel ${drawer ? "absolute inset-y-0 left-0 z-40 max-w-[calc(100%-2.5rem)] shadow-xl" : ""}`}>
       {/* Brand Header */}
       <div className="workspace-header justify-between gap-2 px-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <img src="/meta-harness.svg" alt="" className="h-7 w-7 shrink-0" />
-          <h1 className="text-sm font-semibold tracking-tight text-ink truncate">
-            Meta-Harness
-          </h1>
+          <span className="workspace-brand truncate text-sm font-semibold tracking-tight text-ink">Meta-Harness</span>
         </div>
-        <button
+        <Button variant="plain"
           type="button"
           ref={collapseButton}
-          title={drawer ? "Close sidebar" : "Collapse sidebar (Ctrl+B)"}
+          tooltip={drawer ? "Close sidebar" : "Collapse sidebar (Ctrl+B)"}
           aria-label={drawer ? "Close sidebar" : "Collapse sidebar"}
           onClick={onClose ?? toggleSidebar}
           className="rounded-md p-1.5 text-ink-muted transition-colors hover:bg-hover hover:text-ink"
         >
           <PanelLeftClose className="w-3.5 h-3.5" />
-        </button>
+        </Button>
       </div>
 
       {/* Project Switcher */}
       <div className="shrink-0 space-y-2 border-b border-line p-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs uppercase tracking-wider font-semibold text-ink-muted">
+          <span className="text-xs font-semibold text-ink-muted">
             Project
           </span>
           <div className="flex items-center gap-1">
             {window.metaHarnessDesktop?.selectProjectFolder && (
               <>
-                <button type="button" aria-label="Clone repository" title="Clone repository" disabled={pickingFolder}
+                <Button variant="plain" type="button" aria-label="Clone repository" tooltip="Clone repository" disabled={pickingFolder}
                   onClick={() => setFolderModalOpen(true, "clone")}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40">
                   <GitFork aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" aria-label="Open SSH repository (Beta)" title="Open SSH repository (Beta)" disabled={pickingFolder}
+                </Button>
+                <Button variant="plain" type="button" aria-label="Open SSH repository (Beta)" tooltip="Open SSH repository (Beta)" disabled={pickingFolder}
                   onClick={() => setFolderModalOpen(true, "ssh")}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-40">
                   <TerminalSquare aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
+                </Button>
               </>
             )}
             <Button size="sm" icon={FolderOpen} loading={pickingFolder} onClick={() => void openProjectWithNativeOrModal()}>
@@ -299,7 +301,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         </div>
 
         <div className="relative">
-          <button
+          <Button variant="plain"
             type="button"
             aria-label={activeProject?.kind === "ssh" ? `${activeProject.name} SSH` : undefined}
             onClick={() => setProjDropdownOpen((o) => !o)}
@@ -317,7 +319,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               {activeProject?.kind === "ssh" && <SshBadge />}
             </span>
             <ChevronsUpDown className="w-3.5 h-3.5 text-ink-muted shrink-0" />
-          </button>
+          </Button>
 
           {projDropdownOpen && (
             <>
@@ -326,7 +328,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 onClick={() => setProjDropdownOpen(false)}
               />
               <div className="absolute left-0 right-0 z-40 mt-1 max-h-60 space-y-0.5 overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">
-                <button
+                <Button variant="plain"
                   type="button"
                   onClick={() => {
                     setProjDropdownOpen(false);
@@ -345,7 +347,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                   {activeProjectId === null && (
                     <Check className="w-3.5 h-3.5 text-brand-ink shrink-0" />
                   )}
-                </button>
+                </Button>
 
                 {recentProjects.length > 0 && <div className="border-t border-line my-1" />}
 
@@ -353,7 +355,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                   const selected = p.id === activeProjectId;
                   return (
                     <div key={p.id} className="flex items-center rounded-md hover:bg-hover">
-                    <button
+                    <Button variant="plain"
                       type="button"
                       onClick={() => {
                         setProjDropdownOpen(false);
@@ -374,10 +376,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                         </div>
                       </div>
                       {selected && <Check className="w-3.5 h-3.5 text-brand-ink shrink-0" />}
-                    </button>
-                    <button type="button" aria-label={`Remove ${p.name} from recent projects`} title="Remove from recent projects"
+                    </Button>
+                    <Button variant="plain" type="button" aria-label={`Remove ${p.name} from recent projects`} tooltip="Remove from recent projects"
                       className="shrink-0 rounded-md p-1.5 text-ink-muted hover:bg-elevated hover:text-ink"
-                      onClick={() => runSessionAction(forgetRecentProject(p.id))}><X size={14} /></button>
+                      onClick={() => runSessionAction(forgetRecentProject(p.id))}><X size={14} /></Button>
                     </div>
                   );
                 })}
@@ -403,7 +405,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             { id: "chats", label: "Chats" },
             { id: "files", label: "Files" },
           ] as const).map(({ id, label }) => (
-            <button
+            <Button variant="plain"
               type="button"
               key={id}
               aria-pressed={sidebarTab === id}
@@ -415,7 +417,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               onClick={() => setSidebarTab(id)}
             >
               {label}
-            </button>
+            </Button>
           ))}
         </div>
       )}
@@ -433,17 +435,17 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         : <div className="contents">
       {/* Sessions List */}
       <div className="p-3 flex-1 overflow-y-auto space-y-2">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 sm:flex-wrap">
           <SearchInput
             size="sm"
             inputRef={filterInput}
             ariaLabel="Filter sessions"
-            placeholder="Filter sessions"
+            placeholder="Filter chats"
             value={sessionFilter}
             onChange={setSessionFilter}
-            className="min-w-0 flex-1"
+            className="min-w-0 flex-1 sm:min-w-[8.5rem]"
           />
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="ml-auto flex shrink-0 items-center gap-1">
             <Button size="sm" icon={MessageSquarePlus}
               onClick={() => { startSessionDraft(); onNavigate?.(); }}>New</Button>
             <IconButton size="sm" icon={ChevronDown} label="New chat options" aria-haspopup="menu"
@@ -486,7 +488,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 }`}
               >
                 {isEditing ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
-                <button type="button" aria-current={active ? "page" : undefined} aria-busy={loadingSessionId === s.id || undefined}
+                <Button variant="plain" type="button" aria-current={active ? "page" : undefined} aria-busy={loadingSessionId === s.id || undefined}
                   className="flex items-center gap-2 min-w-0 flex-1 text-left">
                   {loadingSessionId === s.id ? <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink motion-safe:animate-spin" /> : <MessageSquare
                     className={`w-3.5 h-3.5 shrink-0 ${
@@ -494,14 +496,14 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     }`}
                   />}
                   {sessionTitle(s)}
-                </button>}
+                </Button>}
                 <SessionActivityBadge sessionId={s.id} />
 
                 {!isEditing && (
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-label={`Session options for ${s.title}`}
-                    title="Rename, archive, or delete"
+                    tooltip="Rename, archive, or delete"
                     onClick={(e) => {
                       e.stopPropagation();
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -510,10 +512,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                         location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                       });
                     }}
-                    className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 rounded-md p-1 text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
+                    className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 grid size-6 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
                   >
                     <MoreHorizontal className="w-3.5 h-3.5" />
-                  </button>
+                  </Button>
                 )}
               </LongPressArea>
             );
@@ -532,7 +534,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
         )}
         {archivedSessions.length > 0 && (
           <div className="pt-2 border-t border-line/70 space-y-1">
-            <button
+            <Button variant="plain"
               type="button"
               onClick={() => setArchivedOpen((v) => !v)}
               aria-expanded={archivedOpen}
@@ -542,7 +544,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                 className={`w-3 h-3 transition-transform ${archivedOpen ? "rotate-90" : ""}`}
               />
               <span>Archived ({archivedSessions.length})</span>
-            </button>
+            </Button>
 
             {archivedOpen && (
               <div className="space-y-1">
@@ -556,18 +558,18 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                     className="group flex items-center justify-between gap-1.5 rounded-md px-2.5 py-1.5 text-xs text-ink-muted transition-colors hover:bg-hover hover:text-ink"
                   >
                     {editingSessionId === s.id ? <div className="min-w-0 flex-1">{sessionTitle(s)}</div> :
-                    <button type="button" aria-current={s.id === selectedSessionId ? "page" : undefined}
+                    <Button variant="plain" type="button" aria-current={s.id === selectedSessionId ? "page" : undefined}
                       className="flex items-center gap-2 min-w-0 flex-1 text-left"
                       onClick={() => { void selectSession(s.id); onNavigate?.(); }}>
                       <Archive className="w-3 h-3 shrink-0 opacity-70" />
                       {sessionTitle(s)}
-                    </button>}
-                    <button type="button" aria-label={`Restore ${s.title}`} title="Restore session"
+                    </Button>}
+                    <Button variant="plain" type="button" aria-label={`Restore ${s.title}`} tooltip="Restore session"
                       onClick={() => runSessionAction(archiveSession(s.id, false))}
                       className="rounded-md p-1 text-ink-muted hover:bg-panel hover:text-brand-ink">
                       <ArchiveRestore className="h-3.5 w-3.5" />
-                    </button>
-                    <button
+                    </Button>
+                    <Button variant="plain"
                       type="button"
                       aria-label={`Session options for ${s.title}`}
                       onClick={(e) => {
@@ -578,10 +580,10 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
                           location: { x: rect.right, y: rect.bottom + 4, anchor: e.currentTarget },
                         });
                       }}
-                      className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 rounded-md p-1 text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
+                      className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 grid size-6 shrink-0 place-items-center rounded-md text-ink-muted hover:bg-elevated hover:text-ink transition-opacity"
                     >
                       <MoreHorizontal className="w-3.5 h-3.5" />
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
@@ -592,10 +594,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 
       </div>}
       <WorkspaceMenu />
+      {interrupted && <Suspense fallback={null}><InterruptedGitDialog session={interrupted.id} archived={interrupted.archived} onClose={() => setInterrupted(null)} /></Suspense>}
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}
           label="Session actions"
+          touchSheet={false}
           onClose={closeContextMenu}
           items={[
             { label: "Export JSON", icon: Download, action: () => runSessionAction(
@@ -603,9 +607,13 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
             { label: "Export Markdown", icon: Download, action: () => runSessionAction(
               saveGeneratedFile("meta-harness-session.md", () => api.exportSession(contextTarget.id, "markdown"))) },
             {
-              label: "Copy Session ID", icon: Copy,
+              label: "Copy session ID", icon: Copy,
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
             },
+            ...(contextTarget.isolation_mode === "worktree_per_member" ? [{
+              label: "Interrupted Git work", icon: History,
+              action: () => setInterrupted({ id: contextTarget.id, archived: contextTarget.archived_at != null }),
+            }] : []),
             { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
             ...(contextTarget.archived_at == null && contextTarget.project_id && contextTarget.isolation_mode === "worktree_per_member" ? [{
               label: "Fork chat",

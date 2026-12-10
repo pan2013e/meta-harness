@@ -135,6 +135,33 @@ async fn one_off_prompt_records_and_deletes_its_native_conversation() {
 }
 
 #[tokio::test]
+async fn utility_prompt_applies_effort_and_retries_rate_limits_with_the_harness_default() {
+    let tmp = tempfile::tempdir().unwrap();
+    let supervisor = AcpSupervisor::new(300);
+    let adapter = mock_adapter_config();
+    let prompt = |prompt_text| EphemeralPrompt {
+        model: Some("mock-pro"),
+        adapter_id: "mock",
+        cwd: tmp.path(),
+        effort: Some("high"),
+        prompt_text,
+        timeout: Duration::from_secs(10),
+        read_only: true,
+        fs_isolation: None,
+    };
+    let selected = supervisor
+        .run_ephemeral_prompt(&adapter, prompt("Review the fixture"))
+        .await
+        .unwrap();
+    assert!(selected.contains("mock-pro:high"), "{selected}");
+    let fallback = supervisor
+        .run_ephemeral_prompt(&adapter, prompt("[MOCK:429 model=mock-pro]"))
+        .await
+        .unwrap();
+    assert!(fallback.contains("mock-fast:high"), "{fallback}");
+}
+
+#[tokio::test]
 async fn ephemeral_prompt_enforces_read_only_without_filesystem_isolation() {
     let tmp = tempfile::tempdir().unwrap();
     let supervisor = AcpSupervisor::new(300);

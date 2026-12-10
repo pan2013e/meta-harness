@@ -48,7 +48,7 @@ export function HarnessAvatar({
   size?: "sm" | "md";
 }) {
   const dim = size === "sm" ? "w-6 h-6 text-2xs" : "w-8 h-8 text-xs";
-  const ring = accentColor ?? "#6366f1";
+  const ring = accentColor ?? "var(--mh-brand)";
   const mono = isUser
     ? null
     : handle.replace(/^@/, "").slice(0, 2).toUpperCase();
@@ -57,7 +57,7 @@ export function HarnessAvatar({
   return (
     <div className="relative shrink-0">
       <div
-        className={`${dim} rounded-lg flex items-center justify-center font-mono font-bold border`}
+        className={`${dim} rounded-full flex items-center justify-center font-mono font-bold border text-ink`}
         style={
           isUser
             ? {
@@ -66,9 +66,8 @@ export function HarnessAvatar({
                 color: "var(--mh-brand-ink)",
               }
             : {
-                backgroundColor: `${ring}1e`,
-                borderColor: `${ring}55`,
-                color: ring,
+                backgroundColor: `color-mix(in srgb, ${ring} 12%, transparent)`,
+                borderColor: `color-mix(in srgb, ${ring} 33%, transparent)`,
               }
         }
       >
@@ -141,15 +140,13 @@ export function QuotaMeter({
 
   return (
     <div className="space-y-1">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_3.5rem] items-baseline gap-2 text-xs">
-        <Tooltip text={label} className="min-w-0">
-          <span className="truncate text-ink-soft">{label}</span>
-        </Tooltip>
-        <span className="whitespace-nowrap text-ink-muted tabular-nums">
+      <div className="grid grid-cols-[minmax(0,1fr)_5.5em_4.5em] items-baseline gap-2 text-xs">
+        <span className="min-w-0 break-words text-ink-soft">{label}</span>
+        <span className="whitespace-nowrap text-right text-ink-muted tabular-nums">
           {countdown && pct !== null ? `↻ ${countdown}` : ""}
         </span>
         <span className="whitespace-nowrap text-right font-medium text-ink tabular-nums">
-          {unavailable ? "—" : `${Math.round(val)}%`}
+          {unavailable ? "—" : `${Math.round(val)}% left`}
         </span>
       </div>
       <div className="h-1 w-full overflow-hidden rounded-full bg-inset">
@@ -160,15 +157,10 @@ export function QuotaMeter({
   );
 }
 
-export function QuotaSnapshotSummary({
-  quota,
-  compact = false,
-}: {
-  quota: QuotaSnapshot;
-  compact?: boolean;
-}) {
-  const windows =
-    quota.windows && quota.windows.length > 0
+export const quotaWindowName = (label: string) => label.replace(/^7(?:d|-day)\b/i, "Weekly");
+
+export function quotaWindows(quota: QuotaSnapshot) {
+  return quota.windows && quota.windows.length > 0
       ? quota.windows
       : [
           ...(quota.window_5h_remaining_pct !== null
@@ -194,6 +186,16 @@ export function QuotaSnapshotSummary({
               ]
             : []),
         ];
+}
+
+export function QuotaSnapshotSummary({
+  quota,
+  compact = false,
+}: {
+  quota: QuotaSnapshot;
+  compact?: boolean;
+}) {
+  const windows = quotaWindows(quota);
 
   const isCooldown = quota.rate_limited_until !== null || quota.source === "cooldown429";
 
@@ -206,7 +208,7 @@ export function QuotaSnapshotSummary({
       {windows.map((w) => (
         <QuotaMeter
           key={w.id}
-          label={compact && w.label === "Weekly" ? "7d" : w.label}
+          label={quotaWindowName(w.label)}
           pct={w.remaining_pct}
           rateLimited={isCooldown}
           resetsAt={w.resets_at}
@@ -221,9 +223,9 @@ export function QuotaSnapshotSummary({
 
       {windows.length === 0 && !isCooldown && (
         <div className="text-2xs text-ink-muted flex items-center justify-between gap-2 py-0.5">
-          <span className={compact ? "truncate" : "break-words"} title={quota.status_note ?? undefined}>
+          <Tooltip asChild text={quota.status_note ?? undefined}><span className={compact ? "truncate" : "break-words"} >
             {quota.status_note ?? "Quota unavailable"}
-          </span>
+          </span></Tooltip>
         </div>
       )}
 

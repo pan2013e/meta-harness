@@ -19,6 +19,7 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
   const [completed, setCompleted] = useState(false);
   const [error, setError] = useState("");
   const commitsId = useId();
+  const phase = useAppStore(state => state.sessionBaseProgress[sessionId]);
   const behind = useAppStore(state => state.sessionBaseBehind[sessionId]);
 
   useEffect(() => {
@@ -60,6 +61,7 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
       tone: "default",
     });
     if (!approved) return;
+    useAppStore.setState(state => ({ sessionBaseProgress: { ...state.sessionBaseProgress, [sessionId]: { step: "integration" } } }));
     setUpdating(true);
     setError("");
     setShowCommits(false);
@@ -73,7 +75,7 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
     }
   };
 
-  if (!base?.behind && !completed) return null;
+  if (!base?.behind && !completed && !updating) return null;
   if (completed && !base?.behind) return <div role="status" className="mx-3 mt-3 rounded-lg border border-pos/30 bg-pos-soft p-3 text-sm text-pos">Session updated from {base?.base_branch}.</div>;
   const reason = busy ? "Wait for active turns to finish before updating." : base?.blocked_reason;
   return <section aria-label="Base branch update" className={`relative mx-3 mt-3 shrink-0 space-y-2 rounded-lg border p-3 text-sm ${error ? "border-neg/30 bg-neg-soft" : "border-warn/30 bg-warn-soft"}`}>
@@ -90,7 +92,8 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
       <ul className="space-y-1">{base?.commit_subjects.map((subject, index) => <li key={`${index}-${subject}`} className="break-words">{subject}</li>)}</ul>
       {base && base.behind > base.commit_subjects.length && <p className="text-ink-muted">Showing the latest {base.commit_subjects.length} commits.</p>}
     </div>}
-    {updating && <p role="status" className="text-xs text-ink-soft">Updating integration and agent worktrees…</p>}
+    {updating && <p role="status" className="text-xs text-ink-soft">{phase?.step === "agents" ? (phase.total ? ("Updating " + phase.total + " agent " + (phase.total === 1 ? "worktree" : "worktrees") + "…") : "Finishing update…")
+      : phase?.step === "done" ? "Done" : "Updating integration…"}</p>}
     {error && <><p role="alert" className="text-neg">Could not update this session.</p>
       <Disclosure label="Details"><p className="break-words text-xs">{error}</p></Disclosure></>}
   </section>;

@@ -25,6 +25,15 @@ pub struct FsIsolationPolicy {
     pub github: Option<AgentGitHubGrant>,
     #[serde(default)]
     pub tool_cache: Option<PathBuf>,
+    #[serde(default)]
+    pub shared_tool_cache: Option<SharedToolCache>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedToolCache {
+    pub root: PathBuf,
+    pub unverified: bool,
+    pub compiled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +153,7 @@ impl FsIsolationPolicy {
         policy.worker_git = None;
         policy.github = None;
         policy.tool_cache = None;
+        policy.shared_tool_cache = None;
         policy.ssh_config_dir = dirs::home_dir()
             .and_then(|home| mh_core::normalize_path(&home).ok())
             .map(|home| home.join(".ssh"))

@@ -166,7 +166,8 @@ export function SessionGitSettings({ session, project }: { session: Session; pro
   );
 }
 
-type ProjectDraft = { command: string; directories: string; backend: WorkspaceBackend; keepUpdated: boolean };
+const defaultCaches = { scope: "project", allow_unverified: false, compiled_outputs: false } as const;
+type ProjectDraft = { cache: import("../../types/api").ProjectCacheSettings; command: string; directories: string; backend: WorkspaceBackend; keepUpdated: boolean };
 
 export function ProjectGitSettings({ project }: { project: Project }) {
   const heading = useId();
@@ -176,12 +177,12 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const savedDirectories = project.cow_seed_dirs?.join("\n") ?? "";
   const savedBackend = project.workspace_backend ?? "native";
   const savedKeepUpdated = project.keep_idle_sessions_up_to_date ?? false;
-  const [saved, setSaved] = useState<ProjectDraft>({ command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated });
+  const [saved, setSaved] = useState<ProjectDraft>({ cache: project.cache_settings ?? defaultCaches, command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated });
   const [edits, setEdits] = useState<Partial<ProjectDraft>>({});
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  useEffect(() => setSaved({ command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated }),
-    [savedCommand, savedDirectories, savedBackend, savedKeepUpdated]);
+  useEffect(() => setSaved({ cache: project.cache_settings ?? defaultCaches, command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated }),
+    [savedCommand, savedDirectories, savedBackend, savedKeepUpdated, project.cache_settings]);
 
   const draft = { ...saved, ...edits };
   const command = draft.command.trim();
@@ -189,7 +190,8 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const commandChanged = command !== saved.command;
   const directoriesChanged = !ssh && directories.join("\n") !== saved.directories;
   const backendChanged = !ssh && draft.backend !== saved.backend;
-  const changed = commandChanged || directoriesChanged || backendChanged || draft.keepUpdated !== saved.keepUpdated;
+  const cacheChanged = JSON.stringify(draft.cache) !== JSON.stringify(saved.cache);
+  const changed = cacheChanged || commandChanged || directoriesChanged || backendChanged || draft.keepUpdated !== saved.keepUpdated;
   const edit = (next: Partial<ProjectDraft>) => {
     setEdits((current) => ({ ...current, ...next }));
     setFeedback(null);
@@ -200,12 +202,14 @@ export function ProjectGitSettings({ project }: { project: Project }) {
     setSaving(true);
     try {
       const { project: updated } = await api.patchProject(project.id, {
+        ...(cacheChanged && { cache_settings: draft.cache }),
         ...(commandChanged && { check_command: command || null }),
         ...(directoriesChanged && { cow_seed_dirs: directories }),
         ...(backendChanged && { workspace_backend: draft.backend }),
         ...(draft.keepUpdated !== saved.keepUpdated && { keep_idle_sessions_up_to_date: draft.keepUpdated }),
       });
       setSaved({
+        cache: updated.cache_settings ?? defaultCaches,
         command: updated.check_command ?? "",
         directories: updated.cow_seed_dirs?.join("\n") ?? "",
         backend: updated.workspace_backend ?? "native",
@@ -226,9 +230,9 @@ export function ProjectGitSettings({ project }: { project: Project }) {
       <h3 id={heading} className="settings-heading">Project defaults</h3>
       <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <fieldset className={fieldsClass} disabled={saving}>
-          <AdvancedSettings section="project-defaults" count={ssh ? 2 : 4} reveal={feedback?.failed}
-            changed={Number(!!saved.command) + Number(!!saved.directories) + Number(!ssh && saved.backend !== "native") + Number(saved.keepUpdated)}
-            reset={() => edit({ command: "", directories: "", backend: "native", keepUpdated: false })}>
+          <AdvancedSettings section="project-defaults" reveal={feedback?.failed} focusField="project-check-command"
+            changed={Number(JSON.stringify(saved.cache) !== JSON.stringify(defaultCaches)) + Number(!!saved.command) + Number(!!saved.directories) + Number(!ssh && saved.backend !== "native") + Number(saved.keepUpdated)}
+            reset={() => edit({ cache: defaultCaches, command: "", directories: "", backend: "native", keepUpdated: false })}>
           <div className="space-y-1">
             <div className="flex items-center gap-1">
               <label htmlFor={`${heading}-cmd`} className="text-xs font-medium text-ink-soft">Project check command</label>
@@ -237,7 +241,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
               </HelpBubble>
             </div>
             <input
-              id={`${heading}-cmd`}
+              id={`${heading}-cmd`} data-advanced-field
               className="mh-input font-mono"
               value={draft.command}
               placeholder="npm test"
@@ -248,6 +252,19 @@ export function ProjectGitSettings({ project }: { project: Project }) {
             <p className={helpClass}>Seed directories are unavailable for SSH projects, which use virtual worktrees.</p>
           ) : (
             <>
+              <div className="space-y-2 border-t border-line pt-2">
+                <label className="text-xs font-medium">Dependency cache sharing</label>
+                <Select ariaLabel="Dependency cache sharing" value={draft.cache.scope}
+                  options={[{ value: "project", label: "This project" }, { value: "isolated", label: "Isolate each agent" }, { value: "global", label: "All opted-in projects" }]}
+                  onChange={scope => edit({ cache: { ...draft.cache, scope: scope as ProjectDraft["cache"]["scope"] } })} />
+                <p className={helpClass}>Writable caches trade isolation for fewer downloads. Shared caches apply to local Git projects in the Linux container.</p>
+                <div className="flex items-center justify-between gap-2"><span>Share package caches without strong verification</span>
+                  <Switch ariaLabel="Share unverified download caches" disabled={draft.cache.scope === "isolated"} checked={draft.cache.allow_unverified}
+                    onChange={allow_unverified => edit({ cache: { ...draft.cache, allow_unverified } })} /></div>
+                <div className="flex items-center justify-between gap-2"><span>Share compiled-output caches</span>
+                  <Switch ariaLabel="Share compiled-output caches" disabled={draft.cache.scope === "isolated"} checked={draft.cache.compiled_outputs}
+                    onChange={compiled_outputs => edit({ cache: { ...draft.cache, compiled_outputs } })} /></div>
+              </div>
               <WorkspaceBackendPicker
                 label="Project workspace backend"
                 value={draft.backend}
@@ -261,6 +278,12 @@ export function ProjectGitSettings({ project }: { project: Project }) {
                     <p>Seeding requires copy-on-write cloning support on the project filesystem. Virtual worktrees skip it.</p>
                   </HelpBubble>
                 </div>
+                <button className="settings-button" type="button" onClick={() => {
+                  void api.projectSeedSuggestions(project.id).then(suggestions => {
+                    edit({ directories: [...new Set([...directories, ...suggestions])].join("\n") });
+                    if (!suggestions.length) setFeedback({ text: "No supported project manifests were detected." });
+                  }).catch(error => setFeedback({ text: String(error), failed: true }));
+                }}>Suggest seed directories</button>
                 <textarea
                   id={`${heading}-seed`}
                   className="mh-textarea font-mono"

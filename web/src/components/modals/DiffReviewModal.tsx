@@ -1,3 +1,5 @@
+import { Tooltip } from "../common/Tooltip";
+import { Button } from "../common/Button";
 import { FileDiffPanel } from "./FileDiffPanel";
 import { useShallow } from "zustand/react/shallow";
 import { ModalDialog } from "./ModalDialog";
@@ -107,7 +109,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
         {/* Header */}
         <header className="@container relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-line bg-elevated/60 px-5 py-3.5">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-pos-soft border border-pos/30 flex items-center justify-center text-pos shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-pos-soft border border-pos/30 flex items-center justify-center text-pos shrink-0">
               <GitMerge className="w-4 h-4" />
             </div>
             <div className="min-w-0">
@@ -136,24 +138,24 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
           </div>
 
           <div className="flex items-center gap-2 @min-[36rem]:relative">
-            <button type="button" aria-label="Refresh changes" title="Refresh changes" disabled={sessionDiffStatus === "loading" || promoting}
-              className="rounded-lg p-2 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
+            <Button variant="plain" type="button" aria-label="Refresh changes" tooltip="Refresh changes" disabled={sessionDiffStatus === "loading" || promoting}
+              className="rounded-md p-2 text-ink-muted hover:bg-hover hover:text-ink disabled:opacity-50"
               onClick={() => { setPromotionReview(null); setPromotionError(null); void refreshSessionDiff(); }}>
               <RefreshCw className="h-4 w-4" />
-            </button>
+            </Button>
             {hasChanges && activeSession.project_id !== null && (
               <div className="@min-[36rem]:relative">
-                <button
+                <Button variant="plain"
                   type="button"
                   disabled={promoting || !ready || !!blockedReason}
                   aria-expanded={promoteOpen}
                   onClick={() => setPromotionReview(promoteOpen ? null : sessionDiff)}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-pos/30 bg-pos-soft px-3 py-2 text-xs font-semibold text-pos hover:border-pos disabled:opacity-50"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-pos/30 bg-pos-soft px-3 py-2 text-xs font-semibold text-pos hover:border-pos disabled:opacity-50"
                 >
                   {promoting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Promote to {baseBranch}</span>
                   <ChevronDown className="w-3.5 h-3.5" />
-                </button>
+                </Button>
 
                 {promoteOpen && (
                   <>
@@ -161,57 +163,57 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
                       className="fixed inset-0 z-20"
                       onClick={() => setPromotionReview(null)}
                     />
-                    <div className="absolute right-3 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-5rem)] space-y-0.5 rounded-xl border border-line-strong bg-panel p-1 text-xs shadow-2xl @min-[36rem]:right-0">
-                      <button
+                    <div className="absolute right-3 top-full z-30 mt-1.5 w-64 max-w-[calc(100vw-5rem)] space-y-0.5 rounded-menu border border-line-strong bg-panel p-1 text-xs shadow-2xl @min-[36rem]:right-0">
+                      <Button variant="plain"
                         type="button"
                         onClick={() => void handlePromote("merge")}
-                        className="w-full px-3 py-2 rounded-lg text-left hover:bg-hover transition-colors"
+                        className="w-full px-3 py-2 rounded-md text-left hover:bg-hover transition-colors"
                       >
                         <div className="font-medium text-ink">Fast-Forward / Merge</div>
                         <div className="text-xs text-ink-muted">
                           Preserve branch history cleanly
                         </div>
-                      </button>
-                      <button
+                      </Button>
+                      <Button variant="plain"
                         type="button"
                         onClick={() => void handlePromote("squash")}
-                        className="w-full px-3 py-2 rounded-lg text-left hover:bg-hover transition-colors"
+                        className="w-full px-3 py-2 rounded-md text-left hover:bg-hover transition-colors"
                       >
                         <div className="font-medium text-ink">Squash Merge</div>
                         <div className="text-xs text-ink-muted">
                           Single clean commit on {baseBranch}
                         </div>
-                      </button>
-                      <button
+                      </Button>
+                      <Button variant="plain"
                         type="button"
                         onClick={() => void handlePromote("patch")}
-                        className="w-full px-3 py-2 rounded-lg text-left hover:bg-hover transition-colors"
+                        className="w-full px-3 py-2 rounded-md text-left hover:bg-hover transition-colors"
                       >
                         <div className="font-medium text-ink">Apply Uncommitted Patch</div>
                         <div className="text-xs text-ink-muted">
                           Leave the applied changes unstaged in your checkout
                         </div>
-                      </button>
+                      </Button>
                     </div>
                   </>
                 )}
               </div>
             )}
 
-            <button
+            <Button variant="plain"
               type="button"
               aria-label="Close diff review"
               onClick={onClose}
-              className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-hover transition-colors"
+              className="p-2 rounded-md text-ink-muted hover:text-ink hover:bg-hover transition-colors"
             >
               <X className="w-4 h-4" />
-            </button>
+            </Button>
           </div>
         </header>
         {ready && activeSession.project_id && sessionDiff && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-panel px-5 py-2.5 text-xs">
-            {base && <span className="text-ink-muted">Session base <code title={base} className="ml-1 select-text text-ink-soft">{base.slice(0, 8)}</code></span>}
-            {head && <span className="min-w-0 break-all text-ink-muted">Project checkout <code title={head} className="ml-1 select-text text-ink-soft">{checkout?.branch ?? "Detached HEAD"} · {head.slice(0, 8)}</code></span>}
+            {base && <span className="text-ink-muted">Session base <Tooltip asChild text={base}><code className="ml-1 select-text text-ink-soft">{base.slice(0, 8)}</code></Tooltip></span>}
+            {head && <span className="min-w-0 break-all text-ink-muted">Project checkout <Tooltip asChild text={head}><code className="ml-1 select-text text-ink-soft">{checkout?.branch ?? "Detached HEAD"} · {head.slice(0, 8)}</code></Tooltip></span>}
             {blockedReason ? <p className="flex w-full select-text items-start gap-1.5 text-warn"><CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />{blockedReason}</p>
               : baseChanged && <p className="w-full text-ink-soft">{baseBranch} has moved since this session started. Promotion applies the session changes to its current commit.</p>}
           </div>
@@ -231,10 +233,10 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
               aria-label="Changed files"
               className="w-64 shrink-0 border-r border-line bg-inset/60 p-2.5 overflow-y-auto space-y-1 hidden sm:block"
             >
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => setSelectedFile(null)}
-                className={`w-full px-2.5 py-2 rounded-lg text-left text-xs flex items-center justify-between transition-colors ${
+                className={`w-full px-2.5 py-2 rounded-md text-left text-xs flex items-center justify-between transition-colors ${
                   selectedFile === null
                     ? "bg-brand-soft text-ink font-medium"
                     : "text-ink-soft hover:bg-hover"
@@ -244,7 +246,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
                 <span className="font-mono text-xs text-ink-muted">
                   {sections.length}
                 </span>
-              </button>
+              </Button>
 
               {sections.map((sec) => {
                 const active = selectedFile === sec.filename;
@@ -255,7 +257,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
                       active ? "bg-brand-soft text-ink" : "hover:bg-hover text-ink-soft"
                     }`}
                   >
-                    <button
+                    <Button variant="plain"
                       type="button"
                       onClick={() => setSelectedFile(sec.filename)}
                       className="flex items-center gap-2 min-w-0 flex-1 text-left"
@@ -268,7 +270,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
                       <span className="truncate font-mono text-xs">
                         {sec.filename}
                       </span>
-                    </button>
+                    </Button>
 
                     <div className="flex items-center gap-1.5 shrink-0 font-mono text-2xs">
                       {sec.binary ? (
@@ -282,7 +284,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
                       <SessionFileLink
                         sessionId={activeSession.id}
                         path={sec.filename}
-                        title={`Open ${sec.filename}`}
+                        ariaLabel={`Open ${sec.filename}`}
                         className="pointer-fine:opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 text-ink-muted hover:text-brand-ink"
                       >
                         <ExternalLink className="w-3 h-3" />
@@ -303,7 +305,7 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
             ) : sessionDiffStatus === "error" ? (
               <div role="alert" className="flex flex-col items-center gap-2 p-6 text-sm text-ink-muted">
                 <p>Could not load session changes.</p>
-                <button type="button" className="settings-button" onClick={() => void refreshSessionDiff()}>Retry</button>
+                <Button variant="plain" type="button" className="settings-button" onClick={() => void refreshSessionDiff()}>Retry</Button>
               </div>
             ) : (
               <DiffViewer parsedSections={sections} selectedFile={selectedFile} />
@@ -312,6 +314,6 @@ export function DiffReviewModal({ onClose, docked = false, visible = true }: { o
         </div>)}
       </div>
   );
-  return docked ? panel : <ModalDialog label="Review Changes"
-    className="max-w-5xl rounded-2xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>{panel}</ModalDialog>;
+  return docked ? panel : <ModalDialog presentation="ios-sheet" label="Review changes"
+    className="max-w-5xl border border-line-strong bg-panel shadow-2xl overflow-hidden" onClose={onClose}>{panel}</ModalDialog>;
 }

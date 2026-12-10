@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 39;
+pub const LATEST_SCHEMA_VERSION: i64 = 41;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -846,6 +846,21 @@ pub(crate) fn apply_migrations_through(
             CREATE TABLE background_task_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), settings_json TEXT NOT NULL);
             INSERT INTO schema_migrations(version) VALUES (39);
             COMMIT;")?;
+    }
+    if current_ver < 40 && latest_version >= 40 {
+        conn.execute_batch("BEGIN;
+            ALTER TABLE harness_conversation_retention ADD COLUMN orphaned INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE harness_conversation_cleanup ADD COLUMN recorded_at INTEGER;
+            INSERT INTO schema_migrations(version) VALUES (40);
+            COMMIT;")?;
+    }
+    if current_ver < 41 && latest_version >= 41 {
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE projects ADD COLUMN cache_settings_json TEXT NOT NULL DEFAULT '{}';
+            INSERT INTO schema_migrations(version) VALUES (41);
+            COMMIT;",
+        )?;
     }
     Ok(())
 }

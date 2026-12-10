@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { lazy, Suspense, Children, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Copy, ExternalLink, FileCode2, LayoutTemplate } from "lucide-react";
 import Markdown, { type Components } from "react-markdown";
@@ -131,7 +132,7 @@ export function MarkdownBlock({
         section.kind === "details" ? (
           <details
             key={idx}
-            className="rounded-xl border border-line bg-elevated/45 px-3 py-2 text-xs"
+            className="rounded-lg border border-line bg-elevated/45 px-3 py-2 text-xs"
           >
             <summary className="cursor-pointer list-none flex items-center gap-1.5 font-medium text-ink-soft hover:text-ink [&::-webkit-details-marker]:hidden">
               <ChevronRight className="w-3.5 h-3.5 text-ink-muted shrink-0 details-chevron" />
@@ -337,7 +338,7 @@ function CodeFence({ lang, code }: { lang: string; code: string }) {
                     ? "bg-neg-soft text-neg"
                     : "";
               return (
-                <div key={idx} className={`px-1 rounded ${cls}`}>
+                <div key={idx} className={`px-1 rounded-sm ${cls}`}>
                   {ln || " "}
                 </div>
               );
@@ -404,15 +405,15 @@ function markdownComponents(
     const preview = previewTarget(value, previewPorts);
     if (!preview) return null;
     return (
-      <a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer" data-link-kind="preview"
-        className="text-brand-ink underline decoration-brand/40 hover:decoration-brand" title="Open demo in a workspace tab"
+      <Tooltip asChild text="Open demo in a workspace tab"><a href={portPreviewOpenUrl(sessionId, preview.port, preview.path)} rel="noreferrer" data-link-kind="preview"
+        className="text-brand-ink underline decoration-brand/40 hover:decoration-brand"
         onClick={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
           event.preventDefault();
           useAppStore.getState().openPortPreviewTab(sessionId, preview.port, preview.path);
         }}>
         {children}
-      </a>
+      </a></Tooltip>
     );
   };
   const decorate = (children: ReactNode) =>
@@ -457,7 +458,7 @@ function markdownComponents(
           sessionId={sessionId}
           path={path.path}
           location={path.location}
-          title={href}
+          tooltip={href}
           className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-1.5 py-0.2 text-sm font-medium text-brand-ink hover:underline"
         >
           <FileCode2 className="h-3 w-3 shrink-0" />
@@ -466,7 +467,7 @@ function markdownComponents(
         </SessionFileLink>
       );
     }
-    return <span title={href}>{children}</span>;
+    return <Tooltip asChild text={href}><span >{children}</span></Tooltip>;
   };
 
   return {

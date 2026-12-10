@@ -761,6 +761,26 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].member_handle, "codex");
+        let original = &found[0];
+        store
+            .edit_job_summary(
+                &original.id,
+                &original.curated_summary,
+                "Custom signature verification",
+            )
+            .unwrap();
+        let edited = store
+            .recall_jobs(&proj.id, Some("signature verification"), 5)
+            .unwrap();
+        assert_eq!(edited[0].curated_summary, "Custom signature verification");
+        assert_eq!(
+            edited[0].recall_reason.as_deref(),
+            Some("Matched search terms")
+        );
+        assert!(matches!(
+            store.edit_job_summary(&original.id, &original.curated_summary, "Stale edit"),
+            Err(StoreError::Conflict(_))
+        ));
 
         // Standalone quick sessions + archive/unarchive lifecycle
         let standalone = store

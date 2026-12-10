@@ -329,6 +329,8 @@ export const api = {
     apiRequest(`/api/projects/${encodeURIComponent(project)}/memory/suggestions/${encodeURIComponent(suggestion)}`, {
       method: "POST", body: JSON.stringify({ accept, summary }),
     }),
+  harnessConversationSummary: (adapter: string, signal?: AbortSignal) =>
+    apiFetch<{ count: number; cleanable: number }>(`/api/adapters/${encodeURIComponent(adapter)}/conversations/summary`, { signal }),
   harnessConversations: (adapter: string, showExternal = false, cursor?: string, signal?: AbortSignal) => {
     const query = new URLSearchParams({ show_external: String(showExternal) });
     if (cursor) query.set("cursor", cursor);
@@ -342,6 +344,11 @@ export const api = {
     apiFetch<import("../types/api").HarnessConversationPage["retention"]>(
       `/api/adapters/${encodeURIComponent(adapter)}/conversations/retention`, { method: "PUT", body: JSON.stringify(retention) },
     ),
+  interruptedGit: (session: string, signal?: AbortSignal) =>
+    apiFetch<import("../types/api").InterruptedGitStage[]>(`/api/sessions/${session}/interrupted-git`, { signal }),
+  recoverInterruptedGit: (session: string, turn: string, action: "apply" | "save_branch" | "discard") =>
+    apiFetch<{ branch?: string }>(`/api/sessions/${session}/interrupted-git/${encodeURIComponent(turn)}`,
+      { method: "POST", body: JSON.stringify(action) }),
   sessionBaseStatus: (session: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/base-status`, { signal }),
   updateSessionFromBase: (session: string, expectedBaseHead: string) =>
@@ -705,7 +712,9 @@ export const api = {
 
   listProjects: () => apiFetch<{ projects: Project[] }>("/api/projects?include_hidden=true"),
   vfsStatus: () => apiFetch<{ status: VfsDriverStatus }>("/api/vfs/status"),
-  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend; keep_idle_sessions_up_to_date?: boolean }) =>
+  projectSeedSuggestions: (project: string, signal?: AbortSignal) =>
+    apiFetch<string[]>(`/api/projects/${project}/seed-suggestions`, { signal }),
+  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend; keep_idle_sessions_up_to_date?: boolean; cache_settings?: import("../types/api").ProjectCacheSettings }) =>
     apiFetch<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
       method: "PATCH", body: JSON.stringify(payload),
     }),
@@ -845,7 +854,16 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       { method: "DELETE" }
     ),
+  cleanDependencyCaches: () => apiFetch<{ cleaned: boolean }>("/api/storage/dependency-caches", { method: "DELETE" }),
   getStorage: () => apiFetch<{ storage: StorageSummary }>("/api/storage"),
+  buildOutputs: (signal?: AbortSignal) => apiFetch<{ incomplete: boolean; worktrees: Array<{
+    session_id: string; session_title: string; member: string | null; bytes: number;
+    outputs: Array<{ directory: string; bytes: number }>;
+  }> }>("/api/storage/build-outputs", { signal }),
+  cleanBuildOutputs: (session: string, member: string | null) =>
+    apiFetch<{ cleaned: boolean }>("/api/storage/build-outputs", {
+      method: "POST", body: JSON.stringify({ session_id: session, member }),
+    }),
   discardWorkspaceRecovery: (id: string) =>
     apiFetch<{ discarded: boolean }>(`/api/storage/recovery/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -1028,6 +1046,11 @@ export const api = {
     apiFetch<{ deleted: boolean }>(
       `/api/memory/jobs/${encodeURIComponent(jobId)}`,
       { method: "DELETE" }
+    ),
+  editMemorySummary: (job: EpisodicJob, summary: string) =>
+    apiFetch<{ updated: boolean }>(
+      "/api/memory/jobs/" + encodeURIComponent(job.id),
+      { method: "PATCH", body: JSON.stringify({ previous_summary: job.curated_summary, summary }) },
     ),
 
   listProjectWhiteboards: (projectId: string, includeArchived = false) =>

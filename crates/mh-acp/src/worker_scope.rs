@@ -13,7 +13,7 @@ use std::{
             process::{CommandExt, ExitStatusExt},
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -187,6 +187,16 @@ impl WorkerScope {
         extra_env: &[(String, String)],
         fs_isolation: Option<&crate::FsIsolationPolicy>,
     ) -> io::Result<ScopedIo> {
+        let cache_lock = if let Some(policy) =
+            fs_isolation.filter(|policy| policy.shared_tool_cache.is_some())
+        {
+            let data = mh_core::normalize_path(&policy.data_dir)?;
+            let lock = mh_core::dependency_cache::open_shared_cache_lock(&data)?;
+            lock.try_lock_shared().map_err(io::Error::from)?;
+            Some(lock)
+        } else {
+            None
+        };
         let (stdin, child_in) = stream_pair()?;
         let (stdout, child_out) = stream_pair()?;
         let (stderr, child_err) = stream_pair()?;
@@ -207,11 +217,15 @@ impl WorkerScope {
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend(git.stage_roots());
         }
-        send_launch(
-            self.0.as_raw_fd(),
-            &packet,
-            [&child_in, &child_out, &child_err, &child_life],
-        )?;
+        let mut descriptors = vec![
+            child_in.as_raw_fd(),
+            child_out.as_raw_fd(),
+            child_err.as_raw_fd(),
+            child_life.as_raw_fd(),
+        ];
+        descriptors.extend(cache_lock.as_ref().map(AsRawFd::as_raw_fd));
+        send_launch(self.0.as_raw_fd(), &packet, &descriptors)?;
+        drop(cache_lock);
         drop((child_in, child_out, child_err, child_life));
         tokio::time::timeout(Duration::from_secs(10), async {
             match lifetime.read_u8().await? {
@@ -282,8 +296,8 @@ fn packet_pair() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(pair[0]), OwnedFd::from_raw_fd(pair[1])) })
 }
 
-fn send_launch(socket: RawFd, packet: &[u8], files: [&OwnedFd; FD_COUNT]) -> io::Result<()> {
-    if packet.len() > MAX_LAUNCH {
+fn send_launch(socket: RawFd, packet: &[u8], files: &[RawFd]) -> io::Result<()> {
+    if packet.len() > MAX_LAUNCH || !(FD_COUNT..=FD_COUNT + 1).contains(&files.len()) {
         return Err(io::Error::other("ACP launch settings are too large"));
     }
     let mut iov = libc::iovec {
@@ -299,14 +313,13 @@ fn send_launch(socket: RawFd, packet: &[u8], files: [&OwnedFd; FD_COUNT]) -> io:
         msg.msg_iov = &raw mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = ancillary.as_mut_ptr().cast();
-        let bytes = std::mem::size_of::<[RawFd; FD_COUNT]>() as u32;
+        let bytes = std::mem::size_of_val(files) as u32;
         msg.msg_controllen = libc::CMSG_SPACE(bytes) as usize;
         let header = libc::CMSG_FIRSTHDR(&msg);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
         (*header).cmsg_len = libc::CMSG_LEN(bytes) as usize;
-        let fds = files.map(AsRawFd::as_raw_fd);
-        std::ptr::copy_nonoverlapping(fds.as_ptr(), libc::CMSG_DATA(header).cast(), FD_COUNT);
+        std::ptr::copy_nonoverlapping(files.as_ptr(), libc::CMSG_DATA(header).cast(), files.len());
         libc::sendmsg(socket, &msg, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT)
     };
     if sent == packet.len() as isize {
@@ -318,7 +331,7 @@ fn send_launch(socket: RawFd, packet: &[u8], files: [&OwnedFd; FD_COUNT]) -> io:
     }
 }
 
-fn receive_launch(socket: RawFd) -> io::Result<Option<(Launch, [OwnedFd; FD_COUNT])>> {
+fn receive_packet(socket: RawFd) -> io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
     let mut packet = vec![0; MAX_LAUNCH];
     let mut ancillary = [0_usize; 16];
     let mut iov = libc::iovec {
@@ -359,11 +372,8 @@ fn receive_launch(socket: RawFd) -> io::Result<Option<(Launch, [OwnedFd; FD_COUN
     if flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0 {
         return Err(io::Error::other("Truncated ACP launch request"));
     }
-    let files = files
-        .try_into()
-        .map_err(|_| io::Error::other("Invalid ACP launch descriptors"))?;
-    let launch = serde_json::from_slice(&packet[..count])?;
-    Ok(Some((launch, files)))
+    packet.truncate(count);
+    Ok(Some((packet, files)))
 }
 
 struct Foreground {
@@ -375,10 +385,11 @@ struct Foreground {
 fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foreground> {
     let [stdin, stdout, stderr, lifetime] = files;
     let mut lifetime = StdStream::from(lifetime);
+    let checkout = PathBuf::from(&request.cwd);
     let filesystem = match request
         .fs_isolation
         .as_ref()
-        .map(crate::signal_scope::filesystem_ruleset)
+        .map(|policy| crate::signal_scope::filesystem_ruleset(policy, &checkout))
         .transpose()
     {
         Ok(ruleset) => ruleset,
@@ -448,8 +459,84 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
                 .env("CARGO_HOME", cache.join("cargo"))
                 .env("npm_config_cache", cache.join("npm"))
                 .env("NPM_CONFIG_CACHE", cache.join("npm"))
-                .env("npm_config_userconfig", "/dev/null")
-                .env("NPM_CONFIG_USERCONFIG", "/dev/null");
+                .env("npm_config_userconfig", cache.join("npmrc"))
+                .env("NPM_CONFIG_USERCONFIG", cache.join("npmrc"))
+                .env("PNPM_CONFIG_HOME", cache.join("pnpm-config"))
+                .env("PIP_CONFIG_FILE", cache.join("pip.conf"))
+                .env("NETRC", cache.join("netrc"))
+                .env("GOCACHE", cache.join("go-build"))
+                .env("YARN_ENABLE_GLOBAL_CACHE", "false")
+                .env("GRADLE_USER_HOME", cache.join("gradle"))
+                .env("MAVEN_USER_HOME", cache.join("maven"))
+                .env("DOTNET_CLI_HOME", cache.join("dotnet"))
+                .env("BUNDLE_USER_HOME", cache.join("bundle"));
+            if policy.shared_tool_cache.is_some() {
+                command.env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never");
+            }
+            if let Some(shared) = policy
+                .shared_tool_cache
+                .as_ref()
+                .filter(|shared| shared.unverified && checkout.join("pom.xml").is_file())
+            {
+                let repository = shared.root.join("maven-repository");
+                let mut options = command
+                    .get_envs()
+                    .find(|(name, _)| *name == "JDK_JAVA_OPTIONS")
+                    .and_then(|(_, value)| value)
+                    .unwrap_or_default()
+                    .to_owned();
+                let path = repository.as_os_str().as_encoded_bytes();
+                if let Some(quote) = b"\"'".iter().copied().find(|quote| !path.contains(quote)) {
+                    let marker = if quote == b'"' { "\"" } else { "'" };
+                    options.push(" -Dmaven.repo.local=");
+                    options.push(marker);
+                    options.push(&repository);
+                    options.push(marker);
+                    options.push(" -Daether.syncContext.named.factory=file-lock -Daether.syncContext.named.nameMapper=file-gav");
+                    command.env("JDK_JAVA_OPTIONS", options);
+                }
+            }
+            for item in mh_core::dependency_cache::DEPENDENCY_CACHES {
+                let root = policy
+                    .shared_tool_cache
+                    .as_ref()
+                    .filter(|shared| item.share_for_checkout(shared.unverified, &checkout))
+                    .map_or(cache, |shared| &shared.root);
+                for variable in item.environment {
+                    command.env(variable, root.join(item.directory));
+                }
+            }
+            if let Some(shared) = policy
+                .shared_tool_cache
+                .as_ref()
+                .filter(|shared| shared.compiled)
+            {
+                command
+                    .env("GOCACHE", shared.root.join("go-build"))
+                    .env("CCACHE_DIR", shared.root.join("ccache"))
+                    .env("CCACHE_MAXSIZE", "5G");
+                // sccache runs the compiler inside its daemon's filesystem policy.
+                // Keep each daemon inside the checkout and private Cargo home it serves.
+                let compiler = cache.join("sccache");
+                command
+                    .env("RUSTC_WRAPPER", "sccache")
+                    .env("SCCACHE_DIR", &compiler)
+                    .env("SCCACHE_SERVER_UDS", compiler.join("server.sock"))
+                    .env("SCCACHE_CACHE_SIZE", "5G")
+                    .env("SCCACHE_IGNORE_SERVER_IO_ERROR", "1")
+                    .env("CARGO_INCREMENTAL", "0");
+            }
+        }
+        if policy.tool_cache.is_none()
+            && let Some(shared) = &policy.shared_tool_cache
+        {
+            for item in mh_core::dependency_cache::DEPENDENCY_CACHES {
+                if item.share_for_checkout(shared.unverified, &checkout) {
+                    for variable in item.environment {
+                        command.env(variable, shared.root.join(item.directory));
+                    }
+                }
+            }
         }
     }
     command.process_group(0);
@@ -509,9 +596,28 @@ fn stop_foreground(child: &mut Child) {
 }
 
 fn launcher() -> io::Result<()> {
+    // SAFETY: Both flags affect only this single-threaded launcher. It
+    // adopts detached grandchildren and keeps its lease descriptors private.
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } < 0
+        || unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
     // Enter once, so every incarnation inherits this exact signal domain.
     crate::signal_scope::guard_current_process()?;
     let mut workers: Vec<Foreground> = Vec::new();
+    let mut cache_leases: Vec<(PathBuf, OwnedFd)> = Vec::new();
+    let launch_result = launch_loop(&mut workers, &mut cache_leases);
+    // Keep the leases until the launcher's children are gone, even on error.
+    let cleanup_result = kill_descendants(&children_path());
+    launch_result.and(cleanup_result)
+}
+
+fn launch_loop(
+    workers: &mut Vec<Foreground>,
+    cache_leases: &mut Vec<(PathBuf, OwnedFd)>,
+) -> io::Result<()> {
+    let mut has_detached_workers = false;
     loop {
         let mut events = vec![libc::pollfd {
             fd: libc::STDIN_FILENO,
@@ -532,7 +638,13 @@ fn launcher() -> io::Result<()> {
             libc::poll(
                 events.as_mut_ptr(),
                 events.len() as libc::nfds_t,
-                if workers.is_empty() { -1 } else { 50 },
+                if !workers.is_empty() {
+                    50
+                } else if has_detached_workers {
+                    1000
+                } else {
+                    -1
+                },
             )
         } < 0
         {
@@ -562,22 +674,65 @@ fn launcher() -> io::Result<()> {
             }
             Err(_) => false,
         });
+        if workers.is_empty() {
+            has_detached_workers = reap_detached_workers()?;
+            if !has_detached_workers {
+                cache_leases.clear();
+            }
+        }
         if events[0].revents & (libc::POLLHUP | libc::POLLERR) != 0 {
-            return Ok(());
+            break;
         }
         if events[0].revents & libc::POLLIN != 0 {
-            let Some((request, files)) = receive_launch(libc::STDIN_FILENO)? else {
-                return Ok(());
+            let Some((packet, mut files)) = receive_packet(libc::STDIN_FILENO)? else {
+                break;
             };
+            let request: Launch = serde_json::from_slice(&packet)?;
+            if files.len() == FD_COUNT + 1 {
+                let lease = files.pop().unwrap();
+                let policy = request
+                    .fs_isolation
+                    .as_ref()
+                    .filter(|policy| policy.shared_tool_cache.is_some())
+                    .ok_or_else(|| io::Error::other("Unexpected shared cache lease"))?;
+                if !cache_leases
+                    .iter()
+                    .any(|(data, _)| data == &policy.data_dir)
+                {
+                    cache_leases.push((policy.data_dir.clone(), lease));
+                }
+            }
+            let files = files
+                .try_into()
+                .map_err(|_| io::Error::other("Invalid ACP launch descriptors"))?;
             if let Some(worker) = launch_worker(request, files) {
                 workers.push(worker);
             }
         }
     }
+    Ok(())
 }
 
 fn children_path() -> PathBuf {
     PathBuf::from(format!("/proc/self/task/{}/children", std::process::id()))
+}
+
+fn reap_detached_workers() -> io::Result<bool> {
+    loop {
+        // SAFETY: Only the launcher waits on adopted children, and there are
+        // no foreground children whose exit status is still needed.
+        let pid = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        if pid == 0 {
+            return Ok(true);
+        }
+        if pid < 0 {
+            match io::Error::last_os_error() {
+                error if error.raw_os_error() == Some(libc::ECHILD) => return Ok(false),
+                error if error.kind() == io::ErrorKind::Interrupted => continue,
+                error => return Err(error),
+            }
+        }
+    }
 }
 
 fn reap(launcher: libc::pid_t, children: PathBuf) -> io::Result<()> {
@@ -591,8 +746,12 @@ fn reap(launcher: libc::pid_t, children: PathBuf) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
     }
+    kill_descendants(&children)
+}
+
+fn kill_descendants(children: &Path) -> io::Result<()> {
     loop {
-        for child in fs::read_to_string(&children)?
+        for child in fs::read_to_string(children)?
             .split_whitespace()
             .filter_map(|pid| pid.parse::<libc::pid_t>().ok())
         {

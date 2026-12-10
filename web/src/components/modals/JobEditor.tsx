@@ -53,7 +53,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
 }) {
   const [settings, setSettings] = useState(initial);
   const [titleEdited, setTitleEdited] = useState(!!initial.title.trim());
-  const [advanced, setAdvanced] = useState(() => !initial.schedule.descriptor || localStorage.getItem("mh.settings.advanced.jobs") === "true");
+  const [advanced, setAdvanced] = useState(() => !initial.schedule.descriptor);
   const [custom, setCustom] = useState(!initial.schedule.descriptor);
   const [rawCron, setRawCron] = useState(initial.schedule.descriptor ? "" : initial.schedule.cron);
   const [zoneQuery, setZoneQuery] = useState("");
@@ -100,7 +100,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
     .map(zone => ({ label: zone.replaceAll("_", " "), value: zone }));
 
   return <ModalDialog label={editing ? "Edit scheduled job" : "New scheduled job"} onClose={onCancel}
-    presentation="mobile-sheet" className="max-w-2xl overflow-hidden rounded-xl border border-line-strong bg-panel shadow-xl">
+    presentation="mobile-sheet" className="max-w-2xl overflow-hidden border border-line-strong bg-panel shadow-xl">
     <form className="flex max-h-[inherit] flex-col" onSubmit={event => {
       event.preventDefault();
       if (preview && settings.title.trim() && settings.instruction.trim()) onSave({ ...settings, schedule });
@@ -166,7 +166,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
           <div className="flex items-center justify-between gap-2"><label htmlFor={enabledId}>Enable this job</label>
             <Switch id={enabledId} checked={settings.enabled} onChange={value => field("enabled", value)} /></div>
         </section>
-        <AdvancedSettings section="jobs" count={8} open={advanced} onOpenChange={setAdvanced}
+        <AdvancedSettings open={advanced} onOpenChange={setAdvanced}
           changed={Number(custom) + Number(settings.schedule.catch_up_minutes !== 360) + Number(settings.approval_timeout_minutes !== 480)
             + Number(settings.max_run_minutes !== 120) + Number(settings.fetch_and_fast_forward) + Number(!!settings.draft_pull_request)
             + Number(Object.values(settings.quota_reserve_percent ?? {}).some(value => value > 0))}

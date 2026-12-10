@@ -1,6 +1,7 @@
+import { Tooltip } from "../common/Tooltip";
 import { useLongPress } from "../common/useLongPress";
 import type { SketchboardPlanTask } from "../../types/api";
-import { useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useLayoutEffect, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Bot,
   Brain,
@@ -87,6 +88,7 @@ export function WhiteboardCard({
   onStartDrag,
   onStartResize,
   onStartConnect,
+  onRenderedHeight,
   connectingActive,
   onMutate,
   onOpenFile,
@@ -112,6 +114,7 @@ export function WhiteboardCard({
   onStartDrag: (event: ReactPointerEvent<HTMLElement>) => void;
   onStartResize: (event: ReactPointerEvent<HTMLElement>) => void;
   onStartConnect: (side: PortSide, event: ReactPointerEvent<HTMLButtonElement>) => void;
+  onRenderedHeight: (nodeId: string, height: number | null) => void;
   connectingActive: boolean;
   onMutate: (ops: WhiteboardMutationOp[]) => Promise<boolean>;
   onOpenFile: (path: string, startLine?: number, endLine?: number) => void;
@@ -227,13 +230,21 @@ export function WhiteboardCard({
   ];
 
   const effectiveZoom = Math.max(0.25, zoom);
+  const actionSize = Math.ceil(24 / Math.min(1, effectiveZoom));
   const overview = zoom < 0.7 && !editing && !isGroup;
+  const height = overview ? Math.min(node.h, 92) : expanded ? Math.max(800, node.h) : node.h;
+  const heightOverride = height === node.h ? null : height;
+  useLayoutEffect(() => {
+    onRenderedHeight(node.id, heightOverride);
+  }, [heightOverride, node.id, onRenderedHeight]);
+  useLayoutEffect(() => () => onRenderedHeight(node.id, null), [node.id, onRenderedHeight]);
 
   const openCardMenu = (location: MenuLocation) => {
         onSelect();
         openMenu(location, [
           { label: node.kind === "mermaid" ? "Edit diagram" : "Edit card", icon: Pencil, action: beginEdit },
           { label: "Focus card", icon: Maximize2, action: onFit },
+          ...(!isGroup ? [{ label: node.status ? "Cycle status" : "Set status", icon: Check, action: cycleStatus }] : []),
           { label: "Fit to content", icon: Maximize2, disabled: isGroup, action: () => void onMutate([{ op: "fit_node", id: node.id }]) },
           ...(planTask && onPlanTaskAction && (planTask.status === "blocked" || planTask.status === "failed" || planTask.status === "interrupted") ? [
             { label: "Retry plan task", icon: Pencil, action: () => onPlanTaskAction("retry", node.id) },
@@ -276,9 +287,10 @@ export function WhiteboardCard({
         left: node.x,
         top: node.y,
         width: node.w,
-        height: overview ? Math.min(node.h, 92) : expanded ? Math.max(800, node.h) : node.h,
+        height,
         zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
-      }}
+        "--card-action-size": `${actionSize}px`,
+      } as CSSProperties}
       className={`touch-context-row group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${recentlyAdded ? "motion-safe:animate-[mh-appear_160ms_ease-out]" : ""} ${colorMeta.border} ${
         isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
       } ${selected ? "ring-2 ring-brand/70 shadow-lg" : ""} ${
@@ -287,21 +299,21 @@ export function WhiteboardCard({
     >
       {/* Connector ports */}
       {portButtons.map((port) => (
-        <button
+        <Button variant="plain"
           key={port.side}
           type="button"
           aria-label={port.label}
-          title="Drag to connect"
+          tooltip="Drag to connect"
           onPointerDown={(e) => {
             e.stopPropagation();
             onStartConnect(port.side, e);
           }}
-          className={`sketchboard-port absolute z-30 grid place-items-center rounded-full transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 ${selected || connectingActive ? "opacity-100" : "pointer-fine:opacity-0"} ${port.posClass}`}
+          className={`sketchboard-port absolute z-30 grid place-items-center rounded-md transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100 ${selected || connectingActive ? "opacity-100" : "pointer-fine:opacity-0"} ${port.posClass}`}
           style={{ width: Math.max(18, 24 / effectiveZoom), height: Math.max(18, 24 / effectiveZoom) }}
         >
           <span className="pointer-events-none rounded-full border-2 border-panel bg-brand"
             style={{ width: 11 / effectiveZoom, height: 11 / effectiveZoom }} />
-        </button>
+        </Button>
       ))}
 
       {/* Card Header (Drag handle) */}
@@ -328,27 +340,27 @@ export function WhiteboardCard({
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void commitEdit(); }
               if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
             }}
-            className="min-w-0 flex-1 rounded border border-line-strong bg-panel px-1.5 py-0.5 text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
+            className="min-w-0 flex-1 rounded-md border border-line-strong bg-panel px-1.5 py-0.5 text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
           />
         ) : (
-          <h3 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink"
-            style={overview ? { fontSize: Math.min(29, 13 / effectiveZoom) } : undefined} title={node.title}>
+          <Tooltip asChild text={node.title}><h3 className="min-w-0 flex-1 line-clamp-2 break-words text-sm font-semibold text-ink"
+            style={overview ? { fontSize: Math.min(29, 13 / effectiveZoom) } : undefined} >
             {node.title}
-          </h3>
+          </h3></Tooltip>
         )}
 
         {isGroup && groupChildrenCount > 0 && (
-          <span className="rounded bg-panel/80 px-1.5 py-0.5 font-mono text-2xs text-ink-muted">
+          <span className="rounded-sm bg-panel/80 px-1.5 py-0.5 font-mono text-2xs text-ink-muted">
             {groupChildrenCount}
           </span>
         )}
 
-        {!isGroup && !overview && (
-          <button
+        {!isGroup && !overview && (node.status || planTask) && (
+          <Button variant="plain"
             type="button"
             onClick={cycleStatus}
-            title="Click to cycle status"
-            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-2xs font-medium ${
+            tooltip="Click to cycle status" aria-label="Click to cycle status"
+            className={`shrink-0 rounded-md border px-1.5 py-0.5 text-2xs font-medium ${
               node.status ? STATUS_META[node.status].badge : "text-ink-muted pointer-fine:opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             }`}
           >
@@ -356,42 +368,44 @@ export function WhiteboardCard({
               {planTask.status === "running" && <span aria-hidden="true" className="size-3 rounded-full border border-skill border-t-transparent motion-safe:animate-spin" />}
               {planTask.status === "pending" ? "Queued" : planTask.status}
             </span> : node.status ? STATUS_META[node.status].label : "Set status"}
-          </button>
+          </Button>
         )}
 
-        <span
-          title={node.author_kind === "agent" ? `Created by @${node.author_id}` : `Created by ${node.author_id}`}
-          className={overview ? "hidden" : "hidden items-center gap-0.5 rounded bg-panel/70 px-1 py-0.5 text-2xs text-ink-muted sm:inline-flex"}
+        <Tooltip asChild text={node.author_kind === "agent" ? `Created by @${node.author_id}` : `Created by ${node.author_id}`}><span
+
+          className={overview ? "hidden" : "hidden items-center gap-0.5 rounded-sm bg-panel/70 px-1 py-0.5 text-2xs text-ink-muted sm:inline-flex"}
         >
           {node.author_kind === "agent" ? <Bot className="h-2.5 w-2.5 text-brand-ink" /> : <User className="h-2.5 w-2.5" />}
-          {node.author_kind === "agent" ? `@${node.author_id}` : node.author_id}
-        </span>
+          <span className="sr-only">Created by {node.author_kind === "agent" ? "@" : ""}{node.author_id}</span>
+        </span></Tooltip>
 
         {/* Hover actions */}
-        <div className={overview ? "hidden" : `relative flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/card:opacity-100 ${selected || editing
-          ? "" : "max-w-0 overflow-hidden pointer-fine:opacity-0 group-focus-within/card:max-w-none group-focus-within/card:opacity-100 group-hover/card:max-w-none group-hover/card:overflow-visible"}`}>
+        <div className={overview ? "hidden" : `absolute bottom-full right-0 z-30 flex -translate-y-[calc(var(--card-action-size)/2+2px)] items-center gap-0.5 rounded-lg border border-line bg-panel p-0.5 shadow-md transition-opacity
+          before:absolute before:right-0 before:top-full before:h-[calc(var(--card-action-size)/2+2px)] before:w-4 before:content-['']
+          [&_button]:grid [&_button]:min-h-[var(--card-action-size)] [&_button]:min-w-[var(--card-action-size)] [&_button]:place-items-center ${selected || editing
+          ? "" : "pointer-events-none opacity-0 group-focus-within/card:pointer-events-auto group-focus-within/card:opacity-100 group-hover/card:pointer-events-auto group-hover/card:opacity-100"}`}>
           {node.kind === "mermaid" && !editing && (
-            <button
+            <Button variant="plain"
               type="button"
-              title={mermaidMode === "preview" ? "Edit Mermaid source" : "Show diagram preview"}
+              tooltip={mermaidMode === "preview" ? "Edit Mermaid source" : "Show diagram preview"} aria-label={mermaidMode === "preview" ? "Edit Mermaid source" : "Show diagram preview"}
               onClick={() => setMermaidMode((m) => (m === "preview" ? "source" : "preview"))}
-              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+              className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
             >
               <Code2 className="h-3 w-3" />
-            </button>
+            </Button>
           )}
-          <button
+          <Button variant="plain"
             type="button"
-            title={colorMenuOpen ? "Close color picker" : "Card color"}
+            tooltip={colorMenuOpen ? "Close color picker" : "Card color"} aria-label={colorMenuOpen ? "Close color picker" : "Card color"}
             onClick={() => setColorMenuOpen((open) => !open)}
-            className="rounded p-1 hover:bg-hover"
+            className="rounded-md p-1 hover:bg-hover"
           >
             <span className={`block h-2.5 w-2.5 rounded-full ${colorMeta.dot}`} />
-          </button>
+          </Button>
           {colorMenuOpen && (
-            <div className="absolute right-0 top-full z-30 mt-1 flex items-center gap-1 rounded-menu border border-line bg-panel p-1.5 shadow-lg">
+            <div className="absolute bottom-full right-0 z-30 flex items-center gap-1 rounded-menu border border-line bg-panel p-1.5 shadow-lg">
               {COLOR_KEYS.map((key) => (
-                <button
+                <Button variant="plain"
                   key={key}
                   type="button"
                   aria-label={`Color ${key}`}
@@ -399,56 +413,56 @@ export function WhiteboardCard({
                     setColorMenuOpen(false);
                     void onMutate([{ op: "update_node", id: node.id, color: key === "default" ? null : key }]);
                   }}
-                  className={`h-4 w-4 rounded-full border border-line ${COLOR_STYLES[key].dot} hover:scale-110`}
+                  className={`h-4 w-4 rounded-md border border-line ${COLOR_STYLES[key].dot} hover:scale-110`}
                 />
               ))}
             </div>
           )}
-          <button
+          <Button variant="plain"
             type="button"
-            title={node.locked ? "Protected from agent edits (click to unlock)" : "Agents can edit (click to lock)"}
+            tooltip={node.locked ? "Protected from agent edits (click to unlock)" : "Agents can edit (click to lock)"} aria-label={node.locked ? "Protected from agent edits (click to unlock)" : "Agents can edit (click to lock)"}
             onClick={() => void onMutate([{ op: "update_node", id: node.id, locked: !node.locked }])}
-            className={`rounded p-1 hover:bg-hover ${node.locked ? "text-warn" : "text-ink-muted"}`}
+            className={`rounded-md p-1 hover:bg-hover ${node.locked ? "text-warn" : "text-ink-muted"}`}
           >
             {node.locked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-          </button>
+          </Button>
           {!editing && (
-            <button
+            <Button variant="plain"
               type="button"
-              title="Edit card"
+              tooltip="Edit card" aria-label="Edit card"
               onClick={beginEdit}
-              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-ink"
+              className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-ink"
             >
               <Pencil className="h-3 w-3" />
-            </button>
+            </Button>
           )}
-          <button
+          <Button variant="plain"
             type="button"
-              title="Quote card in chat"
+              tooltip="Quote card in chat" aria-label="Quote card in chat"
             onClick={() => onDiscussInChat(node)}
-            className="rounded p-1 text-ink-muted hover:bg-hover hover:text-brand-ink"
+            className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-brand-ink"
           >
             <MessageSquareQuote className="h-3 w-3" />
-          </button>
+          </Button>
           {canPromoteToFact && !isGroup && (
-            <button
+            <Button variant="plain"
               type="button"
-              title="Promote to Project Memory fact"
+              tooltip="Promote to Project memory fact" aria-label="Promote to Project memory fact"
               onClick={() => onPromoteToFact(node)}
-              className="rounded p-1 text-ink-muted hover:bg-hover hover:text-pos"
+              className="rounded-md p-1 text-ink-muted hover:bg-hover hover:text-pos"
             >
               <Brain className="h-3 w-3" />
-            </button>
+            </Button>
           )}
-          <button
+          <Button variant="plain"
             type="button"
             aria-label={`Delete ${node.title}`}
-            title="Delete card"
+            tooltip="Delete card"
             onClick={() => void onMutate([{ op: "delete_node", id: node.id }])}
-            className="rounded p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
+            className="rounded-md p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
           >
             <Trash2 className="h-3 w-3" />
-          </button>
+          </Button>
         </div>
       </header>
 
@@ -468,28 +482,28 @@ export function WhiteboardCard({
                   placeholder="path/to/file.rs"
                   value={draftPath}
                   onChange={(e) => setDraftPath(e.target.value)}
-                  className="col-span-6 rounded border border-line bg-inset px-2 py-1 font-mono text-xs text-ink"
+                  className="col-span-6 rounded-md border border-line bg-inset px-2 py-1 font-mono text-xs text-ink"
                 />
                 <input
                   type="text"
                   placeholder="Start"
                   value={draftStartLine}
                   onChange={(e) => setDraftStartLine(e.target.value)}
-                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
+                  className="col-span-2 rounded-md border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
                 />
                 <input
                   type="text"
                   placeholder="End"
                   value={draftEndLine}
                   onChange={(e) => setDraftEndLine(e.target.value)}
-                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
+                  className="col-span-2 rounded-md border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
                 />
                 <input
                   type="text"
                   placeholder="Symbol"
                   value={draftSymbol}
                   onChange={(e) => setDraftSymbol(e.target.value)}
-                  className="col-span-2 rounded border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
+                  className="col-span-2 rounded-md border border-line bg-inset px-1.5 py-1 font-mono text-xs text-ink"
                 />
               </div>
             )}
@@ -502,23 +516,23 @@ export function WhiteboardCard({
                 if (e.key === "Escape") { e.preventDefault(); setEditing(false); }
               }}
               placeholder="Write notes in Markdown…"
-              className="min-h-16 flex-1 resize-none rounded-lg border border-line bg-inset p-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
+              className="min-h-16 flex-1 resize-none rounded-md border border-line bg-inset p-2 text-xs text-ink focus:outline-none focus:ring-1 focus:ring-brand"
             />
             <div className="flex items-center justify-end gap-1.5">
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={() => setEditing(false)}
                 className="inline-flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-ink-muted hover:bg-hover"
               >
                 <X className="h-3 w-3" /> Cancel
-              </button>
-              <button
+              </Button>
+              <Button variant="plain"
                 type="button"
                 onClick={() => void commitEdit()}
-                className="inline-flex items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-white hover:bg-brand-hover"
+                className="inline-flex items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-on-brand hover:bg-brand-hover"
               >
                 <Check className="h-3 w-3" /> Save
-              </button>
+              </Button>
             </div>
           </div>
         ) : node.kind === "group" ? (
@@ -527,13 +541,13 @@ export function WhiteboardCard({
           mermaidMode === "source" ? (
             <div className="flex h-full flex-col gap-1.5">
               <pre className="flex-1 overflow-auto rounded-lg bg-inset p-2 font-mono text-xs text-ink-soft">{node.body}</pre>
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={beginEdit}
-                className="self-end rounded border border-line px-2 py-0.5 text-xs text-ink-soft hover:bg-hover"
+                className="self-end rounded-md border border-line px-2 py-0.5 text-xs text-ink-soft hover:bg-hover"
               >
                 Edit diagram
-              </button>
+              </Button>
             </div>
           ) : (
             <MermaidDiagram code={node.body} onOpenSource={beginEdit} className="min-h-[120px]" />
@@ -542,11 +556,11 @@ export function WhiteboardCard({
           <div className="space-y-2">
             {node.code_ref ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                <button
+                <Button variant="plain"
                   type="button"
                   disabled={!sessionId}
                   onClick={() => onOpenFile(node.code_ref!.path, node.code_ref!.start_line ?? undefined, node.code_ref!.end_line ?? undefined)}
-                  title={sessionId ? `Open ${node.code_ref.path}` : "Open a session to preview workspace files"}
+                  tooltip={sessionId ? `Open ${node.code_ref.path}` : "Open a session to preview workspace files"} aria-label={sessionId ? `Open ${node.code_ref.path}` : "Open a session to preview workspace files"}
                   className="inline-flex max-w-full items-center gap-1 rounded-md border border-brand/30 bg-brand-soft px-2 py-1 font-mono text-xs text-brand-ink hover:brightness-110 disabled:opacity-60"
                 >
                   <FileCode2 className="h-3 w-3 shrink-0" />
@@ -555,17 +569,17 @@ export function WhiteboardCard({
                     {node.code_ref.start_line ? `:${node.code_ref.start_line}${node.code_ref.end_line && node.code_ref.end_line > node.code_ref.start_line ? `-${node.code_ref.end_line}` : ""}` : ""}
                   </span>
                   {sessionId && <ExternalLink className="h-2.5 w-2.5 shrink-0" />}
-                </button>
+                </Button>
                 {node.code_ref.symbol && (
-                  <span className="rounded bg-elevated px-1.5 py-0.5 font-mono text-2xs text-ink-soft">
+                  <span className="rounded-sm bg-elevated px-1.5 py-0.5 font-mono text-2xs text-ink-soft">
                     {node.code_ref.symbol}
                   </span>
                 )}
               </div>
             ) : (
-              <button type="button" onClick={beginEdit} className="text-xs text-brand-ink hover:underline">
+              <Button variant="plain" type="button" onClick={beginEdit} className="text-xs text-brand-ink hover:underline">
                 + Attach workspace file path
-              </button>
+              </Button>
             )}
             {node.body && <MarkdownBlock content={node.body} sessionId={sessionId} />}
           </div>
@@ -584,7 +598,7 @@ export function WhiteboardCard({
             )}
             <ul className="space-y-1">
               {checklist.map((item) => (
-                <li key={item.id} className="group/item flex items-start gap-1.5 rounded px-1 py-0.5 hover:bg-hover/40">
+                <li key={item.id} className="group/item flex items-start gap-1.5 rounded-sm px-1 py-0.5 hover:bg-hover/40">
                   <Checkbox
                     checked={item.done}
                     ariaLabel={`Toggle ${item.text}`}
@@ -595,18 +609,19 @@ export function WhiteboardCard({
                     {item.text}
                   </span>
                   {item.assignee && (
-                    <span className="shrink-0 rounded bg-brand-soft px-1 py-0.5 text-2xs text-brand-ink">
+                    <span className="shrink-0 rounded-sm bg-brand-soft px-1 py-0.5 text-2xs text-brand-ink">
                       @{item.assignee}
                     </span>
                   )}
-                  <button
+                  <Button variant="plain"
                     type="button"
                     aria-label={`Remove ${item.text}`}
                     onClick={() => removeChecklistItem(item.id)}
-                    className="shrink-0 rounded p-0.5 text-ink-muted pointer-fine:opacity-0 group-hover/item:opacity-100 hover:text-neg"
+                    className="grid size-6 shrink-0 place-items-center text-ink-muted pointer-fine:opacity-0 group-hover/item:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-neg"
+                    style={{ width: actionSize, height: actionSize }}
                   >
                     <X className="h-2.5 w-2.5" />
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -622,7 +637,7 @@ export function WhiteboardCard({
                 placeholder="Add task…"
                 value={newTaskText}
                 onChange={(e) => setNewTaskText(e.target.value)}
-                className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                className="min-w-0 flex-1 rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
               />
               {members.length > 0 && (
                 <div className="w-24 shrink-0">
@@ -638,13 +653,13 @@ export function WhiteboardCard({
                   />
                 </div>
               )}
-              <button
+              <Button variant="plain"
                 type="submit"
                 aria-label="Add checklist item"
-                className="rounded border border-line bg-elevated p-1 text-ink-soft hover:bg-hover hover:text-ink"
+                className="rounded-md border border-line bg-elevated p-1 text-ink-soft hover:bg-hover hover:text-ink"
               >
                 <Plus className="h-3 w-3" />
-              </button>
+              </Button>
             </form>
           </div>
         ) : (
@@ -652,13 +667,13 @@ export function WhiteboardCard({
             {node.body.trim() ? (
               <MarkdownBlock content={node.body} sessionId={sessionId} />
             ) : (
-              <button
+              <Button variant="plain"
                 type="button"
                 onClick={beginEdit}
                 className="text-left text-xs italic text-ink-muted hover:text-ink-soft"
               >
                 Double-click to write notes…
-              </button>
+              </Button>
             )}
           </div>
         )}
@@ -673,14 +688,14 @@ export function WhiteboardCard({
       {!isGroup && !overview && (
         <footer className="shrink-0 border-t border-line/70 px-2.5 py-1 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <button
+            <Button variant="plain"
               type="button"
               onClick={() => setAnnotationsOpen((o) => !o)}
               className="inline-flex items-center gap-1 text-2xs font-medium text-ink-muted hover:text-ink"
             >
               <MessageSquarePlus className="h-3 w-3" />
               {annotations.length > 0 ? `${annotations.length} note${annotations.length === 1 ? "" : "s"}` : "Add note"}
-            </button>
+            </Button>
           </div>
           {annotationsOpen && (
             <div className="mt-1.5 max-h-32 space-y-1 overflow-auto" data-wb-scrollable="true">
@@ -704,14 +719,14 @@ export function WhiteboardCard({
                   placeholder="Add quick annotation…"
                   value={newAnnotation}
                   onChange={(e) => setNewAnnotation(e.target.value)}
-                  className="min-w-0 flex-1 rounded border border-line bg-inset px-1.5 py-0.5 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
+                  className="min-w-0 flex-1 rounded-md border border-line bg-inset px-1.5 py-0.5 text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:ring-1 focus:ring-brand"
                 />
-                <button
+                <Button variant="plain"
                   type="submit"
-                  className="rounded bg-elevated px-1.5 py-0.5 text-2xs text-ink-soft hover:bg-hover hover:text-ink"
+                  className="rounded-md bg-elevated px-1.5 py-0.5 text-2xs text-ink-soft hover:bg-hover hover:text-ink"
                 >
                   Post
-                </button>
+                </Button>
               </form>
             </div>
           )}
@@ -719,9 +734,9 @@ export function WhiteboardCard({
       )}
 
       {/* Resize Handle */}
-      <div
+      <Tooltip asChild text="Drag to resize"><div
         role="presentation"
-        title="Drag to resize"
+
         onPointerDown={(e) => {
           e.stopPropagation();
           onStartResize(e);
@@ -732,7 +747,7 @@ export function WhiteboardCard({
         <svg viewBox="0 0 12 12" className="h-full w-full text-ink-muted">
           <path d="M10 2L2 10M10 6L6 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
-      </div>
+      </div></Tooltip>
       {editing && node.kind === "mermaid" && (
         <MermaidEditor title={draftTitle} source={draftBody} onTitle={setDraftTitle} onSource={setDraftBody}
           onSave={commitEdit} onClose={() => setEditing(false)} />

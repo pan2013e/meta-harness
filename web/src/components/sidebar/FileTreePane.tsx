@@ -1,3 +1,4 @@
+import { Tooltip } from "../common/Tooltip";
 import { useEffect, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, GitBranch, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { api, projectFileUrl, sessionFileUrl, type WorkspaceFileEntry, type WorkspaceTreeOperation } from "../../api/client";
@@ -202,7 +203,7 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
       )}
       {contextMenu}
       {action && <ModalDialog label={action.operation === "delete" ? "Delete workspace entry" : "Name workspace entry"}
-        className="max-w-sm rounded-xl border border-line bg-panel" onClose={() => setAction(null)}>
+        className="max-w-sm border border-line bg-panel" onClose={() => setAction(null)}>
         <form className="space-y-3 p-4" onSubmit={(event) => { event.preventDefault(); void mutate(); }}>
           {action.operation === "delete" ? (
             <p className="break-words text-sm">Delete {action.directory ? "the empty folder" : "the file"} “{action.path}”?</p>
@@ -242,7 +243,7 @@ function FileRow({ path, expanded, onOpen, onMenu, children }: {
   return (
     <div className="flex min-w-0 items-center gap-1">
       <Button {...press} variant="ghost" size="sm" onClick={onOpen} onContextMenu={handleMenu}
-        title={path} aria-expanded={expanded}
+        tooltip={path} aria-expanded={expanded}
         className="touch-context-row min-w-0 flex-1 justify-start gap-1 px-1.5 text-left">
         {children}
       </Button>
@@ -311,13 +312,13 @@ function Directory({ target, path, revision, onOpen, onMenu }: {
               )}
               <span className="flex-1 truncate">{entry.name}</span>
               {entry.git_status && (
-                <span
-                  className={`shrink-0 rounded px-1 font-mono text-2xs font-medium ${gitStatusTone(entry.git_status)}`}
-                  title="Git status"
+                <Tooltip asChild text="Git status"><span
+                  className={`shrink-0 rounded-sm px-1 font-mono text-2xs font-medium ${gitStatusTone(entry.git_status)}`}
+
                   aria-label={`Git status ${entry.git_status}`}
                 >
                   {entry.git_status}
-                </span>
+                </span></Tooltip>
               )}
             </FileRow>
             {open && <Directory target={target} path={entry.path} revision={revision} onOpen={onOpen} onMenu={onMenu} />}

@@ -156,7 +156,7 @@ When changing an area in an oversized module, first extract the affected area in
 
 ### Offline Deterministic Integration Testing
 - Use the deterministic mock in `crates/mh-acp/src/mock_agent.rs`. ACP tests launch `mock-acp-agent`. Server end-to-end tests use `mh-test-fixture` for mock ACP, MCP bridge, and offline SSH subprocesses, with manual quotas. The fixture is excluded from release packages.
-- Run the Playwright suite with `npm --prefix web run test:e2e` after building the web assets and `mh-test-fixture`. Keep browser tests isolated from live accounts. CI runs desktop Chromium, Firefox, and WebKit and the Android and iPhone profiles on each runner.
+- Run the Playwright suite with `npm --prefix web run test:e2e` after building the web assets and `mh-test-fixture`. Keep browser tests isolated from live accounts. CI uses two workers per runner and shards general tests across Linux, Windows, and macOS. Tag tests that depend on the host platform with `@platform` to run them in every OS job. The suite covers desktop Chromium, Firefox, and WebKit and the Android and iPhone profiles.
 
 ### Versions and releases
 

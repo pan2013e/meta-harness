@@ -18,10 +18,10 @@ test("opens a workspace file from chat in a sandboxed preview tab", async ({ pag
   await expect(previewLink).toBeVisible();
 });
 
-test("pins a Project Memory fact and finds it after reopening", async ({ page, workspace, hasTouch }) => {
+test("pins a Project memory fact and finds it after reopening", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   await clickWorkspaceAction(page, "Memory", hasTouch);
-  const memory = page.getByRole("dialog", { name: "Project Memory", exact: true });
+  const memory = page.getByRole("dialog", { name: "Project memory", exact: true });
   const summary = "Keep the bibliography manifest under docs/references.json.";
   await memory.getByRole("textbox", { name: "New project fact" }).fill(summary);
   await memory.getByRole("button", { name: "Pin", exact: true }).click();
@@ -47,7 +47,7 @@ test("keeps side chat replies separate and reopens the read-only chat", async ({
   await sendChatMessage(side, '[MOCK:REPLY text="The reply belongs to this side chat"]', hasTouch);
   const reply = page.getByText("The reply belongs to this side chat", { exact: true });
   await expect(reply).toBeVisible({ timeout: 15_000 });
-  const modelButton = side.getByRole("button", { name: "Model and reasoning effort" });
+  const modelButton = side.getByRole("button", { name: /, model and reasoning effort$/ });
   await expect(modelButton).toHaveAttribute("data-agent", "codex");
   // The server can briefly reject a switch while the completed reply's turn
   // releases its session reservation.
@@ -120,7 +120,9 @@ test("searches the transcript and downloads a file attachment from its chat", as
   const editor = page.getByRole("textbox", { name: "Message group chat" });
   const accepted = await editor.evaluate((element) => {
     const transfer = new DataTransfer();
-    transfer.items.add(new File(["File only request"], "drop-only.txt", { type: "text/plain" }));
+    for (let index = 1; index <= 12; index++) {
+      transfer.items.add(new File(["File only request"], `drop-only-${index}.txt`, { type: "text/plain" }));
+    }
     const accepted = !element.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: transfer }));
     element.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
     return accepted;
@@ -130,8 +132,11 @@ test("searches the transcript and downloads a file attachment from its chat", as
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const response = await submitted;
   expect(response.ok()).toBe(true);
-  expect(response.request().postDataJSON()).toMatchObject({ content: "", attachments: [{ filename: "drop-only.txt" }] });
-  await expect(page.getByRole("link", { name: "drop-only.txt" })).toBeVisible();
+  expect(response.request().postDataJSON()).toMatchObject({
+    content: "",
+    attachments: Array.from({ length: 12 }, (_, index) => ({ filename: `drop-only-${index + 1}.txt` })),
+  });
+  await expect(page.getByRole("link", { name: "drop-only-12.txt", exact: true })).toBeVisible();
 });
 
 test("checkpoints a workspace edit and reviews the selected file", async ({ page, request, workspace, hasTouch }) => {
@@ -180,7 +185,7 @@ test("checkpoints a workspace edit and reviews the selected file", async ({ page
 });
 
 
-test("opens workspace files from the tree and checkpoints an edit from Quick Open", async ({ page, request, workspace, hasTouch }) => {
+test("opens workspace files from the tree and checkpoints an edit from Quick open", async ({ page, request, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
   const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
@@ -194,7 +199,7 @@ test("opens workspace files from the tree and checkpoints an edit from Quick Ope
   if (!hasTouch) {
     await tabs.getByRole("button", { name: workspace.title, exact: true }).click();
     await page.keyboard.press("Control+p");
-    const quickOpen = page.getByRole("dialog", { name: "Quick Open" });
+    const quickOpen = page.getByRole("dialog", { name: "Quick open" });
     await quickOpen.getByRole("searchbox", { name: "Find workspace files" }).fill("preview.html");
     await quickOpen.getByRole("button", { name: "preview.html", exact: true }).click();
     await page.getByRole("button", { name: "Edit file" }).click();

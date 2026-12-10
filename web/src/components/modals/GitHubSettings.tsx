@@ -194,7 +194,7 @@ export function GitHubSettings() {
             <div className="flex flex-wrap items-center gap-1.5">
               <h3 className="settings-heading">GitHub CLI account</h3>
               {statusBadge && (
-                <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${statusBadge.cls}`}>
+                <span className={`inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium ${statusBadge.cls}`}>
                   {statusBadge.label}
                 </span>
               )}
@@ -258,7 +258,7 @@ export function GitHubSettings() {
                   <button
                     type="button"
                     aria-label={`Copy ${command}`}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
+                    className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-ink-muted transition-colors hover:bg-hover hover:text-ink"
                     onClick={() => void copyPlainText(command).then(() => setNotice("Command copied.")).catch(() => setError("Could not copy the command."))}
                   >
                     <Copy className="h-3 w-3" aria-hidden="true" />
@@ -310,7 +310,7 @@ export function GitHubSettings() {
               aria-describedby={scope}
               disabled={locked || !settings?.agents.available || settings.agents.revocation_pending || (!connected && !agentAccessEnabled)}
               onClick={() => { setNotice(""); setConfirmation(agentAccessEnabled ? "disable" : "enable"); }}
-              className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+              className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-md transition-colors disabled:opacity-45 ${
                 agentAccessEnabled ? "bg-brand hover:bg-brand-hover" : "bg-line-strong hover:bg-ink-muted/60"
               }`}
             >
@@ -341,7 +341,7 @@ export function GitHubSettings() {
       </div>
     </section>
 
-    <AdvancedSettings section="github" count={1} reveal={confirmation === "setup"}>
+    <AdvancedSettings reveal={confirmation === "setup"}>
       <div>
         <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3">
           <div className="min-w-0 flex-1 space-y-0.5">

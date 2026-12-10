@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
-import type { AdapterModelCatalog, BackgroundTaskSettings as Settings, UtilityModelRule } from "../../types/api";
+import type { AdapterModelCatalog, AdapterConfig, BackgroundTaskSettings as Settings, UtilityModelRule } from "../../types/api";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { Button } from "../common/Button";
 import { Select, Switch } from "../common/FormControls";
 import { LoadingRows } from "../common/LoadingRows";
-import { HelpBubble } from "../common/HelpBubble";
+import { SettingRow } from "../common/SettingRow";
 
 const tasks = [
   ["titles", "Session titles", "Names new sessions from the first message.", "low"],
@@ -26,7 +26,7 @@ function familyModel(catalog: AdapterModelCatalog, adapter: string) {
     .sort((a, b) => b.value.localeCompare(a.value, undefined, { numeric: true }))[0]?.label;
 }
 
-export function BackgroundTaskSettings({ catalogs }: { catalogs: Record<string, AdapterModelCatalog> }) {
+export function BackgroundTaskSettings({ catalogs, adapters }: { catalogs: Record<string, AdapterModelCatalog>; adapters: Record<string, AdapterConfig> }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -45,10 +45,6 @@ export function BackgroundTaskSettings({ catalogs }: { catalogs: Record<string, 
   const update = (task: typeof tasks[number][0], rule: UtilityModelRule) => {
     if (settings && !busy) void save({ ...settings, utility_models: { ...settings.utility_models, [task]: rule } });
   };
-  const changed = tasks.filter(([id, , , effort]) => {
-    const rule = settings?.utility_models[id];
-    return rule && (rule.model !== "auto" || rule.effort !== effort || Object.keys(rule.overrides).length);
-  }).length;
   const efforts = [...new Map(Object.values(catalogs).flatMap(catalog => catalog.efforts).map(effort => [effort.value, effort])).values()];
   const allModels = [...new Map(Object.values(catalogs).flatMap(catalog => catalog.models).map(model => [model.value, model])).values()];
   return <section className="settings-card space-y-3" aria-label="Background tasks">
@@ -57,35 +53,57 @@ export function BackgroundTaskSettings({ catalogs }: { catalogs: Record<string, 
     {error && <p role="alert">Background settings unavailable. <Button size="sm" onClick={() => { setError(false); setAttempt(value => value + 1); }}>Retry</Button></p>}
     {!settings && !error && <LoadingRows label="Loading background settings" rows={1} />}
     {settings && <>
-      <div className="flex items-center justify-between gap-2"><span>Save project memory automatically</span>
-        <Switch ariaLabel="Save project memory automatically" disabled={busy} checked={settings.automatic_memory}
-          onChange={automatic_memory => void save({ ...settings, automatic_memory })} /></div>
-      <AdvancedSettings section="background-tasks" count={tasks.length} changed={changed}
-        reset={changed ? () => void save({ ...settings, utility_models: { titles: defaults("low"), memory_curation: defaults("low"), routing: defaults("high") } }) : undefined}>
+      <SettingRow label="Save project memory automatically" htmlFor="background-memory"
+        description="Save useful outcomes from completed project work.">
+        <Switch id="background-memory" disabled={busy} checked={settings.automatic_memory}
+          onChange={automatic_memory => void save({ ...settings, automatic_memory })} />
+      </SettingRow>
+      <div className="divide-y divide-line border-t border-line">
         {tasks.map(([id, label, help, defaultEffort]) => {
           const rule = settings.utility_models[id];
-          return <div key={id} className="space-y-2 border-b border-line pb-3">
-            <div className="grid gap-2 sm:grid-cols-[1fr_1fr_auto] sm:items-center">
-              <div><p>{label}</p><p className="text-xs text-ink-muted">{help}</p></div>
-              <div className="grid min-w-0 grid-cols-2 gap-2">
-                <Select ariaLabel={`${label} model`} disabled={busy} value={rule.model} options={[...modelModes, ...allModels]} onChange={model => update(id, { ...rule, model })} />
-                <Select ariaLabel={`${label} effort`} disabled={busy || !efforts.length} value={rule.effort}
-                  options={efforts.length ? efforts : [{ value: rule.effort, label: "Harness controlled" }]} onChange={effort => update(id, { ...rule, effort })} />
+          const changed = rule.model !== "auto" || rule.effort !== defaultEffort || Object.keys(rule.overrides).length > 0;
+          const effortOptions = efforts.some(choice => choice.value === rule.effort)
+            ? efforts
+            : [{ value: rule.effort, label: efforts.length ? rule.effort : "Harness controlled" }, ...efforts];
+          return <div key={id} className="py-3">
+            <SettingRow label={label} description={help} stacked>
+              <div className="@container">
+                <div className="grid min-w-0 gap-2 @sm:grid-cols-[minmax(0,1fr)_minmax(7rem,auto)]">
+                  <Select ariaLabel={`${label} model`} disabled={busy} value={rule.model}
+                    options={[...modelModes, ...allModels]} onChange={model => update(id, { ...rule, model })} />
+                  <Select ariaLabel={`${label} effort`} disabled={busy || !efforts.length} value={rule.effort}
+                    options={effortOptions} onChange={effort => update(id, { ...rule, effort })} />
+                </div>
               </div>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => update(id, defaults(defaultEffort))}>Reset</Button>
-            </div>
-            <AdvancedSettings section={`utility.${id}`} label="Per-harness models" count={Object.keys(catalogs).length}>
-              {Object.entries(catalogs).map(([adapter, catalog]) => <div className="grid gap-1 sm:grid-cols-2 sm:items-center" key={adapter}>
-                <span>{adapter} <HelpBubble topic={`${label} on ${adapter}`}>This choice overrides the task model for this harness.</HelpBubble></span>
-                <Select ariaLabel={`${label} model for ${adapter}`} value={rule.overrides[adapter] ?? "inherit"} disabled={busy}
-                  options={[{ value: "inherit", label: "Use task setting" }, ...modelModes.map(mode => mode.value === "auto"
-                    ? { ...mode, label: familyModel(catalog, adapter) ?? "Auto · using harness default" } : mode), ...catalog.models]}
-                  onChange={value => { const overrides = { ...rule.overrides }; if (value === "inherit") delete overrides[adapter]; else overrides[adapter] = value; update(id, { ...rule, overrides }); }} />
-              </div>)}
-            </AdvancedSettings>
+              {changed && <Button size="sm" variant="ghost" className="mt-2" disabled={busy}
+                aria-label={`Reset ${label.toLowerCase()} to defaults`} onClick={() => update(id, defaults(defaultEffort))}>Reset</Button>}
+            </SettingRow>
           </div>;
         })}
-      </AdvancedSettings>
+      </div>
+      {Object.keys(catalogs).length > 0 && <AdvancedSettings label="Per-harness models">
+        {tasks.map(([id, label]) => {
+          const rule = settings.utility_models[id];
+          return <fieldset key={id} className="space-y-2 border-b border-line pb-3 last:border-b-0 last:pb-0">
+            <legend className="mb-2 text-sm font-semibold text-ink">{label}</legend>
+            {Object.entries(catalogs).map(([adapter, catalog]) => {
+              const name = adapters[adapter]?.display_name ?? adapter;
+              const controlId = `background-${id}-${adapter}`;
+              return <SettingRow key={adapter} label={name} htmlFor={controlId} stacked>
+                <Select id={controlId} ariaLabel={`${label} model for ${name}`} value={rule.overrides[adapter] ?? "inherit"} disabled={busy}
+                  options={[{ value: "inherit", label: "Use task setting" }, ...modelModes.map(mode => mode.value === "auto"
+                    ? { ...mode, label: familyModel(catalog, adapter) ?? "Auto · using harness default" } : mode), ...catalog.models]}
+                  onChange={value => {
+                    const overrides = { ...rule.overrides };
+                    if (value === "inherit") delete overrides[adapter];
+                    else overrides[adapter] = value;
+                    update(id, { ...rule, overrides });
+                  }} />
+              </SettingRow>;
+            })}
+          </fieldset>;
+        })}
+      </AdvancedSettings>}
     </>}
   </section>;
 }

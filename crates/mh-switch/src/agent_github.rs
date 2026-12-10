@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use mh_acp::{AgentGitHubGrant, FsIsolationPolicy};
+use mh_acp::{AgentGitHubGrant, FsIsolationPolicy, SharedToolCache};
 use mh_core::{EffectiveAccessScope, scoped_file};
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -135,26 +135,42 @@ impl SwitchEngine {
         purpose: &TurnPurpose,
         access: &EffectiveAccessScope,
     ) -> Result<(), SwitchError> {
-        let Some(policy) = policy.filter(|policy| {
-            !policy.read_only_workspace && !mh_acp::ssh_worktrees::is_remote(&policy.workspace_root)
-        }) else {
+        let Some(policy) =
+            policy.filter(|policy| !mh_acp::ssh_worktrees::is_remote(&policy.workspace_root))
+        else {
             return Ok(());
         };
-        if !matches!(
-            purpose,
-            TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage
-        ) {
+        let write_tools = !policy.read_only_workspace
+            && matches!(
+                purpose,
+                TurnPurpose::Normal | TurnPurpose::AgentDispatch | TurnPurpose::OrchestratorTriage
+            );
+        let project = self
+            .store
+            .get_session(session)
+            .ok()
+            .and_then(|chat| chat.project_id)
+            .and_then(|id| self.store.get_project(&id).ok())
+            .filter(|project| project.kind == mh_core::ProjectKind::Local);
+        let settings = project.as_ref().map(|project| project.cache_settings);
+        let project_cache = match settings.map(|settings| settings.scope) {
+            Some(mh_core::CacheScope::Project) => project.map(|project| project.id),
+            Some(mh_core::CacheScope::Global) => Some("global".into()),
+            _ => None,
+        };
+        if !write_tools && project_cache.is_none() {
             return Ok(());
         }
         let data = self.app_paths.data_dir.clone();
+        let _cache_mutation = Arc::clone(&self.agent_github.mutation).lock_owned().await;
         let namespace = self.agent_github.cache_epoch;
         let lease = Arc::clone(&self.agent_github.cache_lease);
-        let generation = (!access.has_restrictions())
+        let generation = (write_tools && !access.has_restrictions())
             .then(|| self.supervisor.agent_github_generation())
             .flatten();
         let session = session.to_owned();
         let member = member.to_owned();
-        let (github, cache) = tokio::task::spawn_blocking(move || {
+        let (github, cache, shared) = tokio::task::spawn_blocking(move || {
             let data = mh_core::normalize_for_create(&data)?;
             let github = generation
                 .and_then(|generation| AgentGitHubGrant::for_container_home(generation, &data));
@@ -179,20 +195,235 @@ impl SwitchEngine {
                     *lease = Some(lock);
                 }
             }
-            let group = github.as_ref().map_or_else(
+            let mut group = github.as_ref().map_or_else(
                 || "standard".into(),
                 |grant| format!("github-{}", grant.generation),
             );
+            if let Some(key) = &project_cache {
+                if !valid(key) {
+                    return Err(io::Error::other("Invalid project cache scope"));
+                }
+                group = format!("{group}-shared-{key}");
+                if settings.is_some_and(|settings| settings.allow_unverified) {
+                    group.push_str("-opt-in");
+                }
+            }
             let cache = instance.join(session).join(member).join(group);
-            scoped_file::create_dir_all(&cache.join("cargo"))?;
-            scoped_file::create_dir_all(&cache.join("npm"))?;
-            Ok::<_, io::Error>((github, cache))
+            let shared_lock = project_cache
+                .as_ref()
+                .map(|_| mh_core::dependency_cache::open_shared_cache_lock(&data))
+                .transpose()?;
+            if let Some(lock) = &shared_lock {
+                lock.try_lock_shared().map_err(io::Error::from)?;
+            }
+            let shared = project_cache
+                .map(|key| {
+                    if !valid(&key) {
+                        return Err(io::Error::other("Invalid shared cache project ID"));
+                    }
+                    let dir = data.join("worker-caches/shared").join(&key);
+                    scoped_file::create_dir_all(&dir)?;
+                    let last_used = data.join("worker-caches/last-used");
+                    scoped_file::create_dir_all(&last_used)?;
+                    scoped_file::open_private_lock_file(&last_used.join(&key))?
+                        .set_modified(std::time::SystemTime::now())?;
+                    for name in ["registry", "git"] {
+                        scoped_file::create_dir_all(&dir.join("cargo").join(name))?;
+                    }
+                    let settings = settings.unwrap_or_default();
+                    if write_tools && settings.compiled_outputs {
+                        for directory in mh_core::dependency_cache::COMPILED_CACHE_DIRS {
+                            scoped_file::create_dir_all(&dir.join(directory))?;
+                        }
+                    }
+                    for entry in mh_core::dependency_cache::DEPENDENCY_CACHES {
+                        if !entry.lockfiles.is_empty() || settings.allow_unverified {
+                            scoped_file::create_dir_all(&dir.join(entry.directory))?;
+                        }
+                    }
+                    if settings.allow_unverified {
+                        for directory in mh_core::dependency_cache::UNVERIFIED_JVM_CACHE_DIRS {
+                            scoped_file::create_dir_all(&dir.join(directory))?;
+                        }
+                    }
+                    Ok::<_, io::Error>(SharedToolCache {
+                        root: dir,
+                        unverified: settings.allow_unverified,
+                        compiled: write_tools && settings.compiled_outputs,
+                    })
+                })
+                .transpose()?;
+            let cache = write_tools.then_some(cache);
+            if let Some(cache) = &cache {
+                scoped_file::create_dir_all(&cache.join("cargo"))?;
+                scoped_file::create_dir_all(&cache.join("npm"))?;
+                if shared.as_ref().is_some_and(|shared| shared.compiled) {
+                    scoped_file::create_dir_all(&cache.join("sccache"))?;
+                }
+                #[cfg(unix)]
+                if let Some(shared) = &shared {
+                    mh_core::dependency_cache::connect_cargo_cache(
+                        &cache.join("cargo"),
+                        &shared.root.join("cargo"),
+                    )?;
+                    if shared.unverified {
+                        mh_core::dependency_cache::connect_jvm_cache(cache, &shared.root)?;
+                    }
+                }
+            }
+            Ok::<_, io::Error>((github, cache, shared))
         })
         .await
         .map_err(io::Error::other)??;
         policy.github = github;
-        policy.tool_cache = Some(cache);
+        policy.tool_cache = cache;
+        policy.shared_tool_cache = shared;
         Ok(())
+    }
+
+    pub async fn remove_session_tool_cache(&self, session: &str) -> Result<(), SwitchError> {
+        if session.is_empty()
+            || !session
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+            || self.supervisor.session_has_worker_scope(session)
+        {
+            return Ok(());
+        }
+        let root = mh_core::normalize_for_create(&self.app_paths.data_dir)?
+            .join("worker-caches")
+            .join(self.agent_github.cache_epoch.to_string())
+            .join(session);
+        let lease = Arc::clone(&self.agent_github.mutation).lock_owned().await;
+        run_cache_prune(lease, move || remove_cache_entry(&root)).await
+    }
+
+    pub async fn prune_archived_session_tool_caches(&self) -> Result<(), SwitchError> {
+        if !cfg!(target_os = "linux") || self.remote_project_root.is_none() {
+            return Ok(());
+        }
+        let cutoff = chrono::Utc::now().timestamp_millis() - 7 * 86_400_000;
+        for session in self.store.list_all_sessions(true)? {
+            if session.archived_at.is_some_and(|at| at <= cutoff) {
+                let runtime = match self.runtime(&session.id).await {
+                    Ok(runtime) => runtime,
+                    Err(SwitchError::Cancelled | SwitchError::NotFound(_)) => continue,
+                    Err(error) => return Err(error),
+                };
+                let _lifecycle = runtime.lifecycle_lock.lock().await;
+                if self
+                    .store
+                    .get_session(&session.id)
+                    .is_ok_and(|current| current.archived_at.is_some_and(|at| at <= cutoff))
+                {
+                    self.remove_session_tool_cache(&session.id).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn clean_shared_dependency_caches(&self) -> Result<(), SwitchError> {
+        // A detached worker can still have a package manager using the cache.
+        // Hold the same gate the runtime takes while assigning new cache roots.
+        let gate = Arc::clone(&self.agent_github.mutation).lock_owned().await;
+        for session in self.store.list_all_sessions(true)? {
+            if self
+                .get_member_statuses(&session.id)
+                .await
+                .values()
+                .any(|(_, turn)| turn.is_some())
+                || self.supervisor.session_has_acp_clients(&session.id)
+                || self.has_open_workspace_shell(&session.id)
+            {
+                return Err(SwitchError::Validation("Stop agent turns, background services and workspace shells before cleaning shared caches.".into()));
+            }
+        }
+        let data = mh_core::normalize_for_create(&self.app_paths.data_dir)?;
+        run_cache_prune(gate, move || {
+            let lock = mh_core::dependency_cache::open_shared_cache_lock(&data)?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "A running agent or background service is still using the cache.",
+                    ));
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let root = data.join("worker-caches/shared");
+            for scope in cache_entries(&root)? {
+                clear_cache_scope(&scope)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn evict_old_shared_dependency_caches(&self) -> Result<(), SwitchError> {
+        if !cfg!(target_os = "linux") || self.remote_project_root.is_none() {
+            return Ok(());
+        }
+        let gib = self
+            .config
+            .read()
+            .await
+            .server
+            .shared_dependency_cache_max_gib;
+        if gib == 0 {
+            return Ok(());
+        }
+        let data = mh_core::normalize_for_create(&self.app_paths.data_dir)?;
+        let mutation = Arc::clone(&self.agent_github.mutation).lock_owned().await;
+        run_cache_prune(mutation, move || {
+            let lock = mh_core::dependency_cache::open_shared_cache_lock(&data)?;
+            match lock.try_lock() {
+                Ok(()) => evict_cache_scopes(&data, u64::from(gib) << 30),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        })
+        .await
+    }
+
+    pub fn shared_dependency_cache_usage(
+        &self,
+    ) -> io::Result<std::collections::BTreeMap<String, u64>> {
+        let data = mh_core::normalize_for_create(&self.app_paths.data_dir)?;
+        let mut totals = std::collections::BTreeMap::<String, u64>::new();
+        for scope in cache_entries(&data.join("worker-caches/shared"))? {
+            if !directory_exists(&scope)? {
+                continue;
+            }
+            for cache in cache_entries(&scope)? {
+                if !directory_exists(&cache)? {
+                    continue;
+                }
+                let bytes = cache_bytes(&cache)?;
+                if bytes > 0
+                    && let Some(name) = cache.file_name().and_then(|name| name.to_str())
+                {
+                    let total = totals.entry(name.to_owned()).or_default();
+                    *total = total.saturating_add(bytes);
+                }
+            }
+        }
+        Ok(totals)
+    }
+
+    pub async fn shared_dependency_cache_cap(&self) -> Option<u32> {
+        if cfg!(target_os = "linux") && self.remote_project_root.is_some() {
+            Some(
+                self.config
+                    .read()
+                    .await
+                    .server
+                    .shared_dependency_cache_max_gib,
+            )
+        } else {
+            None
+        }
     }
 
     pub fn agent_tool_cache_usage(&self, revocation_pending: bool) -> io::Result<(u64, u64)> {
@@ -232,6 +463,73 @@ impl SwitchEngine {
     }
 }
 
+fn remove_cache_entry(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => {
+            #[cfg(target_os = "linux")]
+            {
+                let mut directories = vec![path.to_owned()];
+                while let Some(directory) = directories.pop() {
+                    scoped_file::make_directory_owner_writable(&directory)?;
+                    for entry in cache_entries(&directory)? {
+                        if fs::symlink_metadata(&entry)?.is_dir() {
+                            directories.push(entry);
+                        }
+                    }
+                }
+            }
+            fs::remove_dir_all(path)
+        }
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn clear_cache_scope(scope: &Path) -> io::Result<()> {
+    for entry in cache_entries(scope)? {
+        if entry.ends_with("cargo") && fs::symlink_metadata(&entry)?.is_dir() {
+            // Private Cargo homes keep hard links to these lock files.
+            for name in ["registry", "git"] {
+                remove_cache_entry(&entry.join(name))?;
+            }
+        } else {
+            remove_cache_entry(&entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn evict_cache_scopes(data: &Path, limit: u64) -> io::Result<()> {
+    let mut scopes = Vec::new();
+    let mut total = 0u64;
+    for path in cache_entries(&data.join("worker-caches/shared"))? {
+        let Some(key) = path.file_name() else {
+            continue;
+        };
+        let size = cache_bytes(&path)?;
+        if size == 0 {
+            continue;
+        }
+        let marker = data.join("worker-caches/last-used").join(key);
+        let used = scoped_file::open_read(&marker)
+            .and_then(|file| file.metadata())
+            .and_then(|info| info.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        total = total.saturating_add(size);
+        scopes.push((used, path, size));
+    }
+    scopes.sort_unstable();
+    for (_, path, size) in scopes {
+        if total <= limit {
+            break;
+        }
+        clear_cache_scope(&path)?;
+        total = total.saturating_sub(size);
+    }
+    Ok(())
+}
+
 async fn run_cache_prune(
     mutation: tokio::sync::OwnedMutexGuard<()>,
     prune: impl FnOnce() -> io::Result<()> + Send + 'static,
@@ -250,6 +548,14 @@ fn cache_entries(root: &Path) -> io::Result<Vec<PathBuf>> {
     match scoped_file::read_dir_names(root) {
         Ok(entries) => Ok(entries.into_iter().map(|name| root.join(name)).collect()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn directory_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -278,7 +584,7 @@ fn prune_tool_caches(
     active: Option<u64>,
 ) -> io::Result<()> {
     visit_stale_tool_caches(root, current, pending, active, |path| {
-        fs::remove_dir_all(path)
+        remove_cache_entry(&path)
     })
 }
 
@@ -334,7 +640,7 @@ fn visit_revoked_github_caches(
                     .file_name()
                     .and_then(|name| name.to_str())
                     .and_then(|name| name.strip_prefix("github-"))
-                    .and_then(|name| name.parse::<u64>().ok());
+                    .and_then(|name| name.split('-').next()?.parse::<u64>().ok());
                 if generation.is_some()
                     && generation != active
                     && scoped_file::open_directory(&cache).is_ok()
@@ -493,6 +799,7 @@ mod tests {
                 worker_git: None,
                 github: None,
                 tool_cache: None,
+                shared_tool_cache: None,
             };
             engine
                 .configure_agent_development(
@@ -598,5 +905,145 @@ mod tests {
         assert!(active.is_dir());
         assert!(standard.is_dir());
         assert_eq!(cache_bytes(&root).unwrap(), 20);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_homes_share_downloads_and_package_locks_with_private_credentials() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = mh_core::normalize_path(fixture.path()).unwrap();
+        let shared = root.join("shared");
+        let first = root.join("first");
+        let second = root.join("second");
+        for directory in [
+            &first,
+            &second,
+            &shared.join("registry"),
+            &shared.join("git"),
+        ] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        use mh_core::dependency_cache::connect_cargo_cache;
+        connect_cargo_cache(&first, &shared).unwrap();
+        connect_cargo_cache(&second, &shared).unwrap();
+        connect_cargo_cache(&first, &shared).unwrap();
+        fs::write(first.join("registry/download"), "cached crate").unwrap();
+        assert_eq!(
+            fs::read_to_string(second.join("registry/download")).unwrap(),
+            "cached crate"
+        );
+        fs::write(
+            first.join("credentials.toml"),
+            "first member's configuration",
+        )
+        .unwrap();
+        assert!(!second.join("credentials.toml").exists());
+        assert!(!shared.join("credentials.toml").exists());
+        let lease = scoped_file::open_private_lock_file(&first.join(".package-cache")).unwrap();
+        let competing =
+            scoped_file::open_private_lock_file(&second.join(".package-cache")).unwrap();
+        lease.try_lock().unwrap();
+        assert!(matches!(
+            competing.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+
+    #[test]
+    fn shared_cache_eviction_keeps_recent_scopes_and_cargo_locks() {
+        let fixture = tempfile::tempdir().unwrap();
+        let data = mh_core::normalize_path(fixture.path()).unwrap();
+        let older = data.join("worker-caches/shared/older");
+        let newer = data.join("worker-caches/shared/newer");
+        let markers = data.join("worker-caches/last-used");
+        for directory in [&older.join("cargo/registry"), &newer.join("npm"), &markers] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        let lockfile = older.join("cargo/.package-cache");
+        fs::write(&lockfile, []).unwrap();
+        fs::write(older.join("cargo/registry/tarball"), [0; 100]).unwrap();
+        fs::write(newer.join("npm/tarball"), [0; 20]).unwrap();
+        scoped_file::open_private_lock_file(&markers.join("newer")).unwrap();
+        evict_cache_scopes(&data, 20).unwrap();
+        assert!(!older.join("cargo/registry/tarball").exists());
+        assert!(lockfile.is_file());
+        assert!(newer.join("npm/tarball").is_file());
+    }
+
+    #[tokio::test]
+    async fn private_caches_expire_after_archive_grace_and_are_removed_on_delete() {
+        use mh_core::{IsolationMode, PermissionPolicy};
+        use mh_store::{CreateSessionParams, PatchSessionParams};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = mh_core::normalize_path(fixture.path()).unwrap();
+        let paths = AppPaths {
+            config_dir: root.join("config"),
+            data_dir: root.join("data"),
+            workspaces_dir: root.join("workspaces"),
+        };
+        let engine = SwitchEngine::new_with_workspace_root(
+            AppConfig::default(),
+            mh_store::Store::open_in_memory().unwrap(),
+            mh_acp::AcpSupervisor::new(300),
+            Arc::new(mh_acp::QuotaTracker::new()),
+            PathBuf::from("fixture"),
+            String::new(),
+            String::new(),
+            paths.clone(),
+            Some(root.join("workspace")),
+        );
+        let caches = paths
+            .data_dir
+            .join("worker-caches")
+            .join(engine.agent_github.cache_epoch.to_string());
+        let now = chrono::Utc::now().timestamp_millis();
+        for (id, archived_at) in [
+            ("expired", Some(now - 8 * 86_400_000)),
+            ("recent", Some(now - 86_400_000)),
+            ("active", None),
+        ] {
+            engine
+                .store
+                .create_session(CreateSessionParams {
+                    id: Some(id.into()),
+                    project_id: None,
+                    title: id.into(),
+                    base_branch: None,
+                    base_commit_sha: None,
+                    integration_branch: None,
+                    integration_wt_path: None,
+                    isolation_mode: IsolationMode::SharedCwd,
+                    orchestrator_member: None,
+                    confirm_before_dispatch: false,
+                    max_hops: 6,
+                    permission_policy: PermissionPolicy::ApproveForMe,
+                })
+                .unwrap();
+            if let Some(archived_at) = archived_at {
+                engine
+                    .store
+                    .patch_session(
+                        id,
+                        PatchSessionParams {
+                            archived_at: Some(Some(archived_at)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            let cache = caches.join(id).join("member/standard");
+            fs::create_dir_all(&cache).unwrap();
+            fs::write(cache.join("package"), b"fixture").unwrap();
+        }
+        let cache_root = paths.data_dir.join("worker-caches");
+        assert_eq!(cache_bytes(&cache_root).unwrap(), 21);
+        engine.prune_archived_session_tool_caches().await.unwrap();
+        assert!(!caches.join("expired").exists());
+        assert!(caches.join("recent").exists());
+        assert_eq!(cache_bytes(&cache_root).unwrap(), 14);
+        engine.remove_session_tool_cache("active").await.unwrap();
+        assert!(!caches.join("active").exists());
+        assert_eq!(cache_bytes(&cache_root).unwrap(), 7);
     }
 }

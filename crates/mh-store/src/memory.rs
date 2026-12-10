@@ -150,6 +150,7 @@ impl Store {
             curated_by: p.curated_by,
             pinned: p.pinned,
             created_at,
+            recall_reason: None,
         })
     }
 
@@ -181,7 +182,15 @@ impl Store {
                 params![project_id, expr, limit_i, now_millis()],
                 map_job_row,
             )?;
-            let matches: Vec<EpisodicJob> = rows.collect::<Result<Vec<_>, _>>()?;
+            let mut matches: Vec<EpisodicJob> = rows.collect::<Result<Vec<_>, _>>()?;
+            for job in &mut matches {
+                let reason = if job.pinned {
+                    "Matched search terms · pinned"
+                } else {
+                    "Matched search terms"
+                };
+                job.recall_reason = Some(reason.into());
+            }
             if !matches.is_empty() {
                 return Ok(matches);
             }
@@ -197,7 +206,20 @@ impl Store {
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![project_id, limit_i], map_job_row)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        let mut results = rows.collect::<Result<Vec<_>, _>>()?;
+        if query.is_some_and(|query| !query.trim().is_empty()) {
+            for job in &mut results {
+                job.recall_reason = Some(
+                    if job.pinned {
+                        "Pinned fallback"
+                    } else {
+                        "Recent fallback"
+                    }
+                    .into(),
+                );
+            }
+        }
+        Ok(results)
     }
 
     pub fn has_job_for_turn(&self, turn_id: &str) -> Result<bool, StoreError> {
@@ -233,6 +255,37 @@ impl Store {
         if changed == 0 {
             return Err(StoreError::NotFound(format!("episodic job {job_id}")));
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn edit_job_summary(
+        &self,
+        job_id: &str,
+        previous: &str,
+        summary: &str,
+    ) -> Result<(), StoreError> {
+        let summary = summary.trim();
+        if summary.is_empty() || summary.chars().count() > 2_000 {
+            return Err(StoreError::Validation(
+                "Enter a summary between 1 and 2,000 characters.".into(),
+            ));
+        }
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE episodic_jobs SET curated_summary = ?1 WHERE id = ?2 AND curated_summary = ?3",
+            params![summary, job_id, previous],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::Conflict(
+                "The memory entry changed. Refresh it before editing.".into(),
+            ));
+        }
+        tx.execute(
+            "UPDATE episodic_jobs_fts SET curated_summary = ?1 WHERE job_id = ?2",
+            params![summary, job_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -577,6 +630,7 @@ fn map_fact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectFact> {
 fn map_job_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<EpisodicJob> {
     let modules_str: String = row.get(10)?;
     Ok(EpisodicJob {
+        recall_reason: None,
         id: row.get(0)?,
         project_id: row.get(1)?,
         session_id: row.get(2)?,

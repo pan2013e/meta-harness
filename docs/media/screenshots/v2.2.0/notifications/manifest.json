@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-12-09T18:54:55.455Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/45-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "obsidian/46-mobile-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "tokyo-night/45-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "tokyo-night/46-mobile-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "catppuccin/45-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "catppuccin/46-mobile-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "daylight/45-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    },
+    {
+      "file": "daylight/46-mobile-notifications.png",
+      "title": "Notification settings",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Separate alert settings, status, and test actions for each channel."
+    }
+  ]
+}

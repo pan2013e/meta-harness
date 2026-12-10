@@ -47,6 +47,7 @@ export default defineConfig({
         onlyExplicitManualChunks: true,
         manualChunks(id) {
           if (id.endsWith("/src/api/client.ts")) return "workspace-api";
+          if (id.endsWith("/src/store/useAppStore.ts")) return "workspace-state";
           if (/\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
           if (/\/node_modules\/lucide-react\//.test(id)) return "icons";
           // Keep the deferred editor bundles aligned with Monaco's module layers.

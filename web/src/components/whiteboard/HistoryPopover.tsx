@@ -1,3 +1,4 @@
+import { Button } from "../common/Button";
 import { RotateCcw, User, Bot, History } from "lucide-react";
 import type { WhiteboardRevisionEntry } from "../../types/api";
 
@@ -47,7 +48,7 @@ export function HistoryPopover({
         <button
           type="button"
           onClick={onClose}
-          className="rounded px-1.5 py-0.5 text-xs text-ink-muted hover:bg-hover hover:text-ink"
+          className="rounded-md px-1.5 py-0.5 text-xs text-ink-muted hover:bg-hover hover:text-ink"
         >
           Close
         </button>
@@ -66,8 +67,8 @@ export function HistoryPopover({
             <div key={entry.id || entry.revision} className="flex items-start justify-between gap-2 px-3 py-2 hover:bg-hover/40">
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="flex items-center gap-1.5 text-xs">
-                  <span className="font-mono font-semibold text-ink">r{entry.revision}</span>
-                  <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs ${
+                  <span className="font-semibold tabular-nums text-ink">Rev {entry.revision}</span>
+                  <span className={`inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-2xs ${
                     isAgent ? "bg-brand-soft text-brand-ink" : "bg-elevated text-ink-soft"
                   }`}>
                     {isAgent ? <Bot className="h-2.5 w-2.5" /> : <User className="h-2.5 w-2.5" />}
@@ -82,15 +83,15 @@ export function HistoryPopover({
                   Current
                 </span>
               ) : (
-                <button
+                <Button variant="plain"
                   type="button"
-                  title={`Restore revision ${entry.revision}`}
+                  tooltip={`Restore revision ${entry.revision}`}
                   onClick={() => onRestore(entry.revision)}
                   className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
                 >
                   <RotateCcw className="h-3 w-3" />
                   Restore
-                </button>
+                </Button>
               )}
             </div>
           );

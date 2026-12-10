@@ -2,7 +2,7 @@ use mh_acp::worktree::{
     BaseUpdateStatus, apply_base_update, base_update_status, clean_base_update_member,
     get_session_diff_summary, sync_member_worktree,
 };
-use mh_core::{IsolationMode, Session, WsEvent};
+use mh_core::{BaseUpdatePhase, IsolationMode, Session, WsEvent};
 use mh_store::StoreError;
 use serde::Serialize;
 use std::path::Path;
@@ -169,6 +169,12 @@ impl SwitchEngine {
                 }
             }
             let path = self.session_workspace(&session).await?;
+            if !automatic {
+                let _ = self.events_tx.send(WsEvent::SessionBaseUpdateProgress {
+                    session_id: id.into(),
+                    phase: BaseUpdatePhase::Integration,
+                });
+            }
             match apply_base_update(&path, integration, base, &status).await {
                 Ok(_) => {}
                 Err(mh_acp::AcpError::GitConflict {
@@ -223,6 +229,22 @@ impl SwitchEngine {
                 session_id: id.into(),
                 behind: 0,
             });
+            if !automatic {
+                let total = members
+                    .iter()
+                    .filter(|member| {
+                        member
+                            .worktree_path
+                            .as_deref()
+                            .map(Path::new)
+                            .is_some_and(Path::is_dir)
+                    })
+                    .count();
+                let _ = self.events_tx.send(WsEvent::SessionBaseUpdateProgress {
+                    session_id: id.into(),
+                    phase: BaseUpdatePhase::Agents { total },
+                });
+            }
             for member in members {
                 if let Some(path) = member
                     .worktree_path
@@ -234,6 +256,12 @@ impl SwitchEngine {
                     tracing::warn!(%error, session = id, member = %member.handle, "Member checkout will retry syncing at its next turn");
                 }
             }
+        }
+        if !automatic {
+            let _ = self.events_tx.send(WsEvent::SessionBaseUpdateProgress {
+                session_id: id.into(),
+                phase: BaseUpdatePhase::Done,
+            });
         }
         drop(checkout);
         self.session_base_status(id).await

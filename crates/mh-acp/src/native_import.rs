@@ -1,4 +1,5 @@
 //! Offline, read-only import of the local CLIs' human-readable transcripts.
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,67 @@ use serde_json::{Value, json};
 use crate::profile::profile_home;
 
 const MAX_TRANSCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn transcript_directories(
+    adapter_id: &str,
+) -> Option<(&'static str, &'static str, &'static [&'static str])> {
+    match adapter_id {
+        "codex" => Some(("CODEX_HOME", ".codex", &["sessions", "archived_sessions"])),
+        "claude" => Some(("CLAUDE_CONFIG_DIR", ".claude", &["projects"])),
+        "antigravity" => Some(("GEMINI_HOME", ".gemini", &["antigravity-cli/brain"])),
+        _ => None,
+    }
+}
+
+fn transcript_id<'a>(path: &'a Path, adapter_id: &str) -> &'a str {
+    let filename = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    match adapter_id {
+        "codex" => filename
+            .get(filename.len().saturating_sub(36)..)
+            .unwrap_or_default(),
+        "claude" => filename,
+        _ => path
+            .ancestors()
+            .nth(3)
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .unwrap_or_default(),
+    }
+}
+
+/// Read sizes without opening or parsing the provider's private transcripts.
+pub fn managed_transcript_sizes(
+    adapter_id: &str,
+    profile: &Path,
+    owned: &HashSet<String>,
+) -> io::Result<HashMap<String, u64>> {
+    let mut sizes = HashMap::new();
+    let Some((_, _, directories)) = transcript_directories(adapter_id) else {
+        return Ok(sizes);
+    };
+    for directory in directories {
+        let mut files = Vec::new();
+        collect_files(&profile.join(directory), adapter_id, 0, &mut files)?;
+        for path in files {
+            let id = transcript_id(&path, adapter_id);
+            if uuid::Uuid::parse_str(id).is_ok() && owned.contains(id) {
+                match scoped_file::symlink_metadata(&path) {
+                    Ok(meta) if meta.is_file() => {
+                        let size = sizes.entry(id.to_owned()).or_insert(0u64);
+                        *size = (*size).max(meta.len());
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(sizes)
+}
 
 pub fn scan(
     adapter_id: &str,
@@ -79,19 +141,12 @@ fn visit(
             .filter(|path| !path.as_os_str().is_empty());
         profile_home(profile.or(configured), variable, default)
     };
-    let (home, directories) = match adapter_id {
-        "codex" => (
-            home("CODEX_HOME", ".codex"),
-            &["sessions", "archived_sessions"][..],
-        ),
-        "claude" => (home("CLAUDE_CONFIG_DIR", ".claude"), &["projects"][..]),
-        "antigravity" => (
-            home("GEMINI_HOME", ".gemini"),
-            &["antigravity-cli/brain"][..],
-        ),
-        _ => return Ok(()),
+    let Some((variable, default, directories)) = transcript_directories(adapter_id) else {
+        return Ok(());
     };
-    let Some(home) = home else { return Ok(()) };
+    let Some(home) = home(variable, default) else {
+        return Ok(());
+    };
     let home = match dunce::canonicalize(home) {
         Ok(home) => home,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -128,22 +183,7 @@ fn visit(
     }
     for path in candidates {
         let fallback = file_timestamp(&path);
-        let filename = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default();
-        let candidate = match adapter_id {
-            "codex" => filename
-                .get(filename.len().saturating_sub(36)..)
-                .unwrap_or_default(),
-            "claude" => filename,
-            _ => path
-                .ancestors()
-                .nth(3)
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .unwrap_or_default(),
-        };
+        let candidate = transcript_id(&path, adapter_id);
         if selected_id.is_some_and(|id| id != candidate)
             || uuid::Uuid::parse_str(candidate).is_err()
         {
@@ -595,6 +635,20 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_managed_sizes_without_parsing_or_reporting_unowned_transcripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = mh_core::normalize_path(temp.path()).unwrap();
+        let owned = "0040700a-1031-4c37-9b6c-340f295c9762";
+        let outside = "0040700a-1031-4c37-9b6c-340f295c9763";
+        let project = root.join("projects/checkout");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(format!("{owned}.jsonl")), "five!").unwrap();
+        fs::write(project.join(format!("{outside}.jsonl")), "outside").unwrap();
+        let sizes = managed_transcript_sizes("claude", &root, &[owned.to_owned()].into()).unwrap();
+        assert_eq!(sizes, [(owned.to_owned(), 5)].into());
+    }
 
     #[test]
     fn claude_separates_human_messages_from_tool_results() {

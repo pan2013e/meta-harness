@@ -83,7 +83,10 @@ const WRITE: u32 = LANDLOCK_ACCESS_FS_WRITE_FILE
     | LANDLOCK_ACCESS_FS_TRUNCATE;
 const HANDLED: u32 = READ | WRITE | LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_CHAR;
 
-pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<OwnedFd> {
+pub(crate) fn filesystem_ruleset(
+    policy: &FsIsolationPolicy,
+    checkout: &Path,
+) -> io::Result<OwnedFd> {
     let ruleset = create(landlock_ruleset_attr {
         handled_access_fs: HANDLED.into(),
         handled_access_net: 0,
@@ -241,6 +244,58 @@ pub(crate) fn filesystem_ruleset(policy: &FsIsolationPolicy) -> io::Result<Owned
                 .cloned()
                 .collect::<Vec<_>>();
             grant_if_present(&ruleset, directory, rights, &exclude)?;
+        }
+    }
+    if let Some(cache) = &policy.shared_tool_cache {
+        let root = mh_core::normalize_path(&cache.root)?;
+        if root != cache.root || root.parent() != Some(data.join("worker-caches/shared").as_path())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Invalid shared dependency cache directory.",
+            ));
+        }
+        // Grant individual cache directories so an opt-in workspace cannot
+        // expose its other cache contents to workers using the global scope.
+        let rights = if policy.read_only_workspace {
+            READ
+        } else {
+            READ | WRITE
+        };
+        let directories = mh_core::dependency_cache::DEPENDENCY_CACHES
+            .iter()
+            .filter(|entry| entry.share_for_checkout(cache.unverified, checkout))
+            .map(|entry| (entry.directory, rights))
+            .chain(std::iter::once(("cargo", rights)))
+            .chain(
+                mh_core::dependency_cache::UNVERIFIED_JVM_CACHE_DIRS
+                    .iter()
+                    .copied()
+                    .filter(|_| cache.unverified)
+                    .map(|name| (name, rights)),
+            )
+            .chain(
+                mh_core::dependency_cache::COMPILED_CACHE_DIRS
+                    .iter()
+                    .copied()
+                    .filter(|_| cache.compiled && !policy.read_only_workspace)
+                    .map(|name| (name, rights)),
+            );
+        for (name, rights) in directories {
+            let directory = root.join(name);
+            match mh_core::normalize_path(&directory) {
+                Ok(resolved) if resolved == directory => {
+                    grant_tree(&ruleset, &directory, rights, &[])?
+                }
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "A dependency cache directory changed.",
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     if !policy.read_only_workspace {
@@ -524,7 +579,7 @@ mod tests {
         let read_only = workspace.join("read-only.txt");
         fs::write(&protected, "secret").unwrap();
         fs::write(&read_only, "original").unwrap();
-        let rule = filesystem_ruleset(&FsIsolationPolicy {
+        let policy = FsIsolationPolicy {
             read_only_workspace: true,
             workspace_root: workspace,
             workspace_boundaries: vec![],
@@ -539,8 +594,9 @@ mod tests {
             worker_git: None,
             github: None,
             tool_cache: None,
-        })
-        .unwrap();
+            shared_tool_cache: None,
+        };
+        let rule = filesystem_ruleset(&policy, &policy.workspace_root).unwrap();
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {

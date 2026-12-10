@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Document token sources, prompt-cache lifetimes across harnesses, and how to measure a member's cache use, with a worked Claude Code example.
+
 ## 2.2.1
 
 - Make the offline Cargo and npm checks work inside the packaged Linux container.

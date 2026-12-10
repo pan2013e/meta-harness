@@ -78,4 +78,5 @@ Use Node.js 24, npm, Git, stable Rust, sccache, and a native C/C++ toolchain. Fr
 
 - Contributors can find setup and hot reload in the [developer guide](docs/DEVELOPMENT.md#local-development), and build, test, and screenshot commands in the [helper script guide](docs/SCRIPTS.md). For architecture, see the [technical specification](docs/SPECIFICATION.md).
 - Coding agents working on this repository start with [AGENTS.md](AGENTS.md). Agents working inside the app can load the bundled [Meta-Harness Docs skill](skills/meta-harness-docs/SKILL.md).
+- To see where agent tokens go and how prompt caching affects cost, read [token economics](docs/TOKEN-ECONOMICS.md).
 - See the [changelog](CHANGELOG.md) and [manual release checklist](docs/RELEASE-CHECKLIST.md) for release history and verification.

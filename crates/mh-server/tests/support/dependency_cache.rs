@@ -55,7 +55,10 @@ impl CacheFixture {
             workspace_root: self.project.clone(),
             workspace_boundaries: vec![self.project.clone()],
             writable_worktree: Some(checkout.clone()),
-            allowed_profile_dir: Some(tool_root.to_owned()),
+            // Packaged executables already have read access through the system
+            // grants. Grant a profile only for tools installed in the test home.
+            allowed_profile_dir: (!tool_root.starts_with("/usr") && !tool_root.starts_with("/opt"))
+                .then(|| tool_root.to_owned()),
             data_dir: self.data.clone(),
             git_common_dir: None,
             worktree_git_dir: None,

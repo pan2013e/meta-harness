@@ -1,0 +1,2261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta-Harness UI Review Gallery</title>
+  <style>
+    :root { color-scheme: dark; --bg: #090b10; --panel: #0e1219; --elev: #151b26; --line: rgba(148,163,184,0.18); --ink: #f1f5f9; --muted: #94a3b8; --brand: #6366f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); padding: 24px; }
+    header { max-width: 1440px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .filter-pill { border: 1px solid var(--line); background: var(--elev); color: var(--muted); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    .filter-pill.active { border-color: var(--brand); color: var(--ink); background: rgba(99,102,241,0.18); font-weight: 600; }
+    .grid { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 18px; }
+    .card[hidden] { display: none; }
+    .card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
+    .thumb-btn { border: 0; padding: 0; background: #05070b; cursor: zoom-in; display: block; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; }
+    .thumb-btn img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .meta { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .meta-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .meta h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .meta p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+    .badge { border: 1px solid var(--line); background: var(--elev); padding: 2px 6px; border-radius: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .path { font-size: 11px; color: #a5b4fc; margin-top: auto; }
+    dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); max-width: 95vw; max-height: 94vh; padding: 12px; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.82); }
+    .lb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .lb-actions { display: flex; gap: 8px; }
+    .lb-actions button { border: 1px solid var(--line); background: var(--elev); color: var(--ink); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    #lb-img { max-width: 100%; max-height: 82vh; display: block; margin: 0 auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Meta-Harness UI Review Gallery</h1>
+      <div class="sub">Generated 2026-12-10T08:40:11.765Z · Browser: chromium · 120 screenshots</div>
+    </div>
+    <div class="filters" aria-label="Filter by category">
+    <button type="button" class="filter-pill active" data-cat="All" onclick="setCategory(this)">All</button>
+    <button type="button" class="filter-pill " data-cat="Chat &amp; Files" onclick="setCategory(this)">Chat &amp; Files</button>
+    <button type="button" class="filter-pill " data-cat="Overlays" onclick="setCategory(this)">Overlays</button>
+    <button type="button" class="filter-pill " data-cat="Workspace" onclick="setCategory(this)">Workspace</button>
+    <button type="button" class="filter-pill " data-cat="Settings" onclick="setCategory(this)">Settings</button>
+    <button type="button" class="filter-pill " data-cat="Mobile" onclick="setCategory(this)">Mobile</button></div>
+  </header>
+  <main class="grid">
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(0)">
+        <img src="obsidian/01-empty-project-files.png" alt="Empty Project — Read-Only Files" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Empty Project — Read-Only Files</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Opening a project with zero chats keeps the underline Files tab available and previews project files read-only.</p>
+        <div class="path mono">obsidian/01-empty-project-files.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(1)">
+        <img src="obsidian/02-chat-workspace.png" alt="Chat Workspace &amp; Sidebar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat Workspace &amp; Sidebar</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Underline Chats/Files tabs, compact Filter + New row, full TypeScript label, omitted label on raw block, and clean Worked toggle.</p>
+        <div class="path mono">obsidian/02-chat-workspace.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(2)">
+        <img src="obsidian/03-chat-steps-expanded.png" alt="Expanded Turn Steps" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Expanded Turn Steps</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Turn activity timeline expanded to show thinking / tool trajectory steps cleanly without redundant 'Steps' button chrome.</p>
+        <div class="path mono">obsidian/03-chat-steps-expanded.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(3)">
+        <img src="obsidian/04-sidebar-files-and-edit.png" alt="Files Explorer &amp; Inline Editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Files Explorer &amp; Inline Editor</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar Files tree alongside the single slim file breadcrumb toolbar in Monaco Edit mode (Save / Discard).</p>
+        <div class="path mono">obsidian/04-sidebar-files-and-edit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(4)">
+        <img src="obsidian/05-side-chats-menu.png" alt="Side Chats Menu &amp; Custom Select" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chats Menu &amp; Custom Select</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Side chats popover with themed custom Select listbox and full-width New side chat action.</p>
+        <div class="path mono">obsidian/05-side-chats-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(5)">
+        <img src="obsidian/06-side-chat-merged-menu.png" alt="Side Chat — Merged Agent &amp; Model Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chat — Merged Agent &amp; Model Menu</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Eliminated the redundant side-chat sub-header; switched agents directly inside the Composer Agent/Model popover with compact Read-only badge.</p>
+        <div class="path mono">obsidian/06-side-chat-merged-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(6)">
+        <img src="obsidian/07-diff-review.png" alt="Diff Review &amp; Promote" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Diff Review &amp; Promote</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Docked diff review with custom Changed file Select, Checkbox controls, SearchInput filter, and Monaco diff editor.</p>
+        <div class="path mono">obsidian/07-diff-review.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(7)">
+        <img src="obsidian/08-multi-tab-header.png" alt="Desktop Top Bar Separation" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Desktop Top Bar Separation</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Multi-tab desktop top bar showing clear border, gradient fade, and shadow separation between Open tabs and right controls.</p>
+        <div class="path mono">obsidian/08-multi-tab-header.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(8)">
+        <img src="obsidian/09-web-shell.png" alt="Integrated Web Shell" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Integrated Web Shell</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Interactive PTY shell workspace tab with target selector and command controls.</p>
+        <div class="path mono">obsidian/09-web-shell.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(9)">
+        <img src="obsidian/10-project-memory.png" alt="Project memory modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Project memory modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Searchable project facts and curated episodic memory viewer.</p>
+        <div class="path mono">obsidian/10-project-memory.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(10)">
+        <img src="obsidian/11-sketchboard-split.png" alt="Sketchboard Split View" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sketchboard Split View</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sketchboard docked beside chat with refined toolbar, search bar, cards, and custom checklist checkboxes.</p>
+        <div class="path mono">obsidian/11-sketchboard-split.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(11)">
+        <img src="obsidian/12-quick-open.png" alt="Quick open file modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Quick open file modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Fuzzy workspace file opener (Ctrl+P).</p>
+        <div class="path mono">obsidian/12-quick-open.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(12)">
+        <img src="obsidian/13-command-palette.png" alt="Command Palette" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Command Palette</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Command Palette with leading Search icon, action list, and Keyboard shortcuts entry.</p>
+        <div class="path mono">obsidian/13-command-palette.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(13)">
+        <img src="obsidian/14-workspace-menu.png" alt="Workspace Usage &amp; Settings Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Workspace Usage &amp; Settings Menu</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar footer menu summarizing subscription quotas and workspace utilities.</p>
+        <div class="path mono">obsidian/14-workspace-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(14)">
+        <img src="obsidian/15-settings-session.png" alt="Settings — Session (Top)" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Session (Top)</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped Settings navigation, Turn behavior card with custom Select &amp; Switch, and compact Approval mode list.</p>
+        <div class="path mono">obsidian/15-settings-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(15)">
+        <img src="obsidian/16-settings-session-persona.png" alt="Settings — Add custom persona with selector" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Add custom persona with selector</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Add custom persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.</p>
+        <div class="path mono">obsidian/16-settings-session-persona.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(16)">
+        <img src="obsidian/17-settings-harnesses.png" alt="Settings — Harnesses &amp; models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Harnesses &amp; models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default model / Effort dropdowns.</p>
+        <div class="path mono">obsidian/17-settings-harnesses.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(17)">
+        <img src="obsidian/18-settings-personas.png" alt="Settings — Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Reusable persona templates across sessions and projects.</p>
+        <div class="path mono">obsidian/18-settings-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(18)">
+        <img src="obsidian/19-settings-skills.png" alt="Settings — Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace skill discovery, toggle switches, and installation.</p>
+        <div class="path mono">obsidian/19-settings-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(19)">
+        <img src="obsidian/20-settings-appearance.png" alt="Settings — Appearance &amp; Editor Font Size" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Appearance &amp; Editor Font Size</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.</p>
+        <div class="path mono">obsidian/20-settings-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(20)">
+        <img src="obsidian/21-settings-storage.png" alt="Settings — Storage &amp; data" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Storage &amp; data</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace footprint metrics and cache/archive cleanup actions.</p>
+        <div class="path mono">obsidian/21-settings-storage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(21)">
+        <img src="obsidian/27-settings-job-editor.png" alt="Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>A weekday job with the next three run times shown before saving.</p>
+        <div class="path mono">obsidian/27-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(22)">
+        <img src="obsidian/28-settings-jobs.png" alt="Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Controls for scheduling a project job and reviewing its runs.</p>
+        <div class="path mono">obsidian/28-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(23)">
+        <img src="obsidian/22-keyboard-shortcuts.png" alt="Keyboard shortcuts Cheatsheet" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Keyboard shortcuts Cheatsheet</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped OS-aware keyboard shortcuts modal accessible from Settings -&gt; About, Command Palette, or '?'.</p>
+        <div class="path mono">obsidian/22-keyboard-shortcuts.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(24)">
+        <img src="obsidian/23-mobile-chat.png" alt="Mobile Chat &amp; Folded Top Bar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Chat &amp; Folded Top Bar</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Spacious mobile tab strip with secondary actions folded into the top-right overflow trigger.</p>
+        <div class="path mono">obsidian/23-mobile-chat.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(25)">
+        <img src="obsidian/24-mobile-actions-menu.png" alt="Mobile Workspace Actions Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Workspace Actions Menu</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Folded mobile header overflow menu exposing Review &amp; Promote, Shell, Memory, Sketchboard, Side chats, and Settings.</p>
+        <div class="path mono">obsidian/24-mobile-actions-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(26)">
+        <img src="obsidian/25-mobile-sidebar.png" alt="Mobile Sidebar Drawer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Sidebar Drawer</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Slide-over sidebar drawer with underline Chats/Files tabs and compact search + New toolbar.</p>
+        <div class="path mono">obsidian/25-mobile-sidebar.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(27)">
+        <img src="obsidian/26-mobile-settings.png" alt="Mobile Settings — Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Session</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Settings detail view with full-width controls and a back button.</p>
+        <div class="path mono">obsidian/26-mobile-settings.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(28)">
+        <img src="obsidian/29-mobile-settings-jobs.png" alt="Mobile Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Scheduled jobs in the mobile Settings detail view.</p>
+        <div class="path mono">obsidian/29-mobile-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(29)">
+        <img src="obsidian/30-mobile-settings-job-editor.png" alt="Mobile Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>The job editor sheet with a schedule preview and actions in the footer.</p>
+        <div class="path mono">obsidian/30-mobile-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(30)">
+        <img src="tokyo-night/01-empty-project-files.png" alt="Empty Project — Read-Only Files" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Empty Project — Read-Only Files</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Opening a project with zero chats keeps the underline Files tab available and previews project files read-only.</p>
+        <div class="path mono">tokyo-night/01-empty-project-files.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(31)">
+        <img src="tokyo-night/02-chat-workspace.png" alt="Chat Workspace &amp; Sidebar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat Workspace &amp; Sidebar</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Underline Chats/Files tabs, compact Filter + New row, full TypeScript label, omitted label on raw block, and clean Worked toggle.</p>
+        <div class="path mono">tokyo-night/02-chat-workspace.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(32)">
+        <img src="tokyo-night/03-chat-steps-expanded.png" alt="Expanded Turn Steps" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Expanded Turn Steps</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Turn activity timeline expanded to show thinking / tool trajectory steps cleanly without redundant 'Steps' button chrome.</p>
+        <div class="path mono">tokyo-night/03-chat-steps-expanded.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(33)">
+        <img src="tokyo-night/04-sidebar-files-and-edit.png" alt="Files Explorer &amp; Inline Editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Files Explorer &amp; Inline Editor</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar Files tree alongside the single slim file breadcrumb toolbar in Monaco Edit mode (Save / Discard).</p>
+        <div class="path mono">tokyo-night/04-sidebar-files-and-edit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(34)">
+        <img src="tokyo-night/05-side-chats-menu.png" alt="Side Chats Menu &amp; Custom Select" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chats Menu &amp; Custom Select</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Side chats popover with themed custom Select listbox and full-width New side chat action.</p>
+        <div class="path mono">tokyo-night/05-side-chats-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(35)">
+        <img src="tokyo-night/06-side-chat-merged-menu.png" alt="Side Chat — Merged Agent &amp; Model Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chat — Merged Agent &amp; Model Menu</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Eliminated the redundant side-chat sub-header; switched agents directly inside the Composer Agent/Model popover with compact Read-only badge.</p>
+        <div class="path mono">tokyo-night/06-side-chat-merged-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(36)">
+        <img src="tokyo-night/07-diff-review.png" alt="Diff Review &amp; Promote" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Diff Review &amp; Promote</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Docked diff review with custom Changed file Select, Checkbox controls, SearchInput filter, and Monaco diff editor.</p>
+        <div class="path mono">tokyo-night/07-diff-review.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(37)">
+        <img src="tokyo-night/08-multi-tab-header.png" alt="Desktop Top Bar Separation" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Desktop Top Bar Separation</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Multi-tab desktop top bar showing clear border, gradient fade, and shadow separation between Open tabs and right controls.</p>
+        <div class="path mono">tokyo-night/08-multi-tab-header.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(38)">
+        <img src="tokyo-night/09-web-shell.png" alt="Integrated Web Shell" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Integrated Web Shell</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Interactive PTY shell workspace tab with target selector and command controls.</p>
+        <div class="path mono">tokyo-night/09-web-shell.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(39)">
+        <img src="tokyo-night/10-project-memory.png" alt="Project memory modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Project memory modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Searchable project facts and curated episodic memory viewer.</p>
+        <div class="path mono">tokyo-night/10-project-memory.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(40)">
+        <img src="tokyo-night/11-sketchboard-split.png" alt="Sketchboard Split View" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sketchboard Split View</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sketchboard docked beside chat with refined toolbar, search bar, cards, and custom checklist checkboxes.</p>
+        <div class="path mono">tokyo-night/11-sketchboard-split.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(41)">
+        <img src="tokyo-night/12-quick-open.png" alt="Quick open file modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Quick open file modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Fuzzy workspace file opener (Ctrl+P).</p>
+        <div class="path mono">tokyo-night/12-quick-open.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(42)">
+        <img src="tokyo-night/13-command-palette.png" alt="Command Palette" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Command Palette</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Command Palette with leading Search icon, action list, and Keyboard shortcuts entry.</p>
+        <div class="path mono">tokyo-night/13-command-palette.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(43)">
+        <img src="tokyo-night/14-workspace-menu.png" alt="Workspace Usage &amp; Settings Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Workspace Usage &amp; Settings Menu</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar footer menu summarizing subscription quotas and workspace utilities.</p>
+        <div class="path mono">tokyo-night/14-workspace-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(44)">
+        <img src="tokyo-night/15-settings-session.png" alt="Settings — Session (Top)" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Session (Top)</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped Settings navigation, Turn behavior card with custom Select &amp; Switch, and compact Approval mode list.</p>
+        <div class="path mono">tokyo-night/15-settings-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(45)">
+        <img src="tokyo-night/16-settings-session-persona.png" alt="Settings — Add custom persona with selector" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Add custom persona with selector</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Add custom persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.</p>
+        <div class="path mono">tokyo-night/16-settings-session-persona.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(46)">
+        <img src="tokyo-night/17-settings-harnesses.png" alt="Settings — Harnesses &amp; models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Harnesses &amp; models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default model / Effort dropdowns.</p>
+        <div class="path mono">tokyo-night/17-settings-harnesses.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(47)">
+        <img src="tokyo-night/18-settings-personas.png" alt="Settings — Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Reusable persona templates across sessions and projects.</p>
+        <div class="path mono">tokyo-night/18-settings-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(48)">
+        <img src="tokyo-night/19-settings-skills.png" alt="Settings — Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace skill discovery, toggle switches, and installation.</p>
+        <div class="path mono">tokyo-night/19-settings-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(49)">
+        <img src="tokyo-night/20-settings-appearance.png" alt="Settings — Appearance &amp; Editor Font Size" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Appearance &amp; Editor Font Size</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.</p>
+        <div class="path mono">tokyo-night/20-settings-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(50)">
+        <img src="tokyo-night/21-settings-storage.png" alt="Settings — Storage &amp; data" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Storage &amp; data</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace footprint metrics and cache/archive cleanup actions.</p>
+        <div class="path mono">tokyo-night/21-settings-storage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(51)">
+        <img src="tokyo-night/27-settings-job-editor.png" alt="Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>A weekday job with the next three run times shown before saving.</p>
+        <div class="path mono">tokyo-night/27-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(52)">
+        <img src="tokyo-night/28-settings-jobs.png" alt="Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Controls for scheduling a project job and reviewing its runs.</p>
+        <div class="path mono">tokyo-night/28-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(53)">
+        <img src="tokyo-night/22-keyboard-shortcuts.png" alt="Keyboard shortcuts Cheatsheet" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Keyboard shortcuts Cheatsheet</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped OS-aware keyboard shortcuts modal accessible from Settings -&gt; About, Command Palette, or '?'.</p>
+        <div class="path mono">tokyo-night/22-keyboard-shortcuts.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(54)">
+        <img src="tokyo-night/23-mobile-chat.png" alt="Mobile Chat &amp; Folded Top Bar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Chat &amp; Folded Top Bar</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Spacious mobile tab strip with secondary actions folded into the top-right overflow trigger.</p>
+        <div class="path mono">tokyo-night/23-mobile-chat.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(55)">
+        <img src="tokyo-night/24-mobile-actions-menu.png" alt="Mobile Workspace Actions Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Workspace Actions Menu</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Folded mobile header overflow menu exposing Review &amp; Promote, Shell, Memory, Sketchboard, Side chats, and Settings.</p>
+        <div class="path mono">tokyo-night/24-mobile-actions-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(56)">
+        <img src="tokyo-night/25-mobile-sidebar.png" alt="Mobile Sidebar Drawer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Sidebar Drawer</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Slide-over sidebar drawer with underline Chats/Files tabs and compact search + New toolbar.</p>
+        <div class="path mono">tokyo-night/25-mobile-sidebar.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(57)">
+        <img src="tokyo-night/26-mobile-settings.png" alt="Mobile Settings — Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Session</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Settings detail view with full-width controls and a back button.</p>
+        <div class="path mono">tokyo-night/26-mobile-settings.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(58)">
+        <img src="tokyo-night/29-mobile-settings-jobs.png" alt="Mobile Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Scheduled jobs in the mobile Settings detail view.</p>
+        <div class="path mono">tokyo-night/29-mobile-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(59)">
+        <img src="tokyo-night/30-mobile-settings-job-editor.png" alt="Mobile Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>The job editor sheet with a schedule preview and actions in the footer.</p>
+        <div class="path mono">tokyo-night/30-mobile-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(60)">
+        <img src="catppuccin/01-empty-project-files.png" alt="Empty Project — Read-Only Files" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Empty Project — Read-Only Files</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Opening a project with zero chats keeps the underline Files tab available and previews project files read-only.</p>
+        <div class="path mono">catppuccin/01-empty-project-files.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(61)">
+        <img src="catppuccin/02-chat-workspace.png" alt="Chat Workspace &amp; Sidebar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat Workspace &amp; Sidebar</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Underline Chats/Files tabs, compact Filter + New row, full TypeScript label, omitted label on raw block, and clean Worked toggle.</p>
+        <div class="path mono">catppuccin/02-chat-workspace.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(62)">
+        <img src="catppuccin/03-chat-steps-expanded.png" alt="Expanded Turn Steps" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Expanded Turn Steps</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Turn activity timeline expanded to show thinking / tool trajectory steps cleanly without redundant 'Steps' button chrome.</p>
+        <div class="path mono">catppuccin/03-chat-steps-expanded.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(63)">
+        <img src="catppuccin/04-sidebar-files-and-edit.png" alt="Files Explorer &amp; Inline Editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Files Explorer &amp; Inline Editor</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar Files tree alongside the single slim file breadcrumb toolbar in Monaco Edit mode (Save / Discard).</p>
+        <div class="path mono">catppuccin/04-sidebar-files-and-edit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(64)">
+        <img src="catppuccin/05-side-chats-menu.png" alt="Side Chats Menu &amp; Custom Select" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chats Menu &amp; Custom Select</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Side chats popover with themed custom Select listbox and full-width New side chat action.</p>
+        <div class="path mono">catppuccin/05-side-chats-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(65)">
+        <img src="catppuccin/06-side-chat-merged-menu.png" alt="Side Chat — Merged Agent &amp; Model Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chat — Merged Agent &amp; Model Menu</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Eliminated the redundant side-chat sub-header; switched agents directly inside the Composer Agent/Model popover with compact Read-only badge.</p>
+        <div class="path mono">catppuccin/06-side-chat-merged-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(66)">
+        <img src="catppuccin/07-diff-review.png" alt="Diff Review &amp; Promote" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Diff Review &amp; Promote</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Docked diff review with custom Changed file Select, Checkbox controls, SearchInput filter, and Monaco diff editor.</p>
+        <div class="path mono">catppuccin/07-diff-review.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(67)">
+        <img src="catppuccin/08-multi-tab-header.png" alt="Desktop Top Bar Separation" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Desktop Top Bar Separation</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Multi-tab desktop top bar showing clear border, gradient fade, and shadow separation between Open tabs and right controls.</p>
+        <div class="path mono">catppuccin/08-multi-tab-header.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(68)">
+        <img src="catppuccin/09-web-shell.png" alt="Integrated Web Shell" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Integrated Web Shell</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Interactive PTY shell workspace tab with target selector and command controls.</p>
+        <div class="path mono">catppuccin/09-web-shell.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(69)">
+        <img src="catppuccin/10-project-memory.png" alt="Project memory modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Project memory modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Searchable project facts and curated episodic memory viewer.</p>
+        <div class="path mono">catppuccin/10-project-memory.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(70)">
+        <img src="catppuccin/11-sketchboard-split.png" alt="Sketchboard Split View" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sketchboard Split View</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sketchboard docked beside chat with refined toolbar, search bar, cards, and custom checklist checkboxes.</p>
+        <div class="path mono">catppuccin/11-sketchboard-split.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(71)">
+        <img src="catppuccin/12-quick-open.png" alt="Quick open file modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Quick open file modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Fuzzy workspace file opener (Ctrl+P).</p>
+        <div class="path mono">catppuccin/12-quick-open.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(72)">
+        <img src="catppuccin/13-command-palette.png" alt="Command Palette" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Command Palette</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Command Palette with leading Search icon, action list, and Keyboard shortcuts entry.</p>
+        <div class="path mono">catppuccin/13-command-palette.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(73)">
+        <img src="catppuccin/14-workspace-menu.png" alt="Workspace Usage &amp; Settings Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Workspace Usage &amp; Settings Menu</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar footer menu summarizing subscription quotas and workspace utilities.</p>
+        <div class="path mono">catppuccin/14-workspace-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(74)">
+        <img src="catppuccin/15-settings-session.png" alt="Settings — Session (Top)" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Session (Top)</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped Settings navigation, Turn behavior card with custom Select &amp; Switch, and compact Approval mode list.</p>
+        <div class="path mono">catppuccin/15-settings-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(75)">
+        <img src="catppuccin/16-settings-session-persona.png" alt="Settings — Add custom persona with selector" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Add custom persona with selector</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Add custom persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.</p>
+        <div class="path mono">catppuccin/16-settings-session-persona.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(76)">
+        <img src="catppuccin/17-settings-harnesses.png" alt="Settings — Harnesses &amp; models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Harnesses &amp; models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default model / Effort dropdowns.</p>
+        <div class="path mono">catppuccin/17-settings-harnesses.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(77)">
+        <img src="catppuccin/18-settings-personas.png" alt="Settings — Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Reusable persona templates across sessions and projects.</p>
+        <div class="path mono">catppuccin/18-settings-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(78)">
+        <img src="catppuccin/19-settings-skills.png" alt="Settings — Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace skill discovery, toggle switches, and installation.</p>
+        <div class="path mono">catppuccin/19-settings-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(79)">
+        <img src="catppuccin/20-settings-appearance.png" alt="Settings — Appearance &amp; Editor Font Size" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Appearance &amp; Editor Font Size</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.</p>
+        <div class="path mono">catppuccin/20-settings-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(80)">
+        <img src="catppuccin/21-settings-storage.png" alt="Settings — Storage &amp; data" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Storage &amp; data</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace footprint metrics and cache/archive cleanup actions.</p>
+        <div class="path mono">catppuccin/21-settings-storage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(81)">
+        <img src="catppuccin/27-settings-job-editor.png" alt="Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>A weekday job with the next three run times shown before saving.</p>
+        <div class="path mono">catppuccin/27-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(82)">
+        <img src="catppuccin/28-settings-jobs.png" alt="Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Controls for scheduling a project job and reviewing its runs.</p>
+        <div class="path mono">catppuccin/28-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(83)">
+        <img src="catppuccin/22-keyboard-shortcuts.png" alt="Keyboard shortcuts Cheatsheet" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Keyboard shortcuts Cheatsheet</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped OS-aware keyboard shortcuts modal accessible from Settings -&gt; About, Command Palette, or '?'.</p>
+        <div class="path mono">catppuccin/22-keyboard-shortcuts.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(84)">
+        <img src="catppuccin/23-mobile-chat.png" alt="Mobile Chat &amp; Folded Top Bar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Chat &amp; Folded Top Bar</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Spacious mobile tab strip with secondary actions folded into the top-right overflow trigger.</p>
+        <div class="path mono">catppuccin/23-mobile-chat.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(85)">
+        <img src="catppuccin/24-mobile-actions-menu.png" alt="Mobile Workspace Actions Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Workspace Actions Menu</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Folded mobile header overflow menu exposing Review &amp; Promote, Shell, Memory, Sketchboard, Side chats, and Settings.</p>
+        <div class="path mono">catppuccin/24-mobile-actions-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(86)">
+        <img src="catppuccin/25-mobile-sidebar.png" alt="Mobile Sidebar Drawer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Sidebar Drawer</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Slide-over sidebar drawer with underline Chats/Files tabs and compact search + New toolbar.</p>
+        <div class="path mono">catppuccin/25-mobile-sidebar.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(87)">
+        <img src="catppuccin/26-mobile-settings.png" alt="Mobile Settings — Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Session</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Settings detail view with full-width controls and a back button.</p>
+        <div class="path mono">catppuccin/26-mobile-settings.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(88)">
+        <img src="catppuccin/29-mobile-settings-jobs.png" alt="Mobile Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Scheduled jobs in the mobile Settings detail view.</p>
+        <div class="path mono">catppuccin/29-mobile-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(89)">
+        <img src="catppuccin/30-mobile-settings-job-editor.png" alt="Mobile Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>The job editor sheet with a schedule preview and actions in the footer.</p>
+        <div class="path mono">catppuccin/30-mobile-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(90)">
+        <img src="daylight/01-empty-project-files.png" alt="Empty Project — Read-Only Files" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Empty Project — Read-Only Files</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Opening a project with zero chats keeps the underline Files tab available and previews project files read-only.</p>
+        <div class="path mono">daylight/01-empty-project-files.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(91)">
+        <img src="daylight/02-chat-workspace.png" alt="Chat Workspace &amp; Sidebar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat Workspace &amp; Sidebar</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Underline Chats/Files tabs, compact Filter + New row, full TypeScript label, omitted label on raw block, and clean Worked toggle.</p>
+        <div class="path mono">daylight/02-chat-workspace.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(92)">
+        <img src="daylight/03-chat-steps-expanded.png" alt="Expanded Turn Steps" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Expanded Turn Steps</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Turn activity timeline expanded to show thinking / tool trajectory steps cleanly without redundant 'Steps' button chrome.</p>
+        <div class="path mono">daylight/03-chat-steps-expanded.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(93)">
+        <img src="daylight/04-sidebar-files-and-edit.png" alt="Files Explorer &amp; Inline Editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Files Explorer &amp; Inline Editor</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar Files tree alongside the single slim file breadcrumb toolbar in Monaco Edit mode (Save / Discard).</p>
+        <div class="path mono">daylight/04-sidebar-files-and-edit.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(94)">
+        <img src="daylight/05-side-chats-menu.png" alt="Side Chats Menu &amp; Custom Select" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chats Menu &amp; Custom Select</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Side chats popover with themed custom Select listbox and full-width New side chat action.</p>
+        <div class="path mono">daylight/05-side-chats-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(95)">
+        <img src="daylight/06-side-chat-merged-menu.png" alt="Side Chat — Merged Agent &amp; Model Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Side Chat — Merged Agent &amp; Model Menu</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Eliminated the redundant side-chat sub-header; switched agents directly inside the Composer Agent/Model popover with compact Read-only badge.</p>
+        <div class="path mono">daylight/06-side-chat-merged-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(96)">
+        <img src="daylight/07-diff-review.png" alt="Diff Review &amp; Promote" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Diff Review &amp; Promote</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Docked diff review with custom Changed file Select, Checkbox controls, SearchInput filter, and Monaco diff editor.</p>
+        <div class="path mono">daylight/07-diff-review.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(97)">
+        <img src="daylight/08-multi-tab-header.png" alt="Desktop Top Bar Separation" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Desktop Top Bar Separation</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Multi-tab desktop top bar showing clear border, gradient fade, and shadow separation between Open tabs and right controls.</p>
+        <div class="path mono">daylight/08-multi-tab-header.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(98)">
+        <img src="daylight/09-web-shell.png" alt="Integrated Web Shell" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Integrated Web Shell</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Interactive PTY shell workspace tab with target selector and command controls.</p>
+        <div class="path mono">daylight/09-web-shell.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(99)">
+        <img src="daylight/10-project-memory.png" alt="Project memory modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Project memory modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Searchable project facts and curated episodic memory viewer.</p>
+        <div class="path mono">daylight/10-project-memory.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Workspace">
+      <button type="button" class="thumb-btn" onclick="openLightbox(100)">
+        <img src="daylight/11-sketchboard-split.png" alt="Sketchboard Split View" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Sketchboard Split View</h2>
+          <div class="badges">
+            <span class="badge">Workspace</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sketchboard docked beside chat with refined toolbar, search bar, cards, and custom checklist checkboxes.</p>
+        <div class="path mono">daylight/11-sketchboard-split.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(101)">
+        <img src="daylight/12-quick-open.png" alt="Quick open file modal" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Quick open file modal</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Fuzzy workspace file opener (Ctrl+P).</p>
+        <div class="path mono">daylight/12-quick-open.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(102)">
+        <img src="daylight/13-command-palette.png" alt="Command Palette" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Command Palette</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Command Palette with leading Search icon, action list, and Keyboard shortcuts entry.</p>
+        <div class="path mono">daylight/13-command-palette.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(103)">
+        <img src="daylight/14-workspace-menu.png" alt="Workspace Usage &amp; Settings Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Workspace Usage &amp; Settings Menu</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Sidebar footer menu summarizing subscription quotas and workspace utilities.</p>
+        <div class="path mono">daylight/14-workspace-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(104)">
+        <img src="daylight/15-settings-session.png" alt="Settings — Session (Top)" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Session (Top)</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped Settings navigation, Turn behavior card with custom Select &amp; Switch, and compact Approval mode list.</p>
+        <div class="path mono">daylight/15-settings-session.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(105)">
+        <img src="daylight/16-settings-session-persona.png" alt="Settings — Add custom persona with selector" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Add custom persona with selector</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Add custom persona with labeled fields, right-aligned Add persona button, and top-layer custom Select floating above the dialog.</p>
+        <div class="path mono">daylight/16-settings-session-persona.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(106)">
+        <img src="daylight/17-settings-harnesses.png" alt="Settings — Harnesses &amp; models" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Harnesses &amp; models</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Harness cards with Use live provider quota Switch, inline % calibration inputs, and custom Default model / Effort dropdowns.</p>
+        <div class="path mono">daylight/17-settings-harnesses.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(107)">
+        <img src="daylight/18-settings-personas.png" alt="Settings — Personas" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Personas</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Reusable persona templates across sessions and projects.</p>
+        <div class="path mono">daylight/18-settings-personas.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(108)">
+        <img src="daylight/19-settings-skills.png" alt="Settings — Skills" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Skills</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace skill discovery, toggle switches, and installation.</p>
+        <div class="path mono">daylight/19-settings-skills.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(109)">
+        <img src="daylight/20-settings-appearance.png" alt="Settings — Appearance &amp; Editor Font Size" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Appearance &amp; Editor Font Size</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace Theme picker alongside the Code Editor font size control (10px–24px) and live preview.</p>
+        <div class="path mono">daylight/20-settings-appearance.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(110)">
+        <img src="daylight/21-settings-storage.png" alt="Settings — Storage &amp; data" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Storage &amp; data</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Workspace footprint metrics and cache/archive cleanup actions.</p>
+        <div class="path mono">daylight/21-settings-storage.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(111)">
+        <img src="daylight/27-settings-job-editor.png" alt="Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>A weekday job with the next three run times shown before saving.</p>
+        <div class="path mono">daylight/27-settings-job-editor.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Settings">
+      <button type="button" class="thumb-btn" onclick="openLightbox(112)">
+        <img src="daylight/28-settings-jobs.png" alt="Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Settings</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Controls for scheduling a project job and reviewing its runs.</p>
+        <div class="path mono">daylight/28-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Overlays">
+      <button type="button" class="thumb-btn" onclick="openLightbox(113)">
+        <img src="daylight/22-keyboard-shortcuts.png" alt="Keyboard shortcuts Cheatsheet" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Keyboard shortcuts Cheatsheet</h2>
+          <div class="badges">
+            <span class="badge">Overlays</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Grouped OS-aware keyboard shortcuts modal accessible from Settings -&gt; About, Command Palette, or '?'.</p>
+        <div class="path mono">daylight/22-keyboard-shortcuts.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(114)">
+        <img src="daylight/23-mobile-chat.png" alt="Mobile Chat &amp; Folded Top Bar" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Chat &amp; Folded Top Bar</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Spacious mobile tab strip with secondary actions folded into the top-right overflow trigger.</p>
+        <div class="path mono">daylight/23-mobile-chat.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(115)">
+        <img src="daylight/24-mobile-actions-menu.png" alt="Mobile Workspace Actions Menu" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Workspace Actions Menu</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Folded mobile header overflow menu exposing Review &amp; Promote, Shell, Memory, Sketchboard, Side chats, and Settings.</p>
+        <div class="path mono">daylight/24-mobile-actions-menu.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(116)">
+        <img src="daylight/25-mobile-sidebar.png" alt="Mobile Sidebar Drawer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Sidebar Drawer</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Slide-over sidebar drawer with underline Chats/Files tabs and compact search + New toolbar.</p>
+        <div class="path mono">daylight/25-mobile-sidebar.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(117)">
+        <img src="daylight/26-mobile-settings.png" alt="Mobile Settings — Session" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Session</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Settings detail view with full-width controls and a back button.</p>
+        <div class="path mono">daylight/26-mobile-settings.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(118)">
+        <img src="daylight/29-mobile-settings-jobs.png" alt="Mobile Settings — Scheduled jobs" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled jobs</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Scheduled jobs in the mobile Settings detail view.</p>
+        <div class="path mono">daylight/29-mobile-settings-jobs.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Mobile">
+      <button type="button" class="thumb-btn" onclick="openLightbox(119)">
+        <img src="daylight/30-mobile-settings-job-editor.png" alt="Mobile Settings — Scheduled job editor" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Mobile Settings — Scheduled job editor</h2>
+          <div class="badges">
+            <span class="badge">Mobile</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>The job editor sheet with a schedule preview and actions in the footer.</p>
+        <div class="path mono">daylight/30-mobile-settings-job-editor.png</div>
+      </div>
+    </article></main>
+  <dialog id="lightbox">
+    <div class="lb-head">
+      <strong id="lb-title"></strong>
+      <div class="lb-actions">
+        <button type="button" onclick="step(-1)">← Prev</button>
+        <button type="button" onclick="step(1)">Next →</button>
+        <button type="button" onclick="document.getElementById('lightbox').close()">Close</button>
+      </div>
+    </div>
+    <img id="lb-img" alt="" />
+  </dialog>
+  <script>
+    const items = [{"file":"obsidian/01-empty-project-files.png","title":"Empty Project — Read-Only Files (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/02-chat-workspace.png","title":"Chat Workspace & Sidebar (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/03-chat-steps-expanded.png","title":"Expanded Turn Steps (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/04-sidebar-files-and-edit.png","title":"Files Explorer & Inline Editor (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/05-side-chats-menu.png","title":"Side Chats Menu & Custom Select (obsidian · 1440×900)","category":"Overlays"},{"file":"obsidian/06-side-chat-merged-menu.png","title":"Side Chat — Merged Agent & Model Menu (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/07-diff-review.png","title":"Diff Review & Promote (obsidian · 1440×900)","category":"Workspace"},{"file":"obsidian/08-multi-tab-header.png","title":"Desktop Top Bar Separation (obsidian · 1440×900)","category":"Workspace"},{"file":"obsidian/09-web-shell.png","title":"Integrated Web Shell (obsidian · 1440×900)","category":"Workspace"},{"file":"obsidian/10-project-memory.png","title":"Project memory modal (obsidian · 1440×900)","category":"Overlays"},{"file":"obsidian/11-sketchboard-split.png","title":"Sketchboard Split View (obsidian · 1440×900)","category":"Workspace"},{"file":"obsidian/12-quick-open.png","title":"Quick open file modal (obsidian · 1440×900)","category":"Overlays"},{"file":"obsidian/13-command-palette.png","title":"Command Palette (obsidian · 1440×900)","category":"Overlays"},{"file":"obsidian/14-workspace-menu.png","title":"Workspace Usage & Settings Menu (obsidian · 1440×900)","category":"Overlays"},{"file":"obsidian/15-settings-session.png","title":"Settings — Session (Top) (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/16-settings-session-persona.png","title":"Settings — Add custom persona with selector (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/17-settings-harnesses.png","title":"Settings — Harnesses & models (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/18-settings-personas.png","title":"Settings — Personas (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/19-settings-skills.png","title":"Settings — Skills (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/20-settings-appearance.png","title":"Settings — Appearance & Editor Font Size (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/21-settings-storage.png","title":"Settings — Storage & data (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/27-settings-job-editor.png","title":"Settings — Scheduled job editor (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/28-settings-jobs.png","title":"Settings — Scheduled jobs (obsidian · 1440×900)","category":"Settings"},{"file":"obsidian/22-keyboard-shortcuts.png","title":"Keyboard shortcuts Cheatsheet (obsidian · 1440×900)","category":"Overlays"},{"file":"obsidian/23-mobile-chat.png","title":"Mobile Chat & Folded Top Bar (obsidian · 390×844)","category":"Mobile"},{"file":"obsidian/24-mobile-actions-menu.png","title":"Mobile Workspace Actions Menu (obsidian · 390×844)","category":"Mobile"},{"file":"obsidian/25-mobile-sidebar.png","title":"Mobile Sidebar Drawer (obsidian · 390×844)","category":"Mobile"},{"file":"obsidian/26-mobile-settings.png","title":"Mobile Settings — Session (obsidian · 390×844)","category":"Mobile"},{"file":"obsidian/29-mobile-settings-jobs.png","title":"Mobile Settings — Scheduled jobs (obsidian · 390×844)","category":"Mobile"},{"file":"obsidian/30-mobile-settings-job-editor.png","title":"Mobile Settings — Scheduled job editor (obsidian · 390×844)","category":"Mobile"},{"file":"tokyo-night/01-empty-project-files.png","title":"Empty Project — Read-Only Files (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/02-chat-workspace.png","title":"Chat Workspace & Sidebar (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/03-chat-steps-expanded.png","title":"Expanded Turn Steps (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/04-sidebar-files-and-edit.png","title":"Files Explorer & Inline Editor (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/05-side-chats-menu.png","title":"Side Chats Menu & Custom Select (tokyo-night · 1440×900)","category":"Overlays"},{"file":"tokyo-night/06-side-chat-merged-menu.png","title":"Side Chat — Merged Agent & Model Menu (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/07-diff-review.png","title":"Diff Review & Promote (tokyo-night · 1440×900)","category":"Workspace"},{"file":"tokyo-night/08-multi-tab-header.png","title":"Desktop Top Bar Separation (tokyo-night · 1440×900)","category":"Workspace"},{"file":"tokyo-night/09-web-shell.png","title":"Integrated Web Shell (tokyo-night · 1440×900)","category":"Workspace"},{"file":"tokyo-night/10-project-memory.png","title":"Project memory modal (tokyo-night · 1440×900)","category":"Overlays"},{"file":"tokyo-night/11-sketchboard-split.png","title":"Sketchboard Split View (tokyo-night · 1440×900)","category":"Workspace"},{"file":"tokyo-night/12-quick-open.png","title":"Quick open file modal (tokyo-night · 1440×900)","category":"Overlays"},{"file":"tokyo-night/13-command-palette.png","title":"Command Palette (tokyo-night · 1440×900)","category":"Overlays"},{"file":"tokyo-night/14-workspace-menu.png","title":"Workspace Usage & Settings Menu (tokyo-night · 1440×900)","category":"Overlays"},{"file":"tokyo-night/15-settings-session.png","title":"Settings — Session (Top) (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/16-settings-session-persona.png","title":"Settings — Add custom persona with selector (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/17-settings-harnesses.png","title":"Settings — Harnesses & models (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/18-settings-personas.png","title":"Settings — Personas (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/19-settings-skills.png","title":"Settings — Skills (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/20-settings-appearance.png","title":"Settings — Appearance & Editor Font Size (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/21-settings-storage.png","title":"Settings — Storage & data (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/27-settings-job-editor.png","title":"Settings — Scheduled job editor (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/28-settings-jobs.png","title":"Settings — Scheduled jobs (tokyo-night · 1440×900)","category":"Settings"},{"file":"tokyo-night/22-keyboard-shortcuts.png","title":"Keyboard shortcuts Cheatsheet (tokyo-night · 1440×900)","category":"Overlays"},{"file":"tokyo-night/23-mobile-chat.png","title":"Mobile Chat & Folded Top Bar (tokyo-night · 390×844)","category":"Mobile"},{"file":"tokyo-night/24-mobile-actions-menu.png","title":"Mobile Workspace Actions Menu (tokyo-night · 390×844)","category":"Mobile"},{"file":"tokyo-night/25-mobile-sidebar.png","title":"Mobile Sidebar Drawer (tokyo-night · 390×844)","category":"Mobile"},{"file":"tokyo-night/26-mobile-settings.png","title":"Mobile Settings — Session (tokyo-night · 390×844)","category":"Mobile"},{"file":"tokyo-night/29-mobile-settings-jobs.png","title":"Mobile Settings — Scheduled jobs (tokyo-night · 390×844)","category":"Mobile"},{"file":"tokyo-night/30-mobile-settings-job-editor.png","title":"Mobile Settings — Scheduled job editor (tokyo-night · 390×844)","category":"Mobile"},{"file":"catppuccin/01-empty-project-files.png","title":"Empty Project — Read-Only Files (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/02-chat-workspace.png","title":"Chat Workspace & Sidebar (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/03-chat-steps-expanded.png","title":"Expanded Turn Steps (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/04-sidebar-files-and-edit.png","title":"Files Explorer & Inline Editor (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/05-side-chats-menu.png","title":"Side Chats Menu & Custom Select (catppuccin · 1440×900)","category":"Overlays"},{"file":"catppuccin/06-side-chat-merged-menu.png","title":"Side Chat — Merged Agent & Model Menu (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/07-diff-review.png","title":"Diff Review & Promote (catppuccin · 1440×900)","category":"Workspace"},{"file":"catppuccin/08-multi-tab-header.png","title":"Desktop Top Bar Separation (catppuccin · 1440×900)","category":"Workspace"},{"file":"catppuccin/09-web-shell.png","title":"Integrated Web Shell (catppuccin · 1440×900)","category":"Workspace"},{"file":"catppuccin/10-project-memory.png","title":"Project memory modal (catppuccin · 1440×900)","category":"Overlays"},{"file":"catppuccin/11-sketchboard-split.png","title":"Sketchboard Split View (catppuccin · 1440×900)","category":"Workspace"},{"file":"catppuccin/12-quick-open.png","title":"Quick open file modal (catppuccin · 1440×900)","category":"Overlays"},{"file":"catppuccin/13-command-palette.png","title":"Command Palette (catppuccin · 1440×900)","category":"Overlays"},{"file":"catppuccin/14-workspace-menu.png","title":"Workspace Usage & Settings Menu (catppuccin · 1440×900)","category":"Overlays"},{"file":"catppuccin/15-settings-session.png","title":"Settings — Session (Top) (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/16-settings-session-persona.png","title":"Settings — Add custom persona with selector (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/17-settings-harnesses.png","title":"Settings — Harnesses & models (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/18-settings-personas.png","title":"Settings — Personas (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/19-settings-skills.png","title":"Settings — Skills (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/20-settings-appearance.png","title":"Settings — Appearance & Editor Font Size (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/21-settings-storage.png","title":"Settings — Storage & data (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/27-settings-job-editor.png","title":"Settings — Scheduled job editor (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/28-settings-jobs.png","title":"Settings — Scheduled jobs (catppuccin · 1440×900)","category":"Settings"},{"file":"catppuccin/22-keyboard-shortcuts.png","title":"Keyboard shortcuts Cheatsheet (catppuccin · 1440×900)","category":"Overlays"},{"file":"catppuccin/23-mobile-chat.png","title":"Mobile Chat & Folded Top Bar (catppuccin · 390×844)","category":"Mobile"},{"file":"catppuccin/24-mobile-actions-menu.png","title":"Mobile Workspace Actions Menu (catppuccin · 390×844)","category":"Mobile"},{"file":"catppuccin/25-mobile-sidebar.png","title":"Mobile Sidebar Drawer (catppuccin · 390×844)","category":"Mobile"},{"file":"catppuccin/26-mobile-settings.png","title":"Mobile Settings — Session (catppuccin · 390×844)","category":"Mobile"},{"file":"catppuccin/29-mobile-settings-jobs.png","title":"Mobile Settings — Scheduled jobs (catppuccin · 390×844)","category":"Mobile"},{"file":"catppuccin/30-mobile-settings-job-editor.png","title":"Mobile Settings — Scheduled job editor (catppuccin · 390×844)","category":"Mobile"},{"file":"daylight/01-empty-project-files.png","title":"Empty Project — Read-Only Files (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/02-chat-workspace.png","title":"Chat Workspace & Sidebar (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/03-chat-steps-expanded.png","title":"Expanded Turn Steps (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/04-sidebar-files-and-edit.png","title":"Files Explorer & Inline Editor (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/05-side-chats-menu.png","title":"Side Chats Menu & Custom Select (daylight · 1440×900)","category":"Overlays"},{"file":"daylight/06-side-chat-merged-menu.png","title":"Side Chat — Merged Agent & Model Menu (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/07-diff-review.png","title":"Diff Review & Promote (daylight · 1440×900)","category":"Workspace"},{"file":"daylight/08-multi-tab-header.png","title":"Desktop Top Bar Separation (daylight · 1440×900)","category":"Workspace"},{"file":"daylight/09-web-shell.png","title":"Integrated Web Shell (daylight · 1440×900)","category":"Workspace"},{"file":"daylight/10-project-memory.png","title":"Project memory modal (daylight · 1440×900)","category":"Overlays"},{"file":"daylight/11-sketchboard-split.png","title":"Sketchboard Split View (daylight · 1440×900)","category":"Workspace"},{"file":"daylight/12-quick-open.png","title":"Quick open file modal (daylight · 1440×900)","category":"Overlays"},{"file":"daylight/13-command-palette.png","title":"Command Palette (daylight · 1440×900)","category":"Overlays"},{"file":"daylight/14-workspace-menu.png","title":"Workspace Usage & Settings Menu (daylight · 1440×900)","category":"Overlays"},{"file":"daylight/15-settings-session.png","title":"Settings — Session (Top) (daylight · 1440×900)","category":"Settings"},{"file":"daylight/16-settings-session-persona.png","title":"Settings — Add custom persona with selector (daylight · 1440×900)","category":"Settings"},{"file":"daylight/17-settings-harnesses.png","title":"Settings — Harnesses & models (daylight · 1440×900)","category":"Settings"},{"file":"daylight/18-settings-personas.png","title":"Settings — Personas (daylight · 1440×900)","category":"Settings"},{"file":"daylight/19-settings-skills.png","title":"Settings — Skills (daylight · 1440×900)","category":"Settings"},{"file":"daylight/20-settings-appearance.png","title":"Settings — Appearance & Editor Font Size (daylight · 1440×900)","category":"Settings"},{"file":"daylight/21-settings-storage.png","title":"Settings — Storage & data (daylight · 1440×900)","category":"Settings"},{"file":"daylight/27-settings-job-editor.png","title":"Settings — Scheduled job editor (daylight · 1440×900)","category":"Settings"},{"file":"daylight/28-settings-jobs.png","title":"Settings — Scheduled jobs (daylight · 1440×900)","category":"Settings"},{"file":"daylight/22-keyboard-shortcuts.png","title":"Keyboard shortcuts Cheatsheet (daylight · 1440×900)","category":"Overlays"},{"file":"daylight/23-mobile-chat.png","title":"Mobile Chat & Folded Top Bar (daylight · 390×844)","category":"Mobile"},{"file":"daylight/24-mobile-actions-menu.png","title":"Mobile Workspace Actions Menu (daylight · 390×844)","category":"Mobile"},{"file":"daylight/25-mobile-sidebar.png","title":"Mobile Sidebar Drawer (daylight · 390×844)","category":"Mobile"},{"file":"daylight/26-mobile-settings.png","title":"Mobile Settings — Session (daylight · 390×844)","category":"Mobile"},{"file":"daylight/29-mobile-settings-jobs.png","title":"Mobile Settings — Scheduled jobs (daylight · 390×844)","category":"Mobile"},{"file":"daylight/30-mobile-settings-job-editor.png","title":"Mobile Settings — Scheduled job editor (daylight · 390×844)","category":"Mobile"}];
+    let current = 0;
+    let activeCategory = "All";
+    function setCategory(button) {
+      activeCategory = button.dataset.cat;
+      document.querySelectorAll(".filter-pill").forEach((pill) => pill.classList.toggle("active", pill === button));
+      document.querySelectorAll(".card").forEach((card) => {
+        card.hidden = activeCategory !== "All" && card.dataset.category !== activeCategory;
+      });
+    }
+    function render() {
+      const item = items[current];
+      document.getElementById("lb-title").textContent = item.title;
+      const img = document.getElementById("lb-img");
+      img.src = item.file;
+      img.alt = item.title;
+    }
+    function openLightbox(idx) {
+      current = idx;
+      render();
+      document.getElementById("lightbox").showModal();
+    }
+    function step(delta) {
+      const visibleIndices = items.map((item, idx) => (activeCategory === "All" || item.category === activeCategory ? idx : -1)).filter((idx) => idx >= 0);
+      if (!visibleIndices.length) return;
+      const pos = visibleIndices.indexOf(current);
+      current = pos < 0 ? visibleIndices[0] : visibleIndices[(pos + delta + visibleIndices.length) % visibleIndices.length];
+      render();
+    }
+    document.addEventListener("keydown", (e) => {
+      const lb = document.getElementById("lightbox");
+      if (!lb.open) return;
+      if (e.key === "ArrowLeft") step(-1);
+      if (e.key === "ArrowRight") step(1);
+    });
+  </script>
+</body>
+</html>

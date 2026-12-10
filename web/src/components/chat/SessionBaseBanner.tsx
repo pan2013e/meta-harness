@@ -78,7 +78,7 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
 
   if (!base?.behind && !completed && !updating) return null;
   if (completed && !base?.behind) return (
-    <div className="mx-3 mt-3 flex items-center justify-between gap-2 rounded-card border border-pos/30 bg-pos-soft p-3 text-sm">
+    <div className="mx-3 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-pos/30 bg-pos-soft p-3 text-sm">
       <p role="status">Session updated from {base?.base_branch}.</p>
       <IconButton icon={X} label="Dismiss update confirmation" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => setCompleted(false)} />
     </div>

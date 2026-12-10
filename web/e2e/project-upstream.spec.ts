@@ -3,6 +3,7 @@ import { expect } from "@playwright/test";
 import { fixtureGit, openWorkspace, test } from "./fixtures";
 
 test("refreshes the Git menu from the remote without moving the checkout", async ({ page, workspace, hasTouch, server }) => {
+  test.setTimeout(45_000);
   const root = server.projectPath;
   const base = fixtureGit(root, "rev-parse", "HEAD").trim();
   const branch = fixtureGit(root, "branch", "--show-current").trim();
@@ -32,4 +33,19 @@ test("refreshes the Git menu from the remote without moving the checkout", async
   expect((await (await focused).json()).upstream).toEqual({ ahead: 1, behind: 1 });
   await page.getByRole("button", { name: "Git", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "Push to upstream · 1 ahead" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const localHead = fixtureGit(root, "rev-parse", "HEAD").trim();
+  fixtureGit(peer, "commit", "--allow-empty", "-m", "Advance the remote again");
+  fixtureGit(peer, "push", "origin", branch);
+  // The fetch window runs on the server clock. Trigger focus refreshes until
+  // it allows another fetch, well before the periodic five-minute refresh.
+  await expect.poll(async () => {
+    const response = page.waitForResponse(r => r.url().endsWith("/git-upstream") && r.request().method() === "POST");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    return (await (await response).json()).upstream;
+  }, { timeout: 22_000, intervals: [1_000] }).toEqual({ ahead: 1, behind: 2 });
+  await page.getByRole("button", { name: "Git", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Pull from upstream · 2 behind" })).toBeVisible();
+  expect(fixtureGit(root, "rev-parse", "HEAD").trim()).toBe(localHead);
 });

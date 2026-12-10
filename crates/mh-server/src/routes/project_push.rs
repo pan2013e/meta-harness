@@ -1,6 +1,9 @@
 use super::*;
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
+// Coalesce focus and visibility events without delaying the five-minute poll.
+const UPSTREAM_REFRESH_COOLDOWN: Duration = Duration::from_secs(15);
+
 #[derive(Clone, Default)]
 pub(crate) struct UpstreamRefreshes(Arc<tokio::sync::Mutex<HashMap<String, Instant>>>);
 
@@ -8,7 +11,7 @@ impl UpstreamRefreshes {
     async fn should_refresh(&self, project: &str) -> bool {
         let mut attempts = self.0.lock().await;
         let now = Instant::now();
-        attempts.retain(|_, started| now.duration_since(*started) < Duration::from_secs(300));
+        attempts.retain(|_, started| now.duration_since(*started) < UPSTREAM_REFRESH_COOLDOWN);
         if attempts.contains_key(project) {
             return false;
         }

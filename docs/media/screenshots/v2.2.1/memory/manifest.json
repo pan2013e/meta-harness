@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-12-10T08:38:48.411Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/37-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "obsidian/38-mobile-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "tokyo-night/37-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "tokyo-night/38-mobile-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "catppuccin/37-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "catppuccin/38-mobile-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "daylight/37-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    },
+    {
+      "file": "daylight/38-mobile-memory-review.png",
+      "title": "Suggested Project memory fact",
+      "category": "Workspace",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Edit, accept or dismiss an agent's suggested fact."
+    }
+  ]
+}

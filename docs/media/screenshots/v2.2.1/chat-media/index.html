@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meta-Harness UI Review Gallery</title>
+  <style>
+    :root { color-scheme: dark; --bg: #090b10; --panel: #0e1219; --elev: #151b26; --line: rgba(148,163,184,0.18); --ink: #f1f5f9; --muted: #94a3b8; --brand: #6366f1; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--ink); padding: 24px; }
+    header { max-width: 1440px; margin: 0 auto 24px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 16px; }
+    h1 { margin: 0; font-size: 20px; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    .filters { display: flex; flex-wrap: wrap; gap: 6px; }
+    .filter-pill { border: 1px solid var(--line); background: var(--elev); color: var(--muted); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    .filter-pill.active { border-color: var(--brand); color: var(--ink); background: rgba(99,102,241,0.18); font-weight: 600; }
+    .grid { max-width: 1440px; margin: 0 auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 18px; }
+    .card[hidden] { display: none; }
+    .card { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; display: flex; flex-direction: column; }
+    .thumb-btn { border: 0; padding: 0; background: #05070b; cursor: zoom-in; display: block; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; }
+    .thumb-btn img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .meta { padding: 14px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+    .meta-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .meta h2 { margin: 0; font-size: 14px; font-weight: 600; }
+    .meta p { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+    .badge { border: 1px solid var(--line); background: var(--elev); padding: 2px 6px; border-radius: 5px; font-size: 11px; color: var(--muted); white-space: nowrap; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .path { font-size: 11px; color: #a5b4fc; margin-top: auto; }
+    dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--ink); max-width: 95vw; max-height: 94vh; padding: 12px; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.82); }
+    .lb-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    .lb-actions { display: flex; gap: 8px; }
+    .lb-actions button { border: 1px solid var(--line); background: var(--elev); color: var(--ink); border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+    #lb-img { max-width: 100%; max-height: 82vh; display: block; margin: 0 auto; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Meta-Harness UI Review Gallery</h1>
+      <div class="sub">Generated 2026-12-10T08:38:38.601Z · Browser: chromium · 16 screenshots</div>
+    </div>
+    <div class="filters" aria-label="Filter by category">
+    <button type="button" class="filter-pill active" data-cat="All" onclick="setCategory(this)">All</button>
+    <button type="button" class="filter-pill " data-cat="Chat &amp; Files" onclick="setCategory(this)">Chat &amp; Files</button></div>
+  </header>
+  <main class="grid">
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(0)">
+        <img src="obsidian/47-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">obsidian/47-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(1)">
+        <img src="obsidian/49-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">obsidian/49-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(2)">
+        <img src="obsidian/48-mobile-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">obsidian/48-mobile-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(3)">
+        <img src="obsidian/50-mobile-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">obsidian</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">obsidian/50-mobile-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(4)">
+        <img src="tokyo-night/47-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">tokyo-night/47-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(5)">
+        <img src="tokyo-night/49-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">tokyo-night/49-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(6)">
+        <img src="tokyo-night/48-mobile-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">tokyo-night/48-mobile-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(7)">
+        <img src="tokyo-night/50-mobile-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">tokyo-night</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">tokyo-night/50-mobile-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(8)">
+        <img src="catppuccin/47-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">catppuccin/47-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(9)">
+        <img src="catppuccin/49-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">catppuccin/49-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(10)">
+        <img src="catppuccin/48-mobile-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">catppuccin/48-mobile-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(11)">
+        <img src="catppuccin/50-mobile-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">catppuccin</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">catppuccin/50-mobile-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(12)">
+        <img src="daylight/47-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">daylight/47-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(13)">
+        <img src="daylight/49-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">1440×900</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">daylight/49-image-viewer.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(14)">
+        <img src="daylight/48-mobile-link-actions.png" alt="Chat link actions" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat link actions</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Open the link or copy its address or text.</p>
+        <div class="path mono">daylight/48-mobile-link-actions.png</div>
+      </div>
+    </article>
+
+    <article class="card" data-category="Chat &amp; Files">
+      <button type="button" class="thumb-btn" onclick="openLightbox(15)">
+        <img src="daylight/50-mobile-image-viewer.png" alt="Chat image viewer" loading="lazy" />
+      </button>
+      <div class="meta">
+        <div class="meta-top">
+          <h2>Chat image viewer</h2>
+          <div class="badges">
+            <span class="badge">Chat &amp; Files</span>
+            <span class="badge">daylight</span>
+            <span class="badge mono">390×844</span>
+          </div>
+        </div>
+        <p>Full-resolution attachment preview with zoom, fit, copy, and download.</p>
+        <div class="path mono">daylight/50-mobile-image-viewer.png</div>
+      </div>
+    </article></main>
+  <dialog id="lightbox">
+    <div class="lb-head">
+      <strong id="lb-title"></strong>
+      <div class="lb-actions">
+        <button type="button" onclick="step(-1)">← Prev</button>
+        <button type="button" onclick="step(1)">Next →</button>
+        <button type="button" onclick="document.getElementById('lightbox').close()">Close</button>
+      </div>
+    </div>
+    <img id="lb-img" alt="" />
+  </dialog>
+  <script>
+    const items = [{"file":"obsidian/47-link-actions.png","title":"Chat link actions (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/49-image-viewer.png","title":"Chat image viewer (obsidian · 1440×900)","category":"Chat & Files"},{"file":"obsidian/48-mobile-link-actions.png","title":"Chat link actions (obsidian · 390×844)","category":"Chat & Files"},{"file":"obsidian/50-mobile-image-viewer.png","title":"Chat image viewer (obsidian · 390×844)","category":"Chat & Files"},{"file":"tokyo-night/47-link-actions.png","title":"Chat link actions (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/49-image-viewer.png","title":"Chat image viewer (tokyo-night · 1440×900)","category":"Chat & Files"},{"file":"tokyo-night/48-mobile-link-actions.png","title":"Chat link actions (tokyo-night · 390×844)","category":"Chat & Files"},{"file":"tokyo-night/50-mobile-image-viewer.png","title":"Chat image viewer (tokyo-night · 390×844)","category":"Chat & Files"},{"file":"catppuccin/47-link-actions.png","title":"Chat link actions (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/49-image-viewer.png","title":"Chat image viewer (catppuccin · 1440×900)","category":"Chat & Files"},{"file":"catppuccin/48-mobile-link-actions.png","title":"Chat link actions (catppuccin · 390×844)","category":"Chat & Files"},{"file":"catppuccin/50-mobile-image-viewer.png","title":"Chat image viewer (catppuccin · 390×844)","category":"Chat & Files"},{"file":"daylight/47-link-actions.png","title":"Chat link actions (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/49-image-viewer.png","title":"Chat image viewer (daylight · 1440×900)","category":"Chat & Files"},{"file":"daylight/48-mobile-link-actions.png","title":"Chat link actions (daylight · 390×844)","category":"Chat & Files"},{"file":"daylight/50-mobile-image-viewer.png","title":"Chat image viewer (daylight · 390×844)","category":"Chat & Files"}];
+    let current = 0;
+    let activeCategory = "All";
+    function setCategory(button) {
+      activeCategory = button.dataset.cat;
+      document.querySelectorAll(".filter-pill").forEach((pill) => pill.classList.toggle("active", pill === button));
+      document.querySelectorAll(".card").forEach((card) => {
+        card.hidden = activeCategory !== "All" && card.dataset.category !== activeCategory;
+      });
+    }
+    function render() {
+      const item = items[current];
+      document.getElementById("lb-title").textContent = item.title;
+      const img = document.getElementById("lb-img");
+      img.src = item.file;
+      img.alt = item.title;
+    }
+    function openLightbox(idx) {
+      current = idx;
+      render();
+      document.getElementById("lightbox").showModal();
+    }
+    function step(delta) {
+      const visibleIndices = items.map((item, idx) => (activeCategory === "All" || item.category === activeCategory ? idx : -1)).filter((idx) => idx >= 0);
+      if (!visibleIndices.length) return;
+      const pos = visibleIndices.indexOf(current);
+      current = pos < 0 ? visibleIndices[0] : visibleIndices[(pos + delta + visibleIndices.length) % visibleIndices.length];
+      render();
+    }
+    document.addEventListener("keydown", (e) => {
+      const lb = document.getElementById("lightbox");
+      if (!lb.open) return;
+      if (e.key === "ArrowLeft") step(-1);
+      if (e.key === "ArrowRight") step(1);
+    });
+  </script>
+</body>
+</html>

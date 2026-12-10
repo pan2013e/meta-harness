@@ -1,0 +1,140 @@
+{
+  "generatedAt": "2026-12-10T08:38:54.982Z",
+  "browser": "chromium",
+  "themes": [
+    "obsidian",
+    "tokyo-night",
+    "catppuccin",
+    "daylight"
+  ],
+  "screenshots": [
+    {
+      "file": "obsidian/33-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "obsidian/35-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "1440×900",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "obsidian/34-mobile-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "obsidian/36-mobile-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "obsidian",
+      "viewport": "390×844",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "tokyo-night/33-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "tokyo-night/35-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "1440×900",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "tokyo-night/34-mobile-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "tokyo-night/36-mobile-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "tokyo-night",
+      "viewport": "390×844",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "catppuccin/33-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "catppuccin/35-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "1440×900",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "catppuccin/34-mobile-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "catppuccin/36-mobile-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "catppuccin",
+      "viewport": "390×844",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "daylight/33-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "daylight/35-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "1440×900",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    },
+    {
+      "file": "daylight/34-mobile-conversations.png",
+      "title": "Harness conversation storage",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Review owned conversations and identify protected outside history."
+    },
+    {
+      "file": "daylight/36-mobile-conversation-confirmation.png",
+      "title": "Conversation cleanup confirmation",
+      "category": "Settings",
+      "theme": "daylight",
+      "viewport": "390×844",
+      "description": "Confirm the cleanup in a centered popup over the conversation manager."
+    }
+  ]
+}

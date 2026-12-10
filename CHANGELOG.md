@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 2.2.1
+
+- Make the offline Cargo and npm checks work inside the packaged Linux container.
+
 ## 2.2.0
 
 - Report and clean Git-ignored build outputs per managed worktree in Storage & Data.

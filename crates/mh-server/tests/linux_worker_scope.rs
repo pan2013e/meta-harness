@@ -1392,8 +1392,10 @@ async fn concurrent_cargo_fetches_share_objects_and_keep_login_private() {
     for name in ["first", "second"] {
         let checkout = project.join(name);
         let cache = data.join("worker-caches").join(name);
+        let home = data.join("harness-homes").join(name);
         std::fs::create_dir_all(checkout.join("src")).unwrap();
         std::fs::create_dir_all(cache.join("cargo")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
         connect_cargo_cache(&cache.join("cargo"), &shared.join("cargo")).unwrap();
         std::fs::write(checkout.join("src/lib.rs"), "pub fn fixture() {}\n").unwrap();
         let package = reqwest::Url::from_file_path(&package).unwrap();
@@ -1409,8 +1411,9 @@ async fn concurrent_cargo_fetches_share_objects_and_keep_login_private() {
             data_dir: data.clone(),
             git_common_dir: None,
             worktree_git_dir: None,
-            allowed_profile_dir: Some(toolchain.to_owned()),
-            harness_home: None,
+            allowed_profile_dir: (!toolchain.starts_with("/usr") && !toolchain.starts_with("/opt"))
+                .then(|| toolchain.to_owned()),
+            harness_home: Some(home),
             harness_scratch: None,
             ssh_config_dir: None,
             worker_git: None,

@@ -750,7 +750,8 @@ export function WhiteboardCard({
       )}
 
       {/* Resize Handle */}
-      <Tooltip asChild text="Drag to resize"><div
+      {!overview && <Tooltip asChild text="Drag to resize"><div
+        data-wb-resize-handle=""
         role="presentation"
 
         onPointerDown={(e) => {
@@ -763,7 +764,7 @@ export function WhiteboardCard({
         <svg viewBox="0 0 12 12" className="h-full w-full text-ink-muted">
           <path d="M10 2L2 10M10 6L6 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
-      </div></Tooltip>
+      </div></Tooltip>}
       {editing && node.kind === "mermaid" && (
         <MermaidEditor title={draftTitle} source={draftBody} onTitle={setDraftTitle} onSource={setDraftBody}
           onSave={commitEdit} onClose={() => setEditing(false)} />

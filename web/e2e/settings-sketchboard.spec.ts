@@ -64,6 +64,8 @@ test("keeps Sketchboard titles and arrows attached at overview zoom", async ({ p
   const zoomOut = page.getByRole("button", { name: "Zoom out" });
   for (let i = 0; i < 8; i++) await zoomOut.click();
   await expect(card).toHaveAttribute("data-wb-overview", "true");
+  const resizeHandle = card.locator("[data-wb-resize-handle]");
+  await expect(resizeHandle).toHaveCount(0);
   await expect(card.getByRole("heading", { name: title })).toHaveCSS("-webkit-line-clamp", "1");
   await expect(card.getByText("Agreed", { exact: true })).toBeVisible();
   await expect(card.getByRole("progressbar", { name: "Checklist progress" })).toHaveJSProperty("value", 1);
@@ -88,6 +90,7 @@ test("keeps Sketchboard titles and arrows attached at overview zoom", async ({ p
   const zoomIn = page.getByRole("button", { name: "Zoom in" });
   for (let i = 0; i < 10 && await card.getAttribute("data-wb-overview"); i++) await zoomIn.click();
   await expect(card).not.toHaveAttribute("data-wb-overview", "true");
+  await expect(resizeHandle).toHaveCount(1);
   for (const name of ["Add checklist item", "Add note"]) {
     const control = await visibleBounds(card.getByRole("button", { name, exact: true }));
     const minimum = hasTouch ? 44 : 24;

@@ -1,6 +1,7 @@
 use super::*;
 use mh_acp::worktree::{
-    isolate_worker_git_branch, verify_managed_checkout, worker_git::WorkerGitStage,
+    isolate_worker_git_branch, verify_managed_checkout,
+    worker_git::{WorkerGitStage, has_interrupted_stage},
 };
 use mh_core::{TurnStatus, WsEvent};
 use std::path::PathBuf;
@@ -46,6 +47,10 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
         .await
         .unwrap();
     sealed.retain_for_resume().await.unwrap();
+    assert!(
+        has_interrupted_stage(&checkout, &paths.data_dir, "turn_retained").unwrap(),
+        "the fixture must retain a nonempty stage before starting the second turn"
+    );
 
     let gate = temporary.path().join("finish-turn");
     let brief = format!(

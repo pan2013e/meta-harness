@@ -112,7 +112,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
                     <div className="min-w-0 space-y-1">
                       <h3 className="text-sm font-medium">{job.settings.title}</h3>
                       <p className="text-xs text-ink-soft">{runAt
-                        ? <>Runs once · <time dateTime={runAt}>{formatJobTime(runAt, zone, false)}</time></>
+                        ? <>Runs once · <time dateTime={runAt}>{formatJobTime(runAt, undefined, false)}</time></>
                         : <>{job.preview?.description ?? "Custom schedule"} · {jobZoneLabel(zone)}</>}</p>
                       {followUp && <p className="text-xs text-ink-soft">Follow-up for @{followUp.handle}</p>}
                       {job.problem && <p role="alert" className="text-xs text-neg">{job.problem}</p>}
@@ -157,7 +157,7 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
                       return <li key={run.id} className="space-y-1 py-2">
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge tone={state.tone}>{state.label}</Badge>
-                          <time dateTime={run.scheduled_at}>{formatJobTime(run.started_at ?? run.scheduled_at, zone)}</time>
+                          <time dateTime={run.scheduled_at}>{formatJobTime(run.started_at ?? run.scheduled_at, runAt ? undefined : zone)}</time>
                           {elapsed && <span className="whitespace-nowrap tabular-nums">{elapsed}</span>}
                           {run.session_id && <Button size="sm" variant="ghost" onClick={() => {
                             void useAppStore.getState().selectSession(run.session_id!);

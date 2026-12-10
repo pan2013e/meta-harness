@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Schedule one-off jobs and let same-chat follow-ups wake the original agent after hibernation.
+- Show one-off jobs and their run history in the browser’s time zone, and reject past dates before asking for schedule approval.
 - Refresh project Git tracking counts while Files is open and make session base update confirmations dismissible.
 - Keep Claude quota probes separate from sign-in failures and allow dependency cache cleanup with idle agents.
 

@@ -1,7 +1,10 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use mh_core::{
     ChatMessage, MessageKind, SenderKind, Session, WsEvent,
-    job_schedule::{ScheduleDescriptor, ScheduledJob, ScheduledJobSettings, ScheduledJobTarget},
+    job_schedule::{
+        JobScheduleError, ScheduleDescriptor, ScheduledJob, ScheduledJobSettings,
+        ScheduledJobTarget,
+    },
 };
 use mh_store::NewMessageParams;
 use serde::{Deserialize, Serialize};
@@ -107,10 +110,11 @@ fn job_view(job: &ScheduledJob) -> Value {
 fn settings_from_value(
     mut value: Value,
     now: DateTime<Utc>,
+    relative_time_zone: impl FnOnce() -> Result<Option<String>, mh_store::StoreError>,
 ) -> Result<ScheduledJobSettings, SwitchError> {
     if let Some(schedule) = value.get_mut("schedule") {
         if let Some(delay) = schedule.as_str() {
-            let minutes = delay
+            let run_at = delay
                 .trim()
                 .strip_prefix("in ")
                 .and_then(|text| {
@@ -124,7 +128,10 @@ fn settings_from_value(
                     DateTime::from_timestamp(now.timestamp(), 0)?.checked_add_signed(delay)
                 })
                 .ok_or_else(|| invalid("Use a positive delay such as 'in 20 minutes'."))?;
-            *schedule = json!({"frequency":"once", "run_at": minutes, "time_zone":"UTC"});
+            let zone = relative_time_zone()?
+                .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
+                .unwrap_or_else(|| "UTC".into());
+            *schedule = json!({"frequency":"once", "run_at": run_at, "time_zone": zone});
         }
         if schedule.get("frequency").is_some() {
             let descriptor: ScheduleDescriptor =
@@ -361,6 +368,12 @@ impl SwitchEngine {
             return Ok(json!({"deleted": job.id, "schedule": schedule_view(&job.settings)}));
         }
         let now = Utc::now();
+        let parse_settings = |value| {
+            settings_from_value(value, now, || {
+                self.store
+                    .chain_client_time_zone(&session.id, &turn.chain_id)
+            })
+        };
         let (work, settings, action, approve_label) = match name {
             "job_create" => {
                 let mut value = args
@@ -386,11 +399,11 @@ impl SwitchEngine {
                     }
                     _ => {}
                 }
-                let mut settings = settings_from_value(value, now)?;
+                let mut settings = parse_settings(value)?;
                 self.validate_scheduled_job(project, &mut settings).await?;
                 if let Some(run_at) = settings.schedule.run_at() {
                     if run_at <= now {
-                        return Err(invalid("Choose a future date and time for a one-off job."));
+                        return Err(invalid(JobScheduleError::FutureRun));
                     }
                     if matches!(settings.target, ScheduledJobTarget::FollowUp { .. })
                         && run_at - now <= TimeDelta::hours(24)
@@ -437,7 +450,7 @@ impl SwitchEngine {
                 for (name, value) in patch {
                     combined[name] = value.clone();
                 }
-                let mut settings = settings_from_value(combined, now)?;
+                let mut settings = parse_settings(combined)?;
                 if matches!(settings.target, ScheduledJobTarget::FollowUp { .. })
                     && settings.target != job.settings.target
                 {
@@ -460,6 +473,13 @@ impl SwitchEngine {
                     })
                     .await?;
                     return Ok(job_view(&saved.ok_or(SwitchError::Cancelled)?));
+                }
+                if settings
+                    .schedule
+                    .run_at()
+                    .is_some_and(|run_at| run_at <= now)
+                {
+                    return Err(invalid(JobScheduleError::FutureRun));
                 }
                 settings.enabled = false;
                 (

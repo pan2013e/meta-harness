@@ -28,7 +28,7 @@ function localDateTime(value: string) {
   return new Date(time.getTime() - time.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-export function formatJobTime(value: string, zone: string, includeWeekday = true) {
+export function formatJobTime(value: string, zone?: string, includeWeekday = true) {
   const time = new Date(value);
   const options: Intl.DateTimeFormatOptions = { weekday: includeWeekday ? "short" : undefined, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
   try { return time.toLocaleString([], { ...options, timeZone: zone }); }

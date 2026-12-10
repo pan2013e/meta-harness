@@ -1,5 +1,8 @@
 import { expect } from "@playwright/test";
 import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import type { ScheduledJob } from "../src/types/api";
+
+test.use({ timezoneId: "America/Los_Angeles" });
 
 test("saves and reopens a one-off job with one run time", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
@@ -40,11 +43,12 @@ test("a separate-chat one-off still needs owner approval", async ({ page, worksp
   } });
   const response = await request.post(`/api/sessions/${workspace.sessionId}/messages`, { data: {
     content: `@codex [MOCK:MCP tool="job_create" args=${args}]`,
+    client_time_zone: "America/Los_Angeles",
   } });
   await expect(response).toBeOK();
   const card = page.getByRole("article", { name: /wants to create a scheduled job/ });
   await expect(card.getByText("Needs your OK")).toBeVisible({ timeout: 15_000 });
-  await expect(card.getByText("Runs once · UTC")).toBeVisible();
+  await expect(card.getByText("Runs once · America/Los_Angeles")).toBeVisible();
   await card.getByRole("button", { name: "Enable job" }).click();
   await expect(page.getByText("Enabled by you")).toBeVisible();
 });
@@ -57,6 +61,7 @@ test("an agent can schedule a one-off follow-up for itself in the same chat", as
   } });
   const response = await request.post(`/api/sessions/${workspace.sessionId}/messages`, { data: {
     content: `@codex [MOCK:MCP tool="job_create" args=${args}]`,
+    client_time_zone: "Invalid/Time_Zone",
   } });
   await expect(response).toBeOK();
   if (hasTouch) {
@@ -68,8 +73,43 @@ test("an agent can schedule a one-off follow-up for itself in the same chat", as
   await page.getByRole("button", { name: "Jobs", exact: true }).click();
   const job = page.getByRole("article").filter({ hasText: "Check the deployment" });
   await expect(job.getByText(/^Runs once · /)).toBeVisible({ timeout: 15_000 });
+  const runTime = job.locator("time");
+  const instant = new Date((await runTime.getAttribute("datetime"))!);
+  const localTime = instant.toLocaleString("en-US", {
+    timeZone: "America/Los_Angeles", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+  await expect(runTime).toHaveText(localTime);
   await expect(job.getByText("Follow-up for @codex")).toBeVisible();
   await expect(job.getByRole("switch")).toBeChecked();
+});
+
+test("rejects a past one-off edit while allowing a title change", async ({ page, workspace, hasTouch, request }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const session = await request.get(`/api/sessions/${workspace.sessionId}`);
+  await expect(session).toBeOK();
+  const { project_id: projectId } = (await session.json()).session as { project_id: string };
+  const jobsPath = `/api/projects/${projectId}/jobs`;
+  const response = await request.post(jobsPath, { data: {
+    title: "Check the release", instruction: "Review the release notes", enabled: false,
+    target: { kind: "orchestrator" },
+    schedule: { descriptor: { frequency: "once", run_at: "2020-01-01T12:00:00Z", time_zone: "UTC" } },
+  } });
+  await expect(response).toBeOK();
+  const job: ScheduledJob = await response.json();
+  const messages = `/api/sessions/${workspace.sessionId}/messages`;
+  const update = (patch: Record<string, unknown>) => {
+    const args = JSON.stringify({ job_id: job.id, expected_updated_at: job.updated_at, patch });
+    return request.post(messages, { data: { content: `@codex [MOCK:MCP tool="job_update" args=${args}]` } });
+  };
+
+  await expect(await update({ instruction: "Check the release artifacts" })).toBeOK();
+  await expect(page.getByText(/Choose a future date and time for a one-off job/)).toBeVisible();
+  await expect(page.getByRole("article", { name: /wants to change a scheduled job/ })).toHaveCount(0);
+  await expect(await update({ title: "Renamed release check" })).toBeOK();
+  await expect.poll(async () => {
+    const jobs: ScheduledJob[] = await (await request.get(jobsPath)).json();
+    return jobs.find(({ id }) => id === job.id)?.settings;
+  }).toMatchObject({ title: "Renamed release check", instruction: "Review the release notes", enabled: false });
 });
 
 test("previews a recurring job and saves it from the easy editor", async ({ page, workspace, hasTouch }) => {

@@ -111,12 +111,13 @@ async fn save(
         .validate_scheduled_job(project, &mut settings)
         .await
         .map_err(action_error)?;
-    state
+    let job = state
         .switch
         .store
         .save_scheduled_job(project, id, settings, chrono::Utc::now())
-        .map(Json)
-        .map_err(store_error)
+        .map_err(store_error)?;
+    state.switch.scheduled_run_wake.notify_one();
+    Ok(Json(job))
 }
 
 #[derive(serde::Deserialize)]

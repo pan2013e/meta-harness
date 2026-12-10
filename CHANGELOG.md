@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Refresh project Git tracking counts while Files is open and make session base update confirmations dismissible.
+- Keep Claude quota probes separate from sign-in failures and allow dependency cache cleanup with idle agents.
+
 - Keep Interrupted Git work available while agents run. Recovery waits for an idle chat and asks before saving a recovery branch.
 - Use the task and completed work in automatic commit subjects and fallback project memory entries.
 - Isolate browser test and screenshot repositories from the executor's Git environment.

@@ -2,6 +2,7 @@ mod adapter_catalog;
 use adapter_catalog::AdapterListQuery;
 pub use adapter_catalog::list_adapters;
 mod project_push;
+pub(crate) use project_push::{UpstreamRefreshes, refresh_project_upstream};
 pub use project_push::{git_push_project, project_upstream_counts};
 pub(crate) mod build_outputs;
 pub(crate) mod interrupted_git;

@@ -527,8 +527,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                     </div>
 
-                    {storageSummary.shared_dependency_cache_bytes !== undefined && <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>Shared dependency caches · {formatBytes(storageSummary.shared_dependency_cache_bytes)}</span>
+                    {storageSummary.shared_dependency_cache_max_gib != null && <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Shared dependency caches · {formatBytes(storageSummary.shared_dependency_cache_bytes ?? 0)}</span>
                       <Button size="sm" disabled={!storageSummary.shared_dependency_cache_bytes} onClick={async () => {
                         if (await confirm({ title: "Clean shared dependency caches?", body: `Clear ${formatBytes(storageSummary.shared_dependency_cache_bytes ?? 0)} from the shared cache. The next build will download packages again.`, confirmLabel: "Clean dependency caches", tone: "default" })) {
                           try { await api.cleanDependencyCaches(); void loadStorage(); } catch (error) { reportInAppError(error); }

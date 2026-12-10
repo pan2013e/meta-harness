@@ -6,7 +6,7 @@ pub use base_update::{
 };
 pub use build_outputs::{BuildOutput, clean_build_outputs, list_build_outputs};
 pub(crate) use push::SSH_BATCH as PROJECT_PUSH_SSH_BATCH;
-pub use push::{push_project_checkout, upstream_counts};
+pub use push::{fetch_project_upstream, push_project_checkout, upstream_counts};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

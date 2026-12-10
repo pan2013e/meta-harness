@@ -1,3 +1,5 @@
+#[path = "e2e_switch/cache_cleanup.rs"]
+mod cache_cleanup;
 #[path = "e2e_switch/interrupted_git.rs"]
 mod interrupted_git;
 #[path = "e2e_switch/project_push.rs"]

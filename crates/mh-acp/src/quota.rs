@@ -97,6 +97,7 @@ struct LiveProbeOutcome {
     credits_label: Option<String>,
     status_note: Option<String>,
     shared_profile_usage: bool,
+    waiting_for_cli_refresh: bool,
     source: Option<QuotaSource>,
     rate_limited_until: Option<i64>,
 }
@@ -218,10 +219,9 @@ impl QuotaTracker {
     pub async fn invalidate_if_stale(&self, adapter_id: &str, max_age_ms: i64) {
         let now = chrono::Utc::now().timestamp_millis();
         let mut cache = self.live_cache.write().await;
-        if cache
-            .get(adapter_id)
-            .is_some_and(|c| now - c.fetched_at_ms >= max_age_ms)
-        {
+        if cache.get(adapter_id).is_some_and(|c| {
+            c.outcome.waiting_for_cli_refresh || now - c.fetched_at_ms >= max_age_ms
+        }) {
             cache.remove(adapter_id);
         }
     }
@@ -425,7 +425,15 @@ impl QuotaTracker {
                 "codex_local" => {
                     probe_codex_live(&http, now, pref.profile_dir.as_deref(), &adapter_env).await
                 }
-                "claude_local" => probe_claude_live(&http, now, pref.profile_dir.as_deref()).await,
+                "claude_local" => {
+                    probe_claude_live(
+                        &http,
+                        "https://api.anthropic.com/api/oauth/usage",
+                        now,
+                        pref.profile_dir.as_deref(),
+                    )
+                    .await
+                }
                 "google_local" => {
                     probe_google_live(
                         &http,
@@ -920,55 +928,97 @@ fn read_codex_oauth_credentials(profile: Option<&Path>) -> Option<(String, Optio
     Some((token, account_id))
 }
 
+struct ClaudeOAuth {
+    token: String,
+    plan: Option<String>,
+    access_expires_at: Option<i64>,
+    refresh_expires_at: Option<i64>,
+}
+
+impl ClaudeOAuth {
+    fn unavailable(&self, now: i64) -> (LiveProbeOutcome, i64) {
+        let sign_in_required = self.refresh_expires_at.is_some_and(|expiry| expiry <= now);
+        (
+            LiveProbeOutcome {
+                plan_label: self.plan.as_deref().map(format_plan_label),
+                waiting_for_cli_refresh: !sign_in_required,
+                status_note: Some(if sign_in_required {
+                    "Sign-in required — run `claude auth login`".into()
+                } else {
+                    "Usage unavailable until Claude Code refreshes this profile on a turn.".into()
+                }),
+                source: Some(QuotaSource::Unavailable),
+                ..Default::default()
+            },
+            LIVE_QUOTA_CACHE_TTL_MS,
+        )
+    }
+}
+
 async fn probe_claude_live(
     http: &reqwest::Client,
-    _now: i64,
+    endpoint: &str,
+    now: i64,
     profile: Option<&Path>,
 ) -> (LiveProbeOutcome, i64) {
     let credentials = read_claude_oauth_credentials(profile).await;
     let has_subscription_credentials = credentials.is_some();
-    if let Some((token, sub_type)) = credentials {
-        let resp = http
-            .get("https://api.anthropic.com/api/oauth/usage")
-            .bearer_auth(&token)
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .header(reqwest::header::ACCEPT, "application/json")
-            .send()
-            .await;
-
-        if let Ok(r) = resp {
-            let status = r.status();
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                return (
-                    LiveProbeOutcome {
-                        plan_label: sub_type.map(|s| format_plan_label(&s)),
-                        status_note: Some("Anthropic usage API rate-limited (cached 10m)".into()),
-                        source: Some(QuotaSource::Unavailable),
-                        ..Default::default()
-                    },
-                    RATE_LIMIT_CACHE_TTL_MS,
-                );
-            }
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || status == reqwest::StatusCode::FORBIDDEN
+    if let Some(mut credentials) = credentials {
+        for attempt in 0..2 {
+            let rejected = if credentials
+                .access_expires_at
+                .is_some_and(|expiry| expiry <= now)
             {
-                return (
-                    LiveProbeOutcome {
-                        plan_label: sub_type.map(|s| format_plan_label(&s)),
-                        status_note: Some("Claude OAuth expired — run `claude login`".into()),
-                        source: Some(QuotaSource::Unavailable),
-                        ..Default::default()
-                    },
-                    LIVE_QUOTA_CACHE_TTL_MS,
-                );
-            }
-            if status.is_success()
-                && let Ok(json) = r.json::<Value>().await
+                true
+            } else if let Ok(response) = http
+                .get(endpoint)
+                .bearer_auth(&credentials.token)
+                .header("anthropic-beta", "oauth-2025-04-20")
+                .header(reqwest::header::ACCEPT, "application/json")
+                .send()
+                .await
             {
-                return (
-                    parse_claude_usage_json(&json, sub_type.as_deref()),
-                    LIVE_QUOTA_CACHE_TTL_MS,
-                );
+                match response.status() {
+                    reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                        return (
+                            LiveProbeOutcome {
+                                plan_label: credentials.plan.as_deref().map(format_plan_label),
+                                status_note: Some(
+                                    "Anthropic usage API rate-limited (cached 10m)".into(),
+                                ),
+                                source: Some(QuotaSource::Unavailable),
+                                ..Default::default()
+                            },
+                            RATE_LIMIT_CACHE_TTL_MS,
+                        );
+                    }
+                    reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => true,
+                    status if status.is_success() => {
+                        if let Ok(json) = response.json::<Value>().await {
+                            return (
+                                parse_claude_usage_json(&json, credentials.plan.as_deref()),
+                                LIVE_QUOTA_CACHE_TTL_MS,
+                            );
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if !rejected {
+                break;
+            }
+            // The native CLI owns credential refresh. Its next turn can rotate the
+            // token while this probe runs, so reread the profile before retrying.
+            if attempt == 0
+                && let Some(updated) = read_claude_oauth_credentials(profile).await
+                && updated.token != credentials.token
+            {
+                credentials = updated;
+            } else {
+                return credentials.unavailable(now);
             }
         }
     }
@@ -1070,7 +1120,7 @@ fn parse_claude_usage_json(json: &Value, sub_type: Option<&str>) -> LiveProbeOut
     out
 }
 
-async fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<(String, Option<String>)> {
+async fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<ClaudeOAuth> {
     let claude_dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude");
 
     if let Some(dir) = claude_dir {
@@ -1107,7 +1157,7 @@ async fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<(String
     None
 }
 
-fn extract_claude_oauth_from_json(raw: &str) -> Option<(String, Option<String>)> {
+fn extract_claude_oauth_from_json(raw: &str) -> Option<ClaudeOAuth> {
     let json: Value = serde_json::from_str(raw.trim()).ok()?;
     let oauth = json.get("claudeAiOauth").unwrap_or(&json);
     let token = oauth
@@ -1123,7 +1173,12 @@ fn extract_claude_oauth_from_json(raw: &str) -> Option<(String, Option<String>)>
         .or_else(|| oauth.get("rateLimitTier"))
         .and_then(Value::as_str)
         .map(str::to_string);
-    Some((token, sub))
+    Some(ClaudeOAuth {
+        token,
+        plan: sub,
+        access_expires_at: oauth.get("expiresAt").and_then(Value::as_i64),
+        refresh_expires_at: oauth.get("refreshTokenExpiresAt").and_then(Value::as_i64),
+    })
 }
 
 async fn probe_google_live(
@@ -1365,6 +1420,86 @@ pub fn probe_installed_adapters(config: &AppConfig) -> Vec<AdapterProbeStatus> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn expired_claude_access_token_uses_the_refresh_expiry_for_sign_in_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".credentials.json");
+        let http = reqwest::Client::new();
+        for (refresh, expected) in [
+            (
+                Some(30_000),
+                "Usage unavailable until Claude Code refreshes this profile on a turn.",
+            ),
+            (
+                None,
+                "Usage unavailable until Claude Code refreshes this profile on a turn.",
+            ),
+            (Some(10_000), "Sign-in required — run `claude auth login`"),
+        ] {
+            std::fs::write(
+                &file,
+                serde_json::json!({
+                    "claudeAiOauth": {
+                        "accessToken": "fixture-only",
+                        "expiresAt": 10_000,
+                        "refreshTokenExpiresAt": refresh,
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let (outcome, _) =
+                probe_claude_live(&http, "http://127.0.0.1:1", 20_000, Some(dir.path())).await;
+            assert_eq!(outcome.status_note.as_deref(), Some(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn retried_claude_usage_reads_the_token_rotated_by_the_cli() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".credentials.json");
+        std::fs::write(&file, r#"{"accessToken":"old-fixture"}"#).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let fixture = tokio::spawn(async move {
+            for (token, response) in [
+                (
+                    "old-fixture",
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                ),
+                (
+                    "new-fixture",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(stream.read_u8().await.unwrap());
+                }
+                assert!(
+                    String::from_utf8(request)
+                        .unwrap()
+                        .contains(&format!("authorization: Bearer {token}"))
+                );
+                if token == "old-fixture" {
+                    std::fs::write(&file, r#"{"accessToken":"new-fixture"}"#).unwrap();
+                }
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let (outcome, _) = probe_claude_live(&http, &endpoint, 20_000, Some(dir.path())).await;
+        assert!(matches!(outcome.source, Some(QuotaSource::LiveProbe)));
+        fixture.await.unwrap();
+    }
+
     use super::*;
 
     #[tokio::test]

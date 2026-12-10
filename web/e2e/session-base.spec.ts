@@ -20,4 +20,6 @@ test("previews new base commits before updating the session", async ({ page, ser
   expect((await update).ok()).toBe(true);
   await expect(page.getByText(/Session updated from/)).toBeVisible();
   await expect(banner).toHaveCount(0);
+  await page.getByRole("button", { name: "Dismiss update confirmation" }).click();
+  await expect(page.getByText(/Session updated from/)).toHaveCount(0);
 });

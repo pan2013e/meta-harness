@@ -364,7 +364,9 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/projects/{id}/git-upstream",
-            get(routes::project_upstream_counts),
+            get(routes::project_upstream_counts)
+                .post(routes::refresh_project_upstream)
+                .layer(axum::Extension(routes::UpstreamRefreshes::default())),
         )
         .route(
             "/api/projects/{id}/sessions",

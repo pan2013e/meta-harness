@@ -22,6 +22,7 @@ test("accounts for and cleans only ignored outputs in the selected worktree", as
   await settings.getByRole("button", { name: "Storage & data" }).click();
   const output = settings.getByRole("region", { name: "Build outputs" });
   await expect(output.getByText("Build outputs · 7 B in 1 worktree")).toBeVisible();
+  await expect(settings.getByText(/Shared dependency caches/)).toHaveCount(0);
   await output.getByRole("button", { name: "Build outputs by worktree" }).click();
   await expect(output.getByText("target · 7 B")).toBeVisible();
   await output.getByRole("button", { name: "Clean worktree" }).click();

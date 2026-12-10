@@ -123,9 +123,11 @@ async fn snapshot_stage(
 ) -> Result<(Identity, tempfile::TempDir), AcpError> {
     let identity = identity_at(stage, Some(verified))?;
     let source = snapshot_path(stage)?;
+    // Scoped file operations reject symlinked ancestors, including macOS's /var alias.
+    let temp = dunce::canonicalize(std::env::temp_dir())?;
     let scratch = tempfile::Builder::new()
         .prefix("recovery-snapshot-")
-        .tempdir()?;
+        .tempdir_in(temp)?;
     init_repository(&identity, &scratch.path().join("git")).await?;
     seed_refs(&identity, &scratch.path().join("git")).await?;
     materialize_snapshot(&identity, &source, &scratch.path().join("git")).await?;

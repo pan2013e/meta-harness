@@ -39,6 +39,8 @@ pub use tokens::{TokenizerFamily, context_window_for_model, estimate_tokens};
 pub use whiteboard::*;
 mod questions;
 pub use questions::{Question, QuestionAction, QuestionField, QuestionFieldKind, QuestionResponse};
+mod text;
+pub use text::first_sentence;
 
 pub mod job_schedule;
 pub mod sketchboard_plan;

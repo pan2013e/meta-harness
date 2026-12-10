@@ -1,15 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import { clickWorkspaceAction, fixtureGit, openWorkspace, test } from "./fixtures";
 
 test("accounts for and cleans only ignored outputs in the selected worktree", async ({ page, request, server, workspace, hasTouch }) => {
   const endpoint = "/api/sessions/" + workspace.sessionId;
   const { session } = await (await request.get(endpoint)).json() as { session: { integration_wt_path: string } };
   const checkout = session.integration_wt_path;
   writeFileSync(join(checkout, ".gitignore"), "/target/\n");
-  execFileSync("git", ["-c", "core.autocrlf=false", "add", ".gitignore"], { cwd: checkout });
+  fixtureGit(checkout, "add", ".gitignore");
   mkdirSync(join(checkout, "target"));
   writeFileSync(join(checkout, "target", "artifact.bin"), "fixture");
   writeFileSync(join(checkout, "draft.txt"), "keep draft");

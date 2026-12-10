@@ -1624,8 +1624,18 @@ pub async fn worktree_contains_commit(path: &Path, commit: &str) -> Result<bool,
     Ok(ok)
 }
 
-pub async fn head_subject(worktree: &Path) -> Result<String, AcpError> {
-    git_value(worktree, &["log", "-1", "--format=%s", "HEAD", "--"]).await
+pub async fn head_subject_since(worktree: &Path, previous_head: &str) -> Result<String, AcpError> {
+    git_value(
+        worktree,
+        &[
+            "log",
+            "-1",
+            "--format=%s",
+            &format!("{previous_head}..HEAD"),
+            "--",
+        ],
+    )
+    .await
 }
 
 pub async fn get_head_sha(wt_path: &Path) -> Option<String> {
@@ -1917,18 +1927,16 @@ pub async fn commit_worktree_if_dirty(
 }
 
 pub(crate) fn turn_commit_message(handle: &str, summary: &str) -> String {
-    let short_sum: String = summary
+    let line = summary
         .lines()
-        .next()
-        .unwrap_or("worktree updates")
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("worktree updates");
+    let description = mh_core::first_sentence(line)
         .chars()
         .take(64)
-        .collect();
-    if short_sum.trim().is_empty() {
-        format!("mh({handle}): turn updates")
-    } else {
-        format!("mh({handle}): {short_sum}")
-    }
+        .collect::<String>();
+    format!("mh({handle}): {description}")
 }
 
 async fn stage_virtual_changes(

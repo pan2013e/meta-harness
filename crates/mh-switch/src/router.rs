@@ -588,9 +588,6 @@ impl SessionRuntime {
         for handle in member_handles {
             registry.entry(handle.to_owned()).or_default();
         }
-        let integration = Arc::clone(&self.integration_checkout)
-            .try_write_owned()
-            .map_err(|_| CheckoutCleanupBlocker::Integration)?;
         let members = registry
             .iter()
             .map(|(handle, lock)| {
@@ -602,11 +599,28 @@ impl SessionRuntime {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let integration = Arc::clone(&self.integration_checkout)
+            .try_write_owned()
+            .map_err(|_| CheckoutCleanupBlocker::Integration)?;
         Ok(CheckoutCleanupGuard {
             _integration: integration,
             _members: members,
             _registry: registry,
         })
+    }
+
+    /// Reserve an idle workspace without interrupting or waiting for a turn.
+    pub fn try_reserve_idle_checkouts<'a>(
+        &self,
+        member_handles: impl IntoIterator<Item = &'a str>,
+    ) -> Result<CheckoutCleanupGuard<'_>, String> {
+        self.try_checkout_cleanup_guard(member_handles)
+            .map_err(|blocker| match blocker {
+                CheckoutCleanupBlocker::Member { handle, .. } => {
+                    format!("Wait for @{handle} to finish.")
+                }
+                _ => "Wait for the workspace to become idle.".into(),
+            })
     }
 
     /// Archive and delete hold the lifecycle lock and have canceled the
@@ -4340,7 +4354,10 @@ impl SwitchEngine {
                             return Err(AcpError::Git("The harness left a merge unfinished in the private checkout. Resume the turn to finish it.".into()));
                         }
                         if !preserve_workspace {
-                            sealed.checkpoint_if_dirty(&member.handle, &task.task_brief).await?;
+                            sealed.checkpoint_if_dirty(
+                                &member.handle,
+                                memory_curation::task_description(&task.task_brief),
+                            ).await?;
                             if access.has_restrictions() {
                                 let baseline = protected_baseline.as_ref().ok_or_else(|| {
                                     AcpError::Git("The private checkout's original write-scope baseline is unavailable.".into())
@@ -4495,11 +4512,12 @@ impl SwitchEngine {
                             work_branch.as_deref(),
                             chain_id,
                             &turn_id,
-                            &task.task_brief,
+                            memory_curation::task_description(&task.task_brief),
                             &reply_text,
                             &touched,
                             &purpose,
                             commit_changed,
+                            pre_head_sha.as_deref(),
                             checkout,
                             &turn,
                             access.read_only,
@@ -4817,6 +4835,7 @@ impl SwitchEngine {
         touched_files: &[String],
         purpose: &TurnPurpose,
         committed_in_turn: bool,
+        pre_head_sha: Option<&str>,
         integration_checkout: Option<Arc<IntegrationLease>>,
         turn: &ActiveMemberTurn,
         read_only: bool,
@@ -5135,10 +5154,14 @@ impl SwitchEngine {
         let should_curate = !conflict_triggered
             && (!matches!(purpose, TurnPurpose::OrchestratorTriage) || !already_dispatched);
         if should_curate {
-            let subject = if merged_files.is_empty() {
-                None
+            let subject = if let Some(pre_head) = pre_head_sha
+                && !merged_files.is_empty()
+            {
+                mh_acp::worktree::head_subject_since(work_cwd, pre_head)
+                    .await
+                    .ok()
             } else {
-                mh_acp::worktree::head_subject(work_cwd).await.ok()
+                None
             };
             self.trigger_post_job_memory_curation(
                 session,

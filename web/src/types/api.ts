@@ -942,6 +942,7 @@ export interface JobSchedule {
 }
 
 export interface InterruptedGitStage {
+  recovery_branch: string;
   turn_id: string;
   base: string;
   head: string;

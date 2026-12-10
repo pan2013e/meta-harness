@@ -125,7 +125,7 @@ async fn snapshot_stage(
     let source = snapshot_path(stage)?;
     let scratch = tempfile::Builder::new()
         .prefix("recovery-snapshot-")
-        .tempdir_in(stage)?;
+        .tempdir()?;
     init_repository(&identity, &scratch.path().join("git")).await?;
     seed_refs(&identity, &scratch.path().join("git")).await?;
     materialize_snapshot(&identity, &source, &scratch.path().join("git")).await?;
@@ -135,16 +135,25 @@ async fn snapshot_stage(
 pub async fn interrupted_stages(
     verified: &VerifiedCheckout,
     data: &Path,
+    include: impl Fn(&str) -> bool,
 ) -> Result<Vec<InterruptedGitStage>, AcpError> {
     let mut entries = Vec::new();
     for stage in pending_stages(verified, data)? {
-        entries.push(match describe_stage(&stage, verified).await {
+        let turn_id = stage_id(&stage)?;
+        if !include(turn_id) {
+            continue;
+        }
+        let result = describe_stage(&stage, verified).await;
+        // A lock-free inventory can race publication or removal.
+        if !stage.try_exists()? || optional_metadata(&stage.join("published"))?.is_some() {
+            continue;
+        }
+        entries.push(match result {
             Ok(entry) => entry,
             Err(error) => {
-                let turn_id = stage_id(&stage)?.to_owned();
                 tracing::warn!(%error, %turn_id, "Could not read interrupted Git stage");
                 InterruptedGitStage {
-                    turn_id,
+                    turn_id: turn_id.to_owned(),
                     base: String::new(),
                     head: String::new(),
                     index_changed: false,
@@ -157,6 +166,15 @@ pub async fn interrupted_stages(
         });
     }
     Ok(entries)
+}
+
+pub fn has_interrupted_stage(
+    verified: &VerifiedCheckout,
+    data: &Path,
+    turn: &str,
+) -> Result<bool, AcpError> {
+    let stage = checkout_stage_root(verified, data)?.join(valid_id(turn)?);
+    Ok(pending_stages(verified, data)?.contains(&stage))
 }
 
 async fn describe_stage(
@@ -317,6 +335,14 @@ async fn export_stage(
     Ok(())
 }
 
+pub fn interrupted_branch_name(session: &str, turn: &str) -> String {
+    format!(
+        "mh-recovered/{}/{}",
+        super::super::sanitize_ref_component(session),
+        turn
+    )
+}
+
 pub async fn save_interrupted_branch(
     verified: &VerifiedCheckout,
     data: &Path,
@@ -329,11 +355,7 @@ pub async fn save_interrupted_branch(
     }
     let (identity, snapshot) = snapshot_stage(&stage, verified).await?;
     let head = worker_head(&identity, &snapshot.path().join("git"))?;
-    let branch = format!(
-        "mh-recovered/{}/{}",
-        super::super::sanitize_ref_component(session),
-        turn
-    );
+    let branch = interrupted_branch_name(session, turn);
     let reference = format!("refs/heads/{branch}");
     let existing = common_command(&identity, &["rev-parse", "--verify", "--quiet", &reference])
         .output()
@@ -513,7 +535,7 @@ mod tests {
         assert_eq!(locations.len(), 1);
         assert!(checkout.path.is_dir());
         assert_eq!(
-            interrupted_stages(&current, &data).await.unwrap()[0].head,
+            interrupted_stages(&current, &data, |_| true).await.unwrap()[0].head,
             id
         );
         let resumed =
@@ -646,7 +668,12 @@ mod tests {
             .unwrap();
         let head = verified.head().as_bytes();
         scoped_file::replace(&stage.root.join("private/HEAD"), head).unwrap();
-        assert!(!interrupted_stages(&verified, &data).await.unwrap()[0].readable);
+        assert!(
+            !interrupted_stages(&verified, &data, |_| true)
+                .await
+                .unwrap()[0]
+                .readable
+        );
         cleanup_session_checkouts(&project, "raw", &data, CleanupIntent::Delete)
             .await
             .unwrap();

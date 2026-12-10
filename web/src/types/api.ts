@@ -921,14 +921,16 @@ export type NativeImportTarget = { kind: "auto" | "quick" } | { kind: "project";
 export type ScheduledJobTarget = { kind: "orchestrator" }
   | { kind: "memory_tidy" }
   | { kind: "adapter"; adapter_id: string }
-  | { kind: "persona"; handle: string };
+  | { kind: "persona"; handle: string }
+  | { kind: "follow_up"; session_id: string; handle: string; adapter_id: string; access?: AccessScope[]; remaining_hops?: number };
 
-export type JobFrequency = "hourly" | "daily" | "weekdays" | "weekly" | "monthly";
+export type JobFrequency = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "monthly";
 export type JobWeekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export interface ScheduleDescriptor {
   frequency: JobFrequency;
   time: string;
+  run_at?: string;
   days?: JobWeekday[];
   day_of_month?: number | "last";
   time_zone: string;

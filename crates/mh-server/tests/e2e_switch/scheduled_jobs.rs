@@ -1,5 +1,218 @@
 use super::*;
+use mh_core::WsEvent;
 use mh_core::job_schedule::{JobRunStatus, JobSchedule, ScheduledJobSettings, ScheduledJobTarget};
+
+#[tokio::test]
+async fn one_off_follow_up_resumes_the_original_member_after_hibernation() {
+    let (base, engine, server, temp, _) = start_test_server_with_paths().await;
+    let root = dunce::canonicalize(temp.path())
+        .unwrap()
+        .join("follow-up-repo");
+    std::fs::create_dir(&root).unwrap();
+    init_git_repo(&root).await.unwrap();
+    let project = engine
+        .store
+        .upsert_project("Follow-ups", root.to_str().unwrap(), true)
+        .unwrap();
+    let created: Value = reqwest::Client::new()
+        .post(format!("{base}/api/projects/{}/sessions", project.id))
+        .json(&json!({"title":"Original chat", "orchestrator_member":"codex", "permission_policy":"require_approval"}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let sid = created["session"]["id"].as_str().unwrap();
+    let args = json!({"settings": {
+        "title": "Check the result",
+        "instruction": "Check the saved result",
+        "schedule": "in 20 minutes",
+        "target": {"kind":"self"}
+    }});
+    engine
+        .execute_member_turn(
+            sid,
+            "first",
+            task_for(
+                "codex",
+                &format!("[MOCK:MCP tool=\"job_create\" args={args}]"),
+            ),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let mut later = args.clone();
+    later["settings"]["schedule"] = json!("in 1441 minutes");
+    engine
+        .execute_member_turn(
+            sid,
+            "later",
+            task_for(
+                "codex",
+                &format!("[MOCK:MCP tool=\"job_create\" args={later}]"),
+            ),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    assert!(
+        engine
+            .store
+            .list_messages(sid, None, 50)
+            .unwrap()
+            .iter()
+            .any(|message| message.kind == MessageKind::AgentAction
+                && message.metadata["proposal"]["decision"] == "pending")
+    );
+    let jobs = engine.store.scheduled_jobs(&project.id).unwrap();
+    assert_eq!(jobs.len(), 1, "self follow-up was not enabled directly");
+    let job = &jobs[0];
+    assert!(job.settings.enabled);
+    assert!(
+        matches!(&job.settings.target, ScheduledJobTarget::FollowUp { session_id, handle, .. }
+        if session_id == sid && handle == "codex")
+    );
+    let original = engine
+        .store
+        .get_member(sid, "codex")
+        .unwrap()
+        .acp_session_id
+        .unwrap();
+    assert!(engine.supervisor.hibernate_member(sid, "codex").await);
+    engine.reap_idle_runtimes().await;
+    engine.store.enqueue_due_jobs(job.next_at).unwrap();
+    let stop = tokio_util::sync::CancellationToken::new();
+    let scheduler = mh_server::start_scheduled_jobs(
+        AppState {
+            switch: Arc::clone(&engine),
+            auth: AuthConfig::for_listener("127.0.0.1:4410".parse().unwrap(), false, None).unwrap(),
+            harness_jobs: Default::default(),
+            github: Default::default(),
+            terminals: Default::default(),
+        },
+        stop.clone(),
+    );
+    let run = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let runs = engine
+                .store
+                .scheduled_job_runs(&project.id, &job.id)
+                .unwrap();
+            if runs[0].status == JobRunStatus::Completed {
+                break runs[0].clone();
+            }
+            assert_ne!(runs[0].status, JobRunStatus::Failed, "{runs:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(run.session_id.as_deref(), Some(sid));
+    assert_eq!(
+        engine
+            .store
+            .get_member(sid, "codex")
+            .unwrap()
+            .acp_session_id
+            .as_deref(),
+        Some(original.as_str())
+    );
+    assert_eq!(
+        engine.store.get_session(sid).unwrap().permission_policy,
+        mh_core::PermissionPolicy::RequireApproval
+    );
+    assert!(
+        engine
+            .store
+            .list_messages(sid, None, 50)
+            .unwrap()
+            .iter()
+            .any(|message| message.kind == mh_core::MessageKind::SystemNotice
+                && message.content.contains("Scheduled follow-up for @codex"))
+    );
+    assert!(
+        !engine
+            .store
+            .get_scheduled_job(&project.id, &job.id)
+            .unwrap()
+            .settings
+            .enabled
+    );
+    let now = chrono::Utc::now();
+    let run_at = now + chrono::TimeDelta::minutes(5);
+    let mut settings = job.settings.clone();
+    settings.schedule.descriptor.as_mut().unwrap().run_at = Some(run_at);
+    let queued = engine
+        .store
+        .save_scheduled_job(&project.id, None, settings, now)
+        .unwrap();
+    let mut events = engine.events_tx.subscribe();
+    let busy = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let sid = sid.to_owned();
+        async move {
+            engine
+                .execute_member_turn(
+                    &sid,
+                    "interactive",
+                    task_for("codex", "[MOCK:ASK_PERMISSION]"),
+                    TurnPurpose::Normal,
+                )
+                .await
+        }
+    });
+    let request_id = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::PermissionRequested { prompt } = events.recv().await.unwrap() {
+                break prompt.request_id;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    engine.store.enqueue_due_jobs(queued.next_at).unwrap();
+    engine.scheduled_run_wake.notify_one();
+    let run_id = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            let rows = engine
+                .store
+                .scheduled_job_runs(&project.id, &queued.id)
+                .unwrap();
+            if rows[0].session_id.as_deref() == Some(sid) {
+                break rows[0].id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let cancelled: mh_core::job_schedule::ScheduledJobRun = reqwest::Client::new()
+        .post(format!(
+            "{base}/api/projects/{}/jobs/{}/runs/{run_id}/cancel",
+            project.id, queued.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status, JobRunStatus::Cancelled);
+    reqwest::Client::new()
+        .post(format!(
+            "{base}/api/sessions/{sid}/permissions/{request_id}"
+        ))
+        .json(&json!({"option_id":"once"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    busy.await
+        .unwrap()
+        .expect("cancelling the follow-up must leave the interactive turn running");
+    stop.cancel();
+    scheduler.await.unwrap();
+    server.abort();
+}
 
 #[tokio::test]
 async fn due_job_runs_in_an_isolated_session_and_waits_for_review() {

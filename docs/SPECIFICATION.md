@@ -532,20 +532,22 @@ Linux container workers separate private package-manager configuration from proj
 
 - The owner creates a job in a project's **Jobs** panel or with the `/schedule` composer command (for example `/schedule weekly mon 03:00 @codex bump dependencies and run tests`). Jobs are stored in SQLite with the other project settings and can be changed through the authenticated API.
 - A job records:
-  - a five-field cron schedule, an explicit IANA time zone (the browser's zone by default), and a structured schedule descriptor when the cron can be represented as hourly, daily, weekdays, weekly, or monthly;
+  - either a five-field cron schedule with an explicit IANA time zone or a one-off descriptor with `frequency: "once"` and an absolute RFC3339 `run_at` timestamp;
   - a target, either a pinned session member or persona, or the orchestrator, which routes as usual;
   - the instruction;
   - an approval timeout (8 hours by default);
   - an optional `git fetch` with fast-forward of the base branch;
   - an optional draft PR.
-- The authenticated owner can queue a manual run with `POST /api/projects/{id}/jobs/{job_id}/run`. Manual runs can run a paused job, respect quota and active-run limits, and leave the next scheduled occurrence intact.
-- `POST /api/jobs/schedule-preview` validates the schedule and returns its description and next three occurrences. Existing custom cron schedules open in Advanced options.
-- Project chats expose `job_list`, `job_get`, `job_create`, `job_update`, `job_delete`, `job_run_now`, and `job_cancel_run` according to the member's active tool scope. Creation and substantive edits are inactive proposals until an authenticated owner approves their chat card. Agent requests to run immediately also require approval. `POST /api/sessions/{id}/job-actions/{action_id}/decision` accepts one owner decision for the originating session, and edits and run requests check the job generation at approval time.
+- The authenticated owner can queue a manual run of a recurring job with `POST /api/projects/{id}/jobs/{job_id}/run`. Manual runs can run a paused job, respect quota and active-run limits, and leave the next scheduled occurrence intact. Reschedule a one-off by editing its date and time.
+- `POST /api/jobs/schedule-preview` validates the schedule and returns its description and up to three future occurrences. Existing custom cron schedules open in Advanced options.
+- Project chats expose `job_list`, `job_get`, `job_create`, `job_update`, `job_delete`, `job_run_now`, and `job_cancel_run` according to the member's active tool scope. `job_create` accepts a relative schedule such as `"in 20 minutes"`. With target `{"kind":"self"}`, the switch binds a one-off to the caller and current chat, keeping the turn’s access restrictions. A run within 24 hours can skip owner approval, up to three pending follow-ups per member. An automatic follow-up consumes a routing hop and carries the remaining allowance into its run. Follow-ups without a remaining hop, longer delays, recurring jobs, other targets, substantive edits, and agent requests to run immediately require owner approval. `POST /api/sessions/{id}/job-actions/{action_id}/decision` accepts one owner decision for the originating session, and edits and run requests check the job generation at approval time.
 - The job's time zone affects only when it runs. It is separate from the proxy-matched prompt `<client_time_zone>` and worker `TZ` ([Proxy-matched prompt and worker timezones](REMOTE.md#proxy-matched-prompt-and-worker-timezones)).
 
 ### 8.2 Run lifecycle
 
-The owner can cancel an active run through `POST /api/projects/{id}/jobs/{job_id}/runs/{run_id}/cancel`. Cancellation fences the launch and signals any associated session. Its workspace stays available for review.
+The owner can cancel an active run through `POST /api/projects/{id}/jobs/{job_id}/runs/{run_id}/cancel`. Cancellation fences the launch and signals the job session or the individual follow-up turn. Its workspace stays available for review.
+
+The due-check transaction consumes a one-off schedule and saves the run with a settings snapshot. A queued one-off survives a restart and keeps its original settings. A same-chat follow-up posts a notice, queues for its original member in the same chat, and uses the chat’s current approval mode. The usual worktree and per-turn controls apply. The run completes with that member’s turn.
 
 1. **Due check.** If the previous run of the same job is still active or awaiting review, the new run is skipped, the skip is recorded, and the `skipped` event is sent.
 2. **Quota reserve.** The run starts only while every adapter it needs has remaining quota above the owner's per-adapter reserve, using the live probes and shared pools from §5.1. Otherwise it waits until the next quota window resets, then checks again.

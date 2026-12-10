@@ -103,31 +103,38 @@ export function JobsSettings({ project, remote }: { project: string | null; remo
             {jobs.map(job => {
               const last = job.last_run;
               const zone = job.settings.schedule.time_zone;
+              const runAt = job.settings.schedule.descriptor?.run_at;
+              const followUp = job.settings.target.kind === "follow_up" ? job.settings.target : undefined;
               const status = last ? runLabels[last.status] : null;
               return (
                 <article key={job.id} className="space-y-3 rounded-lg border border-line bg-panel p-3 sm:p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
                       <h3 className="text-sm font-medium">{job.settings.title}</h3>
-                      <p className="text-xs text-ink-soft">{job.preview?.description ?? "Custom schedule"} · {jobZoneLabel(zone)}</p>
+                      <p className="text-xs text-ink-soft">{runAt
+                        ? <>Runs once · <time dateTime={runAt}>{formatJobTime(runAt, zone, false)}</time></>
+                        : <>{job.preview?.description ?? "Custom schedule"} · {jobZoneLabel(zone)}</>}</p>
+                      {followUp && <p className="text-xs text-ink-soft">Follow-up for @{followUp.handle}</p>}
                       {job.problem && <p role="alert" className="text-xs text-neg">{job.problem}</p>}
-                      {job.settings.enabled && <p className="text-xs text-ink-muted">Next run {formatJobTime(job.next_at, zone)}</p>}
+                      {job.settings.enabled && !runAt && <p className="text-xs text-ink-muted">Next run {formatJobTime(job.next_at, zone)}</p>}
                       {status && <Badge tone={status.tone}>{status.label}</Badge>}
                     </div>
-                    <Switch ariaLabel={`Schedule ${job.settings.title}`} checked={job.settings.enabled} disabled={busy || !!job.problem}
-                      className="pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+                    <Switch ariaLabel={`Schedule ${job.settings.title}`} checked={job.settings.enabled}
+                      disabled={busy || !!job.problem || !!runAt && !job.settings.enabled && Date.parse(runAt) <= Date.now()}
+                      className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                       onChange={enabled => void action(() => api.saveScheduledJob(project, { ...job.settings, enabled }, job.id))} />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <Button size="sm" disabled={busy || !!job.problem || !!last && (active(last) || last.status === "needs_review")}
-                      onClick={() => void action(() => api.runScheduledJob(project, job.id))}>Run now</Button>
-                    <Button size="sm" variant="ghost" onClick={() => {
+                    {!runAt && <Button size="sm" disabled={busy || !!job.problem || !!last && (active(last) || last.status === "needs_review")}
+                      onClick={() => void action(() => api.runScheduledJob(project, job.id))}>Run now</Button>}
+                    <Button size="sm" variant="ghost" className="pointer-coarse:min-h-11" onClick={() => {
                       const next = historyJob === job.id ? undefined : job.id;
                       setHistory([]);
                       setHistoryLoading(!!next);
                       setHistoryJob(next);
                     }}>{historyJob === job.id ? "Hide history" : "View history"}</Button>
                     <IconButton size="sm" icon={MoreHorizontal} label={`Options for ${job.settings.title}`} aria-haspopup="menu"
+                      className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                       onClick={event => openMenu(contextMenuLocation(event, event.currentTarget), [
                         { label: "Edit", icon: Pencil, action: () => {
                           setError("");

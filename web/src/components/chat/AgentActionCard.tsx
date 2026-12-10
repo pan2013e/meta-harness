@@ -47,7 +47,7 @@ export function AgentActionCard({ proposal, onDecide }: {
     <article className="space-y-3 rounded-lg border border-warn/30 bg-panel p-3 sm:p-4" aria-label={heading}>
       <header className="flex flex-wrap items-center gap-2">
         <HarnessAvatar handle={proposal.actor} size="sm" />
-        <h3 className="min-w-0 flex-1 text-sm font-medium">{heading}</h3>
+        <h2 className="min-w-0 flex-1 text-sm font-medium">{heading}</h2>
         <Badge tone="warn">Needs your OK</Badge>
       </header>
       <dl className="grid grid-cols-[minmax(5rem,8rem)_minmax(0,1fr)] gap-2 text-sm">
@@ -59,9 +59,9 @@ export function AgentActionCard({ proposal, onDecide }: {
         ))}
       </dl>
       <div className="flex flex-wrap justify-end gap-2" aria-live="polite">
-        <Button variant="ghost" loading={submitting === "discard"} disabled={!!submitting}
+        <Button variant="ghost" className="pointer-coarse:min-h-11" loading={submitting === "discard"} disabled={!!submitting}
           onClick={() => void decide("discard")}>Discard</Button>
-        <Button variant="primary" loading={submitting === "approve"} disabled={!!submitting}
+        <Button variant="primary" className="pointer-coarse:min-h-11" loading={submitting === "approve"} disabled={!!submitting}
           onClick={() => void decide("approve")}>{proposal.approve_label}</Button>
       </div>
     </article>

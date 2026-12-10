@@ -145,6 +145,7 @@ function AppContent() {
 
   const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerVisible = !docked && drawerOpen && !settingsOpen;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpenTarget, setQuickOpenTarget] = useState<{ kind: "session" | "project"; id: string } | null>(null);
   const [interruptedGit, setInterruptedGit] = useState<{ id: string; archived: boolean } | null>(null);
@@ -162,6 +163,10 @@ function AppContent() {
       setDrawerOpen(true);
     }
   }, [docked, drawerOpen, toggleSidebar, closeDrawer]);
+
+  useEffect(() => {
+    if (settingsOpen && drawerOpen) setDrawerOpen(false);
+  }, [settingsOpen, drawerOpen]);
 
   useEffect(() => {
     const media = window.matchMedia?.(DOCKED_SIDEBAR);
@@ -297,15 +302,15 @@ function AppContent() {
       </a>
       <div className="relative isolate flex min-h-0 flex-1">
         {docked && <Sidebar onOpenInterruptedGit={setInterruptedGit} />}
-        {!docked && drawerOpen && (
+        {drawerVisible && (
           <>
             <button type="button" aria-label="Dismiss sidebar" tabIndex={-1}
               className="absolute inset-0 z-30 bg-black/45" onClick={closeDrawer} />
             <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} onOpenInterruptedGit={setInterruptedGit} />
           </>
         )}
-        <div id="workspace-main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
-          <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }}>
+        <div id="workspace-main" tabIndex={-1} className="isolate flex min-h-0 min-w-0 flex-1 flex-col" inert={drawerVisible}>
+          <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerVisible, toggle: toggleNavigation }}>
             <ChatPane />
           </WorkspaceTabs>
         </div>

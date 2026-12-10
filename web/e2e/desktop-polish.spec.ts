@@ -38,7 +38,13 @@ test("opens skill actions directly and creates a custom skill", async ({ page, h
   await create.getByRole("textbox", { name: "When agents should use it" }).fill("Review an API change.");
   await create.getByRole("textbox", { name: "Instructions" }).fill("Check the public contract.");
   await create.getByRole("button", { name: "Create skill", exact: true }).click();
-  await expect(settings.getByRole("switch", { name: "Enabled · Review API changes" })).toBeChecked();
+  const enabled = settings.getByRole("switch", { name: "Enabled · Review API changes" });
+  await expect(enabled).toBeChecked();
+  if (hasTouch) {
+    const bounds = (await enabled.boundingBox())!;
+    expect(bounds.width).toBeGreaterThanOrEqual(44);
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+  }
   await expect(settings.getByText("/api-review", { exact: true })).toBeVisible();
 });
 

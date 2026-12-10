@@ -145,6 +145,8 @@ While working concurrently, harnesses collaborate through Meta-Harness's built-i
 
 Right-click selected chat text to copy it or choose **Quote in composer**. Each quote appears as a removable excerpt with its speaker's name. On send, quotes become blockquotes and their mentions and slash commands stay as reference text. Sessions, selected messages, the composer, text fields, and the terminal use the same themed menu. Switching sessions keeps each draft, including quotes and image attachments, for as long as the app remains open. The Windows title bar follows the selected theme.
 
+On touch screens, hold chat text to use the browser’s selection controls. **Message options** on your message or an agent’s final reply opens the copy and quote actions. You can also hold an agent’s avatar to open those actions for a progress message. The **Workspace actions** menu includes **Open tabs** when multiple tabs are available. Settings opens full-height with a back button to return to its section list.
+
 - **Atomic Pills:** `@mentions`, `/commands`, and `/skills` convert into indivisible pills (delete cleanly with a single `Backspace` or click `×`).
   - **Workflow pills** *(passed cleanly as directives)*: `/plan`, `/review`, `/test`, `/fix`
   - **Action pills** *(execute workspace actions immediately)*: `/compact` *(condense older chat context into working summary)*, `/diff`, `/shell`, `/sketchboard` *(or `/whiteboard`)*, `/btw` *(or `/side`)*, `/memory`, `/new`, `/archive`

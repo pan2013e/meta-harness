@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep chat text selectable on touch screens, move open tabs into the mobile workspace menu, and open Settings as a full-height sheet.
+- Simplify zoomed-out Sketchboard cards, reveal connection labels on demand, and enlarge controls for touch and keyboard access.
 - Open skill installation and creation from Add skill, clarify quota and agent controls, and add an optional spelling check for the chat composer.
 
 - Schedule one-off jobs and let same-chat follow-ups wake the original agent after hibernation.

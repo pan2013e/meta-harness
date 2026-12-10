@@ -38,7 +38,9 @@ import { MermaidDiagram } from "./MermaidDiagram";
 import { MermaidEditor } from "./MermaidEditor";
 import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { Button } from "../common/Button";
+import { IconButton } from "../common/IconButton";
 import { Checkbox, Select } from "../common/FormControls";
+import { overviewCardHeight, OVERVIEW_ZOOM } from "./overviewGeometry";
 
 export type PortSide = "top" | "right" | "bottom" | "left";
 
@@ -231,9 +233,12 @@ export function WhiteboardCard({
 
   const effectiveZoom = Math.max(0.25, zoom);
   const actionSize = Math.ceil(24 / Math.min(1, effectiveZoom));
-  const overview = zoom < 0.7 && !editing && !isGroup;
-  const height = overview ? Math.min(node.h, 92) : expanded ? Math.max(800, node.h) : node.h;
+  const overview = zoom < OVERVIEW_ZOOM && !editing && !isGroup;
+  const height = overview ? overviewCardHeight(node, effectiveZoom) : expanded ? Math.max(800, node.h) : node.h;
   const heightOverride = height === node.h ? null : height;
+  const statusLabel = planTask
+    ? (planTask.status === "pending" ? "Queued" : planTask.status.replace(/^./, first => first.toUpperCase()))
+    : node.status ? STATUS_META[node.status].label : null;
   useLayoutEffect(() => {
     onRenderedHeight(node.id, heightOverride);
   }, [heightOverride, node.id, onRenderedHeight]);
@@ -266,6 +271,7 @@ export function WhiteboardCard({
   return (
     <article
       data-wb-node-id={node.id}
+      data-wb-overview={overview || undefined}
       tabIndex={0}
       onPointerDownCapture={(event) => { if (!connectingActive && !editing) hold.onPointerDown(event); }}
       onPointerMoveCapture={hold.onPointerMove}
@@ -290,6 +296,8 @@ export function WhiteboardCard({
         height,
         zIndex: isGroup ? (selected ? 2 : 1) : selected ? 20 : 10,
         "--card-action-size": `${actionSize}px`,
+        "--overview-text-scale": 1 / effectiveZoom,
+        "--card-touch-size": `${Math.ceil(44 / Math.min(1, effectiveZoom))}px`,
       } as CSSProperties}
       className={`touch-context-row group/card absolute flex flex-col rounded-lg border transition-[box-shadow,opacity] ${recentlyAdded ? "motion-safe:animate-[mh-appear_160ms_ease-out]" : ""} ${colorMeta.border} ${
         isGroup ? "bg-panel/45 backdrop-blur-[1px]" : "bg-panel shadow-md"
@@ -298,7 +306,7 @@ export function WhiteboardCard({
       } ${dimmed ? "opacity-40" : "opacity-100"}`}
     >
       {/* Connector ports */}
-      {portButtons.map((port) => (
+      {!overview && portButtons.map((port) => (
         <Button variant="plain"
           key={port.side}
           type="button"
@@ -343,8 +351,9 @@ export function WhiteboardCard({
             className="min-w-0 flex-1 rounded-md border border-line-strong bg-panel px-1.5 py-0.5 text-xs font-semibold text-ink focus:outline-none focus:ring-1 focus:ring-brand"
           />
         ) : (
-          <Tooltip asChild text={node.title}><h3 className="min-w-0 flex-1 line-clamp-2 break-words text-sm font-semibold text-ink"
-            style={overview ? { fontSize: Math.min(29, 13 / effectiveZoom) } : undefined} >
+          <Tooltip asChild text={node.title}><h3 className={`min-w-0 flex-1 break-words font-semibold text-ink ${overview
+            ? "line-clamp-1 text-[calc(var(--text-2xs)*var(--overview-text-scale))] leading-[calc(var(--text-sm)*var(--overview-text-scale))]"
+            : "line-clamp-2 text-sm"}`}>
             {node.title}
           </h3></Tooltip>
         )}
@@ -355,19 +364,19 @@ export function WhiteboardCard({
           </span>
         )}
 
-        {!isGroup && !overview && (node.status || planTask) && (
+        {!isGroup && !overview && statusLabel && (
           <Button variant="plain"
             type="button"
             onClick={cycleStatus}
-            tooltip="Click to cycle status" aria-label="Click to cycle status"
+            tooltip="Cycle status" aria-label={`${statusLabel} · Cycle status`}
             className={`shrink-0 rounded-md border px-1.5 py-0.5 text-2xs font-medium ${
               node.status ? STATUS_META[node.status].badge : "text-ink-muted pointer-fine:opacity-0 group-hover/card:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             }`}
           >
-            {planTask ? <span className="inline-flex items-center gap-1 capitalize">
-              {planTask.status === "running" && <span aria-hidden="true" className="size-3 rounded-full border border-skill border-t-transparent motion-safe:animate-spin" />}
-              {planTask.status === "pending" ? "Queued" : planTask.status}
-            </span> : node.status ? STATUS_META[node.status].label : "Set status"}
+            <span className="inline-flex items-center gap-1">
+              {planTask?.status === "running" && <span aria-hidden="true" className="size-3 rounded-full border border-skill border-t-transparent motion-safe:animate-spin" />}
+              {statusLabel}
+            </span>
           </Button>
         )}
 
@@ -469,10 +478,19 @@ export function WhiteboardCard({
       {/* Card Body */}
       <div
         data-wb-scrollable="true"
-        className={`min-h-0 flex-1 overflow-y-auto px-3 py-2 text-xs ${isGroup ? "pointer-events-none" : ""}`}
+        className={`min-h-0 flex-1 px-3 text-xs ${overview ? "flex items-center gap-2 overflow-hidden" : "overflow-y-auto py-2"} ${isGroup ? "pointer-events-none" : ""}`}
       >
         {overview ? (
-          checklist.length > 0 && <progress className="h-2 w-full accent-brand" aria-label="Checklist progress" max={checklist.length} value={doneCount} />
+          <>
+            {statusLabel && (
+              <span className={`shrink-0 rounded-control border px-1.5 py-0.5 text-[calc(var(--text-2xs)*var(--overview-text-scale))] font-medium leading-none ${node.status ? STATUS_META[node.status].badge : "border-line text-ink-soft"}`}>
+                {statusLabel}
+              </span>
+            )}
+            {checklist.length > 0 && (
+              <progress className="h-2 min-w-0 flex-1 accent-brand" aria-label="Checklist progress" max={checklist.length} value={doneCount} />
+            )}
+          </>
         ) : editing && node.kind !== "mermaid" ? (
           <div className="flex h-full flex-col gap-2">
             {node.kind === "code_ref" && (
@@ -653,13 +671,11 @@ export function WhiteboardCard({
                   />
                 </div>
               )}
-              <Button variant="plain"
+              <IconButton variant="secondary" icon={Plus} size="sm"
                 type="submit"
-                aria-label="Add checklist item"
-                className="rounded-md border border-line bg-elevated p-1 text-ink-soft hover:bg-hover hover:text-ink"
-              >
-                <Plus className="h-3 w-3" />
-              </Button>
+                label="Add checklist item"
+                className="min-h-(--card-action-size) min-w-(--card-action-size) pointer-coarse:min-h-(--card-touch-size)! pointer-coarse:min-w-(--card-touch-size)!"
+              />
             </form>
           </div>
         ) : (
@@ -691,7 +707,7 @@ export function WhiteboardCard({
             <Button variant="plain"
               type="button"
               onClick={() => setAnnotationsOpen((o) => !o)}
-              className="inline-flex items-center gap-1 text-2xs font-medium text-ink-muted hover:text-ink"
+              className="inline-flex min-h-(--card-action-size) items-center gap-1 px-2 text-2xs font-medium text-ink-muted hover:bg-hover hover:text-ink pointer-coarse:min-h-(--card-touch-size) pointer-coarse:min-w-(--card-touch-size)"
             >
               <MessageSquarePlus className="h-3 w-3" />
               {annotations.length > 0 ? `${annotations.length} note${annotations.length === 1 ? "" : "s"}` : "Add note"}

@@ -139,14 +139,14 @@ test("keeps Sketchboard navigation usable in desktop tabs and after mobile rotat
     await page.setViewportSize({ width: viewport.height, height: viewport.width });
     await page.evaluate(() => window.dispatchEvent(new Event("orientationchange")));
     await back.tap();
-    const board = page.getByRole("button", { name: "Sketchboard", exact: true });
+    const board = page.getByRole("button", { name: "Sketchboard 1", exact: true });
     await expect(board).toBeVisible();
     await page.setViewportSize(viewport);
     await page.evaluate(() => window.dispatchEvent(new Event("orientationchange")));
-    await clickWorkspaceAction(page, "Sketchboard", hasTouch);
+    await clickWorkspaceAction(page, "Sketchboard 1", hasTouch);
     await expect(page.getByRole("separator", { name: "Resize split pane" })).toHaveCount(0);
   } else {
-    const board = page.getByRole("button", { name: "Sketchboard", exact: true });
+    const board = page.getByRole("button", { name: "Sketchboard 1", exact: true });
     await back.focus();
     await page.keyboard.press("Enter");
     await board.focus();

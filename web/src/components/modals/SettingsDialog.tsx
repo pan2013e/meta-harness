@@ -385,13 +385,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog presentation="ios-sheet" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] sm:h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <div className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
           <div className="flex min-w-0 items-center gap-2">
             {mobileDetail && <div className="sm:hidden">
-              <IconButton icon={ArrowLeft} label="Back to Settings sections" onClick={() => {
+              <IconButton icon={ArrowLeft} label="Back to Settings sections" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
                 setMobileDetail(false);
                 requestAnimationFrame(() => sectionNav.current
                   ?.querySelector<HTMLElement>(`[data-settings-section="${section}"]`)?.focus({ preventScroll: true }));
@@ -403,7 +403,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             </h1>
             {mobileDetail && <h2 className="truncate text-lg font-semibold leading-tight text-ink sm:hidden">{settingsSectionLabel(section)}</h2>}
           </div>
-          <IconButton label="Close settings" icon={X} onClick={closeSettings} />
+          <IconButton label="Close settings" icon={X} className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={closeSettings} />
         </div>
 
         {/* 2-Column Body */}
@@ -867,6 +867,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       Applies immediately to the Monaco file editor and diff viewer.
                     </p>
                     <pre
+                      role="region"
                       aria-label="Editor font size preview"
                       tabIndex={0}
                       className="overflow-x-auto rounded-md border border-line bg-inset px-3 py-2 font-mono leading-relaxed text-ink-soft"

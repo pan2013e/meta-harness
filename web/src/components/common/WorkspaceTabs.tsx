@@ -21,6 +21,7 @@ const SideChatsMenu = lazy(() => loadSideChats().then((m) => ({ default: m.SideC
 const warmTerminal = () => { void loadWebShell().then((m) => m.preloadTerminal()).catch(() => undefined); };
 const TAB_ICONS = { diff: GitMerge, session: MessageSquare, draft: MessageSquare, file: FileCode2, port: Globe, shell: Terminal, whiteboard: LayoutTemplate, side: MessageCircle, status: Activity };
 const actionClass = "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-ink-soft transition-colors hover:bg-hover hover:text-ink";
+const mobileActionClass = "flex w-full items-center justify-between gap-2 rounded-control px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink";
 
 function returnToChat(tab: { projectId: string | null; sessionId: string }) {
   const state = useAppStore.getState();
@@ -274,14 +275,16 @@ export function WorkspaceTabs({ children, navigation }: {
     else useAppStore.getState().startSessionDraft();
   };
   const showReturnToChat = active?.kind === "shell" || active?.kind === "side" || active?.kind === "diff" || active?.kind === "whiteboard";
+  const showMobileTabs = tabsOverflow || tabs.length > 1;
+  const sketchboardLabel = whiteboardCardCount > 0 ? `Sketchboard ${whiteboardCardCount}` : "Sketchboard";
   const hasFoldedMobileActions = Boolean(
-    availableUpdate ||
+    availableUpdate || showMobileTabs ||
     (sessionActionsVisible && (showDiff || (activeSession && activeSession.archived_at == null && !sessionLoading) || projectName || showWhiteboardButton || (activeSession && !sessionLoading))) ||
     collapsed
   );
 
   return <>
-    <header className="workspace-header relative z-20 gap-1.5 px-2">
+    <header role="banner" className="workspace-header relative z-40 gap-1.5 px-2">
       <h1 className="sr-only">Meta-Harness</h1>
       {(collapsed || navigation) && (
         <Button variant="plain" type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
@@ -326,7 +329,7 @@ export function WorkspaceTabs({ children, navigation }: {
           );
         })}
       </nav>
-      {tabsOverflow && <Button variant="plain" className="grid size-7 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
+      {!compactHeader && tabsOverflow && <Button variant="plain" className="grid size-7 shrink-0 place-items-center text-ink-muted hover:bg-hover hover:text-ink"
         aria-label="Show all tabs" aria-haspopup="menu" tooltip="Show all tabs"
         onClick={event => {
           const anchor = event.currentTarget;
@@ -374,11 +377,11 @@ export function WorkspaceTabs({ children, navigation }: {
               </Button>
             )}
             {chatVisible && showWhiteboardButton && (
-              <Button variant="plain" type="button" aria-label="Sketchboard" aria-pressed={showBoardSplit} tooltip="Open Sketchboard"
+              <Button variant="plain" type="button" aria-label={sketchboardLabel} aria-pressed={showBoardSplit} tooltip="Open Sketchboard"
                 className={`${actionClass} ${showBoardSplit ? "bg-brand-soft text-brand-ink" : ""}`}
                 onClick={() => void toggleWhiteboardWorkspace()}>
                 <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
-                {whiteboardCardCount > 0 && <span aria-hidden="true" className="hidden text-2xs tabular-nums text-ink-muted lg:inline">{whiteboardCardCount}</span>}
+                {whiteboardCardCount > 0 && <span className="hidden text-2xs tabular-nums text-ink-muted lg:inline">{` ${whiteboardCardCount}`}</span>}
               </Button>
             )}
           </>}
@@ -454,7 +457,7 @@ export function WorkspaceTabs({ children, navigation }: {
               role="region"
               aria-label="Workspace actions menu"
               data-header-menu=""
-              className="absolute right-0 top-full z-40 mt-1.5 w-56 space-y-0.5 rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
+              className="absolute right-0 top-full z-40 mt-1.5 max-h-[min(70dvh,32rem)] w-56 space-y-0.5 overflow-y-auto overscroll-contain rounded-menu border border-line-strong bg-panel p-1.5 text-xs shadow-xl"
             >
               {sessionActionsVisible && <>
                 {orchestrator && !sessionLoading && (
@@ -478,7 +481,7 @@ export function WorkspaceTabs({ children, navigation }: {
                   <Button variant="plain"
                     type="button"
                     aria-label="Open shell"
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
+                    className={mobileActionClass}
                     onClick={() => { setMobileActionsOpen(false); openShellTab(); }}
                   >
                     <span className="flex items-center gap-2"><Terminal className="h-3.5 w-3.5" />Shell</span>
@@ -488,7 +491,7 @@ export function WorkspaceTabs({ children, navigation }: {
                   <Button variant="plain"
                     type="button"
                     aria-label="Memory"
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
+                    className={mobileActionClass}
                     onClick={() => { setMobileActionsOpen(false); setMemoryModalOpen(true); }}
                   >
                     <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5" />Memory</span>
@@ -498,20 +501,20 @@ export function WorkspaceTabs({ children, navigation }: {
                 {chatVisible && showWhiteboardButton && (
                   <Button variant="plain"
                     type="button"
-                    aria-label="Sketchboard"
+                    aria-label={sketchboardLabel}
                     aria-pressed={showBoardSplit}
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
+                    className={mobileActionClass}
                     onClick={() => { setMobileActionsOpen(false); void toggleWhiteboardWorkspace(); }}
                   >
                     <span className="flex items-center gap-2"><LayoutTemplate className="h-3.5 w-3.5" />Sketchboard</span>
-                    {whiteboardCardCount > 0 && <span aria-hidden="true" className="text-xs tabular-nums text-ink-muted">{whiteboardCardCount}</span>}
+                    {whiteboardCardCount > 0 && <span className="text-xs tabular-nums text-ink-muted">{` ${whiteboardCardCount}`}</span>}
                   </Button>
                 )}
                 {activeSession && !sessionLoading && (
                   <Button variant="plain"
                     type="button"
                     aria-label="Side chats"
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
+                    className={mobileActionClass}
                     onClick={() => { setMobileActionsOpen(false); setSideChatsOpen(true); }}
                   >
                     <span className="flex items-center gap-2"><MessageCircle className="h-3.5 w-3.5" />Side chats</span>
@@ -536,11 +539,32 @@ export function WorkspaceTabs({ children, navigation }: {
                 <Button variant="plain"
                   type="button"
                   aria-label="Settings"
-                  className="flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-left text-ink-soft hover:bg-hover hover:text-ink"
+                  className={mobileActionClass}
                   onClick={() => { setMobileActionsOpen(false); setSettingsOpen(true); }}
                 >
                   <span className="flex items-center gap-2"><Settings2 className="h-3.5 w-3.5" />Settings</span>
                 </Button>
+              )}
+              {showMobileTabs && (
+                <section aria-labelledby="workspace-actions-tabs" className="mt-1 border-t border-line pt-1">
+                  <h2 id="workspace-actions-tabs" className="px-2.5 py-1 text-xs font-semibold text-ink-muted">Open tabs</h2>
+                  {tabs.map((tab) => {
+                    const Icon = TAB_ICONS[tab.kind];
+                    const title = tab.kind === "whiteboard" ? sketchboardTitle(tab.title) : tab.title;
+                    const current = tab.id === activeId;
+                    return (
+                      <Button key={tab.id} variant="plain" aria-current={current ? "page" : undefined}
+                        className={`${mobileActionClass} ${current ? "bg-brand-soft font-medium text-brand-ink" : ""}`}
+                        onClick={() => { setMobileActionsOpen(false); void activateTab(tab.id); }}
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                          <span className="truncate">{title}</span>
+                        </span>
+                      </Button>
+                    );
+                  })}
+                </section>
               )}
             </div>
           )}

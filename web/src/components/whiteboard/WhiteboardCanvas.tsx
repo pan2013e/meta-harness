@@ -35,6 +35,7 @@ import type {
 import { WhiteboardCard, type PortSide } from "./WhiteboardCard";
 import { sketchboardTitle } from "../../sketchboardLinks";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { EDGE_LABEL_ZOOM, OVERVIEW_ZOOM, overviewCardHeight } from "./overviewGeometry";
 
 const GRID = 16;
 const snap = (v: number) => Math.round(v / GRID) * GRID;
@@ -304,8 +305,9 @@ export function WhiteboardCanvas({
     );
     const cx = (minX + maxX) / 2;
     // At overview zoom, use the same collapsed geometry as the cards and edge anchors.
-    const visibleBottom = nextZoom < 0.7 ? Math.max(...targetNodes.map(node =>
-      node.y + (node.kind === "group" ? node.h : Math.min(92, node.h)))) : maxY;
+    const visibleBottom = nextZoom < OVERVIEW_ZOOM
+      ? Math.max(...targetNodes.map(node => node.y + overviewCardHeight(node, nextZoom)))
+      : maxY;
     const cy = (minY + visibleBottom) / 2;
     setCamera({
       zoom: nextZoom,
@@ -736,6 +738,7 @@ export function WhiteboardCanvas({
       })
       .filter((item): item is { edge: WhiteboardEdge; path: string; midX: number; midY: number } => item !== null);
   }, [board.document.edges, renderedNodes]);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
 
   return (
     <div
@@ -812,7 +815,10 @@ export function WhiteboardCanvas({
           {edgesWithGeom.map(({ edge, path }) => {
             const isSelected = selectedEdgeId === edge.id;
             return (
-              <g key={edge.id} data-wb-edge-id={edge.id} className={isSelected || (previewCardIds.includes(edge.from_node_id) && previewCardIds.includes(edge.to_node_id)) ? "text-brand-ink" : "text-ink-muted"}>
+              <g key={edge.id} data-wb-edge-id={edge.id}
+                onPointerEnter={(event) => { if (event.pointerType !== "touch") setHoveredEdgeId(edge.id); }}
+                onPointerLeave={() => setHoveredEdgeId(null)}
+                className={isSelected || (previewCardIds.includes(edge.from_node_id) && previewCardIds.includes(edge.to_node_id)) ? "text-brand-ink" : "text-ink-muted"}>
                 <path
                   d={path}
                   fill="none"
@@ -856,14 +862,15 @@ export function WhiteboardCanvas({
         {edgesWithGeom.map(({ edge, midX, midY }) => {
           const isEditing = editingEdge?.id === edge.id;
           const isSelected = selectedEdgeId === edge.id;
+          const labelOnDemand = zoom < EDGE_LABEL_ZOOM && !isSelected && hoveredEdgeId !== edge.id;
           if (!edge.label && !isSelected && !isEditing) return null;
           return (
             <div
               key={`lbl_${edge.id}`}
               data-wb-edge-id={edge.id}
               onPointerDown={(e) => e.stopPropagation()}
-              style={{ left: midX, top: midY }}
-              className="absolute z-25 -translate-x-1/2 -translate-y-1/2"
+              style={{ left: midX, top: midY, scale: 1 / Math.min(1, zoom) }}
+              className="absolute z-25 w-max max-w-64 -translate-x-1/2 -translate-y-1/2"
             >
               {isEditing ? (
                 <div className="flex items-center gap-1 rounded-lg border border-line-strong bg-panel p-1 shadow-lg">
@@ -922,13 +929,13 @@ export function WhiteboardCanvas({
                     setSelectedEdgeId(edge.id);
                     setEditingEdge({ id: edge.id, label: edge.label, direction: edge.direction });
                   }}
-                  className={`rounded-md border px-2 py-0.5 text-2xs font-medium shadow-sm ${
+                  className={`border px-2 py-0.5 text-xs font-medium shadow-sm ${labelOnDemand ? "pointer-events-none opacity-0 focus:pointer-events-auto focus:opacity-100" : ""} ${
                     isSelected
                       ? "border-brand bg-brand-soft text-brand-ink"
                       : "border-line bg-panel text-ink-soft hover:border-line-strong"
                   }`}
                 >
-                  {edge.label || "Edit arrow"}
+                  <span className="line-clamp-2 wrap-anywhere">{edge.label || "Edit arrow"}</span>
                 </Button>
               )}
             </div>

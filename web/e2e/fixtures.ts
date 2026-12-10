@@ -93,7 +93,7 @@ export async function sendChatMessage(chat: Page | Locator, text: string, touch:
   await expect(composer).toHaveText("");
 }
 
-export async function clickWorkspaceAction(page: Page, name: string, touch: boolean | undefined) {
+export async function clickWorkspaceAction(page: Page, name: string | RegExp, touch: boolean | undefined) {
   const isCompact = (page.viewportSize()?.width ?? 1280) < 640;
   if (!isCompact) {
     const inline = page.getByRole("button", { name, exact: true });

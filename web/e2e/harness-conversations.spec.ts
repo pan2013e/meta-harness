@@ -85,21 +85,18 @@ test("deletes two explicitly selected orphan conversations and keeps outside his
   expect(await protectedAttempt.json()).toEqual({ results: [{ id: "fixture-external", status: "protected" }] });
 });
 
-test("keeps the Settings dialog inside the visible viewport when the keyboard shrinks it", async ({ page, workspace, hasTouch }, testInfo) => {
+test("keeps mobile Settings full-height when the keyboard shrinks the viewport", async ({ page, workspace, hasTouch }) => {
   await openWorkspace(page, workspace, hasTouch);
   await page.setViewportSize({ width: 390, height: 844 });
   await clickWorkspaceAction(page, "Settings", hasTouch);
   const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
-  const ios = testInfo.project.name === "ios-webkit";
-  await expectConversationPosition(page, dialog, ios);
-  await page.setViewportSize({ width: 390, height: 510 });
-  await expectConversationPosition(page, dialog, ios);
-  if (ios) {
-    await expect(dialog).toHaveCSS("border-top-left-radius", "28px");
-    await expect(dialog).toHaveCSS("border-bottom-left-radius", "0px");
-  } else {
-    const bounds = (await dialog.boundingBox())!;
-    expect(bounds.y + bounds.height).toBeLessThanOrEqual(495);
+  for (const height of [844, 510]) {
+    await page.setViewportSize({ width: 390, height });
+    await expect.poll(async () => {
+      const bounds = await dialog.boundingBox();
+      if (!bounds) return Number.POSITIVE_INFINITY;
+      return Math.max(Math.abs(bounds.x), Math.abs(bounds.y), Math.abs(bounds.width - 390), Math.abs(bounds.height - height));
+    }).toBeLessThan(2);
   }
 });
 

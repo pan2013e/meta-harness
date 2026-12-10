@@ -152,9 +152,9 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <div className="flex flex-wrap gap-2" role="group" aria-label="Project memory sections">
-            <Button aria-pressed={tab === "jobs"} onClick={() => setTab("jobs")}>Jobs</Button>
-            <Button aria-pressed={tab === "facts"} onClick={() => setTab("facts")}>Facts</Button>
-            <Button aria-pressed={tab === "suggested"} onClick={() => setTab("suggested")}>Suggested{suggestions?.length ? ` (${suggestions.length})` : ""}</Button>
+            <Button className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" aria-pressed={tab === "jobs"} onClick={() => setTab("jobs")}>Jobs</Button>
+            <Button className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" aria-pressed={tab === "facts"} onClick={() => setTab("facts")}>Facts</Button>
+            <Button className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" aria-pressed={tab === "suggested"} onClick={() => setTab("suggested")}>Suggested{suggestions?.length ? ` (${suggestions.length})` : ""}</Button>
           </div>
           {tab === "suggested" && <MemorySuggestions suggestions={suggestions} onDecide={async (fact, accept, summary) => {
             await api.decideProjectFact(fact.project_id, fact.id, accept, summary);
@@ -164,11 +164,11 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
 
           {tab === "jobs" && <section className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <Select ariaLabel="Filter jobs by member" value={member} onChange={setMember}
+              <Select className="pointer-coarse:min-h-11!" ariaLabel="Filter jobs by member" value={member} onChange={setMember}
                 options={[{ value: "", label: "All members" }, ...members.map(value => ({ value, label: `@${value}` }))]} />
-              <Select ariaLabel="Filter jobs by date" value={age} onChange={setAge}
+              <Select className="pointer-coarse:min-h-11!" ariaLabel="Filter jobs by date" value={age} onChange={setAge}
                 options={[{ value: "", label: "Any time" }, { value: "7", label: "Last 7 days" }, { value: "30", label: "Last 30 days" }, { value: "90", label: "Last 90 days" }]} />
-              <Select ariaLabel="Filter jobs by type" value={jobType} onChange={setJobType}
+              <Select className="pointer-coarse:min-h-11!" ariaLabel="Filter jobs by type" value={jobType} onChange={setJobType}
                 options={[{ value: "all", label: "All records" }, { value: "pinned", label: "Pinned" }, { value: "curated", label: "Agent curated" }, { value: "recorded", label: "Automatically recorded" }]} />
               {selected.length > 0 && <Button variant="danger" disabled={deleting} onClick={() => void removeJobs()}>Delete selected</Button>}
             </div>
@@ -221,8 +221,9 @@ export function MemoryModal({ onClose }: { onClose: () => void }) {
                     <Button variant="plain"
                       key={val}
                       type="button"
+                      aria-pressed={factCategory === val}
                       onClick={() => setFactCategory(val)}
-                      className={`px-2 py-0.5 rounded-md border text-xs transition-colors ${
+                      className={`min-h-6 border px-2 py-0.5 text-xs transition-colors pointer-coarse:min-h-11 pointer-coarse:min-w-11 ${
                         factCategory === val
                           ? "bg-brand-soft border-brand text-brand-ink font-medium"
                           : "bg-inset border-line text-ink-muted hover:text-ink"

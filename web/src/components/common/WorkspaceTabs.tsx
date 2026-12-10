@@ -282,6 +282,7 @@ export function WorkspaceTabs({ children, navigation }: {
 
   return <>
     <header className="workspace-header relative z-20 gap-1.5 px-2">
+      <h1 className="sr-only">Meta-Harness</h1>
       {(collapsed || navigation) && (
         <Button variant="plain" type="button" className={actionClass} aria-label="Toggle sidebar" aria-expanded={!collapsed}
           tooltip="Toggle sidebar (Ctrl+B)" onClick={navigation?.toggle ?? toggleSidebar}>
@@ -369,7 +370,7 @@ export function WorkspaceTabs({ children, navigation }: {
             {projectName && (
               <Button variant="plain" type="button" aria-label="Memory" tooltip="Project memory" className={actionClass} onClick={() => setMemoryModalOpen(true)}>
                 <Brain className="h-3.5 w-3.5" /><span className="hidden md:inline">Memory</span>
-                {memoryCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{memoryCount}</span>}
+                {memoryCount > 0 && <span aria-hidden="true" className="hidden text-2xs tabular-nums text-ink-muted lg:inline">{memoryCount}</span>}
               </Button>
             )}
             {chatVisible && showWhiteboardButton && (
@@ -377,7 +378,7 @@ export function WorkspaceTabs({ children, navigation }: {
                 className={`${actionClass} ${showBoardSplit ? "bg-brand-soft text-brand-ink" : ""}`}
                 onClick={() => void toggleWhiteboardWorkspace()}>
                 <LayoutTemplate className="h-3.5 w-3.5" /><span className="hidden md:inline">Sketchboard</span>
-                {whiteboardCardCount > 0 && <span className="hidden font-mono text-2xs text-ink-muted lg:inline">{whiteboardCardCount}</span>}
+                {whiteboardCardCount > 0 && <span aria-hidden="true" className="hidden text-2xs tabular-nums text-ink-muted lg:inline">{whiteboardCardCount}</span>}
               </Button>
             )}
           </>}
@@ -491,7 +492,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); setMemoryModalOpen(true); }}
                   >
                     <span className="flex items-center gap-2"><Brain className="h-3.5 w-3.5" />Memory</span>
-                    {memoryCount > 0 && <span className="font-mono text-xs text-ink-muted">{memoryCount}</span>}
+                    {memoryCount > 0 && <span aria-hidden="true" className="text-xs tabular-nums text-ink-muted">{memoryCount}</span>}
                   </Button>
                 )}
                 {chatVisible && showWhiteboardButton && (
@@ -503,7 +504,7 @@ export function WorkspaceTabs({ children, navigation }: {
                     onClick={() => { setMobileActionsOpen(false); void toggleWhiteboardWorkspace(); }}
                   >
                     <span className="flex items-center gap-2"><LayoutTemplate className="h-3.5 w-3.5" />Sketchboard</span>
-                    {whiteboardCardCount > 0 && <span className="font-mono text-xs text-ink-muted">{whiteboardCardCount}</span>}
+                    {whiteboardCardCount > 0 && <span aria-hidden="true" className="text-xs tabular-nums text-ink-muted">{whiteboardCardCount}</span>}
                   </Button>
                 )}
                 {activeSession && !sessionLoading && (

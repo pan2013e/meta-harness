@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open skill installation and creation from Add skill, clarify quota and agent controls, and add an optional spelling check for the chat composer.
+
 - Schedule one-off jobs and let same-chat follow-ups wake the original agent after hibernation.
 - Show one-off jobs and their run history in the browser’s time zone, and reject past dates before asking for schedule approval.
 - Refresh project Git tracking counts while Files is open and make session base update confirmations dismissible.

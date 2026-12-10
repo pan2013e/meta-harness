@@ -34,6 +34,10 @@ const STARTUP_LABELS: Record<StartupTask, string> = {
 const DOCKED_SIDEBAR = "(min-width: 1024px)";
 
 export function App() {
+  const checkMessageSpelling = useAppStore((state) => state.checkMessageSpelling);
+  useEffect(() => {
+    void window.metaHarnessDesktop?.setSpellCheck?.(checkMessageSpelling).catch(reportInAppError);
+  }, [checkMessageSpelling]);
   const hasConfirmation = useConfirmationQueue(state => state.requests.length > 0);
   return (
     <div className="app-frame flex w-full flex-col overflow-hidden bg-app text-ink">
@@ -271,7 +275,6 @@ function AppContent() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <h1 className="sr-only">Meta-Harness</h1>
       {startupTasks.length > 0 && (
         <div role="status" aria-label="Workspace startup" className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
           <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />

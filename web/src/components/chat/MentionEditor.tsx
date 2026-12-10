@@ -9,6 +9,8 @@ import { Clipboard, Copy } from "lucide-react";
 import { copyPlainText, readClipboard, selectionRangeWithin } from "../../desktop";
 import { reportInAppError } from "../../inAppNotifications";
 import { SESSION_ID, sessionReference } from "../../sessionReferences";
+import { useAppStore } from "../../store/useAppStore";
+import { writingAssistantOptOut } from "../common/textInput";
 import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
 
 export type SlashCommandKind = "workflow" | "action" | "skill";
@@ -120,6 +122,7 @@ export function findActiveSlashTrigger(textBeforeCaret: string): string | null {
 function makePillElement(handle: string, doc: Document): HTMLSpanElement {
   const span = doc.createElement("span");
   span.contentEditable = "false";
+  span.spellcheck = false;
   span.dataset.mention = handle;
   span.className =
     "inline-flex items-center gap-0.5 align-baseline mx-0.5 px-1.5 py-0.2 rounded-md bg-brand-soft border border-brand/35 text-brand-ink font-mono text-sm font-semibold select-none";
@@ -145,6 +148,7 @@ function makeSlashPillElement(
 ): HTMLSpanElement {
   const span = doc.createElement("span");
   span.contentEditable = "false";
+  span.spellcheck = false;
   span.dataset.slash = command;
   span.dataset.slashKind = kind;
   span.className =
@@ -172,6 +176,56 @@ function makeSlashPillElement(
   return span;
 }
 
+function inlineCodeMatches(text: string) {
+  return text.matchAll(/(?<!`)`[^`\n]+`(?!`)/g);
+}
+
+function makeCodeSpan(text: string, doc: Document) {
+  const span = doc.createElement("span");
+  span.dataset.composerCode = "";
+  span.spellcheck = false;
+  span.textContent = text;
+  return span;
+}
+
+function markCodeAtCaret(editor: HTMLElement) {
+  const doc = editor.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection?.isCollapsed || selection.anchorNode?.nodeType !== Node.TEXT_NODE) return;
+  const node = selection.anchorNode as Text;
+  if (!editor.contains(node)) return;
+  const wrapper = node.parentElement?.closest("[data-composer-code]");
+  const code = [...inlineCodeMatches(node.data)];
+  if (!wrapper && !code.length) return;
+  if (wrapper && (wrapper.firstChild !== node || wrapper.lastChild !== node)) return;
+  if (wrapper && code[0]?.[0] === node.data) return;
+  const offset = selection.anchorOffset;
+  const parts: { text: Text; end: number }[] = [];
+  const fragment = doc.createDocumentFragment();
+  const append = (value: string, start: number, inlineCode: boolean) => {
+    const text = doc.createTextNode(value);
+    if (inlineCode) {
+      const span = makeCodeSpan("", doc);
+      span.appendChild(text);
+      fragment.appendChild(span);
+    } else {
+      fragment.appendChild(text);
+    }
+    parts.push({ text, end: start + value.length });
+  };
+  let last = 0;
+  for (const match of code) {
+    if (match.index > last) append(node.data.slice(last, match.index), last, false);
+    append(match[0], match.index, true);
+    last = match.index + match[0].length;
+  }
+  // Leave a plain text node after a closing backtick for subsequent prose.
+  append(node.data.slice(last), last, false);
+  (wrapper ?? node).replaceWith(fragment);
+  const target = parts.find((part) => offset < part.end) ?? parts[parts.length - 1];
+  selection.collapse(target.text, Math.max(0, offset - (target.end - target.text.length)));
+}
+
 function buildFragmentFromValue(
   text: string,
   validHandles: Set<string>,
@@ -197,44 +251,54 @@ function buildFragmentFromValue(
       frag.appendChild(doc.createTextNode(line));
       return;
     }
-    const regex = /(^|[^a-zA-Z0-9_@/-])([@/][a-zA-Z0-9_-]+|s_[0-9a-f]{10})(?=$|[\s.,!?;:)\]])/g;
+    const appendProse = (line: string) => {
+      const regex = /(^|[^a-zA-Z0-9_@/-])([@/][a-zA-Z0-9_-]+|s_[0-9a-f]{10})(?=$|[\s.,!?;:)\]])/g;
+      let last = 0;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(line)) !== null) {
+        const prefix = match[1];
+        const token = match[2];
+        const sigil = token[0];
+        const rawToken = token.slice(1);
+        let pill: HTMLSpanElement | null = null;
+        if (sigil === "@") {
+          const canonical = lowerToCanonical.get(rawToken.toLowerCase());
+          if (canonical) pill = makePillElement(canonical, doc);
+        } else if (sigil === "/") {
+          const lowerCmd = rawToken.toLowerCase();
+          const kind = slashCommands.get(lowerCmd);
+          if (kind) pill = makeSlashPillElement(lowerCmd, kind, doc);
+        } else if (SESSION_ID.test(token)) {
+          pill = doc.createElement("span");
+          pill.contentEditable = "false";
+          pill.spellcheck = false;
+          pill.dataset.sessionId = token;
+          pill.className = "inline rounded-md bg-brand-soft px-1.5 text-brand-ink";
+          pill.textContent = token;
+          pill.title = token;
+          const reference = pill;
+          void sessionReference(token).then((session) => { reference.textContent = session.title; })
+            .catch(() => undefined);
+        }
+        if (!pill) continue;
+        const tokenStart = match.index + prefix.length;
+        if (tokenStart > last) {
+          frag.appendChild(doc.createTextNode(line.slice(last, tokenStart)));
+        }
+        frag.appendChild(pill);
+        last = match.index + match[0].length;
+      }
+      if (last < line.length) {
+        frag.appendChild(doc.createTextNode(line.slice(last)));
+      }
+    };
     let last = 0;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(line)) !== null) {
-      const prefix = match[1];
-      const token = match[2];
-      const sigil = token[0];
-      const rawToken = token.slice(1);
-      let pill: HTMLSpanElement | null = null;
-      if (sigil === "@") {
-        const canonical = lowerToCanonical.get(rawToken.toLowerCase());
-        if (canonical) pill = makePillElement(canonical, doc);
-      } else if (sigil === "/") {
-        const lowerCmd = rawToken.toLowerCase();
-        const kind = slashCommands.get(lowerCmd);
-        if (kind) pill = makeSlashPillElement(lowerCmd, kind, doc);
-      } else if (SESSION_ID.test(token)) {
-        pill = doc.createElement("span");
-        pill.contentEditable = "false";
-        pill.dataset.sessionId = token;
-        pill.className = "inline rounded-md bg-brand-soft px-1.5 text-brand-ink";
-        pill.textContent = token;
-        pill.title = token;
-        const reference = pill;
-        void sessionReference(token).then((session) => { reference.textContent = session.title; })
-          .catch(() => undefined);
-      }
-      if (!pill) continue;
-      const tokenStart = match.index + prefix.length;
-      if (tokenStart > last) {
-        frag.appendChild(doc.createTextNode(line.slice(last, tokenStart)));
-      }
-      frag.appendChild(pill);
+    for (const match of inlineCodeMatches(line)) {
+      appendProse(line.slice(last, match.index));
+      frag.appendChild(makeCodeSpan(match[0], doc));
       last = match.index + match[0].length;
     }
-    if (last < line.length) {
-      frag.appendChild(doc.createTextNode(line.slice(last)));
-    }
+    appendProse(line.slice(last));
   });
 
   return frag;
@@ -258,6 +322,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     },
     ref
   ) {
+    const checkMessageSpelling = useAppStore((state) => state.checkMessageSpelling);
     const editorRef = useRef<HTMLDivElement | null>(null);
     const lastEmittedRef = useRef<string | null>(null);
     const composing = useRef(false);
@@ -303,7 +368,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       const range = sel.getRangeAt(0);
       if (
         range.startContainer.nodeType === 3 &&
-        el.contains(range.startContainer)
+        el.contains(range.startContainer) &&
+        !range.startContainer.parentElement?.closest("[data-composer-code]")
       ) {
         const before = (range.startContainer.textContent ?? "").slice(
           0,
@@ -328,11 +394,12 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const emitCurrent = useCallback(() => {
       const el = editorRef.current;
       if (!el) return;
+      if (checkMessageSpelling) markCodeAtCaret(el);
       const serialized = serializeMentionDom(el);
       lastEmittedRef.current = serialized;
       onChange(serialized);
       updateTrigger();
-    }, [onChange, updateTrigger]);
+    }, [checkMessageSpelling, onChange, updateTrigger]);
 
     const replaceTriggerWithPill = useCallback(
       (kind: "mention" | "slash", token: string, trailingText = " ") => {
@@ -480,7 +547,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         const sel = window.getSelection();
         if (sel && sel.rangeCount > 0 && sel.isCollapsed) {
           const range = sel.getRangeAt(0);
-          if (range.startContainer.nodeType === 3 && el.contains(range.startContainer)) {
+          if (range.startContainer.nodeType === 3 && el.contains(range.startContainer) &&
+            !range.startContainer.parentElement?.closest("[data-composer-code]")) {
             const before = (range.startContainer.textContent ?? "").slice(
               0,
               range.startOffset
@@ -595,6 +663,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           enterKeyHint="enter"
           aria-multiline="true"
           aria-label="Message group chat"
+          {...writingAssistantOptOut}
+          spellCheck={checkMessageSpelling}
           contentEditable={!disabled}
           suppressContentEditableWarning
           onInput={() => { if (!composing.current) emitCurrent(); }}
@@ -602,7 +672,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           onCompositionEnd={() => { composing.current = false; emitCurrent(); }}
           onClick={(event) => { handleClick(event); updateTrigger(); }}
           onBlur={() => { onMentionQuery(null); onSlashQuery?.(null); }}
-          onContextMenu={(event) => { if (!window.matchMedia?.("(pointer: coarse)").matches) handleTextMenu(event); }}
+          onContextMenu={(event) => { if (!checkMessageSpelling && !window.matchMedia?.("(pointer: coarse)").matches) handleTextMenu(event); }}
           onKeyDown={handleLocalKeyDown}
           onPaste={handlePaste}
           onDragOver={(event) => {

@@ -592,9 +592,9 @@ export function PermissionInlineCard({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />
-            <span>Permission Required (@{prompt.member_handle})</span>
+            <span>Permission required · @{prompt.member_handle}</span>
           </div>
-          <span className="text-2xs font-mono px-2 py-0.5 rounded-sm bg-panel border border-line text-ink-muted">
+          <span className="text-2xs px-2 py-0.5 rounded-detail bg-panel border border-line text-ink-muted">
             {prompt.tool_kind}
           </span>
         </div>

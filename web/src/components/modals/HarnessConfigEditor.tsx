@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useId, useState } from "react";
 import { api, type HarnessConfigDocument } from "../../api/client";
@@ -55,7 +56,7 @@ export function HarnessConfigEditor({ adapterId }: { adapterId: string }) {
             id={input}
             value={content}
             onChange={(event) => setContent(event.target.value)}
-            spellCheck={false}
+            {...technicalInput}
             rows={9}
             disabled={busy}
             className="mh-textarea resize-y py-2 font-mono"

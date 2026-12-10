@@ -90,7 +90,7 @@ export function SettingsNavigation({ navRef, remote, section, mobileDetail, onSe
                   onClick={() => onSelect(id)}
                   className={`relative min-h-11 justify-start gap-2 px-2 text-left pointer-coarse:min-h-11 sm:min-h-8 ${
                     active
-                      ? "bg-brand-soft/80 text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-md sm:before:bg-brand"
+                      ? "bg-brand-soft text-brand-ink hover:bg-brand-soft hover:text-brand-ink sm:before:absolute sm:before:left-0 sm:before:top-1.5 sm:before:bottom-1.5 sm:before:w-[2px] sm:before:rounded-md sm:before:bg-brand"
                       : "text-ink-soft hover:bg-hover hover:text-ink"
                   }`}
                 >

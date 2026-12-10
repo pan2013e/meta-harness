@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { ModalDialog } from "../modals/ModalDialog";
 import { Button } from "./Button";
 import { IconButton } from "./IconButton";
-import { DownloadLink } from "./FileDownload";
+import { downloadFile } from "./FileDownload";
 import { canCopyImage, copyImage } from "./imageClipboard";
 import type { ViewerImage } from "./InlineImage";
 
@@ -73,15 +73,21 @@ export function ImageViewer({ images, startIndex, onClose }: { images: readonly 
       <header className="flex flex-wrap items-center justify-between gap-2 p-3">
         <div className="min-w-0 flex-1 text-sm"><span className="break-all">{image.name}</span>
           {natural.width > 0 && <p className="text-xs text-ink-muted">{natural.width} × {natural.height}{image.bytes ? ` · ${Math.ceil(image.bytes / 1024)} KB` : ""}</p>}</div>
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Image controls">
-          <IconButton icon={Minus} label="Zoom out" onClick={() => zoomAt(zoom / 1.25)} />
-          <Button size="sm" variant="ghost" aria-label="Actual size" onClick={actual}>{Math.round(fitScale * zoom * 100) || 100}%</Button>
-          <IconButton icon={Plus} label="Zoom in" onClick={() => zoomAt(zoom * 1.25)} />
-          <IconButton icon={Maximize} label="Fit image" onClick={reset} />
-          <DownloadLink className="settings-button" href={image.src} download={image.name} aria-label="Download image"><Download size={15} /></DownloadLink>
-          <IconButton icon={Clipboard} label="Copy image" disabled={!canCopyImage()} onClick={() => copyImage(image.src)} />
-          <a className="settings-button" href={image.src} target="_blank" rel="noreferrer" aria-label="Open image in new tab"><ExternalLink size={15} /></a>
-          <IconButton ref={closeButton} icon={X} label="Close image viewer" onClick={onClose} />
+        <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Image controls">
+          <div className="flex items-center gap-1">
+            <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" icon={Minus} label="Zoom out" onClick={() => zoomAt(zoom / 1.25)} />
+            <Button size="sm" variant="ghost" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" tooltip="Actual size" onClick={actual}>{Math.round(fitScale * zoom * 100) || 100}%</Button>
+            <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" icon={Plus} label="Zoom in" onClick={() => zoomAt(zoom * 1.25)} />
+            <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" icon={Maximize} label="Fit image" onClick={reset} />
+          </div>
+          <span aria-hidden="true" className="h-5 w-px bg-line" />
+          <div className="flex items-center gap-1">
+            <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" icon={Clipboard} label="Copy image" disabled={!canCopyImage()} onClick={() => copyImage(image.src)} />
+            <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" icon={Download} label="Download image" onClick={() => downloadFile(image.src, image.name)} />
+            <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" icon={ExternalLink} label="Open image in new tab" onClick={() => window.open(image.src, "_blank", "noopener,noreferrer")} />
+          </div>
+          <span aria-hidden="true" className="h-5 w-px bg-line" />
+          <IconButton size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" ref={closeButton} icon={X} label="Close image viewer" onClick={onClose} />
         </div>
       </header>
       <div ref={stage} className="grid min-h-0 flex-1 touch-none select-none place-items-center overflow-hidden"

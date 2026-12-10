@@ -292,7 +292,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
                 </Button>
               </>
             )}
-            <Button size="sm" icon={FolderOpen} loading={pickingFolder} onClick={() => void openProjectWithNativeOrModal()}>
+            <Button size="sm" icon={FolderOpen} className="pointer-coarse:min-h-11" loading={pickingFolder} onClick={() => void openProjectWithNativeOrModal()}>
               Open
             </Button>
           </div>
@@ -433,7 +433,7 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
         : <div className="contents">
       {/* Sessions List */}
       <div className="p-3 flex-1 overflow-y-auto space-y-2">
-        <div className="flex items-center gap-1.5 sm:flex-wrap">
+        <div className="flex items-center gap-1.5 flex-wrap">
           <SearchInput
             size="sm"
             inputRef={filterInput}
@@ -441,15 +441,14 @@ export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterrupted
             placeholder="Filter chats"
             value={sessionFilter}
             onChange={setSessionFilter}
-            className="min-w-0 flex-1 sm:min-w-[8.5rem]"
+            className="flex-1 min-w-40"
           />
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Button size="sm" icon={MessageSquarePlus}
-              onClick={() => { startSessionDraft(); onNavigate?.(); }}>New</Button>
-            <IconButton size="sm" icon={ChevronDown} label="New chat options" aria-haspopup="menu"
+            <Button size="sm" icon={MessageSquarePlus} className="pointer-coarse:min-h-11"
+              onClick={() => { startSessionDraft(); onNavigate?.(); }}>New chat</Button>
+            <IconButton size="sm" icon={ChevronDown} className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" label="New chat options" aria-haspopup="menu"
               onClick={(event) => openNewChatMenu(contextMenuLocation(event, event.currentTarget), [
-                { label: "New chat", icon: MessageSquarePlus, action: () => { startSessionDraft(); onNavigate?.(); } },
-                { label: "Import harness session", icon: FileInput, action: () => {
+                { label: "Import harness session…", icon: FileInput, action: () => {
                   useAppStore.getState().setImportModalOpen(true);
                   onNavigate?.();
                 }},

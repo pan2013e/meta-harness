@@ -632,6 +632,9 @@ export const Composer = memo(function Composer({
   const inheritedModel = targetMember?.active_model ??
     targetDefaults?.default_model ?? targetCatalog?.model_details?.find((model) => model.is_default)?.value;
   const selectedModel = selectedSettings.model ?? inheritedModel;
+  const inheritedModelLabel = inheritedModel && inheritedModel !== "default"
+    ? modelDetailsForTarget.find((model) => model.value === inheritedModel)?.label ?? modelDisplayName(inheritedModel, targetCatalog)
+    : targetCatalog?.default_model_label;
   const modelLabel =
     (selectedModel === "default" ? targetCatalog?.default_model_label : undefined) ??
     modelDetailsForTarget.find((model) => model.value === selectedModel)?.label ??
@@ -1352,7 +1355,7 @@ export const Composer = memo(function Composer({
                           ) : (
                             <>
                               <div className="max-h-[min(12rem,28vh)] space-y-0.5 overflow-y-auto px-1.5 pb-1.5">
-                                {[{ value: null, label: "Default" }, ...modelDetailsForTarget].map((option) => {
+                                {[{ value: null, label: inheritedModelLabel ? `Default · ${inheritedModelLabel}` : "Default" }, ...modelDetailsForTarget].map((option) => {
                                   const active = openModelDraft.model === option.value;
                                   return (
                                     <Button variant="plain"

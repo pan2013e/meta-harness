@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { JobFrequency, JobWeekday, ScheduleDescriptor, SchedulePreview, ScheduledJobSettings } from "../../types/api";
@@ -130,7 +131,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
       <fieldset disabled={saving} className="min-w-0 space-y-4 p-4 text-sm sm:space-y-6">
         <label className="grid gap-2">
           What should happen?
-          <textarea rows={2} required className="mh-textarea" placeholder="e.g. Update dependencies and open a draft PR if tests pass"
+          <textarea {...technicalInput} rows={2} required className="mh-textarea" placeholder="e.g. Update dependencies and open a draft PR if tests pass"
             value={settings.instruction} onChange={event => {
               const instruction = event.target.value;
               setSettings(previous => ({ ...previous, instruction,
@@ -211,7 +212,7 @@ export function JobEditor({ initial, editing, targets, harnesses, saving, error,
           }}>
           <div className="space-y-4">
             {!once && <><label className="grid gap-2"><span>Cron <HelpBubble topic="Cron">Use five fields for minute, hour, day, month, and weekday. For example, <code>0 9 * * MON-FRI</code> runs every weekday at 9 AM.</HelpBubble></span>
-              <input className="mh-input font-mono pointer-coarse:min-h-10" value={custom ? rawCron : preview?.cron ?? ""} placeholder="e.g. 0 9 * * MON-FRI"
+              <input {...technicalInput} className="mh-input font-mono pointer-coarse:min-h-10" value={custom ? rawCron : preview?.cron ?? ""} placeholder="e.g. 0 9 * * MON-FRI"
                 onChange={event => { setRawCron(event.target.value); setCustom(!!event.target.value.trim()); }} /></label>
             <div className="space-y-2">
               <SearchInput ariaLabel="Search time zones" value={zoneQuery} onChange={setZoneQuery} placeholder="Search time zones" />

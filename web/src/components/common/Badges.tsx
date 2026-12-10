@@ -140,14 +140,14 @@ export function QuotaMeter({
 
   return (
     <div className="space-y-1">
-      <div className="grid grid-cols-[minmax(0,1fr)_5.5em_4.5em] items-baseline gap-2 text-xs">
-        <span className="min-w-0 break-words text-ink-soft">{label}</span>
-        <span className="whitespace-nowrap text-right text-ink-muted tabular-nums">
-          {countdown && pct !== null ? `↻ ${countdown}` : ""}
-        </span>
-        <span className="whitespace-nowrap text-right font-medium text-ink tabular-nums">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 text-xs">
+        <span className="line-clamp-2 break-words text-ink-soft">{label}</span>
+        <span className="whitespace-nowrap text-right font-medium tabular-nums text-ink">
           {unavailable ? "—" : `${Math.round(val)}% left`}
         </span>
+        {countdown && !unavailable && <p className="col-span-2 text-xs text-ink-muted">
+          {countdown === "Resets soon" ? countdown : `Resets in ${countdown}`}
+        </p>}
       </div>
       <div className="h-1 w-full overflow-hidden rounded-full bg-inset">
         {!unavailable && <div className={`h-full rounded-full motion-safe:transition-[width] motion-safe:duration-150 ${barColor}`}

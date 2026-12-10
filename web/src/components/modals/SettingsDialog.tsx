@@ -82,6 +82,8 @@ function formatBytes(bytes: number): string {
 }
 
 export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
+  const checkMessageSpelling = useAppStore((state) => state.checkMessageSpelling);
+  const setCheckMessageSpelling = useAppStore((state) => state.setCheckMessageSpelling);
   const remote = useAppStore((state) => state.remoteAccess);
   const [conversationHarness, setConversationHarness] = useState<string | null>(null);
   const section = useAppStore((state) => state.settingsSection);
@@ -732,6 +734,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 darkThemeOptions.find((choice) => choice.id === systemDarkTheme) ?? darkThemeOptions[0];
               return (
               <div className="space-y-4">
+                <section className="settings-card space-y-2">
+                  <h3 className="settings-heading">Composer</h3>
+                  <SettingRow htmlFor="check-message-spelling" label="Check spelling in messages">
+                    <Switch id="check-message-spelling" checked={checkMessageSpelling}
+                      className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onChange={setCheckMessageSpelling} />
+                  </SettingRow>
+                </section>
                 <div className="settings-card space-y-3">
                   <h2 className="settings-heading">
                     Color theme
@@ -859,6 +868,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                     </p>
                     <pre
                       aria-label="Editor font size preview"
+                      tabIndex={0}
                       className="overflow-x-auto rounded-md border border-line bg-inset px-3 py-2 font-mono leading-relaxed text-ink-soft"
                       style={{ fontSize: `${editorFontSize}px` }}
                     >

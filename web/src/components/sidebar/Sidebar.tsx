@@ -51,10 +51,9 @@ function SshBadge() {
   return <span className="shrink-0 rounded-sm bg-brand-soft px-1.5 py-0.5 font-mono text-2xs text-brand-ink">SSH</span>;
 }
 
-const InterruptedGitDialog = lazy(() => import("../modals/InterruptedGitDialog").then(module => ({ default: module.InterruptedGitDialog })));
-
-export function Sidebar({ drawer = false, onClose, onNavigate }: {
+export function Sidebar({ drawer = false, onClose, onNavigate, onOpenInterruptedGit }: {
   drawer?: boolean; onClose?: () => void; onNavigate?: () => void;
+  onOpenInterruptedGit?: (target: { id: string; archived: boolean }) => void;
 } = {}) {
   const [sidebarTab, setSidebarTab] = useState<"chats" | "files">("chats");
   const fileSession = useAppStore((state) => state.activeSession);
@@ -114,7 +113,6 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
   const pushingProject = useProjectPush(state => activeProjectId != null && state.pending.has(activeProjectId));
   const pushProject = useProjectPush(state => state.push);
 
-  const [interrupted, setInterrupted] = useState<{ id: string; archived: boolean } | null>(null);
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -594,7 +592,6 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
 
       </div>}
       <WorkspaceMenu />
-      {interrupted && <Suspense fallback={null}><InterruptedGitDialog session={interrupted.id} archived={interrupted.archived} onClose={() => setInterrupted(null)} /></Suspense>}
       {contextMenu && contextTarget && (
         <ContextMenu
           location={contextMenu.location}
@@ -610,9 +607,12 @@ export function Sidebar({ drawer = false, onClose, onNavigate }: {
               label: "Copy session ID", icon: Copy,
               action: () => runSessionAction(copyPlainText(contextTarget.id).then(() => notifyInApp("Session ID copied.", "success"))),
             },
-            ...(contextTarget.isolation_mode === "worktree_per_member" ? [{
+            ...(contextTarget.isolation_mode === "worktree_per_member" && onOpenInterruptedGit ? [{
               label: "Interrupted Git work", icon: History,
-              action: () => setInterrupted({ id: contextTarget.id, archived: contextTarget.archived_at != null }),
+              action: () => {
+                onNavigate?.();
+                onOpenInterruptedGit({ id: contextTarget.id, archived: contextTarget.archived_at != null });
+              },
             }] : []),
             { label: "Rename", icon: Pencil, action: () => startRename(contextTarget.id, contextTarget.title) },
             ...(contextTarget.archived_at == null && contextTarget.project_id && contextTarget.isolation_mode === "worktree_per_member" ? [{

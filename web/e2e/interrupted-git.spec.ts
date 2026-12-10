@@ -1,8 +1,19 @@
 import AxeBuilder from "@axe-core/playwright";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openWorkspace, sendChatMessage, test } from "./fixtures";
+
+async function openRecovery(page: Page, title: string, hasTouch: boolean) {
+  if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+  else await page.getByRole("button", { name: title, exact: true }).first().hover();
+  await page.getByRole("button", { name: "Session options for " + title }).click();
+  await page.getByRole("menuitem", { name: "Interrupted Git work" }).click();
+  const dialog = page.getByRole("dialog", { name: "Interrupted Git work" });
+  await expect(dialog).toBeVisible();
+  if (hasTouch) await expect(page.getByRole("complementary", { name: "Workspace navigation", includeHidden: true })).toHaveCount(0);
+  return dialog;
+}
 
 for (const theme of ["obsidian", "tokyo-night", "catppuccin", "daylight"]) {
   test(`reviews interrupted Git work during an active turn and confirms saving it in ${theme}`, async ({ page, workspace, server, hasTouch }) => {
@@ -31,13 +42,7 @@ for (const theme of ["obsidian", "tokyo-night", "catppuccin", "daylight"]) {
     await sendChatMessage(page, `@codex [MOCK:PROGRESS text="Agent is working"] [MOCK:SLEEP ms="60000" until="${gate}"] [MOCK:REPLY text="Agent finished"]`, hasTouch);
     await expect(page.getByText("Agent is working", { exact: true })).toBeVisible();
 
-    if (hasTouch) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
-    const options = page.getByRole("button", { name: "Session options for " + title });
-    if (!hasTouch) await page.getByRole("button", { name: title, exact: true }).first().hover();
-    await options.click();
-    await page.getByRole("menuitem", { name: "Interrupted Git work" }).click();
-
-    const dialog = page.getByRole("dialog", { name: "Interrupted Git work" });
+    const dialog = await openRecovery(page, title, hasTouch);
     const save = dialog.getByRole("button", { name: "Save as branch" });
     await expect(dialog.getByText("Waiting for @codex to finish.")).toBeVisible();
     await expect(save).toBeDisabled();
@@ -67,5 +72,33 @@ for (const theme of ["obsidian", "tokyo-night", "catppuccin", "daylight"]) {
     await confirm.getByRole("button", { name: "Save as branch" }).click();
     await expect(page.getByText("Saved as " + branch + ".")).toBeVisible();
     expect(saves).toBe(1);
+  });
+}
+
+
+for (const initialError of [false, true]) {
+  test(`updates recovery inventory when a turn ends after an ${initialError ? "error" : "empty result"}`, async ({ page, workspace, server, hasTouch }) => {
+    const url = "**/api/sessions/" + workspace.sessionId + "/interrupted-git";
+    let busy = true;
+    await page.route(url, route => busy && initialError
+      ? route.fulfill({ status: 409, json: { error: "Workspace is temporarily busy." } })
+      : route.fulfill({ json: [] }));
+    await openWorkspace(page, workspace, hasTouch);
+    const gate = join(server.projectPath, "finish-inventory-test");
+    await sendChatMessage(page, `@codex [MOCK:PROGRESS text="Agent is working"] [MOCK:SLEEP ms="60000" until="${gate}"]`, hasTouch);
+    await expect(page.getByText("Agent is working", { exact: true })).toBeVisible();
+
+    const dialog = await openRecovery(page, workspace.title, hasTouch);
+    const empty = dialog.getByText("No interrupted Git work in this chat.");
+    const error = dialog.getByRole("alert");
+    await expect(initialError ? error : empty).toBeVisible();
+    await expect(dialog.getByText("Waiting for @codex to finish.")).toHaveCount(0);
+
+    busy = false;
+    const refreshed = page.waitForResponse(response => response.url().endsWith("/interrupted-git") && response.ok());
+    await writeFile(gate, "");
+    await refreshed;
+    await expect(empty).toBeVisible();
+    await expect(error).toHaveCount(0);
   });
 }

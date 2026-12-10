@@ -22,7 +22,10 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
   useEffect(() => {
     const signal = new AbortController();
     void api.interruptedGit(session, signal.signal).then(result => {
-      if (!signal.signal.aborted) setEntries(result);
+      if (!signal.signal.aborted) {
+        setEntries(result);
+        setError("");
+      }
     }).catch((cause: unknown) => {
       if (!signal.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     });
@@ -79,7 +82,7 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
     {!error && !entries && <LoadingRows label="Loading interrupted Git work" rows={2} />}
     {entries?.length === 0 && <p className="text-ink-muted">No interrupted Git work in this chat.</p>}
     {archived && !!entries?.length && <p className="text-ink-muted">Restore the chat before recovering a turn.</p>}
-    {waiting && <p role="status" className="text-ink-muted">
+    {waiting && !!entries?.length && <p role="status" className="text-ink-muted">
       {busyMember ? `Waiting for @${busyMember} to finish.` : "Waiting for active turns to finish."}
     </p>}
     {entries?.map(entry => {
@@ -92,14 +95,14 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
         {!archived && pointer && <Button variant="ghost" size="sm" onClick={() => void showTurn(pointer)}>View turn in chat</Button>}
       </div>
       {entry.readable === false ? <p className="text-ink-muted">Git could not read this stage. Deleting the chat saves its raw files for recovery.</p> : <>
-      <Disclosure label="View commits">
+      <Disclosure label="View commits" contentClassName="mt-2 space-y-2">
         <pre role="region" tabIndex={0} aria-label="Retained commits" className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.commits || "No new commits."}</pre>
         {entry.changes && <pre role="region" tabIndex={0} aria-label="Changed files" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.changes}</pre>}
         {entry.index_changed && <p className="text-xs text-ink-muted">This turn also changed the Git index.</p>}
       </Disclosure>
-      {!archived && <div className="flex flex-wrap gap-2">
+      {!archived && <div className="flex flex-wrap items-center gap-2">
         {entry.can_apply && <Button variant="primary" disabled={busy || waiting} onClick={() => void recover(entry, "apply")}>Apply to session</Button>}
-        <Button disabled={busy || waiting} onClick={() => void recover(entry, "save_branch")}>Save as branch</Button>
+        <Button variant={entry.can_apply ? "secondary" : "primary"} disabled={busy || waiting} onClick={() => void recover(entry, "save_branch")}>Save as branch</Button>
         <Button variant="secondary" disabled={busy || waiting} onClick={() => void recover(entry, "discard")}>Discard</Button>
       </div>}
       </>}

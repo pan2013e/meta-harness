@@ -21,6 +21,7 @@ const KeyboardShortcutsModal = lazy(() => import("./components/modals/KeyboardSh
 const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
 const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
 const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
+const InterruptedGitDialog = lazy(() => import("./components/modals/InterruptedGitDialog").then(m => ({ default: m.InterruptedGitDialog })));
 const SettingsDialog = lazy(() => import("./components/modals/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
 const SignIn = lazy(() => import("./components/SignIn").then(m => ({ default: m.SignIn })));
 const ConfirmDialogViewport = lazy(() => import("./components/common/ConfirmDialog").then(m => ({ default: m.ConfirmDialogViewport })));
@@ -142,6 +143,7 @@ function AppContent() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpenTarget, setQuickOpenTarget] = useState<{ kind: "session" | "project"; id: string } | null>(null);
+  const [interruptedGit, setInterruptedGit] = useState<{ id: string; archived: boolean } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const closeDrawer = useCallback(() => {
@@ -291,12 +293,12 @@ function AppContent() {
         Skip to main content
       </a>
       <div className="relative isolate flex min-h-0 flex-1">
-        {docked && <Sidebar />}
+        {docked && <Sidebar onOpenInterruptedGit={setInterruptedGit} />}
         {!docked && drawerOpen && (
           <>
             <button type="button" aria-label="Dismiss sidebar" tabIndex={-1}
               className="absolute inset-0 z-30 bg-black/45" onClick={closeDrawer} />
-            <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} />
+            <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} onOpenInterruptedGit={setInterruptedGit} />
           </>
         )}
         <div id="workspace-main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
@@ -307,6 +309,7 @@ function AppContent() {
       </div>
 
       <Suspense fallback={null}>
+        {interruptedGit && <InterruptedGitDialog session={interruptedGit.id} archived={interruptedGit.archived} onClose={() => setInterruptedGit(null)} />}
         {importOpen && <ImportSessionModal onClose={() => useAppStore.getState().setImportModalOpen(false)} />}
         {quickOpenTarget && <QuickOpen target={quickOpenTarget} onClose={() => setQuickOpenTarget(null)} />}
         {paletteOpen && (

@@ -673,7 +673,7 @@ impl PreparedWorkerGitPublication {
         drop(reference);
         drop(index_lock);
         release_lineage_pins(&finished);
-        handoff::retire_checkout_recovery(stage, identity);
+        handoff::retire_checkout_recovery(stage, identity, &self.candidate);
         if let Some(cleanup) = &mut checkpoint_cleanup {
             cleanup.armed = true;
         }
@@ -962,7 +962,7 @@ fn reconcile_partial_publication(
         drop(reference);
         drop(index_lock);
         release_lineage_pins(&finished);
-        handoff::retire_checkout_recovery(root, current);
+        handoff::retire_checkout_recovery(root, current, &journal.candidate);
         return Ok(true);
     }
     let name = valid_id(&journal.sealed)?;
@@ -987,7 +987,7 @@ fn reconcile_partial_publication(
     drop(reference);
     drop(index_lock);
     release_lineage_pins(&finished);
-    handoff::retire_checkout_recovery(root, current);
+    handoff::retire_checkout_recovery(root, current, &journal.candidate);
     Ok(true)
 }
 

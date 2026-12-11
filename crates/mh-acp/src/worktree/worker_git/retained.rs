@@ -509,6 +509,7 @@ pub async fn recover_interrupted_branch(
             scoped_file::replace(&stage.join("retained"), &previous)?;
         }
         prepared?.publish(verified).await?;
+        handoff::retire_handoff_ref(&stage, &identity_at(&stage, Some(verified))?)?;
     } else {
         let paths = scoped_file::read_dir_names(
             stage

@@ -263,22 +263,73 @@ pub(in crate::worktree) async fn remove_session_handoff_refs(
     Ok(())
 }
 
-fn retire_recorded_handoff_ref(stage: &Path, identity: &Identity) -> Result<(), AcpError> {
-    if recorded_recovery_ref(stage)?.is_some() {
-        retire_handoff_ref(stage, identity)?;
-    }
-    Ok(())
+fn changed_paths(identity: &Identity, from: &str, to: &str) -> Result<Vec<u8>, AcpError> {
+    checked_output(
+        common_command(
+            identity,
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--name-only",
+                "-z",
+                from,
+                to,
+                "--",
+            ],
+        )
+        .into_std()
+        .output()?,
+    )
 }
 
-pub(super) fn retire_checkout_recovery(stage: &Path, identity: &Identity) {
+fn retire_integrated_handoff(
+    stage: &Path,
+    identity: &Identity,
+    candidate: &str,
+) -> Result<(), AcpError> {
+    let Some(recovered) = available_recorded_handoff(identity, stage)? else {
+        return Ok(());
+    };
+    let ancestor = common_command(
+        identity,
+        &["merge-base", "--is-ancestor", &recovered, candidate],
+    )
+    .into_std()
+    .output()?;
+    if !ancestor.status.success() {
+        if ancestor.status.code() != Some(1) {
+            checked_output(ancestor)?;
+        }
+        // Include all of the recovery checkpoints, including staged and
+        // unstaged states separated into consecutive commits.
+        let changed = changed_paths(identity, &identity.base, &recovered)?;
+        let different = changed_paths(identity, &recovered, candidate)?;
+        let different: std::collections::HashSet<_> = different
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .collect();
+        if changed
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+            .any(|path| different.contains(path))
+        {
+            return Ok(());
+        }
+    }
+    retire_handoff_ref(stage, identity)
+}
+
+pub(super) fn retire_checkout_recovery(stage: &Path, identity: &Identity, candidate: &str) {
     let cleanup = || -> Result<(), AcpError> {
         let parent = stage
             .parent()
             .ok_or_else(|| git_error("Missing Git stage directory."))?;
         for previous in retained::stage_paths(parent)? {
-            if retained::identity_at(&previous, None)
-                .is_ok_and(|recorded| same_checkout(&recorded, identity))
-                && let Err(error) = retire_recorded_handoff_ref(&previous, identity)
+            if let Ok(recorded) = retained::identity_at(&previous, None)
+                && same_checkout(&recorded, identity)
+                && let Err(error) = retire_integrated_handoff(&previous, &recorded, candidate)
                     .and_then(|()| checkpoint::retire_fingerprint(&previous, identity))
             {
                 tracing::warn!(%error, "Could not retire earlier Git recovery state");
@@ -390,7 +441,7 @@ mod tests {
     }
     #[tokio::test]
     async fn retires_handoff_refs_after_publication_recovery_or_export() {
-        for action in ["publish", "apply", "discard", "delete"] {
+        for action in ["publish", "unrelated", "apply", "discard", "delete"] {
             let temp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(temp.path()).unwrap();
             let repo = root.join("repo");
@@ -414,10 +465,14 @@ mod tests {
                 .unwrap();
             let (_, recovered) = handoff_ref(&stage.identity, &stage.root).unwrap().unwrap();
             match action {
-                "publish" => {
+                "publish" | "unrelated" => {
                     let later = WorkerGitStage::prepare(&verified, &data, "turn_later", None)
                         .await
                         .unwrap();
+                    if action == "unrelated" {
+                        std::fs::remove_file(checkout.path.join("survived")).unwrap();
+                        std::fs::write(checkout.path.join("other"), "independent edit").unwrap();
+                    }
                     let sealed = later.seal().await.unwrap();
                     sealed
                         .checkpoint_if_dirty("codex", "Finish the work")
@@ -475,6 +530,20 @@ mod tests {
                 )
                 .await
                 .unwrap(),
+            }
+            if action == "unrelated" {
+                let current = verify_managed_checkout(&repo, &checkout.path)
+                    .await
+                    .unwrap();
+                assert!(retained::has_interrupted_stage(&current, &data, "turn_failed").unwrap());
+                assert_eq!(
+                    handoff_ref(&stage.identity, &stage.root)
+                        .unwrap()
+                        .unwrap()
+                        .1,
+                    recovered
+                );
+                continue;
             }
             if action == "apply" {
                 assert_eq!(

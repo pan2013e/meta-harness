@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 2.4.0
+## 2.4.1
 
 - Bundle Chromium Headless Shell and basic English fonts in the AMD64 and ARM64 Docker images.
 - Offer optional compaction before resuming an idle agent at 50% of its reported context window, or 300,000 tokens when the window size is unknown. Keep the regular send action available.

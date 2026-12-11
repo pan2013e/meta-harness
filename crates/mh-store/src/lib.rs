@@ -10,6 +10,8 @@ pub mod migrations;
 pub mod native_import;
 mod passkeys;
 pub mod projects;
+mod prompt_state;
+pub use prompt_state::MemberPromptState;
 mod scheduled_jobs;
 pub mod sessions;
 pub mod settings;

@@ -140,3 +140,188 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
     engine.supervisor.shutdown_all().await;
     server.abort();
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() {
+    use mh_core::{IsolationMode, MemberRole, PermissionPolicy};
+    use mh_store::{CreateSessionParams, UpsertMemberParams};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let project_root = root.join("project");
+    std::fs::create_dir(&project_root).unwrap();
+    std::fs::write(project_root.join("guide"), "before").unwrap();
+    init_git_repo(&project_root).await.unwrap();
+    let mut config = mock_app_config();
+    config.memory.curation_mode = "deterministic".into();
+    let data_dir = root.join("data");
+    let engine = SwitchEngine::new_with_workspace_root(
+        config,
+        Store::open_in_memory().unwrap(),
+        AcpSupervisor::new(300),
+        Arc::new(QuotaTracker::new()),
+        env!("CARGO_BIN_EXE_mh-test-fixture").into(),
+        String::new(),
+        "off-branch-fixture".into(),
+        AppPaths {
+            config_dir: root.join("config"),
+            data_dir: data_dir.clone(),
+            workspaces_dir: root.join("workspaces"),
+        },
+        Some(root),
+    );
+    let project = engine
+        .store
+        .upsert_project("Guide", project_root.to_str().unwrap(), true)
+        .unwrap();
+    let session = engine
+        .store
+        .create_session(CreateSessionParams {
+            id: None,
+            project_id: Some(project.id),
+            title: "Recover the guide".into(),
+            base_branch: None,
+            base_commit_sha: None,
+            integration_branch: None,
+            integration_wt_path: None,
+            isolation_mode: IsolationMode::WorktreePerMember,
+            orchestrator_member: None,
+            confirm_before_dispatch: false,
+            max_hops: 6,
+            permission_policy: PermissionPolicy::FullAccess,
+        })
+        .unwrap();
+    engine
+        .store
+        .upsert_member(UpsertMemberParams {
+            session_id: session.id.clone(),
+            handle: "codex".into(),
+            adapter_id: "codex".into(),
+            display_name: "Codex".into(),
+            role: MemberRole::Executor,
+            persona_prompt: String::new(),
+            worktree_branch: None,
+            worktree_path: None,
+            access: Default::default(),
+        })
+        .unwrap();
+    let gate = fixture.path().join("continue-private-turn");
+    let brief = format!(
+        r#"[MOCK:PROGRESS text="Writing the guide"] [MOCK:SLEEP ms="60000" until="{}"] [MOCK:REPLY text="Guide written"]"#,
+        gate.display(),
+    );
+    let mut events = engine.events_tx.subscribe();
+    let running = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let session = session.id.clone();
+        async move {
+            engine
+                .execute_member_turn(
+                    &session,
+                    "off-branch",
+                    task_for("codex", &brief),
+                    TurnPurpose::Normal,
+                )
+                .await
+        }
+    });
+    let turn = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.content == "Writing the guide"
+            {
+                break message.turn_id.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let executor = mh_acp::member_worktree_path(&project_root, &session.id, "codex");
+    let verified = verify_managed_checkout(&project_root, &executor)
+        .await
+        .unwrap();
+    let private = WorkerGitStage::retained_location(&data_dir, &turn)
+        .unwrap()
+        .join("private");
+
+    // The test process does not launch a Landlock worker scope. Use the live
+    // worker’s private view explicitly while its mock ACP turn is waiting.
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["checkout", "-b", "review/guide"],
+    )
+    .await;
+    std::fs::write(executor.join("guide"), "committed").unwrap();
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["commit", "-am", "Prepare the guide"],
+    )
+    .await;
+    std::fs::write(executor.join("guide"), "recovered").unwrap();
+    std::fs::write(&gate, "").unwrap();
+
+    let (completed, reply) = tokio::time::timeout(FIXTURE_TIMEOUT, running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(completed, turn);
+    assert!(reply.ends_with("Guide written"));
+    assert_eq!(
+        engine.store.get_trajectory(&turn).unwrap().status,
+        TurnStatus::Completed
+    );
+    assert_eq!(
+        std::fs::read_to_string(executor.join("guide")).unwrap(),
+        "before"
+    );
+    let branch = mh_acp::worktree::worker_git::interrupted_branch_name(&session.id, &turn);
+    assert_eq!(
+        recovery_fixture_git(&project_root, &["show", &format!("{branch}:guide")]).await,
+        "recovered"
+    );
+    let notices = engine.store.list_messages(&session.id, None, 20).unwrap();
+    assert!(
+        notices
+            .iter()
+            .any(|message| message.metadata["off_branch_recovery"]["recovery"] == branch)
+    );
+    engine.supervisor.shutdown_all().await;
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn private_git(
+    view: &std::path::Path,
+    cwd: &std::path::Path,
+    common: &std::path::Path,
+    args: &[&str],
+) -> String {
+    let mut command = tokio::process::Command::new("git");
+    mh_acp::prepare_isolated_command(&mut command);
+    let child = command
+        .current_dir(cwd)
+        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@local"])
+        .args(args)
+        .env("GIT_DIR", view)
+        .env("GIT_WORK_TREE", cwd)
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", common.join("objects"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _guard = mh_acp::ProcessTreeGuard::attach(&child);
+    let output = child.wait_with_output().await.unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}

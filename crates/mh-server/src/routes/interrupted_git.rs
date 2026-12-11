@@ -7,7 +7,7 @@ use mh_acp::worktree::{
     VerifiedCheckout, integration_worktree_path, member_worktree_path, verify_managed_checkout,
     worker_git::{
         InterruptedGitStage, has_interrupted_stage, interrupted_branch_name, interrupted_stages,
-        recover_interrupted_branch, save_interrupted_branch,
+        recover_interrupted_branch, restored_worker_commit, save_interrupted_branch,
     },
 };
 use mh_core::{IsolationMode, Session, TurnStatus, WsEvent};
@@ -124,6 +124,8 @@ pub enum Action {
     Apply,
     SaveBranch,
     Discard,
+    ApplyRecovered,
+    LeaveRecovered,
 }
 
 pub async fn recover(
@@ -189,6 +191,41 @@ pub async fn recover(
         }
 
         match action {
+            Action::ApplyRecovered | Action::LeaveRecovered => {
+                let commit = restored_worker_commit(&checkout, data, &id, &turn).await
+                    .map_err(SwitchError::from).map_err(map_switch_err)?
+                    .ok_or_else(|| err_resp(StatusCode::CONFLICT, "Restore the managed checkout before deciding what to do with this branch."))?;
+                let applying = matches!(action, Action::ApplyRecovered);
+                if applying {
+                    let branch = session.integration_branch.as_deref().ok_or_else(||
+                        err_resp(StatusCode::CONFLICT, "The chat has no integration branch."))?;
+                    let integration = integration_worktree_path(&repo, &id);
+                    let merged = apply_recovered_commit(&state, &session, &repo, &integration, branch, &commit).await?;
+                    drop(_merge);
+                    drop(_checkouts);
+                    if let Some(merged) = merged {
+                        state.switch.after_integration_commit(
+                            &session, &turn, &integration, branch, merged, "git-broker",
+                        ).await;
+                    }
+                }
+                let decision = if applying { "applied" } else { "left out" };
+                let notice = state.switch.store.append_message(mh_store::NewMessageParams {
+                    id: None,
+                    session_id: id.clone(),
+                    chain_id: format!("ch_{turn}"),
+                    parent_msg_id: None,
+                    sender_kind: mh_core::SenderKind::System,
+                    sender_id: "git-broker".into(),
+                    recipients: Vec::new(),
+                    kind: mh_core::MessageKind::MergeNotice,
+                    content: format!("Recovered Git work was {decision}. The recovery branch is available for review."),
+                    turn_id: Some(turn.clone()),
+                    metadata: json!({"off_branch_decision_for": turn, "off_branch_decision": decision}),
+                }).map_err(SwitchError::from).map_err(map_switch_err)?;
+                let _ = state.switch.events_tx.send(WsEvent::ChatMessageCreated { message: notice.clone() });
+                Ok(Json(json!({"recovered": true, "message": notice})))
+            }
             Action::SaveBranch => save_interrupted_branch(&checkout, data, &turn, &id)
                 .await
                 .map(|branch| Json(json!({"branch": branch})))
@@ -229,6 +266,51 @@ pub async fn recover(
     })
     .await
     .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
+async fn apply_recovered_commit(
+    state: &AppState,
+    session: &Session,
+    repo: &FsPath,
+    integration: &FsPath,
+    branch: &str,
+    commit: &str,
+) -> Result<Option<String>, RouteError> {
+    let merged = mh_acp::worktree::merge_published_member(integration, branch, commit, false)
+        .await
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?;
+    match merged {
+        mh_acp::MergeOutcome::Clean { merged_sha, .. } => {
+            if let Ok(diff) = mh_acp::get_session_diff_summary(
+                repo,
+                integration,
+                session.base_branch.as_deref(),
+                session.base_commit_sha.as_deref(),
+                branch,
+            )
+            .await
+            {
+                let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                    session_id: session.id.clone(),
+                    integration_branch: branch.into(),
+                    ahead_commits: diff.ahead_commits,
+                    diff_stat: diff.diff_stat,
+                });
+            }
+            Ok(Some(merged_sha))
+        }
+        mh_acp::MergeOutcome::NoChanges => Ok(None),
+        mh_acp::MergeOutcome::Conflict {
+            conflicting_files, ..
+        } => Err(err_resp(
+            StatusCode::CONFLICT,
+            format!(
+                "The recovery branch conflicts with the chat in {}. The branch is available for manual review.",
+                conflicting_files.join(", "),
+            ),
+        )),
+    }
 }
 
 async fn find_stage(

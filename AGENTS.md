@@ -26,7 +26,7 @@ Every design decision must uphold these core specifications (finalized during de
 3. **ACP Native + Parallel Network Switch**:
    - Harness turns use the **Agent Client Protocol (ACP)** over JSON-RPC 2.0 stdio with the ordinary CLI profile or the configured separate profile.
    - Harnesses run **in parallel** across their isolated worktrees and communicate via Meta-Harness's embedded single-binary MCP bridge (`meta-harness mcp-bridge` injected into `session/new` `mcpServers`):
-     - **Async Group-Chat Messaging** (`@mention` / `chat_send_message`, queued if recipient is busy). Show direct peer recipients in chat and preserve chronological reply segments under one trajectory per turn.
+     - **Async Group-Chat Messaging** (`chat_send_message`, queued if recipient is busy). A mention in an agent's reply is displayed as text. Show direct peer recipients in chat and preserve chronological reply segments under one trajectory per turn.
      - **Synchronous Mid-Turn Consults** (`peer_consult`), allowing an active harness to pause mid-turn and await an answer from an idle peer, protected by a **Wait-For Graph cycle detector** so circular consults never deadlock.
      - **Peer Trajectory Inspection** (`trajectory_list` / `trajectory_read`).
      - **Collaborative Whiteboards** (`whiteboard_list`, `whiteboard_read`, `whiteboard_mutate`, `whiteboard_create_board`), enforcing optimistic revision checks, human-card lock protection, and zero-token prompt injection when boards are empty or unchanged.
@@ -51,7 +51,7 @@ Every design decision must uphold these core specifications (finalized during de
 
 1. **No Raw Terminal Scraping for Agent Turns**: Speak structured JSON-RPC 2.0 via ACP (`initialize`, `session/new`, `session/load`, `session/set_config_option`, `session/prompt`, `session/cancel`, `session/update`, `session/request_permission`, `fs/*`, `terminal/*`).
 2. **Loop, Hop & Deadlock Protection**:
-   - Every user message initiates a `chain_id` with `max_agent_hops_per_user_turn` (default `6`). Every agent-triggered `@mention`, `chat_send_message`, or `peer_consult` decrements remaining hops; at `0`, pause routing and surface a UI confirmation banner.
+   - Every user message initiates a `chain_id` with `max_agent_hops_per_user_turn` (default `6`). Agent routing through `chat_send_message`, `peer_consult`, and orchestrator dispatch decrements remaining hops; at `0`, pause routing and surface a UI confirmation banner.
    - Maintain an in-memory **Wait-For Graph** across active `peer_consult` calls: reject any consult edge `A -> B` if `B` transitively waits on `A` (returning a structured MCP tool error advising async `chat_send_message` instead).
    - Provide **Stop All** through `POST /api/sessions/{id}/cancel` to promptly signal cancellation to active ACP turns and pending `peer_consult` calls. Target under 250 ms for cancellation signaling.
    - Fence switch mutations and post-turn Git writes against the caller's active turn and cancellation epoch. Recover interrupted turns at startup and preserve dispatch confirmations in SQLite. Start a recovered dispatch only after an explicit confirmation.

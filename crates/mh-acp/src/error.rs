@@ -19,6 +19,13 @@ pub enum AcpError {
     SessionForkUnsupported(String),
     #[error("git command failed: {0}")]
     Git(String),
+    #[error("The private checkout is on {found}. Meta-Harness expects {expected}. {action}")]
+    WorkerBranch {
+        found: String,
+        expected: String,
+        action: String,
+        can_restore: bool,
+    },
     #[error("The integration branch does not contain the executor commit {0}.")]
     UnresolvedMerge(String),
     #[error("git merge conflict in files: {conflicting_files:?}")]

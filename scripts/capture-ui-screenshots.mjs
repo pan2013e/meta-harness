@@ -313,7 +313,7 @@ async function capturePlanReview(browser, baseUrl, workspace, theme, take, inclu
       await page.getByRole("switch", { name: "Run Sketchboard cards as a plan" }).check();
       await page.getByRole("button", { name: "Close settings" }).click();
       if (mobile) await page.getByRole("button", { name: "Workspace actions", exact: true }).tap();
-      await page.getByRole("button", { name: "Sketchboard", exact: true }).click();
+      await page.getByRole("button", { name: /^Sketchboard(?: \d+)?$/ }).click();
       if (mobile) {
         await page.getByRole("button", { name: "More Sketchboard actions" }).click();
         await page.getByRole("menuitem", { name: "Run as plan" }).click();
@@ -652,6 +652,61 @@ async function selectSidebarProject(sidebar, projectName) {
   await sidebar.getByRole("button", { name: projectName, exact: false }).first().click();
 }
 
+async function captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const { session } = await apiJson(baseUrl, `/api/projects/${workspace.project.id}/sessions`, {
+    method: "POST",
+    body: JSON.stringify({ title: `Review the publishing workflow (${theme})`, orchestrator_member: "codex" }),
+  });
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const context = await browser.newContext(mobile ? {
+      ...devices["Pixel 7"], deviceScaleFactor: 2,
+    } : { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      await context.route(`**/api/sessions/${session.id}?view=chat`, async route => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        const now = Date.now();
+        const branch = `mh-recovered/${session.id}/turn_guide`;
+        snapshot.messages = [{
+          id: "demo-recovery-notice", seq: 10_001, session_id: session.id, chain_id: "ch_guide",
+          sender_kind: "system", sender_id: "git-broker", recipients: ["codex"], kind: "merge_notice",
+          turn_id: "turn_guide", created_at: now,
+          content: `@codex switched its checkout to docs/publishing. Saved the work on ${branch} and restored the managed branch.`,
+          metadata: { off_branch_recovery: { original: "docs/publishing", recovery: branch }, recovery_turn_id: "turn_guide" },
+        }, ...(snapshot.messages ?? [])];
+        snapshot.context = {
+          session_id: session.id,
+          members: [{
+            handle: "codex", adapter_id: "codex", model: null, used_tokens: 343_000, context_window: 475_000,
+            prompt_cache_resume: { last_prompt_at: now - 5_700_000, ttl_secs: 1800 }, is_exact: true,
+            system_and_persona_tokens: 0, memory_and_telemetry_tokens: 0, chat_history_tokens: 0, agent_and_tool_tokens: 0,
+          }],
+        };
+        await route.fulfill({ response, json: snapshot });
+      });
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: session.title, exact: true }).click();
+      const editor = page.getByRole("textbox", { name: "Message group chat" });
+      await page.getByRole("region", { name: "Recovered Git branch" }).waitFor();
+      await take(page, mobile ? "62-mobile-recovered-branch.png" : "61-recovered-branch.png",
+        "Recovered executor branch", "Git recovery", mobile ? "Pixel 7" : "1440×900",
+        "Decide whether to integrate changes from a saved off-branch executor turn.");
+      await editor.fill("@codex Review the publishing guide");
+      await page.getByRole("region", { name: "Compact before resuming" }).waitFor();
+      await take(page, mobile ? "64-mobile-compact-resume.png" : "63-compact-resume.png",
+        "Compact before resuming", "Chat", mobile ? "Pixel 7" : "1440×900",
+        "Choose how to resume a large context after a long idle period.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile, devices) {
   const prefix = multiTheme ? `${theme}/` : "";
   const themeDir = multiTheme ? join(outDir, theme) : outDir;
@@ -912,7 +967,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await page.getByRole("button", { name: "Close memory" }).click();
 
     // 11. Sketchboard split view
-    await page.getByRole("button", { name: "Sketchboard", exact: true }).click();
+    await page.getByRole("button", { name: /^Sketchboard(?: \d+)?$/ }).click();
     await page.getByRole("region", { name: /Sketchboard canvas/i }).waitFor({ state: "visible" });
     const dockSplitBtn = page.getByRole("button", { name: "Split Sketchboard beside chat" });
     if (await dockSplitBtn.isVisible()) {
@@ -1205,6 +1260,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     }
   }
 
+  await captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, take, includeMobile, devices);
   return shots;
 }
 

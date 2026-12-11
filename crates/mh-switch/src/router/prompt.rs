@@ -1,10 +1,55 @@
 use super::*;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+pub(super) fn skill_catalog_fingerprint(skills: &[SkillSummary]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    let enabled: Vec<_> = skills.iter().filter(|skill| skill.enabled).collect();
+    crate::skills::format_available_skills_xml(&enabled).hash(&mut hash);
+    hash.finish()
+}
+
+pub(super) fn reaches_compaction_threshold(used: u64, window: u64, percent: u8) -> bool {
+    if !(1..=100).contains(&percent) {
+        return false;
+    }
+    if window == 0 {
+        return used >= 300_000;
+    }
+    u128::from(used) * 100 >= u128::from(window) * u128::from(percent)
+}
+
+#[test]
+fn compaction_threshold_uses_the_reported_window_or_the_token_fallback() {
+    assert!(!reaches_compaction_threshold(199_999, 400_000, 50));
+    assert!(reaches_compaction_threshold(200_000, 400_000, 50));
+    assert!(!reaches_compaction_threshold(299_999, 0, 50));
+    assert!(reaches_compaction_threshold(300_000, 0, 50));
+    assert!(!reaches_compaction_threshold(300_000, 0, 0));
+    assert!(reaches_compaction_threshold(500, 2_000, 25));
+}
+
+pub(super) fn prompt_cache_ttl(config: &AppConfig, adapter_id: &str) -> u64 {
+    let custom = config.adapters.get(adapter_id).and_then(|adapter| {
+        adapter
+            .profile_dir
+            .as_ref()
+            .and(adapter.profile_prompt_cache_ttl_secs)
+            .or(adapter.prompt_cache_ttl_secs)
+    });
+    custom.unwrap_or(match adapter_id {
+        "claude" => 3_600,
+        "codex" | "antigravity" => 1_800,
+        _ => 0,
+    })
+}
 
 pub(super) const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
 const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with each turn as the current session context. Use chat_send_message to hand off work to a peer.";
 
 pub(super) struct PromptScope<'a> {
     pub(super) skills: &'a [SkillSummary],
+    pub(super) include_skill_catalog: bool,
+    pub(super) managed_executor: bool,
     pub(super) time_zone: Option<&'a str>,
     pub(super) first_message: bool,
     pub(super) access: &'a mh_core::EffectiveAccessScope,
@@ -83,6 +128,9 @@ impl SwitchEngine {
             scope.first_message,
         );
         buf.push_str(&scope.access.prompt_instructions());
+        if scope.managed_executor {
+            buf.push_str("Stay on the current checkout branch. To publish work for a PR without switching branches, push the intended commit with git push origin <commit>:refs/heads/<name>. Meta-Harness integrates managed work when the turn finishes.\n");
+        }
         if matches!(purpose, TurnPurpose::SketchboardPlan) {
             buf.push_str(&member.persona_prompt);
             buf.push('\n');
@@ -129,6 +177,12 @@ impl SwitchEngine {
         {
             buf.push_str("This is an SSH project. Read and edit the local mounted files. Use the ACP terminal for Git, build, and test commands on the SSH host. Meta-Harness syncs the workspace edits before running an ACP terminal command.\n");
         }
+        if member.adapter_id == "antigravity"
+            && session.side_chat_parent_id.is_none()
+            && !matches!(purpose, TurnPurpose::MemoryCuration)
+        {
+            buf.push_str("Use chat_send_message to wake a peer for a handoff, or peer_consult when you need a synchronous answer; @handles in final replies are displayed only. Use call_mcp_tool with ServerName meta-harness-switch and ToolName chat_send_message if needed. Recheck after a prior tool error and report a failed delivery explicitly.\n");
+        }
         let mut activated_summaries = Vec::new();
 
         if let Some(time_zone) = scope.time_zone {
@@ -169,9 +223,14 @@ impl SwitchEngine {
             let enabled_skills: Vec<&SkillSummary> =
                 scope.skills.iter().filter(|s| s.enabled).collect();
             let available_xml = crate::skills::format_available_skills_xml(&enabled_skills);
-            if !available_xml.is_empty() {
-                accounting.mechanisms.push_str(&available_xml);
-                buf.push_str(&available_xml);
+            if scope.include_skill_catalog {
+                let catalog = if available_xml.is_empty() && !scope.first_message {
+                    "<available_skills>No skills are currently enabled.</available_skills>\n"
+                } else {
+                    &available_xml
+                };
+                accounting.mechanisms.push_str(catalog);
+                buf.push_str(catalog);
             }
 
             let slash_tokens = parse_slash_tokens(task_brief);

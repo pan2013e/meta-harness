@@ -744,6 +744,12 @@ pub struct AdapterModelPref {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PromptCacheResume {
+    pub last_prompt_at: i64,
+    pub ttl_secs: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MemberContextBreakdown {
     pub handle: String,
     pub adapter_id: String,
@@ -751,6 +757,8 @@ pub struct MemberContextBreakdown {
     pub used_tokens: u64,
     pub context_window: u64,
     pub is_exact: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_resume: Option<PromptCacheResume>,
     pub system_and_persona_tokens: u64,
     #[serde(default)]
     pub meta_harness_tokens: u64,

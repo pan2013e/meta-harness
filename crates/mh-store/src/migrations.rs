@@ -171,7 +171,7 @@ pub fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: i64 = 41;
+pub const LATEST_SCHEMA_VERSION: i64 = 42;
 
 pub(crate) fn schema_version(conn: &Connection) -> Result<i64, StoreError> {
     let has_migrations: bool = conn.query_row(
@@ -859,6 +859,14 @@ pub(crate) fn apply_migrations_through(
             "BEGIN;
             ALTER TABLE projects ADD COLUMN cache_settings_json TEXT NOT NULL DEFAULT '{}';
             INSERT INTO schema_migrations(version) VALUES (41);
+            COMMIT;",
+        )?;
+    }
+    if current_ver < 42 && latest_version >= 42 {
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE session_members ADD COLUMN prompt_state_json TEXT;
+            INSERT INTO schema_migrations(version) VALUES (42);
             COMMIT;",
         )?;
     }

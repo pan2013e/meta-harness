@@ -33,6 +33,7 @@ pub struct SwitchConfig {
     #[serde(default = "default_stream_inactivity_timeout_secs")]
     pub stream_inactivity_timeout_secs: u64,
     pub default_permission_policy: String,
+    pub compact_resume_context_percent: u8,
 }
 
 fn default_stream_inactivity_timeout_secs() -> u64 {
@@ -114,6 +115,8 @@ pub struct AdapterConfig {
     pub quota_provider: String,
     pub exact_quota_probe_opt_in: bool,
     pub profile_dir: Option<std::path::PathBuf>,
+    pub prompt_cache_ttl_secs: Option<u64>,
+    pub profile_prompt_cache_ttl_secs: Option<u64>,
     pub outbound_proxy: Option<String>,
     pub timezone: Option<String>,
     pub locale: Option<String>,
@@ -154,6 +157,7 @@ impl Default for SwitchConfig {
             idle_process_ttl_secs: 900,
             stream_inactivity_timeout_secs: default_stream_inactivity_timeout_secs(),
             default_permission_policy: "approve_for_me".to_string(),
+            compact_resume_context_percent: 50,
         }
     }
 }
@@ -192,6 +196,8 @@ impl Default for AdapterConfig {
             quota_provider: "manual".to_string(),
             exact_quota_probe_opt_in: false,
             profile_dir: None,
+            prompt_cache_ttl_secs: None,
+            profile_prompt_cache_ttl_secs: None,
             outbound_proxy: None,
             timezone: None,
             locale: None,
@@ -217,6 +223,8 @@ impl Default for AppConfig {
                 quota_provider: "codex_local".to_string(),
                 exact_quota_probe_opt_in: true,
                 profile_dir: None,
+                prompt_cache_ttl_secs: None,
+                profile_prompt_cache_ttl_secs: None,
                 outbound_proxy: None,
                 timezone: None,
                 locale: None,
@@ -248,6 +256,8 @@ impl Default for AppConfig {
                 quota_provider: "claude_local".to_string(),
                 exact_quota_probe_opt_in: true,
                 profile_dir: None,
+                prompt_cache_ttl_secs: None,
+                profile_prompt_cache_ttl_secs: None,
                 outbound_proxy: None,
                 timezone: None,
                 locale: None,
@@ -281,6 +291,8 @@ impl Default for AppConfig {
                 quota_provider: "google_local".to_string(),
                 exact_quota_probe_opt_in: true,
                 profile_dir: None,
+                prompt_cache_ttl_secs: None,
+                profile_prompt_cache_ttl_secs: None,
                 outbound_proxy: None,
                 timezone: None,
                 locale: None,

@@ -344,6 +344,8 @@ export const api = {
     apiFetch<import("../types/api").HarnessConversationPage["retention"]>(
       `/api/adapters/${encodeURIComponent(adapter)}/conversations/retention`, { method: "PUT", body: JSON.stringify(retention) },
     ),
+  checkpointWorkspace: (session: string, notice: string) =>
+    apiFetch<ChatMessage>(`/api/sessions/${encodeURIComponent(session)}/checkpoint/${encodeURIComponent(notice)}`, { method: "POST" }),
   interruptedGit: (session: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").InterruptedGitStage[]>(`/api/sessions/${session}/interrupted-git`, { signal }),
   recoverInterruptedGit: (session: string, turn: string, action: "apply" | "save_branch" | "discard" | "apply_recovered" | "leave_recovered") =>

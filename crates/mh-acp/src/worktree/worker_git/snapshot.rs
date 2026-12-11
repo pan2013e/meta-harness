@@ -1,41 +1,102 @@
 use super::*;
 
+pub(super) async fn public_snapshot(
+    checkout: &VerifiedCheckout,
+) -> Result<(Identity, tempfile::TempDir), AcpError> {
+    let identity = Identity::new(checkout).await?;
+    let temp = dunce::canonicalize(std::env::temp_dir())?;
+    let scratch = tempfile::Builder::new()
+        .prefix("public-git-snapshot-")
+        .tempdir_in(temp)?;
+    let git = scratch.path().join("git");
+    init_repository(&identity, &git).await?;
+    seed_refs(&identity, &git).await?;
+    install_exclude(
+        &git,
+        optional_metadata(&identity.common.join("info/exclude"))?,
+    )
+    .await?;
+    let index = index_snapshot(&identity.git_dir.join("index"))?;
+    seed_index_and_merge(&identity.git_dir, &git, index.as_ref())?;
+    Ok((identity, scratch))
+}
+
 pub(super) async fn materialize_snapshot(
     identity: &Identity,
     source: &Path,
     destination: &Path,
     inspect_other_branch: bool,
-) -> Result<(), AcpError> {
+) -> Result<bool, AcpError> {
+    // Give Git a broker-owned object view. Worker-controlled config,
+    // alternates, replacements, and shallow boundaries must not affect
+    // the traversal or validation of the reachable object graph.
+    let scratch = tempfile::Builder::new()
+        .prefix("snapshot-objects-")
+        .tempdir_in(destination)?;
+    let scratch_git = scratch.path().join("git");
+    init_repository(identity, &scratch_git).await?;
     let src = source.to_owned();
-    let dest = destination.to_owned();
+    let copied = scratch_git.clone();
     let requirements = identity.clone();
-    let (head, packs, index_modified) = blocking(move || {
+    let (head, managed, index, operation_roots, fetched) = blocking(move || {
         let head = off_branch::read_head(&requirements, &src)?;
         if !inspect_other_branch {
             head.require_managed(&requirements)?;
         }
+        let managed = if head.is_managed(&requirements) {
+            None
+        } else {
+            off_branch::read_branch_oid(&requirements, &src, &requirements.managed_ref)?
+        };
         let index = index_snapshot(&src.join("index"))?;
-        seed_index_and_merge(&src, &dest, index.as_ref())?;
-        let packs = snapshot_objects(&requirements, &src, &dest)?;
+        seed_index_and_merge(&src, &copied, index.as_ref())?;
+        copy_object_storage(&requirements, &src.join("objects"), &copied.join("objects"))?;
+        let operation_roots = operation_roots(&requirements, &src)?;
+        let fetched = fetch_roots(&requirements, &src);
         if off_branch::read_head(&requirements, &src)? != head
+            || (!head.is_managed(&requirements)
+                && off_branch::read_branch_oid(&requirements, &src, &requirements.managed_ref)?
+                    != managed)
             || index_snapshot(&src.join("index"))? != index
         {
             return Err(git_error(
                 "The private Git branch or index changed during sealing.",
             ));
         }
-        Ok((head, packs, index.map(|index| index.modified)))
+        Ok((head, managed, index, operation_roots, fetched))
     })
     .await?;
-    for pack in packs {
-        index_pack(
-            view_command(
-                identity,
-                destination,
-                &["index-pack", "--stdin", "--strict", "--fix-thin"],
-            ),
-            &pack,
-        )
+    let mut roots = indexed_roots(identity, &scratch_git, &head.oid).await?;
+    roots.push_str(&operation_roots);
+    if let Some(oid) = &managed {
+        roots.push_str(oid);
+        roots.push('\n');
+    }
+    let pack = scratch.path().join("reachable.pack");
+    pack_accepted_objects(identity, &scratch_git, &pack, &roots).await?;
+    index_pack(
+        view_command(
+            identity,
+            destination,
+            &["index-pack", "--stdin", "--strict"],
+        ),
+        &pack,
+    )
+    .await?;
+
+    let copied = scratch_git.clone();
+    let dest = destination.to_owned();
+    let index_modified = blocking(move || {
+        seed_index_and_merge(&copied, &dest, index.as_ref())?;
+        Ok(index.map(|index| index.modified))
+    })
+    .await?;
+    if let Some(oid) = &managed {
+        text(view_command(
+            identity,
+            destination,
+            &["update-ref", &identity.managed_ref, oid],
+        ))
         .await?;
     }
     off_branch::set_snapshot_head(identity, destination, &head).await?;
@@ -50,30 +111,38 @@ pub(super) async fn materialize_snapshot(
         let index = destination.join("index");
         blocking(move || Ok(scoped_file::open_write(&index)?.set_modified(modified)?)).await?;
     }
-    Ok(())
+    if fetched.is_empty() {
+        return Ok(false);
+    }
+    let objects = checked_output(
+        git_command_with_stdin(
+            view_command(
+                identity,
+                destination,
+                &["cat-file", "--batch-check=%(objectname)"],
+            ),
+            fetched.as_bytes(),
+        )
+        .await?,
+    )?;
+    Ok(objects
+        .split(|byte| *byte == b'\n')
+        .any(|line| line.ends_with(b" missing")))
 }
 
-fn snapshot_objects(
-    identity: &Identity,
-    source: &Path,
-    destination: &Path,
-) -> Result<Vec<PathBuf>, AcpError> {
-    let source = source.join("objects");
-    let objects = destination.join("objects");
-    let mut packs = Vec::new();
-    for name in scoped_file::read_dir_names(&source)? {
+fn copy_object_storage(identity: &Identity, source: &Path, dest: &Path) -> Result<(), AcpError> {
+    for name in scoped_file::read_dir_names(source)? {
         let Some(dir) = name.to_str() else { continue };
         if dir == "pack" {
-            for pack in scoped_file::read_dir_names(&source.join(dir))? {
-                if let Some(hash) = pack
-                    .to_str()
-                    .and_then(|name| name.strip_prefix("pack-"))
-                    .and_then(|name| name.strip_suffix(".pack"))
+            for name in scoped_file::read_dir_names(&source.join(dir))? {
+                let Some(name) = name.to_str() else { continue };
+                if let Some((hash, extension)) = name
+                    .strip_prefix("pack-")
+                    .and_then(|name| name.rsplit_once('.'))
                     && identity.is_oid(hash)
+                    && matches!(extension, "pack" | "idx")
                 {
-                    let saved = destination.join("incoming").join(&pack);
-                    copy_file(&source.join(dir).join(&pack), &saved)?;
-                    packs.push(saved);
+                    copy_file(&source.join(dir).join(name), &dest.join(dir).join(name))?;
                 }
             }
         } else if dir.len() == 2 && dir.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -81,19 +150,72 @@ fn snapshot_objects(
                 if let Some(name) = name.to_str()
                     && identity.is_oid(&format!("{dir}{name}"))
                 {
-                    copy_file(&source.join(dir).join(name), &objects.join(dir).join(name))?;
+                    copy_file(&source.join(dir).join(name), &dest.join(dir).join(name))?;
                 }
             }
         }
     }
-    Ok(packs)
+    Ok(())
+}
+
+pub(super) fn operation_roots(identity: &Identity, source: &Path) -> Result<String, AcpError> {
+    let mut roots = String::new();
+    for marker in [
+        "MERGE_HEAD",
+        "ORIG_HEAD",
+        "AUTO_MERGE",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+    ] {
+        if let Some(bytes) = optional_metadata(&source.join(marker))? {
+            for oid in std::str::from_utf8(&bytes)
+                .map_err(io::Error::other)?
+                .lines()
+            {
+                if identity.is_oid(oid) {
+                    roots.push_str(oid);
+                    roots.push('\n');
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn fetch_roots(identity: &Identity, source: &Path) -> String {
+    // FETCH_HEAD only supplies a diagnostic. A missing or unreadable file
+    // cannot keep valid checkout work from publishing.
+    let bytes = optional_metadata(&source.join("FETCH_HEAD"))
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(oid, _)| oid)
+        .filter(|oid| identity.is_oid(oid))
+        .map(|oid| format!("{oid}\n"))
+        .collect()
+}
+
+pub(super) async fn indexed_roots(
+    identity: &Identity,
+    git: &Path,
+    head: &str,
+) -> Result<String, AcpError> {
+    let staged = checked_output(
+        view_command(identity, git, &["ls-files", "--stage", "-z"])
+            .output()
+            .await?,
+    )?;
+    publication_roots(identity, head, &staged)
 }
 
 fn copy_file(source: &Path, dest: &Path) -> io::Result<()> {
     let mut source = scoped_file::open_read(source)?;
     let mut dest = scoped_file::create_new(dest)?;
     io::copy(&mut source, &mut dest)?;
-    dest.sync_all()
+    Ok(())
 }
 
 pub(super) fn publication_roots(
@@ -175,4 +297,134 @@ pub(super) async fn index_pack(mut command: Command, pack: &Path) -> Result<Stri
     let file = blocking(move || Ok(scoped_file::open_read(&path)?)).await?;
     command.stdin(Stdio::from(file));
     text(command).await
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::worktree::{
+        create_session_integration_worktree, init_git_repo, verify_managed_checkout,
+    };
+
+    pub(in crate::worktree::worker_git) async fn shallow_fetch_unrelated(
+        stage: &WorkerGitStage,
+        root: &Path,
+    ) -> String {
+        let repo = root.join("unrelated");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo).await.unwrap();
+        let git = |args: &[&str]| {
+            let mut command = trusted_git();
+            command
+                .current_dir(&repo)
+                .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@local"])
+                .args(args);
+            command
+        };
+        text(git(&["branch", "side"])).await.unwrap();
+        text(git(&["commit", "--allow-empty", "-m", "First parent"]))
+            .await
+            .unwrap();
+        text(git(&["checkout", "side"])).await.unwrap();
+        text(git(&["commit", "--allow-empty", "-m", "Second parent"]))
+            .await
+            .unwrap();
+        text(git(&["merge", "--no-ff", "-m", "Unrelated merge", "@{-1}"]))
+            .await
+            .unwrap();
+        let foreign = text(git(&["rev-parse", "HEAD"])).await.unwrap();
+        text(view_command(
+            &stage.identity,
+            &stage.root.join("private"),
+            &[
+                "-c",
+                "fetch.unpackLimit=1",
+                "fetch",
+                "--depth=1",
+                repo.to_str().unwrap(),
+                "HEAD",
+            ],
+        ))
+        .await
+        .unwrap();
+        assert!(stage.root.join("private/shallow").is_file());
+        foreign
+    }
+
+    #[tokio::test]
+    async fn publishes_worker_commit_and_index_after_unrelated_shallow_fetch() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        init_git_repo(&project).await.unwrap();
+        let checkout = create_session_integration_worktree(&project, "shallow-fetch")
+            .await
+            .unwrap();
+        let verified = verify_managed_checkout(&project, &checkout.path)
+            .await
+            .unwrap();
+        let stage = WorkerGitStage::prepare(&verified, &root.join("data"), "turn_shallow", None)
+            .await
+            .unwrap();
+        let foreign = shallow_fetch_unrelated(&stage, &root).await;
+        let git_dir = stage.root.join("private");
+        std::fs::write(checkout.path.join("committed"), "worker commit").unwrap();
+        text(view_command(
+            &stage.identity,
+            &git_dir,
+            &["add", "committed"],
+        ))
+        .await
+        .unwrap();
+        text(view_command(
+            &stage.identity,
+            &git_dir,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@local",
+                "commit",
+                "-m",
+                "Worker commit",
+            ],
+        ))
+        .await
+        .unwrap();
+        std::fs::write(checkout.path.join("staged"), "worker index").unwrap();
+        text(view_command(&stage.identity, &git_dir, &["add", "staged"]))
+            .await
+            .unwrap();
+        let sealed = stage.seal().await.unwrap();
+        assert!(sealed.ignored_fetched_history());
+        let publication = sealed.prepare_publication(&verified).await.unwrap();
+        let commit = publication.candidate().to_owned();
+        publication.publish(&verified).await.unwrap();
+        assert_eq!(
+            text(common_command(
+                &stage.identity,
+                &["show", &format!("{commit}:committed")]
+            ))
+            .await
+            .unwrap(),
+            "worker commit"
+        );
+        assert_eq!(
+            text(crate::worktree::workspace_git(
+                &checkout.path,
+                &["show", ":staged"]
+            ))
+            .await
+            .unwrap(),
+            "worker index"
+        );
+        assert!(
+            !common_command(&stage.identity, &["cat-file", "-e", &foreign])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+    }
 }

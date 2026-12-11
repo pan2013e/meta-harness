@@ -9,7 +9,7 @@ import { LoadingRows } from "../common/LoadingRows";
 import { notifyInApp } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
 
-export function InterruptedGit({ session, archived = false, onNavigate }: { session: string; archived?: boolean; onNavigate?: () => void }) {
+export function InterruptedGit({ session, archived = false, focusTurn, onNavigate }: { session: string; archived?: boolean; focusTurn?: string; onNavigate?: () => void }) {
   const [entries, setEntries] = useState<InterruptedGitStage[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,14 +23,14 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
     const signal = new AbortController();
     void api.interruptedGit(session, signal.signal).then(result => {
       if (!signal.signal.aborted) {
-        setEntries(result);
+        setEntries(focusTurn ? result.sort((a, b) => Number(b.turn_id === focusTurn) - Number(a.turn_id === focusTurn)) : result);
         setError("");
       }
     }).catch((cause: unknown) => {
       if (!signal.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => signal.abort();
-  }, [session, revision, waiting]);
+  }, [session, revision, waiting, focusTurn]);
   const recover = async (entry: InterruptedGitStage, action: "apply" | "save_branch" | "discard") => {
     const confirmation = {
       discard: {

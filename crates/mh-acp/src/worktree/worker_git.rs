@@ -16,9 +16,15 @@ use crate::AcpError;
 
 use super::{VerifiedCheckout, git_command_with_stdin, turn_commit_message};
 
+mod checkpoint;
+mod handoff;
 mod off_branch;
+pub use checkpoint::{
+    WorktreeFingerprint, matching_worktree_recovery, prepare_worktree_checkpoint,
+};
 mod retained;
 mod snapshot;
+pub use handoff::GitHandoffReport;
 pub use off_branch::{
     RecoveredWorkerBranch, interrupted_worker_branch, restore_interrupted_worker_branch,
     restored_worker_commit,
@@ -30,7 +36,8 @@ pub use retained::{
 pub(super) use retained::{pending_stages, preserve_stage, remove_exported_stage};
 
 use snapshot::{
-    index_pack, materialize_snapshot, pack_accepted_objects, pack_objects, publication_roots,
+    index_pack, indexed_roots, materialize_snapshot, operation_roots, pack_accepted_objects,
+    pack_objects,
 };
 
 type GitEnvironment = Vec<(OsString, OsString)>;
@@ -141,12 +148,14 @@ pub struct WorkerGitStage {
     original_index: Option<Vec<u8>>,
     original_exclude: Option<Vec<u8>>,
     previous_stages: Vec<PathBuf>,
+    ignored_fetched_history: bool,
 }
 
 pub struct SealedWorkerGit {
     stage: WorkerGitStage,
     git_dir: PathBuf,
     environment: GitEnvironment,
+    ignored_fetched_history: bool,
 }
 
 pub struct PreparedWorkerGitPublication {
@@ -261,19 +270,21 @@ impl WorkerGitStage {
             Ok((original, exclude, previous, previous_stages))
         })
         .await?;
-        let stage = Self {
+        let mut stage = Self {
             root,
             identity,
             original_index: original_index.as_ref().map(|index| index.contents.clone()),
             original_exclude,
             previous_stages,
+            ignored_fetched_history: false,
         };
         let directory = stage.root.join("private");
         init_repository(&stage.identity, &directory).await?;
         seed_refs(&stage.identity, &directory).await?;
         install_exclude(&directory, stage.original_exclude.clone()).await?;
         if let Some(resume) = resume {
-            materialize_snapshot(&stage.identity, &resume, &directory, false).await?;
+            stage.ignored_fetched_history =
+                materialize_snapshot(&stage.identity, &resume, &directory, false).await?;
         } else {
             let source = stage.identity.git_dir.clone();
             let destination = directory.clone();
@@ -341,18 +352,22 @@ impl WorkerGitStage {
     }
 
     async fn seal_snapshot(&self, inspect_other_branch: bool) -> Result<SealedWorkerGit, AcpError> {
+        self.seal_from(&self.root.join("private"), inspect_other_branch)
+            .await
+    }
+
+    async fn seal_from(
+        &self,
+        source: &Path,
+        inspect_other_branch: bool,
+    ) -> Result<SealedWorkerGit, AcpError> {
         let git_dir = self
             .root
             .join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
         init_repository(&self.identity, &git_dir).await?;
         seed_refs(&self.identity, &git_dir).await?;
-        materialize_snapshot(
-            &self.identity,
-            &self.root.join("private"),
-            &git_dir,
-            inspect_other_branch,
-        )
-        .await?;
+        let ignored_fetched_history =
+            materialize_snapshot(&self.identity, source, &git_dir, inspect_other_branch).await?;
         // Keep the repository's original ignore policy when checkpointing the
         // sealed view. The live private area's metadata may have been edited.
         let common_exclude = self.identity.common.join("info/exclude");
@@ -371,14 +386,20 @@ impl WorkerGitStage {
                 original_index: self.original_index.clone(),
                 original_exclude: self.original_exclude.clone(),
                 previous_stages: self.previous_stages.clone(),
+                ignored_fetched_history: self.ignored_fetched_history,
             },
             git_dir,
             environment,
+            ignored_fetched_history: self.ignored_fetched_history || ignored_fetched_history,
         })
     }
 }
 
 impl SealedWorkerGit {
+    pub fn ignored_fetched_history(&self) -> bool {
+        self.ignored_fetched_history
+    }
+
     pub fn git_environment(&self) -> &[(OsString, OsString)] {
         &self.environment
     }
@@ -481,12 +502,7 @@ impl SealedWorkerGit {
                 "The worker commit does not descend from the public checkout tip.",
             ));
         }
-        let staged = checked_output(
-            view_command(identity, &self.git_dir, &["ls-files", "--stage", "-z"])
-                .output()
-                .await?,
-        )?;
-        let roots = publication_roots(identity, &candidate, &staged)?;
+        let roots = indexed_roots(identity, &self.git_dir, &candidate).await?;
         let pack = self
             .stage
             .root
@@ -1041,7 +1057,7 @@ pub(crate) fn cleanup_inactive_stage(stage: &Path) -> Result<(), AcpError> {
         .file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|name| name.starts_with("check-"))
-        || optional_metadata(&stage.join("published"))?.is_some();
+        || retained::published_without_recovery(stage)?;
     if stage.exists() && (completed || retained::stage_is_empty(stage, None).unwrap_or(false)) {
         release_journal_keep(stage)?;
         remove_stage_dir(stage)?;

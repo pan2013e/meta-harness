@@ -36,6 +36,8 @@ import { MarkdownBlock } from "../common/MarkdownBlock";
 import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
+import { GitHandoffReport } from "./GitHandoffReport";
+import { WorkspaceCheckpointNotice } from "./WorkspaceCheckpointNotice";
 import { RecoveredBranchNotice } from "./RecoveredBranchNotice";
 import { useAppStore } from "../../store/useAppStore";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
@@ -254,6 +256,12 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   if (message.kind === "merge_notice" || message.kind === "system_notice") {
+    if (message.metadata.git_handoff_report) {
+      return <GitHandoffReport message={message} />;
+    }
+    if (message.metadata.checkpoint_fingerprint && message.metadata.existing_workspace_changes === true) {
+      return <WorkspaceCheckpointNotice message={message} />;
+    }
     if (typeof message.metadata.recovery_turn_id === "string" && message.metadata.off_branch_recovery) {
       return <RecoveredBranchNotice message={message} turn={message.metadata.recovery_turn_id} />;
     }

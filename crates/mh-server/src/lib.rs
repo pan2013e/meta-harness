@@ -561,6 +561,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/cancel", post(routes::cancel_session))
         .route(
+            "/api/sessions/{id}/checkpoint/{notice}",
+            post(routes::interrupted_git::checkpoint),
+        )
+        .route(
             "/api/sessions/{id}/interrupted-git",
             get(routes::interrupted_git::list),
         )

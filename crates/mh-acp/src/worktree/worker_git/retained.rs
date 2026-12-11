@@ -24,10 +24,23 @@ const OPERATIONS: &[&str] = &[
 ];
 
 pub(super) fn snapshot_path(stage: &Path) -> Result<PathBuf, AcpError> {
+    if optional_metadata(&stage.join("published"))?.is_some()
+        && let Some(bytes) = optional_metadata(&stage.join("restored-branch.json"))?
+        && let Some(snapshot) = serde_json::from_slice::<RecoveredWorkerBranch>(&bytes)?.snapshot
+    {
+        return sealed_path(stage, &snapshot);
+    }
     let Some(bytes) = optional_metadata(&stage.join("retained"))? else {
         return Ok(stage.join("private"));
     };
-    let name = valid_id(std::str::from_utf8(&bytes).map_err(io::Error::other)?)?;
+    sealed_path(
+        stage,
+        std::str::from_utf8(&bytes).map_err(io::Error::other)?,
+    )
+}
+
+fn sealed_path(stage: &Path, name: &str) -> Result<PathBuf, AcpError> {
+    let name = valid_id(name)?;
     if !name.starts_with("sealed-") {
         return Err(git_error("Invalid retained Git view."));
     }
@@ -69,14 +82,13 @@ pub(super) fn stage_is_empty(
 ) -> Result<bool, AcpError> {
     let identity = identity_at(stage, verified)?;
     let snapshot = snapshot_path(stage)?;
-    Ok(
-        optional_metadata(&stage.join("publication.json"))?.is_none()
-            && prior_stage_paths(stage, &identity)?.is_empty()
-            && !operation_pending(&snapshot)?
-            && worker_head(&identity, &snapshot)? == identity.base
-            && optional_metadata(&snapshot.join("index"))?
-                == optional_metadata(&stage.join("original-index"))?,
-    )
+    Ok(!checkpoint::has_worktree_fingerprint(stage)?
+        && optional_metadata(&stage.join("publication.json"))?.is_none()
+        && prior_stage_paths(stage, &identity)?.is_empty()
+        && !operation_pending(&snapshot)?
+        && worker_head(&identity, &snapshot)? == identity.base
+        && optional_metadata(&snapshot.join("index"))?
+            == optional_metadata(&stage.join("original-index"))?)
 }
 
 pub(in crate::worktree) fn pending_stages(
@@ -96,7 +108,7 @@ pub(in crate::worktree) fn pending_stages(
                 .ok_or_else(|| git_error("Invalid Git stage name."))?,
         )?;
         let stage = root.join(name);
-        if name.starts_with("check-") || optional_metadata(&stage.join("published"))?.is_some() {
+        if name.starts_with("check-") || published_without_recovery(&stage)? {
             continue;
         }
         // An unsealed stage can still be in use by a persistent worker scope.
@@ -109,6 +121,11 @@ pub(in crate::worktree) fn pending_stages(
     }
     stages.sort_unstable();
     Ok(stages)
+}
+
+pub(super) fn published_without_recovery(stage: &Path) -> Result<bool, AcpError> {
+    Ok(optional_metadata(&stage.join("published"))?.is_some()
+        && optional_metadata(&stage.join("restored-branch.json"))?.is_none())
 }
 
 pub(super) fn stage_id(stage: &Path) -> Result<&str, AcpError> {
@@ -150,7 +167,7 @@ pub async fn interrupted_stages(
         }
         let result = describe_stage(&stage, verified).await;
         // A lock-free inventory can race publication or removal.
-        if !stage.try_exists()? || optional_metadata(&stage.join("published"))?.is_some() {
+        if !stage.try_exists()? || published_without_recovery(&stage)? {
             continue;
         }
         entries.push(match result {
@@ -292,40 +309,17 @@ async fn export_stage(
     session: &str,
 ) -> Result<(), AcpError> {
     let (identity, snapshot) = snapshot_stage(stage, verified).await?;
-    let head = off_branch::read_head(&identity, &snapshot.path().join("git"))?.oid;
-    let staged = checked_output(
-        view_command(
-            &identity,
-            &snapshot.path().join("git"),
-            &["ls-files", "--stage", "-z"],
-        )
-        .output()
-        .await?,
-    )?;
-    let mut roots = publication_roots(&identity, &head, &staged)?;
-    for marker in ["MERGE_HEAD", "ORIG_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"] {
-        if let Some(bytes) = optional_metadata(&snapshot_path(stage)?.join(marker))? {
-            for oid in std::str::from_utf8(&bytes)
-                .map_err(io::Error::other)?
-                .lines()
-            {
-                if identity.is_oid(oid) {
-                    roots.push_str(oid);
-                    roots.push('\n');
-                }
-            }
-        }
+    let git = snapshot.path().join("git");
+    let head = off_branch::read_head(&identity, &git)?.oid;
+    let mut roots = indexed_roots(&identity, &git, &head).await?;
+    roots.push_str(&operation_roots(&identity, &snapshot_path(stage)?)?);
+    if let Some(managed) = off_branch::read_branch_oid(&identity, &git, &identity.managed_ref)? {
+        roots.push_str(&managed);
+        roots.push('\n');
     }
     let pack = bundle.join("objects.pack");
     // Export a self-contained object pack, including public history and staged objects.
-    pack_objects(
-        &identity,
-        &snapshot.path().join("git"),
-        &pack,
-        &roots,
-        false,
-    )
-    .await?;
+    pack_objects(&identity, &git, &pack, &roots, false).await?;
     let index = index_snapshot(&snapshot.path().join("git/index"))?;
     seed_index_and_merge(&snapshot.path().join("git"), bundle, index.as_ref())?;
     for name in ["original-index", "lineage.json", "publication.json"] {
@@ -365,7 +359,25 @@ pub async fn save_interrupted_branch(
     let head = off_branch::read_head(&identity, &snapshot.path().join("git"))?.oid;
     let branch = interrupted_branch_name(session, turn);
     let reference = format!("refs/heads/{branch}");
-    let existing = common_command(&identity, &["rev-parse", "--verify", "--quiet", &reference])
+    save_recovery_ref(
+        &identity,
+        &snapshot.path().join("git"),
+        &snapshot.path().join("recover.pack"),
+        &head,
+        &reference,
+    )
+    .await?;
+    Ok(branch)
+}
+
+pub(super) async fn save_recovery_ref(
+    identity: &Identity,
+    git: &Path,
+    pack: &Path,
+    head: &str,
+    reference: &str,
+) -> Result<(), AcpError> {
+    let existing = common_command(identity, &["rev-parse", "--verify", "--quiet", reference])
         .output()
         .await?;
     if existing.status.success()
@@ -374,27 +386,20 @@ pub async fn save_interrupted_branch(
             .trim()
             == head
     {
-        return Ok(branch);
+        return Ok(());
     }
-    let pack = snapshot.path().join("recover.pack");
-    pack_accepted_objects(
-        &identity,
-        &snapshot.path().join("git"),
-        &pack,
-        &format!("{head}\n"),
-    )
-    .await?;
+    pack_accepted_objects(identity, git, pack, &format!("{head}\n")).await?;
     index_pack(
-        common_command(&identity, &["index-pack", "--stdin", "--strict"]),
-        &pack,
+        common_command(identity, &["index-pack", "--stdin", "--strict"]),
+        pack,
     )
     .await?;
     text(common_command(
-        &identity,
-        &["update-ref", &reference, &head, &"0".repeat(head.len())],
+        identity,
+        &["update-ref", reference, head, &"0".repeat(head.len())],
     ))
     .await?;
-    Ok(branch)
+    Ok(())
 }
 
 pub async fn recover_interrupted_branch(
@@ -435,9 +440,11 @@ pub async fn recover_interrupted_branch(
                 previous_stages: prior_stage_paths(&stage, &identity)?,
                 identity,
                 root: stage.clone(),
+                ignored_fetched_history: false,
             },
             git_dir,
             environment,
+            ignored_fetched_history: false,
         };
         let prepared = sealed.prepare_publication(verified).await;
         if prepared.is_err()
@@ -519,6 +526,7 @@ mod tests {
             let stage = WorkerGitStage::prepare(&verified, &data, "turn_off_branch", None)
                 .await
                 .unwrap();
+            let foreign = snapshot::tests::shallow_fetch_unrelated(&stage, &root).await;
             let git = stage.root.join("private");
             text(view_command(
                 &stage.identity,
@@ -586,8 +594,17 @@ mod tests {
                     .recover_off_branch(&verified, &data, "off-branch", true)
                     .await
                     .unwrap()
+                    .0
             };
             assert_eq!(recovered.original, "review/docs");
+            assert!(recovered.ignored_fetched_history);
+            assert!(
+                !common_command(&stage.identity, &["cat-file", "-e", &foreign])
+                    .status()
+                    .await
+                    .unwrap()
+                    .success()
+            );
             assert_eq!(
                 git_value(&checkout.path, &["rev-parse", "HEAD"])
                     .await
@@ -707,8 +724,9 @@ mod tests {
     #[tokio::test]
     async fn archives_retained_stage_and_exports_a_recoverable_pack_on_delete() {
         let fixture = tempfile::tempdir().unwrap();
-        let project = fixture.path().join("project");
-        let data = fixture.path().join("data");
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let project = root.join("project");
+        let data = root.join("data");
         std::fs::create_dir(&project).unwrap();
         std::fs::write(project.join("file"), "base").unwrap();
         init_git_repo(&project).await.unwrap();
@@ -725,13 +743,27 @@ mod tests {
             .await
             .unwrap();
         std::fs::write(checkout.path.join("file"), "unpublished").unwrap();
-        let sealed = stage.seal().await.unwrap();
-        sealed
-            .checkpoint_if_dirty("codex", "Private changes")
+        snapshot::tests::shallow_fetch_unrelated(&stage, &root).await;
+        let private = stage.root.join("private");
+        text(view_command(&stage.identity, &private, &["add", "-A"]))
             .await
             .unwrap();
-        sealed.retain_for_resume().await.unwrap();
-        let id = worker_head(&stage.identity, &sealed.git_dir).unwrap();
+        text(view_command(
+            &stage.identity,
+            &private,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@local",
+                "commit",
+                "-m",
+                "Private changes",
+            ],
+        ))
+        .await
+        .unwrap();
+        let id = worker_head(&stage.identity, &private).unwrap();
         assert_ne!(id, current.head());
 
         let locations = cleanup_session_checkouts(

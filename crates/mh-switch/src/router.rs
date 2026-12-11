@@ -27,8 +27,9 @@ use mh_acp::{
         merge_published_member, revert_out_of_scope, revert_out_of_scope_in_view,
         verify_managed_checkout,
         worker_git::{
-            WorkerGitStage, interrupted_worker_branch, reconcile_retained_publication,
-            restore_interrupted_worker_branch,
+            WorkerGitStage, WorktreeFingerprint, interrupted_worker_branch,
+            matching_worktree_recovery, prepare_worktree_checkpoint,
+            reconcile_retained_publication, restore_interrupted_worker_branch,
         },
     },
 };
@@ -3454,7 +3455,7 @@ impl SwitchEngine {
                 &access,
             )
             .await?;
-            let verified = if managed_local {
+            let mut verified = if managed_local {
                 let checkout = match checked_workspace {
                     Some(checkout) => checkout,
                     None => verify_turn_checkout(&project_root, &work_cwd).await?,
@@ -3464,10 +3465,6 @@ impl SwitchEngine {
             } else {
                 None
             };
-            // An existing worktree may have been recorded with an alias in its parent path.
-            let scope_cwd = verified
-                .as_ref()
-                .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
             if integration_write {
                 let unfinished_merge = if let Some(checkout) = &verified {
                     tokio::fs::try_exists(checkout.git_dir().join("MERGE_HEAD")).await?
@@ -3478,13 +3475,74 @@ impl SwitchEngine {
                     return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
                 }
             }
-            let private_checkout = verified.as_ref().filter(|_| {
-                cfg!(target_os = "linux")
-                    && fs_isolation.is_some()
-                    && !access.read_only
-                    && visible_turn
-            });
             let resume_git = context.private_git();
+            let turn_id = match &context {
+                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
+                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
+            };
+            let private_git = cfg!(target_os = "linux")
+                && fs_isolation.is_some()
+                && !access.read_only
+                && visible_turn;
+            let recovered_worktree = if let Some(checkout) = verified.as_ref()
+                && private_git
+                && resume_git.is_none()
+                && !access.has_restrictions()
+            {
+                let data = &self.app_paths.data_dir;
+                if let Some((previous, fingerprint)) =
+                    matching_worktree_recovery(checkout, data, |id| {
+                        let trajectory = self.store.get_trajectory(id).ok()?;
+                        (trajectory.session_id == session_id
+                            && trajectory.member_handle == member.handle
+                            && matches!(
+                                trajectory.status,
+                                TurnStatus::Failed | TurnStatus::Cancelled
+                            ))
+                        .then_some(trajectory.started_at)
+                    })
+                    .await?
+                {
+                    self.supervisor
+                        .stop_member_for_git_recovery(session_id, &member.handle)
+                        .await?;
+                    let prepared = prepare_worktree_checkpoint(
+                        checkout,
+                        data,
+                        &format!("turn_checkpoint_{}", uuid::Uuid::new_v4().simple()),
+                        &fingerprint,
+                        &format!("Recovered work from turn {previous}"),
+                    )
+                    .await?;
+                    if let Some(prepared) = prepared {
+                        let current = verify_turn_checkout(&project_root, &work_cwd).await?;
+                        let accepted = {
+                            let epoch = rt.cancel_epoch.read().await;
+                            let _guidance = rt.active_turn_cancellations.lock().await;
+                            if *epoch != epoch_at_start
+                                || cancellation.has_changed().unwrap_or(true)
+                            {
+                                return Err(SwitchError::Cancelled);
+                            }
+                            prepared.accept()
+                        };
+                        accepted.publish(&current).await?;
+                        verified = Some(verify_turn_checkout(&project_root, &work_cwd).await?);
+                        Some(previous)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            // An existing worktree may have been recorded with an alias in its parent path.
+            let scope_cwd = verified
+                .as_ref()
+                .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
+            let private_checkout = verified.as_ref().filter(|_| private_git);
             if let Some(recovery) = resume_git
                 && (private_checkout
                     .is_none_or(|checkout| checkout.checkout() != recovery.checkout)
@@ -3495,10 +3553,6 @@ impl SwitchEngine {
                     "The previous turn's private checkout is unavailable.",
                 ));
             }
-            let turn_id = match &context {
-                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
-                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
-            };
             let scratch = self.app_paths.data_dir.join("tmp");
             let mut recovery_material = None;
             #[cfg(target_os = "linux")]
@@ -3756,6 +3810,15 @@ impl SwitchEngine {
                     .finish_failed_turn(&turn_id, &startup_error, "recovery")
                     .await?;
                 return Err(error);
+            }
+            if let Some(previous) = recovered_worktree {
+                stream_listener.git_notice(
+                    format!(
+                        "Recovered work from turn {previous} before starting @{}.",
+                        member.handle
+                    ),
+                    json!({"recovered_worktree_turn": previous}),
+                );
             }
             if !handoffs.is_empty()
                 && let Some(chain) = rt.chains.lock().await.get_mut(chain_id)
@@ -4223,6 +4286,7 @@ impl SwitchEngine {
                     .retire_member(session_id, &member.handle)
                     .await;
             }
+            let attempting_handoff = prompt_res.is_ok() && worker_git_stage.is_some();
             let verified_after = if let Some(before) = &verified {
                 match verify_turn_checkout(&project_root, &work_cwd).await {
                     Ok(current)
@@ -4287,10 +4351,15 @@ impl SwitchEngine {
                         }
                         .await;
                         match recover {
-                            Ok(recovered) => off_branch = Some(recovered),
-                            Err(error) => prompt_res = Err(error),
+                            Ok((recovered, managed)) => {
+                                off_branch = Some(recovered);
+                                managed
+                            }
+                            Err(error) => {
+                                prompt_res = Err(error);
+                                None
+                            }
                         }
-                        None
                     }
                     Err(error) if prompt_res.is_ok() => {
                         prompt_res = Err(error);
@@ -4403,7 +4472,6 @@ impl SwitchEngine {
                 _ => None,
             };
             if prompt_res.is_ok()
-                && off_branch.is_none()
                 && let Some(sha) = expected_merge
             {
                 let contains = if let Some(sealed) = &sealed_git {
@@ -4416,6 +4484,19 @@ impl SwitchEngine {
                     Ok(false) => prompt_res = Err(AcpError::UnresolvedMerge(sha.to_owned())),
                     Err(error) => prompt_res = Err(error),
                 }
+            }
+            let ignored_fetched_history = sealed_git
+                .as_ref()
+                .is_some_and(|git| git.ignored_fetched_history())
+                || off_branch
+                    .as_ref()
+                    .or(restored_branch.as_ref())
+                    .is_some_and(|branch| branch.ignored_fetched_history);
+            if ignored_fetched_history {
+                stream_listener.git_notice(
+                    "Ignored objects fetched from unrelated history.".into(),
+                    json!({"ignored_fetched_history": true}),
+                );
             }
             let mut published_head = None;
             if let Some(sealed) = sealed_git {
@@ -4436,7 +4517,7 @@ impl SwitchEngine {
                         if sealed.has_unfinished_merge().await? {
                             return Err(AcpError::Git("The harness left a merge unfinished in the private checkout. Resume the turn to finish it.".into()));
                         }
-                        if !preserve_workspace {
+                        if !preserve_workspace && off_branch.is_none() {
                             sealed.checkpoint_if_dirty(
                                 &member.handle,
                                 memory_curation::task_description(&task.task_brief),
@@ -4483,6 +4564,42 @@ impl SwitchEngine {
                         Err(error) => prompt_res = Err(error),
                     }
                 }
+            }
+
+            if prompt_res.is_err()
+                && private_scope_verified
+                && current_private_resume
+                    .as_ref()
+                    .is_some_and(|recovery| !recovery.initially_dirty && !recovery.scoped)
+                && let (Some(stage), Some(checkout)) = (&worker_git_stage, &verified_after)
+                && let Err(error) = stage.remember_worktree(checkout).await
+            {
+                warn!(%error, "Could not fingerprint retained workspace changes");
+            }
+
+            if attempting_handoff
+                && prompt_res
+                    .as_ref()
+                    .is_err_and(|error| !matches!(error, AcpError::Cancelled))
+                && let Some(stage) = &worker_git_stage
+            {
+                let save_ref = private_scope_verified
+                    && rt
+                        .accept_turn_publication(&turn, &self.supervisor, || ())
+                        .await
+                        .is_ok();
+                let report = stage
+                    .failed_handoff_report(
+                        verified_after.as_ref(),
+                        session_id,
+                        !preserve_workspace && !access.has_restrictions(),
+                        save_ref,
+                    )
+                    .await;
+                stream_listener.git_notice(
+                    "What survived".into(),
+                    json!({"git_handoff_report": report}),
+                );
             }
 
             match prompt_res {
@@ -4569,50 +4686,44 @@ impl SwitchEngine {
                     if preserve_workspace
                         && !access.read_only
                         && session.isolation_mode == IsolationMode::WorktreePerMember
-                        && !matches!(purpose, TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. })
-                        && let Ok(message) = self.store.append_message(NewMessageParams {
-                            id: None,
-                            session_id: session_id.to_owned(),
-                            chain_id: chain_id.to_owned(),
-                            parent_msg_id: None,
-                            sender_kind: SenderKind::System,
-                            sender_id: "git-broker".into(),
-                            recipients: vec![member.handle.clone()],
-                            kind: MessageKind::MergeNotice,
-                            content: format!("Skipped automatic Git checkpoint for @{} because the checkout had uncommitted changes before this turn.", member.handle),
-                            turn_id: Some(turn_id.clone()),
-                            metadata: json!({"existing_workspace_changes": true}),
-                        })
+                        && !matches!(
+                            purpose,
+                            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
+                        )
                     {
-                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                        let fingerprint = if managed_local {
+                            match verify_turn_checkout(&project_root, &work_cwd).await {
+                                Ok(checkout) => WorktreeFingerprint::capture(&checkout).await
+                                    .inspect_err(|error| warn!(%error, "Could not fingerprint the dirty workspace"))
+                                    .ok().flatten(),
+                                Err(_) => None,
+                            }
+                        } else {
+                            None
+                        };
+                        stream_listener.git_notice(
+                            format!("Skipped automatic Git checkpoint for @{} because the checkout had uncommitted changes before this turn.", member.handle),
+                            json!({
+                                "existing_workspace_changes": true,
+                                "checkpoint_fingerprint": fingerprint,
+                                "checkpoint_integration": uses_integration,
+                            }),
+                        );
                     }
-                    let recovered_without_publication = off_branch.is_some();
-                    let recovery_turn_id = if recovered_without_publication {
+                    let restored_during_turn = off_branch.is_some();
+                    let recovery_turn_id = if restored_during_turn {
                         turn_id.as_str()
                     } else {
                         resume_git.map_or(turn_id.as_str(), |previous| previous.stage_id.as_str())
                     };
-                    if let Some(recovered) = off_branch.or(restored_branch)
-                        && let Ok(message) = self.store.append_message(NewMessageParams {
-                            id: None,
-                            session_id: session_id.to_owned(),
-                            chain_id: chain_id.to_owned(),
-                            parent_msg_id: None,
-                            sender_kind: SenderKind::System,
-                            sender_id: "git-broker".into(),
-                            recipients: vec![member.handle.clone()],
-                            kind: MessageKind::MergeNotice,
-                            content: format!(
-                                "@{} switched its checkout to {}. Saved the work on {} and restored the managed branch.",
-                                member.handle, recovered.original, recovered.recovery,
-                            ),
-                            turn_id: Some(turn_id.clone()),
-                            metadata: json!({"off_branch_recovery": recovered, "recovery_turn_id": recovery_turn_id}),
-                        })
-                    {
-                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                    if let Some(recovered) = off_branch.or(restored_branch) {
+                        stream_listener.git_notice(
+                            format!("@{} switched its checkout to {}. Saved the work on {} and restored the managed branch.",
+                                member.handle, recovered.original, recovered.recovery),
+                            json!({"off_branch_recovery": recovered, "recovery_turn_id": recovery_turn_id, "warning": true}),
+                        );
                     }
-                    if side_parent.is_none() && !recovered_without_publication {
+                    if side_parent.is_none() {
                         self.handle_post_turn_effects(
                             &session,
                             &project_root,
@@ -4632,7 +4743,7 @@ impl SwitchEngine {
                             access.read_only,
                             preserve_workspace,
                             already_dispatched,
-                            has_published_worker_git,
+                            has_published_worker_git || restored_during_turn,
                         )
                         .await;
                     }
@@ -7534,6 +7645,29 @@ struct ChatSegment {
 }
 
 impl SwitchStreamListener {
+    fn git_notice(&self, content: String, metadata: Value) {
+        let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
+            return;
+        };
+        if let Ok(message) = engine.store.append_message(NewMessageParams {
+            id: None,
+            session_id: self.session_id.clone(),
+            chain_id: chat.chain_id.clone(),
+            parent_msg_id: None,
+            sender_kind: SenderKind::System,
+            sender_id: "git-broker".into(),
+            recipients: vec![self.member_handle.clone()],
+            kind: MessageKind::MergeNotice,
+            content,
+            turn_id: chat.turn_id.clone(),
+            metadata,
+        }) {
+            let _ = engine
+                .events_tx
+                .send(WsEvent::ChatMessageCreated { message });
+        }
+    }
+
     async fn start_recovery_segment(&self) -> Result<(), SwitchError> {
         let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
             return Ok(());

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Seal reachable worker Git objects so unrelated shallow fetches no longer fail publication or recovery.
+- Checkpoint matching worktree changes from a failed turn and offer a confirmed checkpoint for other dirty starts.
+- Show what survived a failed Git handoff, including a recovery ref when Git can preserve the work.
+- Complete lossless off-branch restores with a warning. Integrate managed commits normally and keep the recovered branch available for review.
+
 ## 2.4.1
 
 - Bundle Chromium Headless Shell and basic English fonts in the AMD64 and ARM64 Docker images.

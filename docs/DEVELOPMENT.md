@@ -68,7 +68,7 @@ The gallery includes desktop captures at 1440 × 900 CSS pixels with 2× device 
 
 For each release, capture all themes with `npm --prefix web run screenshots -- --theme all --out docs/media/screenshots/vMAJOR.MINOR.PATCH/workbench --browser chromium`. Capture desktop and mobile views for the changed workflows too, then link the galleries from the version folder. Commit the archive before tagging the release. [Release screenshot archive](media/screenshots/README.md)
 
-Set `MH_SCREENSHOT_STORAGE_CACHES=1` for the Storage & Data gallery. It uses offline example cache sizes to show the cleanup action and per-tool totals on desktop and mobile.
+Set `MH_SCREENSHOT_GIT_RECOVERY=1` for the Git recovery and checkpoint captures. Set `MH_SCREENSHOT_STORAGE_CACHES=1` for the Storage & Data gallery. It uses offline example cache sizes to show the cleanup action and per-tool totals on desktop and mobile.
 
 ## Build and release
 

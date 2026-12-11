@@ -1,7 +1,7 @@
 use super::*;
 use mh_acp::worktree::{
     isolate_worker_git_branch, verify_managed_checkout,
-    worker_git::{WorkerGitStage, has_interrupted_stage},
+    worker_git::{WorkerGitStage, WorktreeFingerprint, has_interrupted_stage},
 };
 use mh_core::{TurnStatus, WsEvent};
 use std::path::PathBuf;
@@ -137,13 +137,55 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
         recovery_fixture_git(&integration, &["rev-parse", "HEAD"]).await,
         base_head
     );
+    let checkout = verify_managed_checkout(&root, &integration).await.unwrap();
+    let fingerprint = WorktreeFingerprint::capture(&checkout)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = engine
+        .store
+        .append_message(mh_store::NewMessageParams {
+            id: None,
+            session_id: session.to_owned(),
+            chain_id: "checkpoint".into(),
+            parent_msg_id: None,
+            sender_kind: mh_core::SenderKind::System,
+            sender_id: "git-broker".into(),
+            recipients: vec!["codex".into()],
+            kind: mh_core::MessageKind::MergeNotice,
+            content: "Skipped automatic Git checkpoint.".into(),
+            turn_id: None,
+            metadata: json!({
+                "existing_workspace_changes": true,
+                "checkpoint_fingerprint": fingerprint,
+                "checkpoint_integration": true,
+            }),
+        })
+        .unwrap();
+    let checkpoint = format!("{base}/api/sessions/{session}/checkpoint/{}", offer.id);
+    std::fs::write(integration.join("tracked.txt"), "Changed since the offer").unwrap();
+    assert_eq!(
+        http.post(&checkpoint).send().await.unwrap().status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    std::fs::write(integration.join("tracked.txt"), "Retained edit").unwrap();
+    let saved = successful_ssh_json(http.post(&checkpoint).send().await.unwrap()).await;
+    assert_eq!(saved["metadata"]["checkpoint_for"], offer.id);
+    assert_eq!(
+        recovery_fixture_git(&integration, &["show", "HEAD:tracked.txt"]).await,
+        "Retained edit"
+    );
+    assert_eq!(
+        recovery_fixture_git(&integration, &["status", "--porcelain"]).await,
+        ""
+    );
     engine.supervisor.shutdown_all().await;
     server.abort();
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() {
+async fn off_branch_mock_executor_integrates_managed_work_after_unrelated_shallow_fetch() {
     use mh_core::{IsolationMode, MemberRole, PermissionPolicy};
     use mh_store::{CreateSessionParams, UpsertMemberParams};
 
@@ -206,6 +248,32 @@ async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() 
             access: Default::default(),
         })
         .unwrap();
+    engine.session_workspace(&session).await.unwrap();
+    let unrelated = fixture.path().join("unrelated");
+    std::fs::create_dir(&unrelated).unwrap();
+    init_git_repo(&unrelated).await.unwrap();
+    let foreign_base = recovery_fixture_git(&unrelated, &["rev-parse", "HEAD"]).await;
+    recovery_fixture_git(&unrelated, &["branch", "side"]).await;
+    recovery_fixture_git(
+        &unrelated,
+        &["commit", "--allow-empty", "-m", "First parent"],
+    )
+    .await;
+    recovery_fixture_git(&unrelated, &["checkout", "side"]).await;
+    recovery_fixture_git(
+        &unrelated,
+        &["commit", "--allow-empty", "-m", "Second parent"],
+    )
+    .await;
+    recovery_fixture_git(
+        &unrelated,
+        &["merge", "--no-ff", "-m", "Unrelated merge", "@{-1}"],
+    )
+    .await;
+    assert_ne!(
+        recovery_fixture_git(&unrelated, &["rev-parse", "HEAD"]).await,
+        foreign_base
+    );
     let gate = fixture.path().join("continue-private-turn");
     let brief = format!(
         r#"[MOCK:PROGRESS text="Writing the guide"] [MOCK:SLEEP ms="60000" until="{}"] [MOCK:REPLY text="Guide written"]"#,
@@ -245,13 +313,41 @@ async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() 
         .unwrap()
         .join("private");
 
-    // The test process does not launch a Landlock worker scope. Use the live
-    // worker’s private view explicitly while its mock ACP turn is waiting.
+    // Use the worker's private view while the mock ACP turn is waiting.
     private_git(
         &private,
         &executor,
         verified.common_dir(),
-        &["checkout", "-b", "review/guide"],
+        &[
+            "-c",
+            "fetch.unpackLimit=1",
+            "fetch",
+            "--depth=1",
+            unrelated.to_str().unwrap(),
+            "HEAD",
+        ],
+    )
+    .await;
+    std::fs::write(executor.join("managed"), "integrate this").unwrap();
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["add", "managed"],
+    )
+    .await;
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["commit", "-m", "Managed work"],
+    )
+    .await;
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["checkout", "-b", "review/guide", verified.head()],
     )
     .await;
     std::fs::write(executor.join("guide"), "committed").unwrap();
@@ -285,11 +381,44 @@ async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() 
         recovery_fixture_git(&project_root, &["show", &format!("{branch}:guide")]).await,
         "recovered"
     );
+    assert_eq!(
+        std::fs::read_to_string(executor.join("managed")).unwrap(),
+        "integrate this",
+    );
     let notices = engine.store.list_messages(&session.id, None, 20).unwrap();
+    let integration = mh_acp::worktree::integration_worktree_path(&project_root, &session.id);
+    assert_eq!(
+        std::fs::read_to_string(integration.join("managed"))
+            .unwrap_or_else(|error| panic!("{error}: {notices:?}")),
+        "integrate this",
+    );
+    assert_eq!(
+        std::fs::read_to_string(integration.join("guide")).unwrap(),
+        "before"
+    );
+    let verified = verify_managed_checkout(&project_root, &executor)
+        .await
+        .unwrap();
+    assert!(has_interrupted_stage(&verified, &data_dir, &turn).unwrap());
+    assert!(
+        mh_acp::worktree::worker_git::restored_worker_commit(
+            &verified,
+            &data_dir,
+            &session.id,
+            &turn
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    assert!(notices.iter().any(
+        |message| message.metadata["off_branch_recovery"]["recovery"] == branch
+            && message.metadata["warning"] == true
+    ));
     assert!(
         notices
             .iter()
-            .any(|message| message.metadata["off_branch_recovery"]["recovery"] == branch)
+            .any(|message| message.content == "Ignored objects fetched from unrelated history.")
     );
     engine.supervisor.shutdown_all().await;
 }

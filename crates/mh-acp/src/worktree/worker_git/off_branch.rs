@@ -77,30 +77,42 @@ pub(super) fn read_head(identity: &Identity, git: &Path) -> Result<WorkerHead, A
         .ok_or_else(|| {
             git_error("The private checkout HEAD is invalid. Review its retained Git stage.")
         })?;
+    let oid = read_branch_oid(identity, git, reference)?
+        .ok_or_else(|| git_error("The private HEAD points to a missing branch."))?;
+    Ok(WorkerHead {
+        reference: Some(reference.to_owned()),
+        oid,
+    })
+}
+
+pub(super) fn read_branch_oid(
+    identity: &Identity,
+    git: &Path,
+    reference: &str,
+) -> Result<Option<String>, AcpError> {
     let oid = if let Some(raw) = optional_metadata(&git.join(reference))? {
-        String::from_utf8(raw)
-            .map_err(io::Error::other)?
-            .trim()
-            .to_owned()
-    } else {
-        let raw = required_metadata(&git.join("packed-refs"))?;
+        Some(
+            String::from_utf8(raw)
+                .map_err(io::Error::other)?
+                .trim()
+                .to_owned(),
+        )
+    } else if let Some(raw) = optional_metadata(&git.join("packed-refs"))? {
         std::str::from_utf8(&raw)
             .map_err(io::Error::other)?
             .lines()
             .filter_map(|line| line.split_once(' '))
             .find(|(_, name)| *name == reference)
             .map(|(oid, _)| oid.to_owned())
-            .ok_or_else(|| git_error("The private HEAD points to a missing branch."))?
+    } else {
+        None
     };
-    if !identity.is_oid(&oid) {
+    if oid.as_deref().is_some_and(|oid| !identity.is_oid(oid)) {
         return Err(git_error(
             "The private branch does not point directly to a Git object.",
         ));
     }
-    Ok(WorkerHead {
-        reference: Some(reference.to_owned()),
-        oid,
-    })
+    Ok(oid)
 }
 
 pub(super) async fn set_snapshot_head(
@@ -138,6 +150,12 @@ pub(super) async fn set_snapshot_head(
 pub struct RecoveredWorkerBranch {
     pub original: String,
     pub recovery: String,
+    #[serde(default)]
+    pub ignored_fetched_history: bool,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    pub(super) snapshot: Option<String>,
 }
 
 impl WorkerGitStage {
@@ -147,12 +165,14 @@ impl WorkerGitStage {
         data: &Path,
         session: &str,
         can_restore: bool,
-    ) -> Result<RecoveredWorkerBranch, AcpError> {
+    ) -> Result<(RecoveredWorkerBranch, Option<SealedWorkerGit>), AcpError> {
         let source = self.root.join("private");
         let head = read_head(&self.identity, &source)?;
         check_recoverable(&self.identity, &source, &head, can_restore)?;
         let sealed = self.seal_snapshot(true).await?;
-        recover_snapshot(&sealed, verified, data, session, &head).await
+        let recovered = recover_snapshot(&sealed, verified, data, session, &head).await?;
+        let managed = restore_managed_commits(self, &sealed).await?;
+        Ok((recovered, managed))
     }
 }
 
@@ -169,14 +189,17 @@ pub async fn restored_worker_commit(
     let recovered: RecoveredWorkerBranch = serde_json::from_slice(&marker)?;
     let branch = retained::interrupted_branch_name(session, turn);
     let identity = retained::identity_at(&stage, Some(verified))?;
-    let snapshot = retained::snapshot_path(&stage)?;
-    let head = read_head(&identity, &snapshot)?;
+    let saved = if let Some(commit) = &recovered.commit {
+        commit.clone()
+    } else {
+        read_head(&identity, &retained::snapshot_path(&stage)?)?.oid
+    };
     let expected = text(common_command(
         &identity,
         &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
     ))
     .await?;
-    if recovered.recovery != branch || expected != head.oid {
+    if recovered.recovery != branch || expected != saved {
         return Err(git_error(
             "The recovery branch changed. Review it before applying.",
         ));
@@ -221,7 +244,7 @@ pub async fn restore_interrupted_worker_branch(
     seed_refs(&identity, &git_dir).await?;
     let original_exclude = optional_metadata(&identity.common.join("info/exclude"))?;
     install_exclude(&git_dir, original_exclude.clone()).await?;
-    materialize_snapshot(&identity, &source, &git_dir, true).await?;
+    let ignored_fetched_history = materialize_snapshot(&identity, &source, &git_dir, true).await?;
     let sealed = SealedWorkerGit {
         environment: identity.git_environment(&git_dir),
         stage: WorkerGitStage {
@@ -230,8 +253,10 @@ pub async fn restore_interrupted_worker_branch(
             previous_stages: prior_stage_paths(&root, &identity)?,
             identity,
             root,
+            ignored_fetched_history: false,
         },
         git_dir,
+        ignored_fetched_history,
     };
     recover_snapshot(&sealed, verified, data, session, &head)
         .await
@@ -289,7 +314,17 @@ async fn recover_snapshot(
         let recovery =
             retained::save_interrupted_branch(verified, data, retained::stage_id(root)?, session)
                 .await?;
-        let recovered = RecoveredWorkerBranch { original, recovery };
+        let recovered = RecoveredWorkerBranch {
+            original,
+            recovery,
+            ignored_fetched_history: sealed.ignored_fetched_history(),
+            commit: Some(read_head(identity, &sealed.git_dir)?.oid),
+            snapshot: sealed
+                .git_dir
+                .file_name()
+                .and_then(OsStr::to_str)
+                .map(str::to_owned),
+        };
         scoped_file::replace(&prepared_marker, &serde_json::to_vec(&recovered)?)?;
         recovered
     };
@@ -321,6 +356,59 @@ async fn recover_snapshot(
         &serde_json::to_vec(&recovery)?,
     )?;
     Ok(recovery)
+}
+
+// The off-branch snapshot remains available through its own recovery ref and
+// retained index. Publish commits on the managed ref through the normal journal.
+async fn restore_managed_commits(
+    stage: &WorkerGitStage,
+    saved: &SealedWorkerGit,
+) -> Result<Option<SealedWorkerGit>, AcpError> {
+    let identity = &stage.identity;
+    let Some(candidate) = read_branch_oid(identity, &saved.git_dir, &identity.managed_ref)? else {
+        return Ok(None);
+    };
+    if candidate == identity.base {
+        return Ok(None);
+    }
+    let mut managed = stage.seal_from(&saved.git_dir, true).await?;
+    set_snapshot_head(
+        identity,
+        &managed.git_dir,
+        &WorkerHead {
+            reference: Some(identity.managed_ref.clone()),
+            oid: candidate.clone(),
+        },
+    )
+    .await?;
+    text(view_command(
+        identity,
+        &managed.git_dir,
+        &["symbolic-ref", "HEAD", &identity.managed_ref],
+    ))
+    .await?;
+    if !managed.contains_commit(&identity.base).await? {
+        return Err(git_error(
+            "The managed commit does not descend from its public tip. Review the retained Git work before applying it.",
+        ));
+    }
+    // Seed the managed index from its public base. Two-tree read-tree updates
+    // the files without overwriting a concurrent modification.
+    text(view_command(
+        identity,
+        &managed.git_dir,
+        &["read-tree", &identity.base],
+    ))
+    .await?;
+    text(view_command(
+        identity,
+        &managed.git_dir,
+        &["read-tree", "-m", "-u", &identity.base, &candidate],
+    ))
+    .await?;
+    managed.ignored_fetched_history |= saved.ignored_fetched_history();
+    managed.retain_for_resume().await?;
+    Ok(Some(managed))
 }
 
 async fn managed_files_clean(identity: &Identity) -> Result<bool, AcpError> {

@@ -603,6 +603,11 @@ export function WhiteboardCard({
           </div>
         ) : node.kind === "checklist" ? (
           <div className="space-y-2">
+            {node.body.trim() && (
+              <div onDoubleClick={(event) => { event.stopPropagation(); beginEdit(); }} className="[overflow-wrap:anywhere]">
+                <MarkdownBlock content={node.body} sessionId={sessionId} />
+              </div>
+            )}
             {checklist.length > 0 && (
               <div className="flex items-center gap-2">
                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-inset">

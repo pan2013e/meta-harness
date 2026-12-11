@@ -132,6 +132,8 @@ impl SwitchEngine {
             format!("[Consult from @{caller}] {question}\n(Answer concisely.)")
         };
 
+        let brief = format!("{brief}\nAnswer directly. Do not write a plan or call ExitPlanMode.");
+
         let (signal, _) = watch::channel(turn.cancel_epoch);
         let child = self.execute_member_turn_with_context(
             session_id,

@@ -1109,6 +1109,20 @@ impl AcpSupervisor {
     }
 
     #[cfg(target_os = "linux")]
+    pub fn worker_scope_members(&self, session_id: &str) -> HashMap<u32, String> {
+        self.worker_scopes.try_lock().map_or_else(
+            |_| HashMap::new(),
+            |scopes| {
+                scopes
+                    .iter()
+                    .filter(|((id, _), member)| id == session_id && member.scope.alive())
+                    .map(|((_, handle), member)| (member.scope.pid(), handle.clone()))
+                    .collect()
+            },
+        )
+    }
+
+    #[cfg(target_os = "linux")]
     #[doc(hidden)]
     pub async fn worker_scope_for_member(
         &self,

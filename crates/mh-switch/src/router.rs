@@ -6754,13 +6754,38 @@ mod prompt_and_tool_scope_tests {
             last.turn_id = Some("turn-18".to_owned());
         }
         let (updates, _) = format_group_chat_updates("Project", "codex", &batch);
-        assert_eq!(updates.chars().filter(|&ch| ch == '界').count(), 6_000);
-        assert_eq!(updates.matches("<msg ").count(), 18);
-        assert!(updates.contains(
-            "[truncated 0/3500 chars — call chat_read_messages(before_seq=2) for full text]</msg>"
-        ));
-        assert!(updates.contains("[truncated 600/3500 chars — call chat_read_messages(before_seq=15) for full text]</msg>"));
+        assert!(updates.chars().filter(|&ch| ch == '界').count() <= 6_000);
+        assert_eq!(updates.matches("<msg ").count(), 5);
+        assert!(
+            updates.contains("13 earlier messages omitted — chat_read_messages(before_seq=14)")
+        );
+        assert!(!updates.contains("[truncated 0/"));
+        assert!(updates.contains("call chat_read_messages(before_seq=15) for full text]</msg>"));
         assert!(updates.contains("[truncated 3000/3500 chars — call chat_read_messages(before_seq=19) or trajectory_read(turn_id=\"turn-18\") for full text]</msg>"));
+    }
+
+    #[test]
+    fn drops_small_budget_remainders_and_retains_the_newest_handoff() {
+        let mut batch = vec![message(1, "reviewer", "界".repeat(3_500))];
+        batch.extend((2..=10).map(|seq| message(seq, "codex", "x".repeat(800))));
+        batch.push(message(11, "codex", "y".repeat(480)));
+        batch.push(message(12, "codex", "short".into()));
+        let (updates, overhead) = format_group_chat_updates("Project", "codex", &batch);
+        assert!(updates.contains("<msg seq=\"1\""));
+        assert!(!updates.contains("<msg seq=\"7\""));
+        assert!(updates.contains("6 earlier messages omitted — chat_read_messages(before_seq=8)"));
+        assert!(overhead.contains("6 earlier messages omitted"));
+        assert!(updates.contains(">short</msg>"));
+        assert!(updates.chars().filter(|&ch| ch == 'x').count() >= 3 * 800);
+        assert!(!updates.contains("[truncated 0/"));
+    }
+
+    #[test]
+    fn keeps_image_only_messages_in_the_chat_context() {
+        let mut image = message(1, "reviewer", String::new());
+        image.metadata = json!({"images": [{"mime_type": "image/png"}]});
+        let (updates, _) = format_group_chat_updates("Project", "codex", &[image]);
+        assert!(updates.contains(">Shared 1 image.</msg>"));
     }
 
     #[tokio::test]

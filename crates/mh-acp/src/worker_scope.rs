@@ -43,6 +43,7 @@ pub struct WorkerScope(
     OwnedFd,
     Arc<Mutex<HashSet<PathBuf>>>,
     tokio::sync::watch::Receiver<bool>,
+    u32,
 );
 
 #[doc(hidden)]
@@ -117,6 +118,9 @@ impl WorkerScope {
         // The control socket's EOF is the shutdown signal. SIGKILL on the supervisor
         // would prevent it from collecting detached descendants.
         let mut child = command.spawn()?;
+        let pid = child
+            .id()
+            .ok_or_else(|| io::Error::other("Missing worker scope PID."))?;
         let stages = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
         let cleanup = Arc::clone(&stages);
         let (exit, completed) = tokio::sync::watch::channel(false);
@@ -138,7 +142,11 @@ impl WorkerScope {
                 }
             }
         });
-        Ok(Self(backend, stages, completed))
+        Ok(Self(backend, stages, completed, pid))
+    }
+
+    pub(crate) fn pid(&self) -> u32 {
+        self.3
     }
 
     pub(crate) fn close(&self) {

@@ -3,6 +3,7 @@ use mh_core::{ChatMessage, MessageKind, SenderKind};
 const GROUP_CHAT_BODY_BUDGET: usize = 6_000;
 const GROUP_CHAT_LATEST_LIMIT: usize = 3_000;
 const GROUP_CHAT_MESSAGE_LIMIT: usize = 800;
+const MIN_EXCERPT: usize = 200;
 
 pub(super) fn format_group_chat_updates(
     title: &str,
@@ -13,36 +14,84 @@ pub(super) fn format_group_chat_updates(
         return (String::new(), String::new());
     }
 
-    let bodies: Vec<_> = messages.iter().map(message_context_text).collect();
-    let latest_handoff = messages.iter().zip(&bodies).rposition(|(message, body)| {
+    let entries: Vec<_> = messages
+        .iter()
+        .filter_map(|message| {
+            let body = message_context_text(message);
+            (!body.trim().is_empty()).then_some((message, body))
+        })
+        .collect();
+    if entries.is_empty() {
+        return (String::new(), String::new());
+    }
+    let latest_handoff = entries.iter().rposition(|(message, _)| {
         message.sender_id != handle
             && matches!(message.kind, MessageKind::Text | MessageKind::ConsultThread)
             && message.metadata["cancelled"] != true
             && message.metadata["consult_status"] != "Cancelled"
-            && !body.trim().is_empty()
+            && (!message.content.trim().is_empty()
+                || message.metadata["attachments"]
+                    .as_array()
+                    .is_some_and(|attachments| !attachments.is_empty()))
     });
-    let mut shown = vec![0; messages.len()];
+    let lengths: Vec<_> = entries
+        .iter()
+        .map(|(_, body)| body.chars().count())
+        .collect();
+    let capped: Vec<_> = lengths
+        .iter()
+        .enumerate()
+        .map(|(index, &length)| {
+            length.min(if Some(index) == latest_handoff {
+                GROUP_CHAT_LATEST_LIMIT
+            } else {
+                GROUP_CHAT_MESSAGE_LIMIT
+            })
+        })
+        .collect();
+    let omission = |count, before_seq| {
+        format!(
+            "  {count} earlier messages omitted — chat_read_messages(before_seq={before_seq})\n"
+        )
+    };
     let mut remaining = GROUP_CHAT_BODY_BUDGET;
-    if let Some(index) = latest_handoff {
-        let length = bodies[index].chars().take(GROUP_CHAT_LATEST_LIMIT).count();
-        shown[index] = length;
-        remaining -= length;
+    if capped.iter().sum::<usize>() > remaining {
+        let max_seq = entries
+            .iter()
+            .map(|(message, _)| message.seq)
+            .max()
+            .unwrap_or_default();
+        remaining -= omission(entries.len(), max_seq.saturating_add(1))
+            .chars()
+            .count();
     }
-    for (index, body) in bodies.iter().enumerate().rev() {
+    let mut shown = vec![0; entries.len()];
+    if let Some(index) = latest_handoff {
+        shown[index] = capped[index];
+        remaining -= shown[index];
+    }
+    for (index, &limit) in capped.iter().enumerate().rev() {
         if Some(index) != latest_handoff {
-            let length = body
-                .chars()
-                .take(remaining.min(GROUP_CHAT_MESSAGE_LIMIT))
-                .count();
-            shown[index] = length;
-            remaining -= length;
+            if remaining < MIN_EXCERPT.min(limit) {
+                break;
+            }
+            shown[index] = remaining.min(limit);
+            remaining -= shown[index];
         }
     }
-
     let mut updates =
         format!("<group_chat_updates session=\"{title}\" your_handle=\"@{handle}\">\n");
+    let omitted = shown.iter().filter(|&&length| length == 0).count();
+    if let Some(index) = shown.iter().rposition(|&length| length == 0) {
+        updates.push_str(&omission(omitted, entries[index].0.seq.saturating_add(1)));
+    }
     let mut overhead = updates.clone();
-    for ((message, body), shown_chars) in messages.iter().zip(bodies).zip(shown) {
+    for ((message, body), (shown_chars, total_chars)) in
+        entries.into_iter().zip(shown.into_iter().zip(lengths))
+    {
+        if shown_chars == 0 {
+            continue;
+        }
         let prefix = format!(
             "  <msg seq=\"{}\" from=\"{}\" kind=\"{}\">",
             message.seq,
@@ -54,7 +103,6 @@ pub(super) fn format_group_chat_updates(
 
         let (body, hint) = match body.char_indices().nth(shown_chars) {
             Some((end, _)) => {
-                let total_chars = shown_chars + body[end..].chars().count();
                 let before_seq = message.seq.saturating_add(1);
                 let trajectory = message.turn_id.as_ref().map_or_else(String::new, |id| {
                     format!(" or trajectory_read(turn_id=\"{id}\")")
@@ -109,6 +157,13 @@ pub(super) fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_
             );
         }
         return text.into();
+    }
+    if message.content.trim().is_empty()
+        && let Some(images) = message.metadata["images"].as_array()
+        && !images.is_empty()
+    {
+        let suffix = if images.len() == 1 { "" } else { "s" };
+        return format!("Shared {} image{suffix}.", images.len()).into();
     }
     message.content.as_str().into()
 }

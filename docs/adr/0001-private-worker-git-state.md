@@ -11,3 +11,5 @@ The broker checks the turn and cancellation state before accepting publication. 
 Private and sealed views retain the repository's `info/exclude` rules. If those rules change during the turn, retry after reviewing the exclusions. GitHub-enabled views can expose a conventional HTTPS origin when its effective destination is unambiguous. They do not copy branch tracking or arbitrary repository configuration.
 
 The worker Git wrapper retains the private repository environment for managed targets and removes its repository-specific variables for resolved external targets. The PR tool rebases an explicit change in a broker-owned view and publishes through the active GitHub grant. The managed branch remains on the worker’s original commit until normal publication.
+
+Port preview attribution may read a listening process’s verified private HEAD while that stage exists. Dirty checks use a temporary view with broker-owned configuration so opening a preview cannot run the repository’s Git filters or filesystem monitor.

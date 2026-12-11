@@ -204,8 +204,13 @@ export function portPreviewOpenUrl(sessionId: string, port: number, path: string
   return `/api/sessions/${encodeURIComponent(sessionId)}/ports/${port}/open?${new URLSearchParams({ path })}`;
 }
 
+export type PortPreviewProvenance =
+  | { owner: "managed"; member: string | null; checkout: string; commit: string | null; dirty: boolean | null; differs_from_integration: boolean }
+  | { owner: "outside"; member: string | null; checkout: string; commit: string | null }
+  | { owner: "unknown" };
+
 export type PortPreviewOpenResult =
-  | { status: "ready"; src: string; expires_at: number }
+  | { status: "ready"; src: string; expires_at: number; provenance?: PortPreviewProvenance }
   | { status: "stopped" | "disabled" | "inactive" | "invalid" };
 
 export function loadPortPreview(sessionId: string, port: number, path: string, signal: AbortSignal) {

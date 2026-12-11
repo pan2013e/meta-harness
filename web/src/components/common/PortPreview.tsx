@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "./Button";
-import { ApiError, loadPortPreview, type PortPreviewOpenResult } from "../../api/client";
+import { ApiError, loadPortPreview, type PortPreviewOpenResult, type PortPreviewProvenance } from "../../api/client";
 import type { WorkspaceTab } from "../../store/useAppStore";
 
 type PortPreviewState = (PortPreviewOpenResult & { checkFailure?: "stopped" | "error" }) | { status: "opening" | "auth" | "error" };
@@ -32,8 +32,15 @@ export function PortPreview({ sessionId, port, path, title, visible, refreshRequ
         if (abort.signal.aborted) return;
         // Recheck availability on return. A loaded demo retains its state
         // until the user chooses to refresh it.
-        setPreview((current) => !refreshing && current.status === "ready" && (response.status === "ready" || response.status === "stopped")
-          ? { ...current, checkFailure: response.status === "stopped" ? "stopped" : undefined } : response);
+        setPreview((current) => {
+          if (!refreshing && current.status === "ready") {
+            if (response.status === "ready") {
+              return { ...current, provenance: response.provenance, checkFailure: undefined };
+            }
+            if (response.status === "stopped") return { ...current, checkFailure: "stopped" };
+          }
+          return response;
+        });
       },
       (error: unknown) => {
         if (!abort.signal.aborted) {
@@ -57,6 +64,7 @@ export function PortPreview({ sessionId, port, path, title, visible, refreshRequ
 
   if (preview.status === "ready") {
     return <>
+      {!preview.checkFailure && <PreviewSource source={preview.provenance} />}
       {expiredSource === preview.src && (
         <p role="status" className="shrink-0 border-b border-line px-3 py-1 text-xs text-ink-muted">
           This preview link expired. Refresh to reconnect.
@@ -91,3 +99,19 @@ export function PortPreview({ sessionId, port, path, title, visible, refreshRequ
   </div>;
 }
 
+function PreviewSource({ source }: { source?: PortPreviewProvenance }) {
+  const managed = source?.owner === "managed";
+  const outside = source?.owner === "outside";
+  const owner = managed ? (source.member ? `@${source.member}` : "Integration checkout")
+    : outside ? `${source.member ? `@${source.member} · ` : ""}Outside managed checkout` : "Unknown owner";
+  return <div className="shrink-0 border-b border-line px-3 py-1.5 text-xs text-ink-muted [overflow-wrap:anywhere]">
+    <p>
+      Running · {owner}
+      {(managed || outside) && <> · {source.checkout}{source.commit && <> @ <code title={source.commit}>{source.commit.slice(0, 12)}</code></>}</>}
+      {managed && <> · {source.dirty === true ? "Uncommitted changes" : source.dirty === false ? "Clean" : "Git status unknown"}
+        {!source.commit && " · Unknown commit"}</>}
+    </p>
+    {outside && <p>May differ from the integration checkout.</p>}
+    {managed && source.differs_from_integration && <p>Differs from the integration checkout.</p>}
+  </div>;
+}

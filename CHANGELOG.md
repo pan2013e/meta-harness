@@ -11,6 +11,10 @@
 - Show what survived a failed Git handoff, including a recovery ref when Git can preserve the work.
 - Complete lossless off-branch restores with a warning. Integrate managed commits normally and keep the recovered branch available for review.
 
+- Show which checkout and commit serve a Docker demo preview, with a warning for differences from the integration checkout.
+- Preserve readable excerpts in chat context and summarize earlier messages that exceed the prompt budget.
+- Ask consulted agents for a direct answer while retaining Claude’s read-only plan mode.
+
 ### Fixed
 
 - Show Markdown text above the tasks on Sketchboard checklist cards, including cards with no tasks.

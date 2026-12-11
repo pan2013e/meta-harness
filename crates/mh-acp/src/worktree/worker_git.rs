@@ -20,6 +20,10 @@ mod author;
 mod checkpoint;
 mod handoff;
 mod off_branch;
+#[cfg(target_os = "linux")]
+mod preview;
+#[cfg(target_os = "linux")]
+pub use preview::{preview_checkout_state, preview_unmanaged_head};
 mod publish_pr;
 pub use checkpoint::{
     WorktreeFingerprint, matching_worktree_recovery, prepare_worktree_checkpoint,

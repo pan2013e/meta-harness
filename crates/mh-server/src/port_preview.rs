@@ -15,6 +15,7 @@ use serde::Deserialize;
 use crate::{AppState, auth::authority_from, web_preview};
 
 mod open;
+mod provenance;
 mod rewrite;
 pub use open::open;
 
@@ -663,6 +664,10 @@ mod tests {
             .unwrap();
         let embedded_src = embedded["src"].as_str().unwrap();
         assert_eq!(embedded["status"], "ready");
+        #[cfg(target_os = "linux")]
+        assert_eq!(embedded["provenance"]["owner"], "outside");
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(embedded["provenance"]["owner"], "unknown");
         assert!(embedded["expires_at"].as_u64().is_some());
         assert_eq!(asset_requests.load(Ordering::Relaxed), 0);
         assert!(embedded_src.starts_with(&format!("/port-preview/{port}/")));

@@ -168,7 +168,7 @@ On touch screens, hold chat text to use the browser’s selection controls. **Me
 
 ## 3. Diff Review, Promotion, & In-App Previews
 
-For a managed turn in the Linux container with Agent GitHub access enabled, ask the agent to publish a PR. The `git_publish_pr` tool accepts one commit (HEAD by default) or a list of workspace-relative paths, a base branch, a head branch, a title, a body, and an optional draft flag. It applies the selected change to the fetched GitHub base and records the PR link in chat. If preparing the change conflicts with the base, resolve the conflict before retrying. To push a prepared commit manually from a managed checkout, use `git push origin <commit>:refs/heads/<pr-branch>`.
+For a managed turn in the Linux container with Agent GitHub access enabled, ask the agent to publish a PR. The `git_publish_pr` tool accepts one commit (HEAD by default) or a list of workspace-relative paths, a base branch, a head branch, a title, a body, and an optional draft flag. It applies the selected change to the fetched GitHub base and records the PR link in chat. Choose a new head branch. The tool also accepts an existing branch at the exact commit it prepared so you can retry after an interrupted request. If preparing the change conflicts with the base, resolve the conflict before retrying. To push a prepared commit manually from a managed checkout, use `git push origin <commit>:refs/heads/<pr-branch>`.
 
 Private worker commits use the agent’s identity by default. In **Settings → Session → Project defaults**, open **Advanced** and turn on **Use my Git author identity** to use the configured Git author for that project.
 
@@ -209,7 +209,7 @@ Click a workspace file link in a harness message to open it in a preview tab.
 
 - **HTML & Static Web Apps:** Served through short-lived scoped grants in a sandboxed iframe. Use **View source** to inspect the code.
 - **Markdown:** Open a Markdown file to read its rendered content. **View source** opens the same file in Monaco.
-- **Running demos in Docker.** When `MH_PORT_PREVIEW_PORTS` is enabled, localhost links in chat open as authenticated, sandboxed workspace tabs. If a demo is unavailable, restart its server on the indicated port and retry the preview. A page missing from a running demo still uses the demo's own error response. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
+- **Running demos in Docker.** When `MH_PORT_PREVIEW_PORTS` is enabled, localhost links in chat open as authenticated, sandboxed workspace tabs. If a demo is unavailable, restart its server on the indicated port and retry the preview. The preview shows the listening checkout, commit, and any known difference from the integration checkout. It labels servers running outside the managed checkout and shows an unknown owner when attribution fails. A page missing from a running demo still uses the demo's own error response. [Preview a demo running in the container](REMOTE.md#preview-a-demo-running-in-the-container)
 - **Source code, images, and PDFs.** Source opens in a syntax-highlighted viewer. Images and PDFs open in their own viewers.
 
 ### Browse and edit files

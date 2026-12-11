@@ -23,10 +23,11 @@ FROM node AS runtime
 ARG EXTRA_APT_PACKAGES=""
 RUN apt-get update && apt-get -y --with-new-pkgs upgrade && apt-get install -y --no-install-recommends \
     bash bind9-dnsutils bubblewrap build-essential ca-certificates chromium-headless-shell cmake curl \
-    file fontconfig fonts-dejavu-core fonts-liberation fuse3 gh git \
+    file fontconfig fonts-dejavu-core fonts-liberation fonts-noto-cjk fonts-noto-color-emoji fuse3 gh git \
     iproute2 iputils-ping jq less libsecret-1-0 lsof net-tools netcat-openbsd openssh-client openssl \
     pipx pkg-config procps psmisc python3 python3-venv ripgrep rsync sccache tar unzip xz-utils zip \
     ${EXTRA_APT_PACKAGES} && bwrap --version && rm -rf /var/lib/apt/lists/*
+COPY deploy/fontconfig-sans.conf /etc/fonts/conf.d/99-meta-harness-sans.conf
 # Keep Cargo's writable home under the node home volume.
 COPY --from=rust-runtime /packaged-rust/ /usr/local/lib/meta-harness-rust/
 RUN for tool in cargo rustc rustdoc rustfmt cargo-fmt clippy-driver cargo-clippy; do \

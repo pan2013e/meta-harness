@@ -453,7 +453,7 @@ The runner gives each invocation an executable fixture directory under ignored `
 
 ## Install development tools
 
-The AMD64 and ARM64 images include Debian Chromium Headless Shell, Fontconfig, and the Liberation and DejaVu English font families. Use `/usr/bin/chromium-headless-shell` as the executable path in Playwright or Puppeteer.
+The AMD64 and ARM64 images include Debian Chromium Headless Shell, Fontconfig, Liberation and DejaVu, Noto Sans CJK, and Noto Color Emoji. Common system font names resolve to sans-serif fonts for Latin and CJK text. Use `/usr/bin/chromium-headless-shell` as the executable path in Playwright or Puppeteer.
 
 The default container runs with dropped capabilities and `no-new-privileges`. For trusted local development pages, launch Chromium with a temporary profile:
 

@@ -15,6 +15,8 @@
 - Preserve readable excerpts in chat context and summarize earlier messages that exceed the prompt budget.
 - Ask consulted agents for a direct answer while retaining Claude’s read-only plan mode.
 
+- Bundle CJK and color emoji fonts in the AMD64 and ARM64 Docker images, map common browser font names to sans-serif, and check bold title spacing in the release smoke test.
+
 ### Fixed
 
 - Show Markdown text above the tasks on Sketchboard checklist cards, including cards with no tasks.

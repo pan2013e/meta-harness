@@ -5,7 +5,7 @@ image=${1:?image required}
 docker run --rm --network none --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges --entrypoint meta-harness "$image" container-preflight
 docker run --rm --init --network none --read-only --tmpfs /tmp:mode=1777 --cap-drop=ALL \
-  --security-opt=no-new-privileges --user node --entrypoint /bin/bash "$image" -euo pipefail -c '
+  --security-opt=no-new-privileges --user node --entrypoint /bin/bash -i "$image" -euo pipefail -c '
     test "$(id -un)" = node
     export XDG_CACHE_HOME=/tmp/chromium-cache
     mkdir -p "$XDG_CACHE_HOME"
@@ -14,15 +14,8 @@ docker run --rm --init --network none --read-only --tmpfs /tmp:mode=1777 --cap-d
     for family in "Liberation Sans" "Liberation Serif" "Liberation Mono" "DejaVu Sans"; do
       grep -Fx "$family" <<<"$fonts"
     done
-    cat >/tmp/browser-fixture.html <<\HTML
-<!doctype html>
-<p>Loading</p>
-<script>document.querySelector("p").textContent = "Browser fixture ready";</script>
-HTML
-    timeout 30 chromium-headless-shell --no-sandbox --disable-dev-shm-usage \
-      --user-data-dir="$(mktemp -d /tmp/chromium-profile.XXXXXXXX)" --dump-dom file:///tmp/browser-fixture.html |
-      grep -F "<p>Browser fixture ready</p>"
-  '
+    timeout 30 node --input-type=module -
+  ' < scripts/test-container-fonts.mjs
 volume=$(docker volume create)
 container=""
 deployment=$(mktemp -d)

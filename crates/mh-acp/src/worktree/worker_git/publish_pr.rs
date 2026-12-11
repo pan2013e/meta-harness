@@ -140,23 +140,17 @@ impl WorkerGitStage {
         ))
         .await?;
         let candidate = rebuild_change(self, &git, &remote_base, &source, &request.title).await?;
-        let refspec = format!("{candidate}:refs/heads/{}", request.branch);
-        let mut push = view_command(
+        publish_head(
             identity,
             &git,
-            &[
-                "-c",
-                "http.followRedirects=false",
-                "push",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                "--",
-                &remote,
-                &refspec,
-            ],
-        );
-        github_environment(&mut push, grant, true);
-        checked_output(network_output(push).await?)?;
+            &remote,
+            &request.branch,
+            &candidate,
+            |command| {
+                github_environment(command, grant, true);
+            },
+        )
+        .await?;
 
         let url = open_pull_request(repository, &request, grant, scratch.path())
             .await
@@ -173,6 +167,62 @@ impl WorkerGitStage {
             branch: request.branch,
         })
     }
+}
+
+async fn publish_head(
+    identity: &Identity,
+    git: &Path,
+    remote: &str,
+    branch: &str,
+    candidate: &str,
+    configure_transport: impl Fn(&mut Command),
+) -> Result<(), AcpError> {
+    let reference = format!("refs/heads/{branch}");
+    let mut lookup = view_command(
+        identity,
+        git,
+        &[
+            "-c",
+            "http.followRedirects=false",
+            "ls-remote",
+            "--refs",
+            "--",
+            remote,
+            &reference,
+        ],
+    );
+    configure_transport(&mut lookup);
+    let advertised = checked_output(network_output(lookup).await?)?;
+    if advertised == format!("{candidate}\t{reference}\n").as_bytes() {
+        return Ok(());
+    }
+    if !advertised.is_empty() {
+        return Err(git_error(format!(
+            "Remote branch {branch} already exists at a different commit. Choose a new PR head branch."
+        )));
+    }
+
+    // Require creation even if a concurrent writer adds a branch we could fast-forward.
+    let lease = format!("--force-with-lease={reference}:");
+    let refspec = format!("{candidate}:{reference}");
+    let mut push = view_command(
+        identity,
+        git,
+        &[
+            "-c",
+            "http.followRedirects=false",
+            "push",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &lease,
+            "--",
+            remote,
+            &refspec,
+        ],
+    );
+    configure_transport(&mut push);
+    checked_output(network_output(push).await?)?;
+    Ok(())
 }
 
 struct Change {
@@ -581,6 +631,31 @@ mod tests {
                 .to_string()
                 .contains("already present")
         );
+
+        let remote = root.join("remote.git");
+        let remote = remote.to_str().unwrap();
+        let mut init = trusted_git();
+        init.args(["init", "--bare", remote]);
+        text(init).await.unwrap();
+        publish_head(identity, &broker, remote, "main", verified.head(), |_| {})
+            .await
+            .unwrap();
+        let error = publish_head(identity, &broker, remote, "main", &candidate, |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("already exists at a different commit")
+        );
+        let mut remote_head = trusted_git();
+        remote_head.args(["--git-dir", remote, "rev-parse", "refs/heads/main"]);
+        assert_eq!(text(remote_head).await.unwrap(), verified.head());
+        for _ in 0..2 {
+            publish_head(identity, &broker, remote, "review", &candidate, |_| {})
+                .await
+                .unwrap();
+        }
 
         std::fs::write(checkout.path.join("shared"), "Conflicting remote edit\n").unwrap();
         let conflict = select_change(&stage, &broker, &request).await.unwrap();

@@ -1,9 +1,10 @@
 import { useEffect, useId, useState } from "react";
-import { GitMerge } from "lucide-react";
+import { GitMerge, X } from "lucide-react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import type { SessionBaseStatus } from "../../types/api";
 import { Button } from "../common/Button";
+import { IconButton } from "../common/IconButton";
 import { confirm } from "../common/confirm";
 import { Disclosure } from "../common/FormControls";
 import { Tooltip } from "../common/Tooltip";
@@ -76,7 +77,12 @@ export function SessionBaseBanner({ sessionId, baseline, busy }: {
   };
 
   if (!base?.behind && !completed && !updating) return null;
-  if (completed && !base?.behind) return <div role="status" className="mx-3 mt-3 rounded-lg border border-pos/30 bg-pos-soft p-3 text-sm text-pos">Session updated from {base?.base_branch}.</div>;
+  if (completed && !base?.behind) return (
+    <div className="mx-3 mt-3 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-pos/30 bg-pos-soft p-3 text-sm">
+      <p role="status">Session updated from {base?.base_branch}.</p>
+      <IconButton icon={X} label="Dismiss update confirmation" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => setCompleted(false)} />
+    </div>
+  );
   const reason = busy ? "Wait for active turns to finish before updating." : base?.blocked_reason;
   return <section aria-label="Base branch update" className={`relative mx-3 mt-3 shrink-0 space-y-2 rounded-lg border p-3 text-sm ${error ? "border-neg/30 bg-neg-soft" : "border-warn/30 bg-warn-soft"}`}>
     <div className="flex flex-wrap items-center gap-2">

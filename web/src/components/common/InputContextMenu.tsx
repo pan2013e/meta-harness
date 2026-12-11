@@ -43,7 +43,7 @@ export function InputContextMenu() {
     // Component and text-field menus handle the event before it bubbles to the window.
     const suppressBrowserMenu = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
-      if (event.target instanceof Element && event.target.closest("a[href]")) return;
+      if (event.target instanceof Element && event.target.closest('a[href], [contenteditable="true"][spellcheck="true"]')) return;
       const touch = "pointerType" in event ? event.pointerType === "touch" : window.matchMedia?.("(pointer: coarse)").matches;
       if (touch && event.target instanceof Element && (event.target.closest("input, textarea, [contenteditable=true]") ||
         document.getSelection()?.isCollapsed === false)) return;

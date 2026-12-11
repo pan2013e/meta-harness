@@ -1,5 +1,5 @@
 import { Tooltip } from "../common/Tooltip";
-import { useEffect, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Copy, Download, File, FilePlus2, Folder, FolderPlus, GitBranch, MoreHorizontal, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import { api, projectFileUrl, sessionFileUrl, type WorkspaceFileEntry, type WorkspaceTreeOperation } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -39,16 +39,52 @@ export function FileTreePane({ target, onNavigate, filterRef, pull, push, writab
   const [filterError, setFilterError] = useState(false);
   const { openMenu, contextMenu } = useContextMenu("Workspace files");
   const { openMenu: openGitMenu, contextMenu: gitMenu } = useContextMenu("Git");
-  const [upstream, setUpstream] = useState<{ ahead: number; behind: number } | null>(null);
+  const [upstreamStatus, setUpstreamStatus] = useState<{
+    projectId: string;
+    counts: { ahead: number; behind: number } | null;
+  }>();
+  const upstreamVersion = useRef(0);
+  const upstream = upstreamStatus?.projectId === projectId ? upstreamStatus?.counts : null;
+  const branchSummary = useAppStore(state => state.sessionDiffSummary);
+  const activeTurns = useAppStore(state => Object.values(state.sessionActivity)
+    .filter(activity => activity.project_id === projectId)
+    .reduce((sum, activity) => sum + activity.active_turn_count, 0));
   useEffect(() => {
-    setUpstream(null);
-    if (!projectId) return;
+    if (!projectId || document.hidden) return;
     const controller = new AbortController();
+    const version = upstreamVersion.current;
     void api.projectUpstream(projectId, controller.signal).then(({ upstream }) => {
-      if (!controller.signal.aborted) setUpstream(upstream);
+      if (!controller.signal.aborted && version === upstreamVersion.current) setUpstreamStatus({ projectId, counts: upstream });
     }).catch(() => undefined);
     return () => controller.abort();
-  }, [projectId, revision, pull?.pending, push?.pending]);
+  }, [projectId, revision, pull?.pending, push?.pending, branchSummary, activeTurns]);
+  useEffect(() => {
+    if (!projectId) return;
+    const controller = new AbortController();
+    let refreshing = false;
+    const refresh = async () => {
+      if (document.hidden || refreshing) return;
+      refreshing = true;
+      try {
+        const { upstream } = await api.projectUpstream(projectId, controller.signal, true);
+        if (!controller.signal.aborted) {
+          upstreamVersion.current += 1;
+          setUpstreamStatus({ projectId, counts: upstream });
+        }
+      } catch { /* Keep the last tracking counts until the next refresh. */ }
+      finally { refreshing = false; }
+    };
+    void refresh();
+    const interval = window.setInterval(refresh, 300_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [projectId]);
   const [action, setAction] = useState<FileAction | null>(null);
   const [name, setName] = useState("");
   const [error, setError] = useState("");

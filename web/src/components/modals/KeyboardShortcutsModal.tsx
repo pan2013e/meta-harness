@@ -1,4 +1,4 @@
-import { Button } from "../common/Button";
+import { IconButton } from "../common/IconButton";
 import { Keyboard, X } from "lucide-react";
 import { ModalDialog } from "./ModalDialog";
 
@@ -49,7 +49,7 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
       ],
     },
     {
-      title: "Chat & Composer",
+      title: "Chat & composer",
       items: [
         { label: "New chat", keys: desktop ? [mod, "N"] : [mod, "Shift", "N"] },
         { label: "Find in chat", keys: [mod, "F"] },
@@ -59,7 +59,7 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
       ],
     },
     {
-      title: "Files & Shell",
+      title: "Files & shell",
       items: [
         { label: "Toggle shell", keys: [mod, "`"] },
         { label: "Save edited file", keys: [mod, "S"] },
@@ -86,19 +86,13 @@ export function KeyboardShortcutsModal({ onClose }: { onClose: () => void }) {
           <Keyboard className="h-4 w-4 text-brand-ink" aria-hidden="true" />
           <h2 className="text-sm font-semibold tracking-tight text-ink">Keyboard shortcuts</h2>
         </div>
-        <Button variant="plain"
-          type="button"
-          aria-label="Close keyboard shortcuts"
-          onClick={onClose}
-          className="rounded-md p-1.5 text-ink-muted hover:bg-hover hover:text-ink"
-        >
-          <X size={15} />
-        </Button>
+        <IconButton icon={X} label="Close keyboard shortcuts" onClick={onClose} className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" />
       </header>
-      <div className="grid max-h-[70dvh] gap-4 overflow-y-auto p-4 sm:grid-cols-2">
+      <div role="region" aria-label="Shortcut reference" tabIndex={0}
+        className="grid max-h-[70dvh] gap-4 overflow-y-auto p-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-ink sm:grid-cols-2">
         {groups.map((group) => (
           <section key={group.title} className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+            <h3 className="text-xs font-semibold text-ink-muted">
               {group.title}
             </h3>
             <dl className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-inset/50">

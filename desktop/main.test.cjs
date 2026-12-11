@@ -21,17 +21,28 @@ function launch(files = new Map()) {
   let window;
   let menu;
   let notification;
+  let spellingMenu;
+  let spellingEnabled = false;
+  const dictionary = [];
+  const replacements = [];
   let trayDestroyed = false;
   const icon = { resize: () => icon };
 
   class BrowserWindow extends EventEmitter {
+    static fromWebContents() { return window; }
     constructor(options) {
       super();
       this.options = options;
       this.bounds = { x: options.x ?? 0, y: options.y ?? 0, width: options.width, height: options.height };
       this.webContents = Object.assign(new EventEmitter(), {
         setWindowOpenHandler() {},
-        session: { setPermissionRequestHandler() {} },
+        session: {
+          setPermissionRequestHandler() {},
+          setSpellCheckerEnabled: (enabled) => { spellingEnabled = enabled; },
+          isSpellCheckerEnabled: () => spellingEnabled,
+          addWordToSpellCheckerDictionary: (word) => dictionary.push(word),
+        },
+        replaceMisspelling: (word) => replacements.push(word),
         send: (channel, action) => messages.push({ channel, ...action }),
       });
       window = this;
@@ -63,7 +74,9 @@ function launch(files = new Map()) {
 
   const electron = {
     app, BrowserWindow, Tray, Notification,
-    Menu: { buildFromTemplate: (items) => items },
+    Menu: { buildFromTemplate: (items) => Object.assign(items, {
+      popup: () => { spellingMenu = items; },
+    }) },
     ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
     nativeImage: { createFromPath: () => icon },
     screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
@@ -88,6 +101,8 @@ function launch(files = new Map()) {
   return {
     app, window, event, handlers, messages, copied,
     get menu() { return menu; },
+    get spellingMenu() { return spellingMenu; },
+    dictionary, replacements,
     get notification() { return notification; },
     get trayDestroyed() { return trayDestroyed; },
   };
@@ -146,4 +161,26 @@ test("tray and notification send workspace actions", () => {
     { channel: "meta-harness:workspace-action", type: "stop" },
     { channel: "meta-harness:workspace-action", type: "navigate", sessionId: "s_fixture" },
   ]);
+});
+
+test("offers native spelling suggestions after the workspace opts in", () => {
+  const desktop = launch();
+  const contents = desktop.window.webContents;
+  const toggle = desktop.handlers.get("meta-harness:spell-check");
+  const params = {
+    frameURL: origin + "/", isEditable: true, misspelledWord: "spel",
+    dictionarySuggestions: ["spell"],
+  };
+  contents.emit("context-menu", {}, params);
+  assert.equal(desktop.spellingMenu, undefined);
+  toggle({ ...desktop.event, senderFrame: { ...desktop.event.senderFrame, parent: {} } }, true);
+  assert.equal(contents.session.isSpellCheckerEnabled(), false);
+  toggle(desktop.event, true);
+  contents.emit("context-menu", {}, { ...params, frameURL: origin + "/preview/sample" });
+  assert.equal(desktop.spellingMenu, undefined);
+  contents.emit("context-menu", {}, params);
+  desktop.spellingMenu.find(({ label }) => label === "spell").click();
+  desktop.spellingMenu.find(({ label }) => label === "Add to dictionary").click();
+  assert.deepEqual(desktop.replacements, ["spell"]);
+  assert.deepEqual(desktop.dictionary, ["spel"]);
 });

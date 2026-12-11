@@ -21,6 +21,7 @@ const KeyboardShortcutsModal = lazy(() => import("./components/modals/KeyboardSh
 const DiffReviewModal = lazy(() => import("./components/modals/DiffReviewModal").then(m => ({ default: m.DiffReviewModal })));
 const FolderPickerModal = lazy(() => import("./components/modals/FolderPickerModal").then(m => ({ default: m.FolderPickerModal })));
 const MemoryModal = lazy(() => import("./components/modals/MemoryModal").then(m => ({ default: m.MemoryModal })));
+const InterruptedGitDialog = lazy(() => import("./components/modals/InterruptedGitDialog").then(m => ({ default: m.InterruptedGitDialog })));
 const SettingsDialog = lazy(() => import("./components/modals/SettingsDialog").then(m => ({ default: m.SettingsDialog })));
 const SignIn = lazy(() => import("./components/SignIn").then(m => ({ default: m.SignIn })));
 const ConfirmDialogViewport = lazy(() => import("./components/common/ConfirmDialog").then(m => ({ default: m.ConfirmDialogViewport })));
@@ -33,6 +34,10 @@ const STARTUP_LABELS: Record<StartupTask, string> = {
 const DOCKED_SIDEBAR = "(min-width: 1024px)";
 
 export function App() {
+  const checkMessageSpelling = useAppStore((state) => state.checkMessageSpelling);
+  useEffect(() => {
+    void window.metaHarnessDesktop?.setSpellCheck?.(checkMessageSpelling).catch(reportInAppError);
+  }, [checkMessageSpelling]);
   const hasConfirmation = useConfirmationQueue(state => state.requests.length > 0);
   return (
     <div className="app-frame flex w-full flex-col overflow-hidden bg-app text-ink">
@@ -140,8 +145,10 @@ function AppContent() {
 
   const [docked, setDocked] = useState(() => window.matchMedia?.(DOCKED_SIDEBAR).matches ?? true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const drawerVisible = !docked && drawerOpen && !settingsOpen;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpenTarget, setQuickOpenTarget] = useState<{ kind: "session" | "project"; id: string } | null>(null);
+  const [interruptedGit, setInterruptedGit] = useState<{ id: string; archived: boolean } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const drawerTrigger = useRef<HTMLElement | null>(null);
   const closeDrawer = useCallback(() => {
@@ -156,6 +163,10 @@ function AppContent() {
       setDrawerOpen(true);
     }
   }, [docked, drawerOpen, toggleSidebar, closeDrawer]);
+
+  useEffect(() => {
+    if (settingsOpen && drawerOpen) setDrawerOpen(false);
+  }, [settingsOpen, drawerOpen]);
 
   useEffect(() => {
     const media = window.matchMedia?.(DOCKED_SIDEBAR);
@@ -269,7 +280,6 @@ function AppContent() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <h1 className="sr-only">Meta-Harness</h1>
       {startupTasks.length > 0 && (
         <div role="status" aria-label="Workspace startup" className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-4 py-1.5 text-xs text-ink-muted">
           <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-ink motion-reduce:animate-none" />
@@ -291,22 +301,23 @@ function AppContent() {
         Skip to main content
       </a>
       <div className="relative isolate flex min-h-0 flex-1">
-        {docked && <Sidebar />}
-        {!docked && drawerOpen && (
+        {docked && <Sidebar onOpenInterruptedGit={setInterruptedGit} />}
+        {drawerVisible && (
           <>
             <button type="button" aria-label="Dismiss sidebar" tabIndex={-1}
               className="absolute inset-0 z-30 bg-black/45" onClick={closeDrawer} />
-            <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} />
+            <Sidebar drawer onClose={closeDrawer} onNavigate={closeDrawer} onOpenInterruptedGit={setInterruptedGit} />
           </>
         )}
-        <div id="workspace-main" tabIndex={-1} className="flex min-h-0 min-w-0 flex-1 flex-col" inert={!docked && drawerOpen}>
-          <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerOpen, toggle: toggleNavigation }}>
+        <div id="workspace-main" tabIndex={-1} className="isolate flex min-h-0 min-w-0 flex-1 flex-col" inert={drawerVisible}>
+          <WorkspaceTabs navigation={docked ? undefined : { collapsed: !drawerVisible, toggle: toggleNavigation }}>
             <ChatPane />
           </WorkspaceTabs>
         </div>
       </div>
 
       <Suspense fallback={null}>
+        {interruptedGit && <InterruptedGitDialog session={interruptedGit.id} archived={interruptedGit.archived} onClose={() => setInterruptedGit(null)} />}
         {importOpen && <ImportSessionModal onClose={() => useAppStore.getState().setImportModalOpen(false)} />}
         {quickOpenTarget && <QuickOpen target={quickOpenTarget} onClose={() => setQuickOpenTarget(null)} />}
         {paletteOpen && (

@@ -1,3 +1,4 @@
+import { technicalInput } from "./textInput";
 import { useId, useState } from "react";
 import { reportInAppError } from "../../inAppNotifications";
 import type { AccessScope } from "../../types/api";
@@ -33,7 +34,7 @@ export function AccessScopeFields({ value, onChange, disabled }: {
       <div className="grid gap-2.5 sm:grid-cols-2">
         <label className="block space-y-1">
           <span className="block text-xs font-medium text-ink-soft">Writable paths</span>
-          <textarea
+          <textarea {...technicalInput}
             className="mh-textarea font-mono"
             rows={2}
             placeholder="web/**"
@@ -43,7 +44,7 @@ export function AccessScopeFields({ value, onChange, disabled }: {
         </label>
         <label className="block space-y-1">
           <span className="block text-xs font-medium text-ink-soft">Read-only paths</span>
-          <textarea
+          <textarea {...technicalInput}
             className="mh-textarea font-mono"
             rows={2}
             placeholder="web/generated/**"

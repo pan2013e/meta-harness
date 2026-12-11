@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { fixtureEnvironment } from "./fixture-environment.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const ALL_THEMES = ["obsidian", "tokyo-night", "catppuccin", "daylight"];
@@ -81,7 +82,7 @@ async function startFixtureServer(executable) {
     cwd: root,
     windowsHide: true,
     detached: process.platform !== "win32",
-    env: { ...process.env, ...(process.env.MH_SCREENSHOT_CONVERSATIONS ? { MH_TEST_CONVERSATION_FIXTURES: "1" } : {}) },
+    env: fixtureEnvironment(process.env.MH_SCREENSHOT_CONVERSATIONS ? { MH_TEST_CONVERSATION_FIXTURES: "1" } : {}),
   });
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (chunk) => {

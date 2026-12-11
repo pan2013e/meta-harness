@@ -123,9 +123,11 @@ async fn snapshot_stage(
 ) -> Result<(Identity, tempfile::TempDir), AcpError> {
     let identity = identity_at(stage, Some(verified))?;
     let source = snapshot_path(stage)?;
+    // Scoped file operations reject symlinked ancestors, including macOS's /var alias.
+    let temp = dunce::canonicalize(std::env::temp_dir())?;
     let scratch = tempfile::Builder::new()
         .prefix("recovery-snapshot-")
-        .tempdir_in(stage)?;
+        .tempdir_in(temp)?;
     init_repository(&identity, &scratch.path().join("git")).await?;
     seed_refs(&identity, &scratch.path().join("git")).await?;
     materialize_snapshot(&identity, &source, &scratch.path().join("git")).await?;
@@ -135,16 +137,25 @@ async fn snapshot_stage(
 pub async fn interrupted_stages(
     verified: &VerifiedCheckout,
     data: &Path,
+    include: impl Fn(&str) -> bool,
 ) -> Result<Vec<InterruptedGitStage>, AcpError> {
     let mut entries = Vec::new();
     for stage in pending_stages(verified, data)? {
-        entries.push(match describe_stage(&stage, verified).await {
+        let turn_id = stage_id(&stage)?;
+        if !include(turn_id) {
+            continue;
+        }
+        let result = describe_stage(&stage, verified).await;
+        // A lock-free inventory can race publication or removal.
+        if !stage.try_exists()? || optional_metadata(&stage.join("published"))?.is_some() {
+            continue;
+        }
+        entries.push(match result {
             Ok(entry) => entry,
             Err(error) => {
-                let turn_id = stage_id(&stage)?.to_owned();
                 tracing::warn!(%error, %turn_id, "Could not read interrupted Git stage");
                 InterruptedGitStage {
-                    turn_id,
+                    turn_id: turn_id.to_owned(),
                     base: String::new(),
                     head: String::new(),
                     index_changed: false,
@@ -157,6 +168,15 @@ pub async fn interrupted_stages(
         });
     }
     Ok(entries)
+}
+
+pub fn has_interrupted_stage(
+    verified: &VerifiedCheckout,
+    data: &Path,
+    turn: &str,
+) -> Result<bool, AcpError> {
+    let stage = checkout_stage_root(verified, data)?.join(valid_id(turn)?);
+    Ok(pending_stages(verified, data)?.contains(&stage))
 }
 
 async fn describe_stage(
@@ -300,8 +320,8 @@ async fn export_stage(
         false,
     )
     .await?;
-    let index = optional_metadata(&snapshot.path().join("git/index"))?;
-    seed_index_and_merge(&snapshot.path().join("git"), bundle, index.as_deref())?;
+    let index = index_snapshot(&snapshot.path().join("git/index"))?;
+    seed_index_and_merge(&snapshot.path().join("git"), bundle, index.as_ref())?;
     for name in ["original-index", "lineage.json", "publication.json"] {
         if let Some(bytes) = optional_metadata(&stage.join(name))? {
             scoped_file::replace(&bundle.join(name), &bytes)?;
@@ -317,6 +337,14 @@ async fn export_stage(
     Ok(())
 }
 
+pub fn interrupted_branch_name(session: &str, turn: &str) -> String {
+    format!(
+        "mh-recovered/{}/{}",
+        super::super::sanitize_ref_component(session),
+        turn
+    )
+}
+
 pub async fn save_interrupted_branch(
     verified: &VerifiedCheckout,
     data: &Path,
@@ -329,11 +357,7 @@ pub async fn save_interrupted_branch(
     }
     let (identity, snapshot) = snapshot_stage(&stage, verified).await?;
     let head = worker_head(&identity, &snapshot.path().join("git"))?;
-    let branch = format!(
-        "mh-recovered/{}/{}",
-        super::super::sanitize_ref_component(session),
-        turn
-    );
+    let branch = interrupted_branch_name(session, turn);
     let reference = format!("refs/heads/{branch}");
     let existing = common_command(&identity, &["rev-parse", "--verify", "--quiet", &reference])
         .output()
@@ -465,12 +489,75 @@ pub(in crate::worktree) fn remove_exported_stage(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
-    use crate::worktree::git_value;
     use crate::worktree::{
-        CleanupIntent, cleanup_session_checkouts, create_session_integration_worktree,
+        CleanupIntent, cleanup_session_checkouts, create_session_integration_worktree, git_value,
         init_git_repo, isolate_worker_git_branch, verify_managed_checkout,
     };
+
+    #[tokio::test]
+    async fn checkpoints_same_length_edits_with_matching_index_timestamps() {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let project = root.join("project");
+        let data = root.join("data");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("tracked"), "before").unwrap();
+        init_git_repo(&project).await.unwrap();
+        let checkout = create_session_integration_worktree(&project, "racy")
+            .await
+            .unwrap();
+        let verified = verify_managed_checkout(&project, &checkout.path)
+            .await
+            .unwrap();
+        let tracked = checkout.path.join("tracked");
+        let stamp = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        scoped_file::open_write(&tracked)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        git_value(&checkout.path, &["update-index", "--refresh"])
+            .await
+            .unwrap();
+        scoped_file::open_write(&verified.git_dir().join("index"))
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+
+        let stage = WorkerGitStage::prepare(&verified, &data, "turn_racy", None)
+            .await
+            .unwrap();
+        std::fs::write(&tracked, "edited").unwrap();
+        // Keep the same inode, byte count and mtime. Ignore ctime in the
+        // test so this models a filesystem that records both writes in one tick.
+        scoped_file::open_write(&tracked)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let sealed = stage.seal().await.unwrap();
+        text(view_command(
+            &stage.identity,
+            &sealed.git_dir,
+            &["config", "--local", "core.trustctime", "false"],
+        ))
+        .await
+        .unwrap();
+        sealed
+            .checkpoint_if_dirty("codex", "Same-length edit")
+            .await
+            .unwrap();
+        assert_eq!(
+            text(view_command(
+                &stage.identity,
+                &sealed.git_dir,
+                &["show", "HEAD:tracked"],
+            ))
+            .await
+            .unwrap(),
+            "edited"
+        );
+    }
 
     #[tokio::test]
     async fn archives_retained_stage_and_exports_a_recoverable_pack_on_delete() {
@@ -513,7 +600,7 @@ mod tests {
         assert_eq!(locations.len(), 1);
         assert!(checkout.path.is_dir());
         assert_eq!(
-            interrupted_stages(&current, &data).await.unwrap()[0].head,
+            interrupted_stages(&current, &data, |_| true).await.unwrap()[0].head,
             id
         );
         let resumed =
@@ -646,7 +733,12 @@ mod tests {
             .unwrap();
         let head = verified.head().as_bytes();
         scoped_file::replace(&stage.root.join("private/HEAD"), head).unwrap();
-        assert!(!interrupted_stages(&verified, &data).await.unwrap()[0].readable);
+        assert!(
+            !interrupted_stages(&verified, &data, |_| true)
+                .await
+                .unwrap()[0]
+                .readable
+        );
         cleanup_session_checkouts(&project, "raw", &data, CleanupIntent::Delete)
             .await
             .unwrap();

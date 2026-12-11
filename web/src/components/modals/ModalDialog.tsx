@@ -9,7 +9,7 @@ export function ModalDialog({ label, describedBy, initialFocus, className, onClo
   onClose: () => void;
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>;
   children: ReactNode;
-  presentation?: "centered" | "ios-sheet" | "mobile-sheet" | "responsive-panel";
+  presentation?: "centered" | "ios-sheet" | "mobile-sheet" | "mobile-full-height" | "responsive-panel";
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedBackdrop = useRef(false);

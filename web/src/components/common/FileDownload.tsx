@@ -30,6 +30,14 @@ export async function saveGeneratedFile(name: string, generate: () => Promise<Bl
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
+export function downloadFile(url: string, name: string) {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = name;
+  if (isInstalledIOS()) useDownload.setState({ source: { url, name } });
+  else link.click();
+}
+
 type LinkProps = Omit<ComponentProps<"a">, "href" | "download"> & { href: string; download: string };
 export function DownloadLink({ href, download, onClick, ...props }: LinkProps) {
   return <a {...props} href={href} download={download} onClick={event => {

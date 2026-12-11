@@ -149,7 +149,7 @@ it("offers browser and device-code sign-in from one Codex control", async () => 
   const operation = vi.spyOn(api, "startHarnessOperation").mockRejectedValue(new Error("fixture"));
   render(<HarnessMaintenance adapterId="codex" hasSavedProfile={false} offersSignIn offersDeviceCode />);
   expect(screen.queryByRole("button", { name: "Use device code" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Create profile & sign in" }));
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to separate profile" }));
   expect(screen.getByRole("button", { name: "Sign in with browser" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Use device code" }));
   await waitFor(() => expect(operation).toHaveBeenCalledWith("codex", "sign_in", "device_code"));
@@ -1114,7 +1114,7 @@ it("keeps a new session draft across tab switches without creating a sidebar ent
   });
   await useAppStore.getState().openSessionTab(session.id);
   render(<><Sidebar /><WorkspaceTabs><ChatPane /></WorkspaceTabs></>);
-  fireEvent.click(screen.getByRole("button", { name: "New" }));
+  fireEvent.click(screen.getByRole("button", { name: "New chat" }));
   const editor = () => screen.getByRole("textbox", { name: "Message group chat" });
   editor().textContent = "Unsent draft";
   fireEvent.input(editor());
@@ -3355,7 +3355,7 @@ describe("UI primitives", () => {
     expect(screen.queryByText(/Obsidian/)).toBeNull();
     expect(screen.queryByText(/isolated worktrees · Auto-named/i)).toBeNull();
     const openBtn = screen.getByRole("button", { name: /^Open$/i });
-    const newBtn = screen.getByRole("button", { name: /^New$/i });
+    const newBtn = screen.getByRole("button", { name: /^New chat$/i });
     expect(openBtn.className).toBe(newBtn.className);
 
     fireEvent.click(screen.getByText("Archived (1)"));
@@ -3555,8 +3555,9 @@ describe("UI primitives", () => {
     expect(header).not.toBeNull();
     if (!header) throw new Error("Global Personas heading is outside its header");
     expect(within(header).getByRole("button", { name: "Help for Global personas" })).toBeTruthy();
-    expect(section.getByRole("heading", { name: "No global personas yet" })).toBeTruthy();
-    fireEvent.click(within(header).getByRole("button", { name: "New global persona" }));
+    expect(section.getByRole("heading", { name: "No personas yet" })).toBeTruthy();
+    expect(within(header).queryByRole("button", { name: "New persona" })).toBeNull();
+    fireEvent.click(section.getByRole("button", { name: "New persona" }));
     fireEvent.change(section.getByRole("textbox", { name: "Handle" }), { target: { value: "@reviewer" } });
     fireEvent.change(section.getByRole("textbox", { name: "Display name" }), { target: { value: "Reviewer" } });
     fireEvent.click(section.getByRole("button", { name: "Save persona" }));
@@ -3650,23 +3651,28 @@ describe("UI primitives", () => {
     const header = within(section).getByRole("heading", { name: "Skills" }).closest("header")!;
     expect(within(header).getByRole("button", { name: "Help for Skills" })).toBeTruthy();
     const refresh = within(header).getByRole("button", { name: "Refresh" });
-    fireEvent.click(within(section).getByRole("button", { name: "Install or create a skill" }));
+    const addSkill = within(header).getByRole("button", { name: "Add skill" });
     const directory = within(section).getByText(skillsDir);
     expect(header.contains(directory)).toBe(false);
     expect(directory.classList.contains("select-text")).toBe(true);
     expect(directory.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
-    const actions = within(section).getByRole("group", { name: "Install or create a skill" });
-    expect(within(actions).getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Install Folder…", "Install from Git URL", "New Custom Skill",
-    ]);
     const before = refreshSkills.mock.calls.length;
     await act(async () => { fireEvent.click(refresh); });
     expect(refreshSkills.mock.calls.length).toBe(before + 1);
-    fireEvent.click(within(actions).getByRole("button", { name: "Install from Git URL" }));
-    expect(within(actions).getByRole("button", { name: "Install from Git URL" }).getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(within(actions).getByRole("button", { name: "New Custom Skill" }));
-    expect(within(actions).getByRole("button", { name: "New Custom Skill" }).getAttribute("aria-pressed")).toBe("true");
-    expect(within(actions).getByRole("button", { name: "Install from Git URL" }).getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(addSkill);
+    const menu = screen.getByRole("menu", { name: "Add skill" });
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "From folder…", "From Git…", "Create skill…",
+    ]);
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "From Git…" }));
+    const git = screen.getByRole("dialog", { name: "Install from Git" });
+    expect(within(git).getByRole("textbox", { name: "Repository" }).getAttribute("spellcheck")).toBe("false");
+    fireEvent.click(within(git).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(addSkill);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Create skill…" }));
+    const create = screen.getByRole("dialog", { name: "Create skill" });
+    fireEvent.change(within(create).getByRole("textbox", { name: "Name" }), { target: { value: "Review Go code" } });
+    expect(within(create).getByRole<HTMLInputElement>("textbox", { name: "Command" }).value).toBe("/review-go-code");
   });
 
   it("exposes enabled skills in Composer / menu and manages skills in Settings", async () => {
@@ -3730,7 +3736,7 @@ describe("UI primitives", () => {
     expect(screen.getByText("Meta-Harness Docs")).toBeTruthy();
     expect(screen.getByText("/meta-harness-docs")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Inspect \/ Edit Files/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Inspect files" }));
     fireEvent.click(screen.getByRole("button", { name: "references/usage-and-workflows.md" }));
     await screen.findByDisplayValue("# Usage and workflows");
     await act(async () => {
@@ -3739,13 +3745,13 @@ describe("UI primitives", () => {
     });
     expect(screen.getByDisplayValue("# Usage and workflows")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("switch", { name: "Enable skill Meta-Harness Docs" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Enabled · Meta-Harness Docs" }));
     await waitFor(() => {
       expect(api.patchSkill).toHaveBeenCalledWith("meta-harness-docs", {
         enabled: false,
         project_id: null,
       });
-      expect(screen.getByRole("switch", { name: "Enable skill Meta-Harness Docs" }).getAttribute("aria-checked")).toBe("false");
+      expect(screen.getByRole<HTMLInputElement>("switch", { name: "Enabled · Meta-Harness Docs" }).checked).toBe(false);
     });
 
     cleanup();

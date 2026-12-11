@@ -55,10 +55,17 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
           onChange={value => void update({ guidance_mode: value === "interrupt" ? "interrupt" : "queue" })} />
       </div>
       <div className="space-y-1">
-        <label htmlFor="session-hop-limit">Agent hop limit <HelpBubble topic="Agent hop limit">Choose when to confirm another agent-to-agent handoff.</HelpBubble></label>
+        <div className="flex items-center gap-1">
+          <label htmlFor="session-hop-limit" className="text-sm font-medium">Agent hop limit</label>
+          <span className="text-sm tabular-nums text-ink-soft">· {hops} hops</span>
+          <HelpBubble topic="Agent hop limit">Choose when to confirm another agent-to-agent handoff.</HelpBubble>
+        </div>
         <input id="session-hop-limit" type="range" min={minHops} max={maxHops} value={hops} aria-valuetext={`${hops} hops`}
           style={{ "--range-progress": `${100 * (hops - minHops) / (maxHops - minHops)}%` } as CSSProperties}
           className="session-hop-range block w-full" onChange={event => onHopsChange(event.currentTarget.valueAsNumber)} />
+        <div className="flex justify-between text-xs tabular-nums text-ink-muted" aria-hidden="true">
+          <span>{minHops}</span><span>{maxHops}</span>
+        </div>
       </div>
       {session.isolation_mode === "worktree_per_member" && <SessionGitSettings key={session.id} session={session} project={project} />}
     </AdvancedSettings>
@@ -68,7 +75,7 @@ export function SessionBehaviorSettings({ session, hops, onHopsChange, advanced 
   return (
     <>
       <section aria-labelledby="turn-behavior-title" className="space-y-2">
-        <h3 id="turn-behavior-title" className="settings-heading">This session</h3>
+        <h3 id="turn-behavior-title" className="settings-heading">Turn behavior</h3>
         <div className="@container divide-y divide-line rounded-lg border border-line bg-panel">
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="flex items-center gap-1">

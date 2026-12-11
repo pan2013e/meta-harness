@@ -21,38 +21,61 @@ fn changed_modules(files: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn fallback_summary(brief: &str, subject: Option<&str>) -> String {
-    let brief = brief
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default()
-        .trim();
-    let subject = subject
-        .map(str::trim)
-        .filter(|subject| !subject.is_empty() && *subject != brief);
-    let mut summary = String::new();
-    for part in [Some(brief), subject].into_iter().flatten() {
-        for sentence in part
-            .split_inclusive(['.', '!', '?'])
-            .map(str::trim)
-            .filter(|sentence| !sentence.is_empty())
+/// Strip generated routing context from the description stored with the work.
+pub(super) fn task_description(brief: &str) -> &str {
+    let mut body = brief.trim_start();
+    loop {
+        let (line, rest) = body.split_once('\n').unwrap_or((body, ""));
+        let line = line.trim();
+        let handoff = line
+            .strip_prefix("From @")
+            .and_then(|line| line.split_once(" (chat message "))
+            .and_then(|(_, seq)| seq.strip_suffix("):"))
+            .is_some_and(|seq| seq.parse::<i64>().is_ok());
+        if handoff
+            || line == "Handle these queued peer handoffs in order. Address each distinct request."
+            || (line.starts_with("<user_model_preference ") && line.ends_with("/>"))
         {
-            if summary.chars().count() + sentence.chars().count() + 2 > 400 {
-                break;
-            }
-            if !summary.is_empty() {
-                summary.push(' ');
-            }
-            summary.push_str(sentence);
-            if !sentence.ends_with(['.', '!', '?']) {
-                summary.push('.');
-            }
+            body = rest.trim_start();
+        } else {
+            break;
         }
     }
-    if summary.is_empty() {
-        "Completed file changes.".into()
+    body.trim_end()
+}
+
+fn summary_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| {
+        !line.is_empty()
+            && !line.starts_with(['#', '>', '<', '`'])
+            && !["done", "done.", "completed", "completed.", "turn updates"]
+                .iter()
+                .any(|generic| line.eq_ignore_ascii_case(generic))
+    })
+}
+
+fn fallback_summary(brief: &str, reply: &str, subject: Option<&str>) -> String {
+    let subject = subject
+        .map(|subject| {
+            subject
+                .strip_prefix("mh(")
+                .and_then(|subject| subject.split_once("): "))
+                .map_or(subject, |(_, description)| description)
+        })
+        .filter(|subject| *subject != "chore: initialize repository")
+        .and_then(summary_line);
+    let text = summary_line(brief)
+        .or(subject)
+        .or_else(|| summary_line(reply))
+        .map(mh_core::first_sentence)
+        .unwrap_or("Completed file changes.");
+    let end = text.char_indices().nth(399).map(|(index, _)| index);
+    if let Some(end) = end {
+        format!("{}…", text[..end].trim_end())
+    } else if text.ends_with(['.', '!', '?', '…']) {
+        text.to_owned()
     } else {
-        summary
+        format!("{text}.")
     }
 }
 
@@ -83,7 +106,7 @@ impl SwitchEngine {
         }
 
         let modules = changed_modules(touched_files);
-        let fallback = fallback_summary(task_brief, commit_subject.as_deref());
+        let fallback = fallback_summary(task_brief, reply_text, commit_subject.as_deref());
 
         // If this was ConflictResolution, Orchestrator already had `memory_curate_job` in its prompt;
         // ensure a deterministic fallback record lands if `memory_curate_job` was skipped.
@@ -263,16 +286,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fallback_preserves_sentence_boundaries_and_groups_touched_files() {
+    fn fallback_uses_the_first_request_sentence_then_commit_or_outcome() {
+        let brief = task_description(
+            "Handle these queued peer handoffs in order. Address each distinct request.\n\nFrom @claude (chat message 937):\nFix src/main.rs. Verify the scheduler.",
+        );
+        assert_eq!(brief, "Fix src/main.rs. Verify the scheduler.");
+        assert_eq!(task_description("From @claude (chat message 937):"), "");
         assert_eq!(
             fallback_summary(
-                "Review the scheduler. Verify startup.",
-                Some("Fix stale runs")
+                brief,
+                "## Summary\n\nUpdated src/main.rs",
+                Some("mh(codex): Fix src/main.rs.")
             ),
-            "Review the scheduler. Verify startup. Fix stale runs."
+            "Fix src/main.rs."
         );
-        let long = format!("Done. {}.", "Detailed work ".repeat(50));
-        assert_eq!(fallback_summary(&long, None), "Done.");
+        assert_eq!(
+            fallback_summary(brief, "Done.", Some("chore: initialize repository")),
+            "Fix src/main.rs."
+        );
+        assert_eq!(
+            fallback_summary("", "", Some("fix: handle missing sessions")),
+            "fix: handle missing sessions."
+        );
+        assert_eq!(
+            fallback_summary(
+                "",
+                "Updated src/main.rs",
+                Some("chore: initialize repository")
+            ),
+            "Updated src/main.rs."
+        );
+        assert_eq!(
+            fallback_summary(&"é".repeat(420), "", None).chars().count(),
+            400
+        );
+    }
+
+    #[test]
+    fn groups_touched_files_by_module() {
         assert_eq!(
             changed_modules(&[
                 "web/src/App.tsx".into(),

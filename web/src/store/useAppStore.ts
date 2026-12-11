@@ -148,6 +148,14 @@ function clampEditorFontSize(size: number): number {
   return Math.min(MAX_EDITOR_FONT_SIZE, Math.max(MIN_EDITOR_FONT_SIZE, Math.round(size)));
 }
 
+function getInitialMessageSpelling(): boolean {
+  try {
+    return window.localStorage.getItem("mh_check_message_spelling") === "true";
+  } catch {
+    return false;
+  }
+}
+
 function getInitialEditorFontSize(): number {
   try {
     const raw = window.localStorage.getItem("mh_editor_font_size");
@@ -239,6 +247,7 @@ interface AppState {
 
   theme: ThemeId;
   systemDarkTheme: DarkThemeId;
+  checkMessageSpelling: boolean;
   editorFontSize: number;
   editorAutoSave: boolean;
   sidebarCollapsed: boolean;
@@ -330,6 +339,7 @@ interface AppState {
 
   setTheme: (theme: ThemeId) => void;
   setSystemDarkTheme: (darkTheme: DarkThemeId) => void;
+  setCheckMessageSpelling: (enabled: boolean) => void;
   setEditorFontSize: (size: number) => void;
   setEditorAutoSave: (enabled: boolean) => void;
   toggleSidebar: () => void;
@@ -854,6 +864,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
 
     theme: getInitialTheme(),
     systemDarkTheme: getInitialSystemDarkTheme(),
+    checkMessageSpelling: getInitialMessageSpelling(),
     editorFontSize: getInitialEditorFontSize(),
     editorAutoSave: getInitialEditorAutoSave(),
     sidebarCollapsed: false,
@@ -966,6 +977,14 @@ export const createAppStore = () => create<AppState>((set, get) => {
       }
       set({ systemDarkTheme: darkTheme });
       if (get().theme === "system") applyThemeToDom("system", darkTheme);
+    },
+    setCheckMessageSpelling: (enabled) => {
+      try {
+        window.localStorage.setItem("mh_check_message_spelling", String(enabled));
+      } catch {
+        // The preference still applies for this app session.
+      }
+      set({ checkMessageSpelling: enabled });
     },
     setEditorFontSize: (size) => {
       const clamped = clampEditorFontSize(size);

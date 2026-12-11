@@ -168,7 +168,7 @@
   --mh-brand-ink: #4338ca;
   --mh-pos: #047857;
   --mh-pos-soft: rgba(5, 150, 105, 0.10);
-  --mh-warn: #b45309;
+  --mh-warn: #92400e;
   --mh-warn-soft: rgba(217, 119, 6, 0.12);
   --mh-neg: #b91c1c;
   --mh-neg-soft: rgba(220, 38, 38, 0.10);
@@ -455,7 +455,6 @@ details[open] > summary .details-chevron {
       env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   :where(button, select, summary, [role="button"]) { touch-action: manipulation; }
-  .workspace-header { position: relative; z-index: 10; }
   .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 36px; }
   .workspace-header > div > button, .workspace-header > div > div > button { min-width: 36px; justify-content: center; }
   .workspace-header nav { touch-action: pan-x; }
@@ -519,6 +518,13 @@ details[open] > summary .details-chevron {
   .composer-toolbar [class*="bottom-full"] {
     max-height: min(calc(var(--workspace-height, 100dvh) * .48), 360px); overflow-y: auto; overscroll-behavior: contain; font-size: 13px;
   }
+}
+
+@media (pointer: coarse) and (max-width: 639px) {
+  .workspace-header { height: 54px; }
+  .workspace-header button:not([data-header-menu] button), .workspace-header a { min-height: 44px; min-width: 44px; }
+  .workspace-header > div > button, .workspace-header > div > div > button,
+  .workspace-header [data-header-menu] button { min-height: 44px; min-width: 44px; }
 }
 
 @media (min-width: 640px) {
@@ -625,6 +631,17 @@ body { margin: 0; }
   }
 }
 @media (max-width: 639px) {
+  .mh-modal[data-presentation="mobile-full-height"]:modal {
+    inset: var(--dialog-viewport-top) 0 auto;
+    width: 100%;
+    height: var(--dialog-viewport-height);
+    max-width: none;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
   :root[data-platform="ios"] .mh-modal[data-presentation="ios-sheet"]:modal,
   .mh-modal:is([data-presentation="mobile-sheet"], [data-presentation="responsive-panel"]):modal {
     --dialog-radius: var(--corner-sheet);

@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { AdvancedSettings } from "../common/AdvancedSettings";
 import { Button } from "../common/Button";
 import { EmptyState } from "../common/EmptyState";
@@ -90,7 +91,7 @@ export function GlobalPersonas() {
 
   return (
     <section aria-labelledby={headingId} className="space-y-4 text-xs">
-      <header className="settings-card flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
+      <header className="flex items-center justify-between gap-2 border-b border-line pb-3 sm:gap-3">
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-1"><h2 id={headingId} className="whitespace-nowrap text-base font-semibold leading-tight tracking-tight text-ink">
             Personas
@@ -98,13 +99,9 @@ export function GlobalPersonas() {
           <HelpBubble topic="Global personas">
             New sessions include personas whose harnesses are available. You can also add a global persona to the current session.
           </HelpBubble></div>
-          <p className="text-xs text-ink-muted">Reuse persona templates across sessions.</p>
         </div>
-        <Button variant="primary" icon={Plus} aria-label="New global persona"
-          disabled={saving || !adapterIds.length} onClick={startCreating}>
-          <span className="sm:hidden">New</span>
-          <span className="hidden sm:inline">New global persona</span>
-        </Button>
+        {globalPersonas.length > 0 && <Button icon={Plus}
+          disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>}
       </header>
       {editor && (
         <form className="settings-card space-y-3"
@@ -112,7 +109,7 @@ export function GlobalPersonas() {
           <div className="grid gap-2.5 sm:grid-cols-3">
             <label className="block space-y-1">
               <span className="block text-xs font-medium text-ink-soft">Handle</span>
-              <input className="mh-input font-mono" placeholder="@reviewer" required maxLength={49}
+              <input {...technicalInput} className="mh-input font-mono" placeholder="@reviewer" required maxLength={49}
                 value={editor.persona.handle} disabled={!editor.creating || saving}
                 onChange={(event) => updateEditor({ handle: event.target.value })} />
             </label>
@@ -202,7 +199,8 @@ export function GlobalPersonas() {
           </article>
         );
       })}
-      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No global personas yet" hint="Create a persona to reuse its settings across chats." />}
+      {!globalPersonas.length && !editor && <EmptyState icon={UserRound} title="No personas yet" hint="Create a persona to reuse its settings across chats."
+        action={<Button variant="primary" icon={Plus} disabled={saving || !adapterIds.length} onClick={startCreating}>New persona</Button>} />}
     </section>
   );
 }

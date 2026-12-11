@@ -1,6 +1,10 @@
+use chrono::{DateTime, TimeDelta, Utc};
 use mh_core::{
     ChatMessage, MessageKind, SenderKind, Session, WsEvent,
-    job_schedule::{ScheduleDescriptor, ScheduledJob, ScheduledJobSettings, ScheduledJobTarget},
+    job_schedule::{
+        JobScheduleError, ScheduleDescriptor, ScheduledJob, ScheduledJobSettings,
+        ScheduledJobTarget,
+    },
 };
 use mh_store::NewMessageParams;
 use serde::{Deserialize, Serialize};
@@ -22,7 +26,7 @@ pub(crate) fn tools() -> Vec<Value> {
     [
         ("job_list", "List this project's jobs and upcoming run times.", &[][..]),
         ("job_get", "Read a job and its recent runs.", &["job_id"][..]),
-        ("job_create", "Propose a scheduled job. The owner must enable it.", &["settings"][..]),
+        ("job_create", "Schedule persistent work. Use a one-off job for delayed follow-ups because harness timers and background sleeps can stop when ACP hibernates. Only a one-off follow-up for yourself in this chat within 24 hours can skip owner approval.", &["settings"][..]),
         ("job_update", "Update a job with its observed updated_at. Settings changes require owner approval.", &["job_id", "expected_updated_at", "patch"][..]),
         ("job_delete", "Delete a job in the current project when it has no active or unreviewed run.", &["job_id"][..]),
         ("job_run_now", "Ask the owner to approve an immediate unattended run.", &["job_id"][..]),
@@ -33,7 +37,7 @@ pub(crate) fn tools() -> Vec<Value> {
         let mut props = serde_json::Map::new();
         for key in required {
             let schema = match *key {
-                "settings" => json!({"type":"object","description":"Supply title, instruction, and schedule. The orchestrator is the default target. For a simple schedule use frequency, time, time_zone, optional days and day_of_month."}),
+                "settings" => json!({"type":"object","description":"Supply title, instruction, and schedule. For a follow-up in this chat use target: {kind: self} and schedule: \"in 20 minutes\" or {frequency: once, run_at: <RFC3339 timestamp>, time_zone: <IANA zone>}. For a recurring job use frequency, time, time_zone, and optional days and day_of_month. The default target is the orchestrator in a separate job chat."}),
                 "patch" => json!({"type":"object","description":"Only the scheduled-job settings to change."}),
                 "expected_updated_at" => json!({"type":"integer"}),
                 _ => json!({"type":"string"}),
@@ -103,13 +107,37 @@ fn job_view(job: &ScheduledJob) -> Value {
     json!({"job": job, "schedule": schedule_view(&job.settings)})
 }
 
-fn settings_from_value(mut value: Value) -> Result<ScheduledJobSettings, SwitchError> {
-    if let Some(schedule) = value.get_mut("schedule")
-        && schedule.get("frequency").is_some()
-    {
-        let descriptor: ScheduleDescriptor =
-            serde_json::from_value(schedule.clone()).map_err(invalid)?;
-        *schedule = json!({"time_zone": descriptor.time_zone, "descriptor": descriptor});
+fn settings_from_value(
+    mut value: Value,
+    now: DateTime<Utc>,
+    relative_time_zone: impl FnOnce() -> Result<Option<String>, mh_store::StoreError>,
+) -> Result<ScheduledJobSettings, SwitchError> {
+    if let Some(schedule) = value.get_mut("schedule") {
+        if let Some(delay) = schedule.as_str() {
+            let run_at = delay
+                .trim()
+                .strip_prefix("in ")
+                .and_then(|text| {
+                    text.strip_suffix(" minutes")
+                        .or_else(|| text.strip_suffix(" minute"))
+                })
+                .and_then(|text| text.parse::<i64>().ok())
+                .filter(|&minutes| minutes > 0)
+                .and_then(TimeDelta::try_minutes)
+                .and_then(|delay| {
+                    DateTime::from_timestamp(now.timestamp(), 0)?.checked_add_signed(delay)
+                })
+                .ok_or_else(|| invalid("Use a positive delay such as 'in 20 minutes'."))?;
+            let zone = relative_time_zone()?
+                .filter(|zone| zone.parse::<chrono_tz::Tz>().is_ok())
+                .unwrap_or_else(|| "UTC".into());
+            *schedule = json!({"frequency":"once", "run_at": run_at, "time_zone": zone});
+        }
+        if schedule.get("frequency").is_some() {
+            let descriptor: ScheduleDescriptor =
+                serde_json::from_value(schedule.clone()).map_err(invalid)?;
+            *schedule = json!({"time_zone": descriptor.time_zone, "descriptor": descriptor});
+        }
     }
     if let Some(settings) = value.as_object_mut() {
         settings.entry("enabled").or_insert(json!(false));
@@ -213,10 +241,9 @@ impl SwitchEngine {
             ));
         }
         settings.schedule.normalize().map_err(invalid)?;
-        settings
-            .schedule
-            .next_after(chrono::Utc::now())
-            .map_err(invalid)?;
+        if settings.schedule.run_at().is_none() {
+            settings.schedule.next_after(Utc::now()).map_err(invalid)?;
+        }
         let adapter = match &settings.target {
             ScheduledJobTarget::Orchestrator => None,
             ScheduledJobTarget::MemoryTidy => None,
@@ -229,6 +256,31 @@ impl SwitchEngine {
                     .ok_or_else(|| invalid("Select an existing global persona."))?
                     .adapter_id,
             ),
+            ScheduledJobTarget::FollowUp {
+                session_id,
+                handle,
+                adapter_id,
+                access,
+                ..
+            } => {
+                let chat = self.store.get_session(session_id)?;
+                if chat.project_id.as_deref() != Some(project_id)
+                    || chat.archived_at.is_some()
+                    || chat.side_chat_parent_id.is_some()
+                    || settings.schedule.run_at().is_none()
+                    || settings.fetch_and_fast_forward
+                    || settings.draft_pull_request
+                    || self.store.get_member(session_id, handle)?.adapter_id != *adapter_id
+                {
+                    return Err(invalid(
+                        "A chat follow-up needs one run time and an active member of that chat.",
+                    ));
+                }
+                for scope in access {
+                    scope.clone().validate().map_err(invalid)?;
+                }
+                Some(adapter_id.clone())
+            }
         };
         if let Some(adapter) = adapter
             && self
@@ -298,8 +350,8 @@ impl SwitchEngine {
                 Ok(())
             })
             .await?;
-            let run = cancelled.ok_or(SwitchError::Cancelled)?;
-            if let Some(session) = &run.session_id {
+            let (run, follow_up) = cancelled.ok_or(SwitchError::Cancelled)?;
+            if !follow_up && let Some(session) = &run.session_id {
                 self.cancel_all_in_session(session).await;
             }
             return Ok(json!({"run": run, "schedule": schedule_view(&job.settings)}));
@@ -315,14 +367,60 @@ impl SwitchEngine {
             .await?;
             return Ok(json!({"deleted": job.id, "schedule": schedule_view(&job.settings)}));
         }
+        let now = Utc::now();
+        let parse_settings = |value| {
+            settings_from_value(value, now, || {
+                self.store
+                    .chain_client_time_zone(&session.id, &turn.chain_id)
+            })
+        };
         let (work, settings, action, approve_label) = match name {
             "job_create" => {
-                let mut settings = settings_from_value(
-                    args.get("settings")
-                        .cloned()
-                        .ok_or_else(|| invalid("Supply settings."))?,
-                )?;
+                let mut value = args
+                    .get("settings")
+                    .cloned()
+                    .ok_or_else(|| invalid("Supply settings."))?;
+                match value["target"]["kind"].as_str() {
+                    Some("self") => {
+                        let member = self.store.get_member(&session.id, caller)?;
+                        value["target"] = serde_json::to_value(ScheduledJobTarget::FollowUp {
+                            session_id: session.id.clone(),
+                            handle: caller.into(),
+                            adapter_id: member.adapter_id,
+                            access: turn.follow_up_access.clone(),
+                            remaining_hops: None,
+                        })
+                        .map_err(invalid)?;
+                    }
+                    Some("follow_up") => {
+                        return Err(invalid(
+                            "Use target kind 'self' to schedule a follow-up in this chat.",
+                        ));
+                    }
+                    _ => {}
+                }
+                let mut settings = parse_settings(value)?;
                 self.validate_scheduled_job(project, &mut settings).await?;
+                if let Some(run_at) = settings.schedule.run_at() {
+                    if run_at <= now {
+                        return Err(invalid(JobScheduleError::FutureRun));
+                    }
+                    if matches!(settings.target, ScheduledJobTarget::FollowUp { .. })
+                        && run_at - now <= TimeDelta::hours(24)
+                        && let Some(job) = self
+                            .save_automatic_follow_up(
+                                &session.id,
+                                caller,
+                                turn,
+                                project,
+                                settings.clone(),
+                            )
+                            .await?
+                    {
+                        self.scheduled_run_wake.notify_one();
+                        return Ok(json!({"status":"scheduled", "job":job_view(&job)}));
+                    }
+                }
                 settings.enabled = false;
                 (
                     JobAction::Create {
@@ -352,7 +450,14 @@ impl SwitchEngine {
                 for (name, value) in patch {
                     combined[name] = value.clone();
                 }
-                let mut settings = settings_from_value(combined)?;
+                let mut settings = parse_settings(combined)?;
+                if matches!(settings.target, ScheduledJobTarget::FollowUp { .. })
+                    && settings.target != job.settings.target
+                {
+                    return Err(invalid(
+                        "Create a follow-up with target kind 'self' to bind it to this chat.",
+                    ));
+                }
                 self.validate_scheduled_job(project, &mut settings).await?;
                 if patch.keys().all(|key| key == "title") {
                     let mut saved = None;
@@ -368,6 +473,13 @@ impl SwitchEngine {
                     })
                     .await?;
                     return Ok(job_view(&saved.ok_or(SwitchError::Cancelled)?));
+                }
+                if settings
+                    .schedule
+                    .run_at()
+                    .is_some_and(|run_at| run_at <= now)
+                {
+                    return Err(invalid(JobScheduleError::FutureRun));
                 }
                 settings.enabled = false;
                 (
@@ -387,6 +499,11 @@ impl SwitchEngine {
                     .get_scheduled_job(project, field(&args, "job_id")?)?;
                 let mut settings = job.settings;
                 self.validate_scheduled_job(project, &mut settings).await?;
+                if settings.schedule.run_at().is_some() {
+                    return Err(invalid(
+                        "Edit the date and time to reschedule a one-off job.",
+                    ));
+                }
                 (
                     JobAction::Run {
                         id: job.id,
@@ -408,6 +525,9 @@ impl SwitchEngine {
             ScheduledJobTarget::MemoryTidy => "Project Memory".into(),
             ScheduledJobTarget::Adapter { adapter_id } => adapter_id.clone(),
             ScheduledJobTarget::Persona { handle } => format!("@{handle}"),
+            ScheduledJobTarget::FollowUp { handle, .. } => {
+                format!("@{handle} in the originating chat")
+            }
         };
         let next_runs = preview
             .next_runs
@@ -416,7 +536,11 @@ impl SwitchEngine {
             .collect::<Result<Vec<_>, _>>()
             .map_err(invalid)?
             .join(" · ");
-        let mut permissions = "Unattended. Approval requests pause the run.".to_owned();
+        let mut permissions = if matches!(settings.target, ScheduledJobTarget::FollowUp { .. }) {
+            "Uses the chat’s current approval mode.".to_owned()
+        } else {
+            "Unattended. Approval requests pause the run.".to_owned()
+        };
         if settings.fetch_and_fast_forward {
             permissions.push_str(" Fetch and fast-forward the base before running.");
         }
@@ -435,7 +559,7 @@ impl SwitchEngine {
             summary: vec![
                 json!({"label":"What", "value":settings.instruction}),
                 json!({"label":"Schedule", "value":format!("{} · {}", preview.description, settings.schedule.time_zone)}),
-                json!({"label":"Next runs", "value":next_runs}),
+                json!({"label":if settings.schedule.run_at().is_some() { "Next run" } else { "Next runs" }, "value":next_runs}),
                 json!({"label":"Runs as", "value":target}),
                 json!({"label":"Permissions", "value":permissions}),
             ],

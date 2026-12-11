@@ -38,12 +38,33 @@ test("opens Markdown link actions and previews attached images", async ({ page, 
   await opener.click();
   const viewer = page.getByRole("dialog", { name: "Image viewer" });
   await expect(viewer).toBeVisible();
+  if (hasTouch) {
+    await page.setViewportSize({ width: 393, height: 839 });
+    const close = viewer.getByRole("button", { name: "Close image viewer" });
+    const toolbar = viewer.getByRole("toolbar", { name: "Image controls" });
+    const zoom = toolbar.getByRole("button", { name: "Zoom out" });
+    const open = toolbar.getByRole("button", { name: "Open image in new tab" });
+    await expect.poll(async () => {
+      const [closeBox, zoomBox, openBox] = await Promise.all([
+        close.boundingBox(), zoom.boundingBox(), open.boundingBox(),
+      ]);
+      return !!closeBox && !!zoomBox && !!openBox &&
+        closeBox.width >= 44 && closeBox.height >= 44 &&
+        closeBox.y + closeBox.height <= zoomBox.y &&
+        Math.abs(zoomBox.y - openBox.y) <= 1;
+    }).toBe(true);
+  }
   await expect(viewer.getByText("1 / 2", { exact: true })).toBeVisible();
   await viewer.getByRole("button", { name: "Zoom in" }).click();
-  await expect(viewer.getByRole("button", { name: "Actual size" })).not.toHaveText("100%");
+  await expect(viewer.getByRole("button", { name: /^\d+%$/ })).not.toHaveText("100%");
   await viewer.getByRole("button", { name: "Next image" }).click();
   await expect(viewer.getByText("2 / 2", { exact: true })).toBeVisible();
-  await expect(viewer.getByRole("link", { name: "Download image" })).toHaveAttribute("download", "second.png");
+  const download = viewer.getByRole("button", { name: "Download image" });
+  await expect(download).toBeVisible();
+  if (!hasTouch) {
+    const [file] = await Promise.all([page.waitForEvent("download"), download.click()]);
+    expect(file.suggestedFilename()).toBe("second.png");
+  }
   await page.keyboard.press("ArrowLeft");
   await expect(viewer.getByText("1 / 2", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");

@@ -120,7 +120,7 @@ function readTurnOutcome(message: ChatMessage) {
   return { title: titles[reason] ?? fallbackTitle, message: detail ? content : undefined, detail: detail ?? content };
 }
 
-const messageActionClass = "inline-flex size-7 items-center justify-center hover:bg-hover hover:text-ink";
+const messageActionClass = "inline-flex size-7 items-center justify-center hover:bg-hover hover:text-ink pointer-coarse:min-h-11 pointer-coarse:min-w-11";
 
 export const MessageRow = memo(function MessageRow({ message, consultReplies, onQuote, legacySkills, showTimeline = true, onViewSourceTurn, onReply, onForkPoint }: Props) {
   const chatStore = useChatStoreApi();
@@ -155,6 +155,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
     ]);
   };
   const handleTextMenu = (event: React.MouseEvent<HTMLDivElement>, source: ChatMessage = message) => {
+    // Keep native selection and its editing controls on touch screens.
+    if (("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
+      || window.matchMedia?.("(pointer: coarse)").matches) return;
     const selection = selectionRangeWithin(event.currentTarget);
     if (!selection || selection.collapsed) return;
     const text = event.currentTarget.ownerDocument.getSelection()?.toString() ?? "";
@@ -164,7 +167,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   };
   const messageMenuButton = message.content.trim() && (
     <span className="pointer-fine:hidden">
-      <IconButton size="sm" icon={MoreHorizontal} label="Message options" aria-haspopup="menu"
+      <IconButton size="sm" icon={MoreHorizontal} label="Message options" aria-haspopup="menu" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         onClick={(event) => openContentMenu(contextMenuLocation(event, event.currentTarget))} />
     </span>
   );
@@ -410,7 +413,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
         className="group mx-auto flex max-w-[50rem] justify-end px-4 py-2.5 sm:px-6"
       >
         <div className="min-w-0 max-w-[88%] sm:max-w-[78%]">
-          <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}
+          <div onContextMenu={handleTextMenu}
             className="rounded-message border border-brand/25 bg-brand-soft/85 px-3 py-2">
             {message.content.trim() && <MarkdownBlock content={message.content} sessionId={message.session_id} />}
             {attachments.length > 0 && <div className="flex flex-wrap gap-1 py-1">
@@ -427,7 +430,7 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
                 ))}
               </div>
             )}
-          </LongPressArea>
+          </div>
           <div className="mt-1 flex items-center justify-end gap-1 px-0.5 text-xs text-ink-muted">
             {message.content.trim() && <div className="flex items-center gap-1 transition-opacity md:pointer-fine:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
               <Button variant="plain" type="button" className={messageActionClass} onClick={copyMessage}
@@ -451,7 +454,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   return (
     <article aria-label={`Message from @${message.sender_id}`} className="mx-auto max-w-[50rem] px-4 py-3.5 sm:px-6">
       <div className="flex items-start gap-3">
-        <HarnessAvatar handle={message.sender_id} accentColor={accent} size="sm" />
+        <LongPressArea className="shrink-0" onHold={openContentMenu}>
+          <HarnessAvatar handle={message.sender_id} accentColor={accent} size="sm" />
+        </LongPressArea>
 
         <div className="flex-1 min-w-0 space-y-2">
           <div className="flex items-center gap-2">
@@ -507,12 +512,12 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
           )}
 
           {!outcome && message.content.trim() && (
-            <LongPressArea onHold={openContentMenu} onContextMenu={handleTextMenu}>
+            <div onContextMenu={handleTextMenu}>
               <MarkdownBlock content={message.content} sessionId={message.session_id} />
-            </LongPressArea>
+            </div>
           )}
-          {(finalResponse || (!outcome && messageMenuButton)) && (
-            <div role="group" aria-label="Response actions" className={`flex items-center gap-1 text-ink-muted ${finalResponse ? "" : "pointer-fine:hidden"}`}>
+          {finalResponse && (
+            <div role="group" aria-label="Response actions" className="flex items-center gap-1 text-ink-muted">
               <Button variant="plain" type="button" aria-label="Copy message as Markdown" tooltip="Copy Markdown"
                 className={messageActionClass}
                 onClick={copyMessage}>
@@ -592,9 +597,9 @@ export function PermissionInlineCard({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 font-semibold text-neg">
             <ShieldAlert className="w-4 h-4" />
-            <span>Permission Required (@{prompt.member_handle})</span>
+            <span>Permission required · @{prompt.member_handle}</span>
           </div>
-          <span className="text-2xs font-mono px-2 py-0.5 rounded-sm bg-panel border border-line text-ink-muted">
+          <span className="text-2xs px-2 py-0.5 rounded-detail bg-panel border border-line text-ink-muted">
             {prompt.tool_kind}
           </span>
         </div>

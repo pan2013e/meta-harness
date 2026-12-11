@@ -1,15 +1,14 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
+import { clickWorkspaceAction, fixtureGit, openWorkspace, test } from "./fixtures";
 
 test("accounts for and cleans only ignored outputs in the selected worktree", async ({ page, request, server, workspace, hasTouch }) => {
   const endpoint = "/api/sessions/" + workspace.sessionId;
   const { session } = await (await request.get(endpoint)).json() as { session: { integration_wt_path: string } };
   const checkout = session.integration_wt_path;
   writeFileSync(join(checkout, ".gitignore"), "/target/\n");
-  execFileSync("git", ["-c", "core.autocrlf=false", "add", ".gitignore"], { cwd: checkout });
+  fixtureGit(checkout, "add", ".gitignore");
   mkdirSync(join(checkout, "target"));
   writeFileSync(join(checkout, "target", "artifact.bin"), "fixture");
   writeFileSync(join(checkout, "draft.txt"), "keep draft");
@@ -23,6 +22,7 @@ test("accounts for and cleans only ignored outputs in the selected worktree", as
   await settings.getByRole("button", { name: "Storage & data" }).click();
   const output = settings.getByRole("region", { name: "Build outputs" });
   await expect(output.getByText("Build outputs · 7 B in 1 worktree")).toBeVisible();
+  await expect(settings.getByText(/Shared dependency caches/)).toHaveCount(0);
   await output.getByRole("button", { name: "Build outputs by worktree" }).click();
   await expect(output.getByText("target · 7 B")).toBeVisible();
   await output.getByRole("button", { name: "Clean worktree" }).click();

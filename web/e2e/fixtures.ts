@@ -1,9 +1,10 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { fixtureEnvironment } from "../../scripts/fixture-environment.ts";
 
 type FixtureServer = { url: string; projectPath: string };
 type Workspace = { sessionId: string; title: string };
@@ -18,7 +19,7 @@ export const test = base.extend<{ server: FixtureServer; workspace: Workspace }>
     const child = spawn(executable, ["browser-server"], {
       windowsHide: true,
       detached: process.platform !== "win32",
-      env: { ...process.env, MH_TEST_CONVERSATION_FIXTURES: "1" },
+      env: fixtureEnvironment({ MH_TEST_CONVERSATION_FIXTURES: "1" }),
     });
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const failure = new Promise<never>((_, reject) => child.once("error", reject));
@@ -92,7 +93,7 @@ export async function sendChatMessage(chat: Page | Locator, text: string, touch:
   await expect(composer).toHaveText("");
 }
 
-export async function clickWorkspaceAction(page: Page, name: string, touch: boolean | undefined) {
+export async function clickWorkspaceAction(page: Page, name: string | RegExp, touch: boolean | undefined) {
   const isCompact = (page.viewportSize()?.width ?? 1280) < 640;
   if (!isCompact) {
     const inline = page.getByRole("button", { name, exact: true });
@@ -107,4 +108,10 @@ export async function clickWorkspaceAction(page: Page, name: string, touch: bool
   const item = menu.getByRole("button", { name, exact: true });
   if (touch) await item.tap();
   else await item.click();
+}
+
+export function fixtureGit(cwd: string, ...args: string[]) {
+  return execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@local", "-c", "core.autocrlf=false", ...args], {
+    cwd, env: fixtureEnvironment(), encoding: "utf8", windowsHide: true,
+  });
 }

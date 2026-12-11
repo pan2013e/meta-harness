@@ -82,6 +82,8 @@ function formatBytes(bytes: number): string {
 }
 
 export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => void; onOpenShortcuts?: () => void }) {
+  const checkMessageSpelling = useAppStore((state) => state.checkMessageSpelling);
+  const setCheckMessageSpelling = useAppStore((state) => state.setCheckMessageSpelling);
   const remote = useAppStore((state) => state.remoteAccess);
   const [conversationHarness, setConversationHarness] = useState<string | null>(null);
   const section = useAppStore((state) => state.settingsSection);
@@ -383,13 +385,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
   };
 
   return (
-    <ModalDialog presentation="ios-sheet" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.84),700px)] sm:h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
+    <ModalDialog presentation="mobile-full-height" label="Settings" initialFocus={heading} className="h-[min(calc(var(--workspace-height,100dvh)*0.88),920px)] max-w-4xl border border-line-strong bg-panel text-ink shadow-2xl overflow-hidden" onClose={closeSettings}>
       <div className="flex h-full flex-col">
         {/* Top Title Strip */}
         <div className="flex items-center justify-between gap-4 border-b border-line px-5 py-3 sm:px-6 shrink-0 bg-elevated/40">
           <div className="flex min-w-0 items-center gap-2">
             {mobileDetail && <div className="sm:hidden">
-              <IconButton icon={ArrowLeft} label="Back to Settings sections" onClick={() => {
+              <IconButton icon={ArrowLeft} label="Back to Settings sections" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={() => {
                 setMobileDetail(false);
                 requestAnimationFrame(() => sectionNav.current
                   ?.querySelector<HTMLElement>(`[data-settings-section="${section}"]`)?.focus({ preventScroll: true }));
@@ -401,7 +403,7 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
             </h1>
             {mobileDetail && <h2 className="truncate text-lg font-semibold leading-tight text-ink sm:hidden">{settingsSectionLabel(section)}</h2>}
           </div>
-          <IconButton label="Close settings" icon={X} onClick={closeSettings} />
+          <IconButton label="Close settings" icon={X} className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={closeSettings} />
         </div>
 
         {/* 2-Column Body */}
@@ -527,8 +529,8 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       </div>
                     </div>
 
-                    {storageSummary.shared_dependency_cache_bytes !== undefined && <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>Shared dependency caches · {formatBytes(storageSummary.shared_dependency_cache_bytes)}</span>
+                    {storageSummary.shared_dependency_cache_max_gib != null && <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>Shared dependency caches · {formatBytes(storageSummary.shared_dependency_cache_bytes ?? 0)}</span>
                       <Button size="sm" disabled={!storageSummary.shared_dependency_cache_bytes} onClick={async () => {
                         if (await confirm({ title: "Clean shared dependency caches?", body: `Clear ${formatBytes(storageSummary.shared_dependency_cache_bytes ?? 0)} from the shared cache. The next build will download packages again.`, confirmLabel: "Clean dependency caches", tone: "default" })) {
                           try { await api.cleanDependencyCaches(); void loadStorage(); } catch (error) { reportInAppError(error); }
@@ -732,6 +734,13 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                 darkThemeOptions.find((choice) => choice.id === systemDarkTheme) ?? darkThemeOptions[0];
               return (
               <div className="space-y-4">
+                <section className="settings-card space-y-2">
+                  <h3 className="settings-heading">Composer</h3>
+                  <SettingRow htmlFor="check-message-spelling" label="Check spelling in messages">
+                    <Switch id="check-message-spelling" checked={checkMessageSpelling}
+                      className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onChange={setCheckMessageSpelling} />
+                  </SettingRow>
+                </section>
                 <div className="settings-card space-y-3">
                   <h2 className="settings-heading">
                     Color theme
@@ -858,7 +867,9 @@ export function SettingsDialog({ onClose, onOpenShortcuts }: { onClose: () => vo
                       Applies immediately to the Monaco file editor and diff viewer.
                     </p>
                     <pre
+                      role="region"
                       aria-label="Editor font size preview"
+                      tabIndex={0}
                       className="overflow-x-auto rounded-md border border-line bg-inset px-3 py-2 font-mono leading-relaxed text-ink-soft"
                       style={{ fontSize: `${editorFontSize}px` }}
                     >

@@ -2,6 +2,7 @@ mod consult;
 mod ephemeral;
 mod memory_curation;
 mod plans;
+mod scheduled_follow_ups;
 pub use plans::PlanControl;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -84,6 +85,7 @@ struct PromptAccounting {
 pub enum TurnPurpose {
     Normal,
     AgentDispatch,
+    ScheduledFollowUp,
     SketchboardPlan,
     OrchestratorTriage,
     ExecutorConflictResolution(ConflictResolution),
@@ -109,6 +111,13 @@ enum TurnContext {
     PlanTask(watch::Sender<u64>, String),
     PeerHandoff(Arc<ChatMessage>),
     UserMessage(String),
+    ScheduledFollowUp {
+        cancellation: watch::Sender<u64>,
+        message_id: String,
+        run_id: String,
+        adapter_id: String,
+        inherited_access: Vec<mh_core::AccessScopeSpec>,
+    },
     Resume {
         chain: String,
         inherited_access: Vec<mh_core::AccessScopeSpec>,
@@ -125,6 +134,9 @@ impl TurnContext {
     fn inherited_access(&self) -> &[mh_core::AccessScopeSpec] {
         match self {
             Self::Resume {
+                inherited_access, ..
+            }
+            | Self::ScheduledFollowUp {
                 inherited_access, ..
             }
             | Self::Failover(inherited_access) => inherited_access,
@@ -197,6 +209,7 @@ fn turn_instructions(
     let source = match purpose {
         TurnPurpose::Normal | TurnPurpose::OrchestratorTriage => "the user".to_owned(),
         TurnPurpose::AgentDispatch => "another agent in this session".to_owned(),
+        TurnPurpose::ScheduledFollowUp => "a scheduled follow-up in this chat".to_owned(),
         TurnPurpose::SketchboardPlan => "an owner-confirmed Sketchboard plan".to_owned(),
         TurnPurpose::PeerConsult { caller, .. } => format!("another agent (@{caller})"),
         TurnPurpose::ConflictResolution(_)
@@ -588,9 +601,6 @@ impl SessionRuntime {
         for handle in member_handles {
             registry.entry(handle.to_owned()).or_default();
         }
-        let integration = Arc::clone(&self.integration_checkout)
-            .try_write_owned()
-            .map_err(|_| CheckoutCleanupBlocker::Integration)?;
         let members = registry
             .iter()
             .map(|(handle, lock)| {
@@ -602,11 +612,28 @@ impl SessionRuntime {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let integration = Arc::clone(&self.integration_checkout)
+            .try_write_owned()
+            .map_err(|_| CheckoutCleanupBlocker::Integration)?;
         Ok(CheckoutCleanupGuard {
             _integration: integration,
             _members: members,
             _registry: registry,
         })
+    }
+
+    /// Reserve an idle workspace without interrupting or waiting for a turn.
+    pub fn try_reserve_idle_checkouts<'a>(
+        &self,
+        member_handles: impl IntoIterator<Item = &'a str>,
+    ) -> Result<CheckoutCleanupGuard<'_>, String> {
+        self.try_checkout_cleanup_guard(member_handles)
+            .map_err(|blocker| match blocker {
+                CheckoutCleanupBlocker::Member { handle, .. } => {
+                    format!("Wait for @{handle} to finish.")
+                }
+                _ => "Wait for the workspace to become idle.".into(),
+            })
     }
 
     /// Archive and delete hold the lifecycle lock and have canceled the
@@ -727,6 +754,7 @@ impl SessionRuntime {
 pub(crate) struct ActiveMemberTurn {
     pub(crate) turn_id: String,
     pub(crate) chain_id: String,
+    pub(crate) follow_up_access: Vec<mh_core::AccessScopeSpec>,
     cancel_epoch: u64,
     github_generation: Option<u64>,
     cancellation: watch::Receiver<u64>,
@@ -1342,12 +1370,23 @@ impl SwitchEngine {
         turn: &ActiveMemberTurn,
         record: impl FnOnce() -> Result<(), SwitchError>,
     ) -> Result<(), SwitchError> {
+        self.with_active_mcp_chain(session_id, caller, turn, |_| record())
+            .await
+    }
+
+    async fn with_active_mcp_chain(
+        &self,
+        session_id: &str,
+        caller: &str,
+        turn: &ActiveMemberTurn,
+        record: impl FnOnce(Option<&mut ChainState>) -> Result<(), SwitchError>,
+    ) -> Result<(), SwitchError> {
         let rt = self
             .get_runtime(session_id)
             .await
             .ok_or(SwitchError::Cancelled)?;
         let epoch = rt.cancel_epoch.read().await;
-        let chains = rt.chains.lock().await;
+        let mut chains = rt.chains.lock().await;
         let active = rt
             .active_turn_tokens
             .read()
@@ -1361,7 +1400,7 @@ impl SwitchEngine {
                 .get(caller)
                 .is_some_and(|active| active.turn_id == turn.turn_id)
         {
-            record()?;
+            record(chains.get_mut(&turn.chain_id))?;
         }
         Ok(())
     }
@@ -3143,9 +3182,11 @@ impl SwitchEngine {
                 TurnContext::PlanTask(signal, _) => (Some(signal), None),
                 _ => (None, None),
             };
-            let mut cancellation = consult_cancellation
-                .unwrap_or(&rt.cancel_signal)
-                .subscribe();
+            let queued_cancellation = match &context {
+                TurnContext::ScheduledFollowUp { cancellation, .. } => Some(cancellation),
+                _ => consult_cancellation,
+            };
+            let mut cancellation = queued_cancellation.unwrap_or(&rt.cancel_signal).subscribe();
             if *cancellation.borrow_and_update() != epoch_at_start {
                 return Err(SwitchError::Cancelled);
             }
@@ -3302,6 +3343,14 @@ impl SwitchEngine {
             {
                 return Err(SwitchError::Cancelled);
             }
+            if let TurnContext::ScheduledFollowUp {
+                run_id, adapter_id, ..
+            } = &context
+                && (member.adapter_id != *adapter_id
+                    || !self.store.scheduled_run_is_running(run_id)?)
+            {
+                return Err(SwitchError::Cancelled);
+            }
 
             let handoffs = if let TurnContext::PeerHandoff(trigger) = &context {
                 let chains = rt.chains.lock().await;
@@ -3382,7 +3431,7 @@ impl SwitchEngine {
                 if *epoch != epoch_at_start {
                     return Err(SwitchError::Cancelled);
                 }
-                let (signal, receiver) = if let Some(signal) = consult_cancellation {
+                let (signal, receiver) = if let Some(signal) = queued_cancellation {
                     if cancellation.has_changed().unwrap_or(true) {
                         return Err(SwitchError::Cancelled);
                     }
@@ -4012,7 +4061,9 @@ impl SwitchEngine {
             )
             .await;
 
-            if let TurnContext::UserMessage(message_id) = &context {
+            if let TurnContext::UserMessage(message_id)
+            | TurnContext::ScheduledFollowUp { message_id, .. } = &context
+            {
                 // The brief already carries this message. Keep its sequence in the cursor.
                 unseen.retain(|message| &message.id != message_id);
             }
@@ -4076,6 +4127,7 @@ impl SwitchEngine {
             let mut turn = ActiveMemberTurn {
                 turn_id: turn_id.clone(),
                 chain_id: chain_id.to_owned(),
+                follow_up_access: carry_access(&carried_access, &task.access),
                 cancel_epoch: epoch_at_start,
                 github_generation: spawn_spec
                     .fs_isolation
@@ -4340,7 +4392,10 @@ impl SwitchEngine {
                             return Err(AcpError::Git("The harness left a merge unfinished in the private checkout. Resume the turn to finish it.".into()));
                         }
                         if !preserve_workspace {
-                            sealed.checkpoint_if_dirty(&member.handle, &task.task_brief).await?;
+                            sealed.checkpoint_if_dirty(
+                                &member.handle,
+                                memory_curation::task_description(&task.task_brief),
+                            ).await?;
                             if access.has_restrictions() {
                                 let baseline = protected_baseline.as_ref().ok_or_else(|| {
                                     AcpError::Git("The private checkout's original write-scope baseline is unavailable.".into())
@@ -4495,11 +4550,12 @@ impl SwitchEngine {
                             work_branch.as_deref(),
                             chain_id,
                             &turn_id,
-                            &task.task_brief,
+                            memory_curation::task_description(&task.task_brief),
                             &reply_text,
                             &touched,
                             &purpose,
                             commit_changed,
+                            pre_head_sha.as_deref(),
                             checkout,
                             &turn,
                             access.read_only,
@@ -4687,6 +4743,9 @@ impl SwitchEngine {
             TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
         ) {
             buf.push_str(INTERACTIVE_QUESTIONS);
+            if session.side_chat_parent_id.is_none() && session.project_id.is_some() {
+                buf.push_str("Use job_create for delayed follow-ups in a Git project. Harness timers, background sleeps, and harness cron tasks can stop when an idle ACP process hibernates. A one-off job with target kind 'self' and a schedule such as 'in 20 minutes' wakes you in this chat.\n");
+            }
         }
         let mut accounting = PromptOverhead {
             mechanisms: buf.clone(),
@@ -4817,6 +4876,7 @@ impl SwitchEngine {
         touched_files: &[String],
         purpose: &TurnPurpose,
         committed_in_turn: bool,
+        pre_head_sha: Option<&str>,
         integration_checkout: Option<Arc<IntegrationLease>>,
         turn: &ActiveMemberTurn,
         read_only: bool,
@@ -5135,10 +5195,14 @@ impl SwitchEngine {
         let should_curate = !conflict_triggered
             && (!matches!(purpose, TurnPurpose::OrchestratorTriage) || !already_dispatched);
         if should_curate {
-            let subject = if merged_files.is_empty() {
-                None
+            let subject = if let Some(pre_head) = pre_head_sha
+                && !merged_files.is_empty()
+            {
+                mh_acp::worktree::head_subject_since(work_cwd, pre_head)
+                    .await
+                    .ok()
             } else {
-                mh_acp::worktree::head_subject(work_cwd).await.ok()
+                None
             };
             self.trigger_post_job_memory_curation(
                 session,
@@ -6041,6 +6105,7 @@ mod reclamation_tests {
         let turn = ActiveMemberTurn {
             turn_id: "publisher".into(),
             chain_id: "publishing".into(),
+            follow_up_access: vec![],
             cancel_epoch: 0,
             github_generation: None,
             cancellation,
@@ -6923,6 +6988,7 @@ mod prompt_and_tool_scope_tests {
         let turn_codex = ActiveMemberTurn {
             turn_id: "t_codex".into(),
             chain_id: "c_1".into(),
+            follow_up_access: vec![],
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
             cancellation: cancel_rx,
@@ -6968,6 +7034,7 @@ mod prompt_and_tool_scope_tests {
         let turn_claude = ActiveMemberTurn {
             turn_id: "t_claude".into(),
             chain_id: "c_1".into(),
+            follow_up_access: vec![],
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
             cancellation: cancel_rx2,

@@ -8,6 +8,7 @@ if (process.isMainFrame && window.origin !== "null" && window.location.pathname 
       if (!navigator.userActivation.isActive) return Promise.reject(new Error("Choose Paste to read the clipboard."));
       return ipcRenderer.invoke("meta-harness:read-clipboard", withImages);
     },
+    setSpellCheck: (enabled) => ipcRenderer.invoke("meta-harness:spell-check", enabled),
     copyText: (text) => ipcRenderer.invoke("meta-harness:copy-text", text),
     windowsTitleBar: process.platform === "win32",
     windowsStore: Boolean(process.windowsStore),

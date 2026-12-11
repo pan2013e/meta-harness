@@ -1,6 +1,6 @@
 # Token economics
 
-This guide explains where a Meta-Harness member's input tokens come from and how prompt caching affects their cost. It also shows how to measure both from a harness transcript. A worked example uses a real Claude Code member session. Changes shipped in 2.4.0 are tracked in [issue #74](https://github.com/pan2013e/meta-harness/issues/74).
+This guide explains where a Meta-Harness member's input tokens come from and how prompt caching affects their cost. It also shows how to measure both from a harness transcript. A worked example uses a real Claude Code member session. Changes shipped in 2.4.1 are tracked in [issue #74](https://github.com/pan2013e/meta-harness/issues/74).
 
 ## What a turn sends
 
@@ -11,8 +11,8 @@ Each member turn is a harness request loop: the harness calls its model once per
 | System prompt and built-in tool definitions | Harness | ~11–13k tokens | Rarely; cached across sessions |
 | Harness reminders (environment, skill list, agent list, `CLAUDE.md`, connector notices) | Harness | ~26k tokens across the session, including the compaction summary | At session start, after compaction, and when connectors change |
 | Meta-Harness tool names in the deferred-tool list | Meta-Harness | ~0.4k tokens | When the tool catalog changes |
-| Meta-Harness turn preamble (`<meta_harness_context>`, Sketchboard hint, time zone, question-tool hint, `<available_skills>`, whiteboard summary) | Meta-Harness | ~1.0k tokens per turn | The study included the catalog on every turn. Since 2.4.0, the catalog is sent on first, reset, or changed prompts. |
-| `<group_chat_updates>` digest of unseen chat messages | Meta-Harness | 0.6k–5.4k tokens per turn | Up to 6,000 characters of message bodies per batch. Since 2.4.0, resumed prompts omit the recipient’s own text messages. |
+| Meta-Harness turn preamble (`<meta_harness_context>`, Sketchboard hint, time zone, question-tool hint, `<available_skills>`, whiteboard summary) | Meta-Harness | ~1.0k tokens per turn | The study included the catalog on every turn. Since 2.4.1, the catalog is sent on first, reset, or changed prompts. |
+| `<group_chat_updates>` digest of unseen chat messages | Meta-Harness | 0.6k–5.4k tokens per turn | Up to 6,000 characters of message bodies per batch. Since 2.4.1, resumed prompts omit the recipient’s own text messages. |
 | Meta-Harness tool calls and results (Sketchboard, trajectories, chat) | Member's choice | ~115k tokens per session | When the member uses them |
 | Task work (shell output, file reads and writes, screenshots, replies) | Member's choice | Most of the context | Every step |
 

@@ -716,7 +716,7 @@ export const api = {
   vfsStatus: () => apiFetch<{ status: VfsDriverStatus }>("/api/vfs/status"),
   projectSeedSuggestions: (project: string, signal?: AbortSignal) =>
     apiFetch<string[]>(`/api/projects/${project}/seed-suggestions`, { signal }),
-  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend; keep_idle_sessions_up_to_date?: boolean; cache_settings?: import("../types/api").ProjectCacheSettings }) =>
+  patchProject: (projectId: string, payload: { check_command?: string | null; cow_seed_dirs?: string[]; workspace_backend?: WorkspaceBackend; keep_idle_sessions_up_to_date?: boolean; use_user_git_identity?: boolean; cache_settings?: import("../types/api").ProjectCacheSettings }) =>
     apiFetch<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
       method: "PATCH", body: JSON.stringify(payload),
     }),

@@ -67,6 +67,7 @@ export interface ProjectCacheSettings {
 
 export interface Project {
   keep_idle_sessions_up_to_date?: boolean;
+  use_user_git_identity?: boolean;
   cache_settings?: ProjectCacheSettings;
   in_recents?: boolean;
   id: string;

@@ -22,6 +22,9 @@ pub use profile::{
 };
 pub mod protocol;
 pub mod quota;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod scoped_git;
 pub mod ssh_worktrees;
 pub mod supervisor;
 mod trajectory;

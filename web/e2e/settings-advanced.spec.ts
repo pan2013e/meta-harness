@@ -45,6 +45,28 @@ test("opens a linked Advanced field from the workspace URL", async ({ page, work
   await expect(command).toBeFocused();
 });
 
+test("saves the project Git author preference", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const openProjectDefaults = async () => {
+    await page.evaluate(() => { window.location.hash = "project-check-command"; });
+    const form = page.getByRole("form", { name: "Project defaults" });
+    await expect(form.getByRole("switch", { name: "Use my Git author identity" })).toBeVisible();
+    return form;
+  };
+  const form = await openProjectDefaults();
+  const identity = form.getByRole("switch", { name: "Use my Git author identity" });
+  await expect(identity).not.toBeChecked();
+  await identity.click();
+  const saved = page.waitForResponse(response =>
+    response.request().method() === "PATCH" && /\/api\/projects\/[^/]+$/.test(response.url()) && response.ok());
+  await form.getByRole("button", { name: /Save/i }).click();
+  expect((await (await saved).json()).project.use_user_git_identity).toBe(true);
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await page.reload();
+  const reloaded = await openProjectDefaults();
+  await expect(reloaded.getByRole("switch", { name: "Use my Git author identity" })).toBeChecked();
+});
+
 test("resets advanced session controls without changing project defaults", async ({ page, request, workspace, hasTouch }) => {
   const endpoint = "/api/sessions/" + workspace.sessionId;
   const changed = await request.patch(endpoint, { data: {

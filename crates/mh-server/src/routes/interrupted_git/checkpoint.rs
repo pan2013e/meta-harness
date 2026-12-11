@@ -53,12 +53,17 @@ pub async fn checkpoint(
         engine.supervisor.stop_member_for_git_recovery(&id, member).await
             .map_err(SwitchError::from).map_err(map_switch_err)?;
         let verified = verify_managed_checkout(&repo, &path).await.map_err(SwitchError::from).map_err(map_switch_err)?;
+        let use_user_identity = session.project_id.as_deref()
+            .map(|project| engine.store.get_project(project)).transpose()
+            .map_err(SwitchError::from).map_err(map_switch_err)?
+            .is_some_and(|project| project.use_user_git_identity);
         let checkpoint = prepare_worktree_checkpoint(
             &verified,
             &engine.app_paths.data_dir,
             &format!("turn_checkpoint_{}", uuid::Uuid::new_v4().simple()),
             &expected,
             "Checkpoint workspace changes",
+            Some((member, use_user_identity)),
         ).await.map_err(SwitchError::from).map_err(map_switch_err)?
             .ok_or_else(|| err_resp(StatusCode::CONFLICT, "The checkout changed since this offer. Review its current changes before checkpointing."))?;
         let commit = checkpoint.candidate().to_owned();

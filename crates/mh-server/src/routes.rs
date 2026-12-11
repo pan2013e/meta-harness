@@ -1887,6 +1887,7 @@ pub struct PatchProjectRequest {
     pub cow_seed_dirs: Option<Vec<String>>,
     pub workspace_backend: Option<mh_core::WorkspaceBackendKind>,
     pub keep_idle_sessions_up_to_date: Option<bool>,
+    pub use_user_git_identity: Option<bool>,
     pub cache_settings: Option<mh_core::ProjectCacheSettings>,
 }
 
@@ -1995,6 +1996,7 @@ pub async fn patch_project(
                 workspace_backend: body.workspace_backend,
                 keep_idle_sessions_up_to_date: body.keep_idle_sessions_up_to_date,
                 cache_settings: body.cache_settings,
+                use_user_git_identity: body.use_user_git_identity,
             },
         )
         .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;

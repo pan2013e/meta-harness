@@ -551,3 +551,99 @@ pub(super) async fn private_git(
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn scoped_git_preserves_private_checkout_and_uses_external_repositories() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let checkout = mh_acp::worktree::create_session_integration_worktree(&repo, "scoped")
+        .await
+        .unwrap();
+    let verified = verify_managed_checkout(&repo, &checkout.path)
+        .await
+        .unwrap();
+    let data = root.join("data");
+    let stage = WorkerGitStage::prepare(&verified, &data, "turn_wrapper", None)
+        .await
+        .unwrap();
+    let private = WorkerGitStage::retained_location(&data, "turn_wrapper")
+        .unwrap()
+        .join("private");
+    let run = |args: &[&str]| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_meta-harness"));
+        mh_acp::prepare_isolated_command(&mut command);
+        command
+            .current_dir(&checkout.path)
+            .arg("--mh-scoped-git")
+            .args(args)
+            .env("MH_SCOPED_GIT_WORKTREE", &checkout.path)
+            .env("MH_SCOPED_GIT_PRIVATE", &private)
+            .env("GIT_DIR", &private)
+            .env("GIT_COMMON_DIR", &private)
+            .env("GIT_WORK_TREE", &checkout.path)
+            .env("GIT_INDEX_FILE", private.join("index"))
+            .env("GIT_OBJECT_DIRECTORY", private.join("objects"))
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                verified.common_dir().join("objects"),
+            )
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "test.wrapper")
+            .env("GIT_CONFIG_VALUE_0", "retained");
+        async move {
+            let output = command.output().await.unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        }
+    };
+    let external = root.join("external");
+    let clone = root.join("clone");
+    assert_eq!(
+        run(&["rev-parse", "--absolute-git-dir"]).await,
+        private.to_str().unwrap()
+    );
+    run(&["init", external.to_str().unwrap()]).await;
+    run(&["clone", repo.to_str().unwrap(), clone.to_str().unwrap()]).await;
+    run(&[
+        "-C",
+        external.to_str().unwrap(),
+        "fetch",
+        repo.to_str().unwrap(),
+        "HEAD",
+    ])
+    .await;
+    assert_eq!(
+        run(&[
+            "-C",
+            external.to_str().unwrap(),
+            "config",
+            "--get",
+            "test.wrapper"
+        ])
+        .await,
+        "retained"
+    );
+    assert!(external.join(".git/FETCH_HEAD").is_file());
+    assert!(!private.join("FETCH_HEAD").exists());
+    assert_eq!(
+        run(&["-C", clone.to_str().unwrap(), "rev-parse", "HEAD"]).await,
+        verified.head()
+    );
+    assert!(
+        stage
+            .seal()
+            .await
+            .unwrap()
+            .contains_commit(verified.head())
+            .await
+            .unwrap()
+    );
+}

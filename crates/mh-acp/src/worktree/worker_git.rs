@@ -16,13 +16,16 @@ use crate::AcpError;
 
 use super::{VerifiedCheckout, git_command_with_stdin, turn_commit_message};
 
+mod author;
 mod checkpoint;
 mod handoff;
 mod off_branch;
+mod publish_pr;
 pub use checkpoint::{
     WorktreeFingerprint, matching_worktree_recovery, prepare_worktree_checkpoint,
     remove_consumed_worktree_stage,
 };
+pub use publish_pr::{PublishPrRequest, PublishedPr};
 mod retained;
 mod snapshot;
 pub use handoff::GitHandoffReport;
@@ -70,6 +73,10 @@ pub struct WorkerGitPolicy {
 
 #[cfg(target_os = "linux")]
 impl WorkerGitPolicy {
+    pub(crate) fn worktree(&self) -> &Path {
+        &self.worktree
+    }
+
     pub(crate) fn git_dir(&self) -> &Path {
         &self.git_dir
     }
@@ -144,6 +151,7 @@ impl Identity {
     }
 }
 
+#[derive(Clone)]
 pub struct WorkerGitStage {
     root: PathBuf,
     identity: Identity,
@@ -453,11 +461,13 @@ impl SealedWorkerGit {
             &self.git_dir,
             &["-c", "commit.gpgSign=false", "commit", "-m", summary],
         );
-        for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-            commit.env(key, "Meta-Harness");
-        }
-        for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-            commit.env(key, "meta-harness@localhost");
+        commit
+            .env("GIT_COMMITTER_NAME", "Meta-Harness")
+            .env("GIT_COMMITTER_EMAIL", "meta-harness@localhost")
+            .env("GIT_AUTHOR_NAME", "Meta-Harness")
+            .env("GIT_AUTHOR_EMAIL", "meta-harness@localhost");
+        if let Some(author) = author::GitAuthor::recorded(&self.stage.root)? {
+            author.apply(&mut commit);
         }
         text(commit).await?;
         Ok(())

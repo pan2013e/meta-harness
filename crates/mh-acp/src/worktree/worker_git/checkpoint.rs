@@ -154,6 +154,7 @@ pub async fn prepare_worktree_checkpoint(
     stage_id: &str,
     expected: &WorktreeFingerprint,
     message: &str,
+    author: Option<(&str, bool)>,
 ) -> Result<Option<PreparedWorkerGitPublication>, AcpError> {
     if checkout.head() != expected.head || retained::operation_pending(checkout.git_dir())? {
         return Ok(None);
@@ -166,6 +167,9 @@ pub async fn prepare_worktree_checkpoint(
     }
     let cleanup = CheckpointCleanup { path, armed: true };
     let stage = WorkerGitStage::prepare(checkout, data, stage_id, None).await?;
+    if let Some((handle, use_user)) = author {
+        stage.configure_author(handle, use_user).await?;
+    }
     let sealed = stage.seal().await?;
     if fingerprint(&stage.identity, &sealed.git_dir)
         .await?
@@ -251,7 +255,8 @@ mod tests {
                 &data,
                 "check-stale",
                 &fingerprint,
-                "Stale checkpoint"
+                "Stale checkpoint",
+                None
             )
             .await
             .unwrap()
@@ -273,6 +278,7 @@ mod tests {
             "turn_checkpoint_abandoned",
             &fingerprint,
             "Abandoned workspace checkpoint",
+            None,
         )
         .await
         .unwrap()
@@ -290,6 +296,7 @@ mod tests {
             "check-recover",
             &fingerprint,
             "Recovered work from turn turn_failed",
+            Some(("codex", false)),
         )
         .await
         .unwrap()

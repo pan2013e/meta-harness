@@ -420,6 +420,13 @@ fn launch_worker(request: Launch, files: [OwnedFd; FD_COUNT]) -> Option<Foregrou
         .and_then(|policy| policy.worker_git.as_ref())
     {
         command.envs(git.environment());
+        if let Err(error) = crate::scoped_git::configure(&mut command, git) {
+            send_launch_error(
+                &mut lifetime,
+                &format!("Could not install the scoped Git wrapper: {error}"),
+            );
+            return None;
+        }
     }
     if let Some(policy) = &request.fs_isolation {
         if let Some(home) = &policy.harness_home {

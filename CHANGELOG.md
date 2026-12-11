@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep managed Git metadata scoped to the agent checkout when agents work in other repositories.
+- Give private worker commits per-agent authors and add a project setting for the configured Git author.
+- Publish a pull request from a managed commit or selected paths through the agent’s GitHub access.
+
 - Seal reachable worker Git objects so unrelated shallow fetches no longer fail publication or recovery.
 - Checkpoint matching worktree changes from a failed turn and offer a confirmed checkpoint for other dirty starts.
 - Show what survived a failed Git handoff, including a recovery ref when Git can preserve the work.

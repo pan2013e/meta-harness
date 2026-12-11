@@ -154,6 +154,17 @@ fn main() -> anyhow::Result<()> {
             );
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+        if args
+            .first()
+            .is_some_and(|argument| argument == "--mh-scoped-git")
+            && matches!(privilege::elevated(), Ok(false))
+        {
+            return Err(mh_acp::scoped_git::exec(&args[1..]).into());
+        }
+    }
     let mut cli = Cli::parse();
     let refusal = match privilege::elevated() {
         Ok(false) => None,

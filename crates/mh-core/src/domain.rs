@@ -36,6 +36,8 @@ pub struct Project {
     pub keep_idle_sessions_up_to_date: bool,
     #[serde(default)]
     pub cache_settings: ProjectCacheSettings,
+    #[serde(default)]
+    pub use_user_git_identity: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,4 +1,5 @@
 mod prompt;
+mod publish_pr;
 use prompt::{INTERACTIVE_QUESTIONS, PromptScope};
 mod consult;
 mod ephemeral;
@@ -643,6 +644,7 @@ impl SessionRuntime {
             isolation_mode: session.isolation_mode,
             has_project_memory: session.project_id.is_some(),
             is_side_chat: session.side_chat_parent_id.is_some(),
+            can_publish_pr: false,
         }
     }
 
@@ -703,6 +705,7 @@ pub(crate) struct ActiveMemberTurn {
     pub(crate) follow_up_access: Vec<mh_core::AccessScopeSpec>,
     cancel_epoch: u64,
     github_generation: Option<u64>,
+    pr_publication: Option<Arc<publish_pr::ActivePrPublication>>,
     cancellation: watch::Receiver<u64>,
     _cancellation_signal: watch::Sender<u64>,
     finished: watch::Receiver<()>,
@@ -1270,15 +1273,37 @@ impl SwitchEngine {
     }
 
     pub(crate) async fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
-        self.get_runtime(&session.id).await.map_or_else(
+        let runtime = self.get_runtime(&session.id).await;
+        let mut scope = runtime.as_ref().map_or_else(
             || SwitchToolScope {
                 is_orchestrator: session.orchestrator_member.as_deref() == Some(caller),
                 isolation_mode: session.isolation_mode,
                 has_project_memory: session.project_id.is_some(),
                 is_side_chat: session.side_chat_parent_id.is_some(),
+                can_publish_pr: false,
             },
             |runtime| runtime.tool_scope(session, caller),
-        )
+        );
+        let active = runtime.as_ref().and_then(|runtime| {
+            runtime
+                .active_turn_tokens
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(caller)
+                .map(|turn| turn.pr_publication.is_some())
+        });
+        scope.can_publish_pr = self.remote_project_root.is_some()
+            && self.supervisor.agent_github_generation().is_some()
+            && active.unwrap_or_else(|| {
+                self.store
+                    .get_member(&session.id, caller)
+                    .is_ok_and(|member| {
+                        !member.access.read_only
+                            && member.access.writable_paths.is_empty()
+                            && member.access.read_only_paths.is_empty()
+                    })
+            });
+        scope
     }
 
     pub(crate) async fn require_active_mcp_turn(
@@ -3481,6 +3506,12 @@ impl SwitchEngine {
                 TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
                 _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
             };
+            let use_user_git_identity = session
+                .project_id
+                .as_deref()
+                .map(|project| self.store.get_project(project))
+                .transpose()?
+                .is_some_and(|project| project.use_user_git_identity);
             let private_git = cfg!(target_os = "linux")
                 && fs_isolation.is_some()
                 && !access.read_only
@@ -3513,6 +3544,7 @@ impl SwitchEngine {
                         &format!("turn_checkpoint_{}", uuid::Uuid::new_v4().simple()),
                         &fingerprint,
                         &format!("Recovered work from turn {previous}"),
+                        Some((&member.handle, use_user_git_identity)),
                     )
                     .await?;
                     if let Some(prepared) = prepared {
@@ -3648,55 +3680,63 @@ impl SwitchEngine {
                 recovery
             });
             let mut restored_branch = None;
-            let worker_git_stage =
-                if let (Some(checkout), Some(policy)) = (private_checkout, fs_isolation.as_mut()) {
-                    let data = &self.app_paths.data_dir;
-                    if let Some(recovery) = resume_git
-                        && interrupted_worker_branch(checkout, data, &recovery.stage_id)?
-                    {
-                        self.supervisor
-                            .stop_member_for_git_recovery(session_id, &member.handle)
-                            .await?;
-                        restored_branch = restore_interrupted_worker_branch(
-                            checkout,
-                            data,
-                            session_id,
-                            &recovery.stage_id,
-                            !recovery.initially_dirty && !recovery.scoped && !uses_integration,
-                        )
-                        .await
-                        .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
-                    }
-                    let stage = WorkerGitStage::prepare_with_github_origin(
+            let worker_git_stage = if let (Some(checkout), Some(policy)) =
+                (private_checkout, fs_isolation.as_mut())
+            {
+                let data = &self.app_paths.data_dir;
+                if let Some(recovery) = resume_git
+                    && interrupted_worker_branch(checkout, data, &recovery.stage_id)?
+                {
+                    self.supervisor
+                        .stop_member_for_git_recovery(session_id, &member.handle)
+                        .await?;
+                    restored_branch = restore_interrupted_worker_branch(
                         checkout,
-                        &self.app_paths.data_dir,
-                        &turn_id,
-                        resume_git
-                            .filter(|_| restored_branch.is_none())
-                            .map(|recovery| recovery.stage_id.as_str()),
-                        policy.github.is_some(),
+                        data,
+                        session_id,
+                        &recovery.stage_id,
+                        !recovery.initially_dirty && !recovery.scoped && !uses_integration,
                     )
+                    .await
+                    .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
+                }
+                let stage = WorkerGitStage::prepare_with_github_origin(
+                    checkout,
+                    &self.app_paths.data_dir,
+                    &turn_id,
+                    resume_git
+                        .filter(|_| restored_branch.is_none())
+                        .map(|recovery| recovery.stage_id.as_str()),
+                    policy.github.is_some(),
+                )
+                .await
+                .map_err(|error| match resume_git {
+                    Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
+                    None => SwitchError::Acp(error),
+                })?;
+                stage
+                    .configure_author(&member.handle, use_user_git_identity)
                     .await
                     .map_err(|error| match resume_git {
                         Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
                         None => SwitchError::Acp(error),
                     })?;
-                    policy.worker_git = Some(stage.launch_policy());
-                    if let (Some(recovery), Some(baseline)) =
-                        (&current_private_resume, &protected_baseline)
-                        && visible_turn
-                        && recovery.scoped
-                    {
-                        rt.retained_private_baselines
-                            .lock()
-                            .await
-                            .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
-                        rt.private_baseline_revision.fetch_add(1, Ordering::Release);
-                    }
-                    Some(stage)
-                } else {
-                    None
-                };
+                policy.worker_git = Some(stage.launch_policy());
+                if let (Some(recovery), Some(baseline)) =
+                    (&current_private_resume, &protected_baseline)
+                    && visible_turn
+                    && recovery.scoped
+                {
+                    rt.retained_private_baselines
+                        .lock()
+                        .await
+                        .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
+                    rt.private_baseline_revision.fetch_add(1, Ordering::Release);
+                }
+                Some(stage)
+            } else {
+                None
+            };
 
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
@@ -4186,6 +4226,23 @@ impl SwitchEngine {
                     .as_ref()
                     .and_then(|policy| policy.github.as_ref())
                     .map(|grant| grant.generation),
+                pr_publication: worker_git_stage
+                    .as_ref()
+                    .zip(verified.as_ref())
+                    .zip(
+                        spawn_spec
+                            .fs_isolation
+                            .as_ref()
+                            .and_then(|policy| policy.github.as_ref()),
+                    )
+                    .map(|((stage, checkout), grant)| {
+                        Arc::new(publish_pr::ActivePrPublication {
+                            stage: stage.clone(),
+                            checkout: checkout.clone(),
+                            grant: grant.clone(),
+                            serial: Mutex::new(()),
+                        })
+                    }),
                 cancellation: cancellation.clone(),
                 _cancellation_signal: turn_cancel_signal,
                 finished,
@@ -6124,6 +6181,7 @@ mod reclamation_tests {
             follow_up_access: vec![],
             cancel_epoch: 0,
             github_generation: None,
+            pr_publication: None,
             cancellation,
             _cancellation_signal: cancel.clone(),
             finished,
@@ -7105,6 +7163,7 @@ mod prompt_and_tool_scope_tests {
             follow_up_access: vec![],
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
+            pr_publication: None,
             cancellation: cancel_rx,
             _cancellation_signal: signal,
             finished: life_rx,
@@ -7151,6 +7210,7 @@ mod prompt_and_tool_scope_tests {
             follow_up_access: vec![],
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
+            pr_publication: None,
             cancellation: cancel_rx2,
             _cancellation_signal: signal2,
             finished: life_rx2,

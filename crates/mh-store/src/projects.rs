@@ -11,9 +11,10 @@ pub struct PatchProjectParams {
     pub workspace_backend: Option<WorkspaceBackendKind>,
     pub keep_idle_sessions_up_to_date: Option<bool>,
     pub cache_settings: Option<ProjectCacheSettings>,
+    pub use_user_git_identity: Option<bool>,
 }
 
-const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend, kind, ssh_target, ssh_remote_path, keep_idle_sessions_up_to_date, cache_settings_json";
+const PROJECT_COLUMNS: &str = "id, name, root_path, is_git_repo, created_at, last_opened_at, in_recents, check_command, cow_seed_dirs_json, workspace_backend, kind, ssh_target, ssh_remote_path, keep_idle_sessions_up_to_date, cache_settings_json, use_user_git_identity";
 
 impl Store {
     pub fn upsert_project(
@@ -71,6 +72,7 @@ impl Store {
             ssh_remote_path: None,
             keep_idle_sessions_up_to_date: false,
             cache_settings: Default::default(),
+            use_user_git_identity: false,
         })
     }
 
@@ -154,7 +156,8 @@ impl Store {
                 cow_seed_dirs_json = COALESCE(?4, cow_seed_dirs_json),
                 workspace_backend = COALESCE(?5, workspace_backend),
                 keep_idle_sessions_up_to_date = COALESCE(?6, keep_idle_sessions_up_to_date),
-                cache_settings_json = COALESCE(?7, cache_settings_json)
+                cache_settings_json = COALESCE(?7, cache_settings_json),
+                use_user_git_identity = COALESCE(?8, use_user_git_identity)
              WHERE id = ?1 RETURNING {PROJECT_COLUMNS}"
                 ),
                 params![
@@ -168,6 +171,7 @@ impl Store {
                         .cache_settings
                         .map(|settings| serde_json::to_string(&settings))
                         .transpose()?,
+                    patch.use_user_git_identity,
                 ],
                 map_project_row,
             )
@@ -225,6 +229,7 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         ssh_remote_path: row.get(12)?,
         keep_idle_sessions_up_to_date: row.get(13)?,
         cache_settings: from_json_column(row.get_ref(14)?.as_str()?, 14)?,
+        use_user_git_identity: row.get(15)?,
     })
 }
 

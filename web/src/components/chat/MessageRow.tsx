@@ -256,6 +256,17 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   if (message.kind === "merge_notice" || message.kind === "system_notice") {
+    const publication = message.metadata.git_published_pr as { url?: string } | undefined;
+    if (publication?.url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(publication.url)) {
+      return (
+        <div className="px-4 py-2 sm:px-6">
+          <section aria-label="Published pull request" className="mx-auto max-w-[48rem] space-y-1 rounded-lg border border-line bg-elevated px-3 py-2 text-xs text-ink">
+            <p>{message.content}</p>
+            <a href={publication.url} target="_blank" rel="noopener noreferrer" className="text-brand-ink underline">View pull request</a>
+          </section>
+        </div>
+      );
+    }
     if (message.metadata.git_handoff_report) {
       return <GitHandoffReport message={message} />;
     }

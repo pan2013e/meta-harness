@@ -710,6 +710,16 @@ impl Store {
         since_seq: Option<i64>,
         limit: u32,
     ) -> Result<(Vec<ChatMessage>, i64), StoreError> {
+        self.list_member_prompt_messages(session_id, since_seq, limit, None)
+    }
+
+    pub fn list_member_prompt_messages(
+        &self,
+        session_id: &str,
+        since_seq: Option<i64>,
+        limit: u32,
+        handle: Option<&str>,
+    ) -> Result<(Vec<ChatMessage>, i64), StoreError> {
         let conn = self.conn()?;
         let limit = i64::from(limit.clamp(1, 200));
         let mut stmt = conn.prepare(
@@ -731,7 +741,10 @@ impl Store {
                  WHERE session_id = ?1 AND context_seq > COALESCE(?2, 0)
                      AND TRIM(content, char(9, 10, 13, 32)) != ''
              ), recent AS (
-                 SELECT seq, cursor FROM visible ORDER BY
+                 SELECT visible.seq, visible.cursor FROM visible
+                 JOIN messages own ON own.seq = visible.seq
+                 WHERE ?4 IS NULL OR own.kind != 'text' OR own.sender_kind NOT IN ('member', 'orchestrator') OR own.sender_id != ?4
+                 ORDER BY
                      CASE WHEN ?2 IS NULL THEN cursor END DESC, cursor ASC LIMIT ?3
              ), updates AS (
                  SELECT seq, cursor FROM recent
@@ -743,7 +756,7 @@ impl Store {
                     sender_id, recipients_json, kind, content, turn_id, metadata_json, created_at, updates.cursor
              FROM updates JOIN messages m ON m.seq = updates.seq ORDER BY m.seq",
         )?;
-        let rows = stmt.query_map(params![session_id, since_seq, limit], |row| {
+        let rows = stmt.query_map(params![session_id, since_seq, limit, handle], |row| {
             Ok((map_message_row(row)?, row.get::<_, i64>(13)?))
         })?;
         let mut messages = Vec::new();

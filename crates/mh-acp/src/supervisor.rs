@@ -695,6 +695,37 @@ impl AcpSupervisor {
         }
     }
 
+    /// Close the member's ACP process and detached writers before restoring its files.
+    pub async fn stop_member_for_git_recovery(
+        &self,
+        session_id: &str,
+        handle: &str,
+    ) -> Result<(), AcpError> {
+        self.retire_member(session_id, handle).await;
+        #[cfg(target_os = "linux")]
+        {
+            let key = (session_id.to_owned(), handle.to_owned());
+            let scope = self
+                .worker_scopes
+                .lock()
+                .await
+                .get(&key)
+                .map(|entry| Arc::clone(&entry.scope));
+            if let Some(scope) = scope {
+                scope.close();
+                tokio::time::timeout(Duration::from_secs(5), scope.wait_for_exit())
+                    .await
+                    .map_err(|_| {
+                        AcpError::Timeout(
+                            "The checkout's background processes are still shutting down.".into(),
+                        )
+                    })??;
+                self.worker_scopes.lock().await.remove(&key);
+            }
+        }
+        Ok(())
+    }
+
     pub async fn remove_member(&self, session_id: &str, handle: &str) {
         self.retire_member(session_id, handle).await;
         #[cfg(target_os = "linux")]

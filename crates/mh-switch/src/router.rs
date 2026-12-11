@@ -1,3 +1,5 @@
+mod prompt;
+use prompt::{INTERACTIVE_QUESTIONS, PromptScope};
 mod consult;
 mod ephemeral;
 mod memory_curation;
@@ -24,7 +26,10 @@ use mh_acp::{
         ScopedWorkspaceBaseline, VerifiedCheckout, capture_scoped_workspace,
         merge_published_member, revert_out_of_scope, revert_out_of_scope_in_view,
         verify_managed_checkout,
-        worker_git::{WorkerGitStage, reconcile_retained_publication},
+        worker_git::{
+            WorkerGitStage, interrupted_worker_branch, reconcile_retained_publication,
+            restore_interrupted_worker_branch,
+        },
     },
 };
 use mh_core::{
@@ -50,28 +55,12 @@ pub type BoxTurnFuture<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<(String, String), SwitchError>> + Send + 'a>,
 >;
 
-const INTERACTIVE_QUESTIONS: &str = "<interactive_questions>When you need a task decision from the user, use your interactive question tool or the Meta-Harness user_ask_question tool and wait for their response.</interactive_questions>\n";
-const META_HARNESS_INTRODUCTION: &str = " Use the role and caller given with each turn as the current session context. Use chat_send_message to hand off work to a peer.";
-
 #[derive(Default)]
 pub struct UserMessageContext {
     pub id: Option<uuid::Uuid>,
     pub time_zone: Option<String>,
     pub check_fix: bool,
     pub attachments: Vec<(mh_core::ChatAttachment, String)>,
-}
-
-struct PromptScope<'a> {
-    skills: &'a [SkillSummary],
-    time_zone: Option<&'a str>,
-    first_message: bool,
-    access: &'a mh_core::EffectiveAccessScope,
-}
-
-#[derive(Default)]
-struct PromptOverhead {
-    mechanisms: String,
-    telemetry: String,
 }
 
 #[derive(Default, Clone)]
@@ -193,51 +182,6 @@ enum IntegrationGuard {
 struct IntegrationLease {
     _guard: IntegrationGuard,
     dependents: Arc<RwLock<()>>,
-}
-
-fn turn_instructions(
-    handle: &str,
-    is_orchestrator: bool,
-    purpose: &TurnPurpose,
-    first_message: bool,
-) -> String {
-    let role = if is_orchestrator {
-        "the session orchestrator"
-    } else {
-        "a session member (executor)"
-    };
-    let source = match purpose {
-        TurnPurpose::Normal | TurnPurpose::OrchestratorTriage => "the user".to_owned(),
-        TurnPurpose::AgentDispatch => "another agent in this session".to_owned(),
-        TurnPurpose::ScheduledFollowUp => "a scheduled follow-up in this chat".to_owned(),
-        TurnPurpose::SketchboardPlan => "an owner-confirmed Sketchboard plan".to_owned(),
-        TurnPurpose::PeerConsult { caller, .. } => format!("another agent (@{caller})"),
-        TurnPurpose::ConflictResolution(_)
-        | TurnPurpose::ExecutorConflictResolution(_)
-        | TurnPurpose::MemoryCuration => "Meta-Harness".to_owned(),
-    };
-    let introduction = if first_message {
-        META_HARNESS_INTRODUCTION
-    } else {
-        ""
-    };
-    format!(
-        "<meta_harness_context>You are @{handle}, {role} in the Meta-Harness app. This turn was invoked by {source}.{introduction}</meta_harness_context>\n",
-    )
-}
-
-#[cfg(test)]
-#[test]
-fn turn_context_introduces_the_app_once_and_tracks_the_current_invocation() {
-    let initial = turn_instructions("codex", true, &TurnPurpose::OrchestratorTriage, true);
-    assert!(initial.contains("@codex, the session orchestrator"));
-    assert!(initial.contains("invoked by the user"));
-    assert!(initial.contains(META_HARNESS_INTRODUCTION));
-
-    let later = turn_instructions("codex", false, &TurnPurpose::AgentDispatch, false);
-    assert!(later.contains("@codex, a session member (executor)"));
-    assert!(later.contains("invoked by another agent"));
-    assert!(!later.contains(META_HARNESS_INTRODUCTION));
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3379,6 +3323,9 @@ impl SwitchEngine {
                         message.sender_id, message.seq, message.content
                     ));
                 }
+                if member.adapter_id == "antigravity" {
+                    brief.push_str("\n\nIf the sender expects a response, send your result or re-review request back to them with chat_send_message.");
+                }
                 task.task_brief = brief;
                 handoffs
             } else {
@@ -3640,13 +3587,33 @@ impl SwitchEngine {
                 recovery.stage_id.clone_from(&turn_id);
                 recovery
             });
+            let mut restored_branch = None;
             let worker_git_stage =
                 if let (Some(checkout), Some(policy)) = (private_checkout, fs_isolation.as_mut()) {
+                    let data = &self.app_paths.data_dir;
+                    if let Some(recovery) = resume_git
+                        && interrupted_worker_branch(checkout, data, &recovery.stage_id)?
+                    {
+                        self.supervisor
+                            .stop_member_for_git_recovery(session_id, &member.handle)
+                            .await?;
+                        restored_branch = restore_interrupted_worker_branch(
+                            checkout,
+                            data,
+                            session_id,
+                            &recovery.stage_id,
+                            !recovery.initially_dirty && !recovery.scoped && !uses_integration,
+                        )
+                        .await
+                        .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
+                    }
                     let stage = WorkerGitStage::prepare_with_github_origin(
                         checkout,
                         &self.app_paths.data_dir,
                         &turn_id,
-                        resume_git.map(|recovery| recovery.stage_id.as_str()),
+                        resume_git
+                            .filter(|_| restored_branch.is_none())
+                            .map(|recovery| recovery.stage_id.as_str()),
                         policy.github.is_some(),
                     )
                     .await
@@ -4033,10 +4000,11 @@ impl SwitchEngine {
                 .store
                 .set_trajectory_settings(&turn_id, effective_model, effective_effort)
                 .and_then(|()| {
-                    self.store.list_prompt_messages(
+                    self.store.list_member_prompt_messages(
                         session_id,
                         (!fresh_context).then_some(member.last_seen_msg_seq),
                         50,
+                        (!fresh_context).then_some(&member.handle),
                     )
                 });
             let (mut unseen, max_seen_seq) = match snapshot {
@@ -4088,6 +4056,17 @@ impl SwitchEngine {
                 browser_time_zone.as_deref(),
                 &mh_core::outbound_proxy::prompt_time_zone_policy(),
             );
+            let first_message = fresh_context || member.last_seen_msg_seq == 0;
+            let catalog = prompt::skill_catalog_fingerprint(&session_skills);
+            let include_skill_catalog = fresh_context
+                || self
+                    .store
+                    .member_prompt_state(session_id, &member.handle, new_acp_sid.as_deref())
+                    .unwrap_or_else(|error| {
+                        warn!(%error, "Could not read the last prompt state");
+                        None
+                    })
+                    .is_none_or(|previous| previous.catalog != Some(catalog));
             let (full_prompt, activated_skills, accounting, wb_cursors) = self
                 .compose_prompt(
                     &session,
@@ -4098,7 +4077,11 @@ impl SwitchEngine {
                     PromptScope {
                         skills: &session_skills,
                         time_zone: effective_time_zone.as_deref(),
-                        first_message: fresh_context || member.last_seen_msg_seq == 0,
+                        first_message,
+                        include_skill_catalog,
+                        managed_executor: !purpose.is_orchestrator_turn()
+                            && !access.read_only
+                            && work_branch.is_some(),
                         access: &access,
                     },
                 )
@@ -4150,6 +4133,7 @@ impl SwitchEngine {
             }
             let timeout = Duration::from_secs(cfg.switch.stream_inactivity_timeout_secs);
             activity.record();
+            *managed.client.latest_usage.write().await = None;
             let prompt = managed.prompt(
                 &turn_id,
                 &full_prompt,
@@ -4183,6 +4167,28 @@ impl SwitchEngine {
             };
             drop(active_turn);
             stream_listener.close_updates().await;
+            if !temporary_checkout
+                && visible_turn
+                && let Some(acp_session) = &new_acp_sid
+            {
+                let state = mh_store::MemberPromptState {
+                    session: acp_session.clone(),
+                    catalog: (prompt_res.is_ok()
+                        && !matches!(
+                            purpose,
+                            TurnPurpose::MemoryCuration | TurnPurpose::SketchboardPlan
+                        ))
+                    .then_some(catalog),
+                    last_prompt_at: chrono::Utc::now().timestamp_millis(),
+                    usage: managed.client.latest_usage.read().await.clone(),
+                };
+                if let Err(error) =
+                    self.store
+                        .set_member_prompt_state(session_id, &member.handle, &state)
+                {
+                    warn!(%error, "Could not persist member prompt state");
+                }
+            }
             let already_dispatched = matches!(purpose, TurnPurpose::OrchestratorTriage)
                 && rt
                     .orchestrator_dispatched_turn
@@ -4243,11 +4249,49 @@ impl SwitchEngine {
                 None
             };
             let public_git_safe = !managed_local || verified_after.is_some();
+            let can_restore_branch = !uses_integration
+                && current_private_resume
+                    .as_ref()
+                    .is_some_and(|recovery| !recovery.initially_dirty && !recovery.scoped);
+            let mut off_branch = None;
             let sealed_git = if let Some(stage) = &worker_git_stage
                 && public_git_safe
             {
                 match stage.seal().await {
                     Ok(sealed) => Some(sealed),
+                    Err(AcpError::WorkerBranch { .. }) if prompt_res.is_ok() => {
+                        let recover = async {
+                            if !can_restore_branch || rt.turn_cancelled(&turn).await {
+                                return stage
+                                    .recover_off_branch(
+                                        verified_after.as_ref().ok_or(AcpError::Cancelled)?,
+                                        &self.app_paths.data_dir,
+                                        session_id,
+                                        false,
+                                    )
+                                    .await;
+                            }
+                            self.supervisor
+                                .stop_member_for_git_recovery(session_id, &member.handle)
+                                .await?;
+                            rt.accept_turn_publication(&turn, &self.supervisor, || ())
+                                .await?;
+                            stage
+                                .recover_off_branch(
+                                    verified_after.as_ref().ok_or(AcpError::Cancelled)?,
+                                    &self.app_paths.data_dir,
+                                    session_id,
+                                    true,
+                                )
+                                .await
+                        }
+                        .await;
+                        match recover {
+                            Ok(recovered) => off_branch = Some(recovered),
+                            Err(error) => prompt_res = Err(error),
+                        }
+                        None
+                    }
                     Err(error) if prompt_res.is_ok() => {
                         prompt_res = Err(error);
                         None
@@ -4359,6 +4403,7 @@ impl SwitchEngine {
                 _ => None,
             };
             if prompt_res.is_ok()
+                && off_branch.is_none()
                 && let Some(sha) = expected_merge
             {
                 let contains = if let Some(sealed) = &sealed_git {
@@ -4541,7 +4586,33 @@ impl SwitchEngine {
                     {
                         let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
                     }
-                    if side_parent.is_none() {
+                    let recovered_without_publication = off_branch.is_some();
+                    let recovery_turn_id = if recovered_without_publication {
+                        turn_id.as_str()
+                    } else {
+                        resume_git.map_or(turn_id.as_str(), |previous| previous.stage_id.as_str())
+                    };
+                    if let Some(recovered) = off_branch.or(restored_branch)
+                        && let Ok(message) = self.store.append_message(NewMessageParams {
+                            id: None,
+                            session_id: session_id.to_owned(),
+                            chain_id: chain_id.to_owned(),
+                            parent_msg_id: None,
+                            sender_kind: SenderKind::System,
+                            sender_id: "git-broker".into(),
+                            recipients: vec![member.handle.clone()],
+                            kind: MessageKind::MergeNotice,
+                            content: format!(
+                                "@{} switched its checkout to {}. Saved the work on {} and restored the managed branch.",
+                                member.handle, recovered.original, recovered.recovery,
+                            ),
+                            turn_id: Some(turn_id.clone()),
+                            metadata: json!({"off_branch_recovery": recovered, "recovery_turn_id": recovery_turn_id}),
+                        })
+                    {
+                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                    }
+                    if side_parent.is_none() && !recovered_without_publication {
                         self.handle_post_turn_effects(
                             &session,
                             &project_root,
@@ -4661,204 +4732,6 @@ impl SwitchEngine {
         member.worktree_branch = Some(m_wt.branch.clone());
         member.worktree_path = Some(dunce::simplified(&m_wt.path).to_string_lossy().into_owned());
         Ok((m_wt.path, Some(m_wt.branch)))
-    }
-
-    async fn compose_prompt(
-        &self,
-        session: &Session,
-        member: &SessionMember,
-        unseen: &[ChatMessage],
-        task_brief: &str,
-        purpose: &TurnPurpose,
-        scope: PromptScope<'_>,
-    ) -> (
-        String,
-        Vec<SkillSummary>,
-        PromptOverhead,
-        Vec<(String, i64)>,
-    ) {
-        let mut buf = turn_instructions(
-            &member.handle,
-            purpose.is_orchestrator_turn(),
-            purpose,
-            scope.first_message,
-        );
-        buf.push_str(&scope.access.prompt_instructions());
-        if matches!(purpose, TurnPurpose::SketchboardPlan) {
-            buf.push_str(&member.persona_prompt);
-            buf.push('\n');
-            buf.push_str(task_brief);
-            return (
-                buf,
-                Vec::new(),
-                PromptOverhead {
-                    mechanisms: String::new(),
-                    telemetry: String::new(),
-                },
-                Vec::new(),
-            );
-        }
-        if let Some(parent) = &session.side_chat_parent_id {
-            buf.push_str("This is a read-only side chat. Inspect the parent integration workspace and answer in this side chat. Do not modify files, start services, dispatch other agents, or change the parent chat. Use chat_read_messages, trajectory_list, and trajectory_read to inspect the latest parent activity.\n");
-            buf.push_str(&mh_acp::read_only_command_hint());
-            buf.push('\n');
-            if scope.first_message
-                && let Some(anchor) = session.side_chat_anchor_seq
-                && let Ok(messages) =
-                    self.store
-                        .list_messages(parent, Some(anchor.saturating_add(1)), 18)
-            {
-                let (history, _) = format_group_chat_updates(
-                    "Parent chat at side-chat creation",
-                    &member.handle,
-                    &messages,
-                );
-                buf.push_str(&history);
-            }
-        } else if !matches!(
-            purpose,
-            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
-        ) {
-            buf.push_str("Proactively use the shared Sketchboard for diagrams, checklists, and decisions that would help collaborators. Read existing cards before editing. Keep simple replies in chat.\n");
-        }
-        if session.side_chat_parent_id.is_none()
-            && session.project_id.as_ref().is_some_and(|id| {
-                self.store
-                    .get_project(id)
-                    .is_ok_and(|project| project.kind == mh_core::ProjectKind::Ssh)
-            })
-        {
-            buf.push_str("This is an SSH project. Read and edit the local mounted files. Use the ACP terminal for Git, build, and test commands on the SSH host. Meta-Harness syncs the workspace edits before running an ACP terminal command.\n");
-        }
-        let mut activated_summaries = Vec::new();
-
-        if let Some(time_zone) = scope.time_zone {
-            buf.push_str(&format!(
-                "<client_time_zone>{time_zone}</client_time_zone>\n"
-            ));
-        }
-
-        if !matches!(
-            purpose,
-            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
-        ) {
-            buf.push_str(INTERACTIVE_QUESTIONS);
-            if session.side_chat_parent_id.is_none() && session.project_id.is_some() {
-                buf.push_str("Use job_create for delayed follow-ups in a Git project. Harness timers, background sleeps, and harness cron tasks can stop when an idle ACP process hibernates. A one-off job with target kind 'self' and a schedule such as 'in 20 minutes' wakes you in this chat.\n");
-            }
-        }
-        let mut accounting = PromptOverhead {
-            mechanisms: buf.clone(),
-            ..Default::default()
-        };
-
-        if !member.persona_prompt.trim().is_empty() {
-            buf.push_str(&format!(
-                "<persona_instructions handle=\"@{}\">{}</persona_instructions>\n",
-                member.handle, member.persona_prompt
-            ));
-        }
-
-        if !session.working_summary.trim().is_empty() {
-            buf.push_str(&format!(
-                "<session_compacted_summary>\n{}\n</session_compacted_summary>\n",
-                session.working_summary.trim()
-            ));
-        }
-
-        if !matches!(purpose, TurnPurpose::MemoryCuration) {
-            let enabled_skills: Vec<&SkillSummary> =
-                scope.skills.iter().filter(|s| s.enabled).collect();
-            let available_xml = crate::skills::format_available_skills_xml(&enabled_skills);
-            if !available_xml.is_empty() {
-                accounting.mechanisms.push_str(&available_xml);
-                buf.push_str(&available_xml);
-            }
-
-            let slash_tokens = parse_slash_tokens(task_brief);
-            let mut preloaded = Vec::new();
-            for token in &slash_tokens {
-                if let Some(skill) = enabled_skills.iter().copied().find(|s| s.id == *token)
-                    && let Ok(detail) = crate::skills::read_skill_file_from_summary(skill, None)
-                {
-                    activated_summaries.push(skill.clone());
-                    preloaded.push((detail.skill, detail.content));
-                }
-            }
-            let activated_xml = crate::skills::format_activated_skills_xml(&preloaded);
-            if !activated_xml.is_empty() {
-                accounting.mechanisms.push_str(&activated_xml);
-                buf.push_str(&activated_xml);
-            }
-        }
-
-        let (updates, update_overhead) =
-            format_group_chat_updates(&session.title, &member.handle, unseen);
-        buf.push_str(&updates);
-        accounting.mechanisms.push_str(&update_overhead);
-
-        let whiteboard_cursors = if !matches!(purpose, TurnPurpose::MemoryCuration) {
-            let (wb_block, cursors) = build_whiteboard_context_block(
-                &self.store,
-                session,
-                &member.handle,
-                scope.first_message,
-            );
-            if !wb_block.is_empty() {
-                accounting.mechanisms.push_str(&wb_block);
-                buf.push_str(&wb_block);
-            }
-            cursors
-        } else {
-            Vec::new()
-        };
-
-        match purpose {
-            TurnPurpose::OrchestratorTriage => {
-                let cfg = self.config.read().await.clone();
-                let mut members = self.store.list_members(&session.id).unwrap_or_default();
-                let available = self.available_members(&members).await;
-                members.retain(|member| available.contains(&member.handle));
-                let mut opts = Vec::new();
-                for m in &members {
-                    let discovered = self
-                        .supervisor
-                        .get_discovered_options(&session.id, &m.handle)
-                        .await;
-                    opts.push((m.adapter_id.clone(), discovered));
-                }
-                let telemetry = build_orchestrator_telemetry_block(
-                    &self.store,
-                    &cfg,
-                    &self.quota,
-                    session.project_id.as_deref(),
-                    &members,
-                    &opts,
-                    task_brief,
-                )
-                .await;
-                buf.push_str(&telemetry);
-                accounting.telemetry = telemetry;
-                buf.push_str(task_brief);
-            }
-            TurnPurpose::ConflictResolution(conflict) => {
-                buf.push_str(&conflict.prompt());
-            }
-            TurnPurpose::ExecutorConflictResolution(conflict) => {
-                buf.push_str(&crate::orchestrator::build_executor_conflict_prompt(
-                    session
-                        .integration_branch
-                        .as_deref()
-                        .unwrap_or("the integration branch"),
-                    &conflict.conflicting_files,
-                ));
-            }
-            _ => {
-                buf.push_str(task_brief);
-            }
-        }
-
-        (buf, activated_summaries, accounting, whiteboard_cursors)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5350,6 +5223,7 @@ impl SwitchEngine {
             Some(runtime) => runtime.prompt_accounting.read().await.clone(),
             None => HashMap::new(),
         };
+        let config = self.config.read().await.clone();
         let mut context_members = Vec::new();
         for member in members
             .into_iter()
@@ -5387,6 +5261,11 @@ impl SwitchEngine {
             let mut shared = HashMap::new();
             let mut breakdowns = Vec::with_capacity(context_members.len());
             for (member, live_usage) in context_members {
+                let state = store.member_prompt_state(
+                    &session.id,
+                    &member.handle,
+                    member.acp_session_id.as_deref(),
+                )?;
                 let catalog = builtin_adapter_catalog(&member.adapter_id);
                 let catalog_default = catalog.model_details.iter().find(|item| item.is_default);
                 let effective_model = member
@@ -5399,7 +5278,9 @@ impl SwitchEngine {
                             .and_then(|pref| pref.default_model)
                     })
                     .or_else(|| catalog_default.map(|item| item.value.clone()));
-                let (reported, model) = match live_usage {
+                let (reported, model) = match live_usage
+                    .or_else(|| state.as_ref().and_then(|state| state.usage.clone()))
+                {
                     Some((used, window, model)) => {
                         (Some((used, window)), model.or(effective_model))
                     }
@@ -5457,15 +5338,32 @@ impl SwitchEngine {
                     .flatten()
                     .map(|event| count(&truncate_str(&event.payload.to_string(), 600)))
                     .sum::<u64>();
-                let (used_tokens, context_window) = reported.unwrap_or_else(|| {
-                    (
-                        system_and_persona_tokens
-                            + meta_harness_tokens
-                            + memory_and_telemetry_tokens
-                            + chat_history_tokens
-                            + agent_and_tool_tokens,
-                        context_window_for_model(model.as_deref(), catalog.default_context_window),
-                    )
+                let (used_tokens, window) = reported.unwrap_or((
+                    system_and_persona_tokens
+                        + meta_harness_tokens
+                        + memory_and_telemetry_tokens
+                        + chat_history_tokens
+                        + agent_and_tool_tokens,
+                    0,
+                ));
+                let context_window = if window == 0 {
+                    context_window_for_model(model.as_deref(), catalog.default_context_window)
+                } else {
+                    window
+                };
+                let ttl_secs = prompt::prompt_cache_ttl(&config, &member.adapter_id);
+                let prompt_cache_resume = state.and_then(|state| {
+                    let (used, window, _) = state.usage?;
+                    (ttl_secs > 0
+                        && prompt::reaches_compaction_threshold(
+                            used,
+                            window,
+                            config.switch.compact_resume_context_percent,
+                        ))
+                    .then_some(mh_core::PromptCacheResume {
+                        last_prompt_at: state.last_prompt_at,
+                        ttl_secs,
+                    })
                 });
                 breakdowns.push(MemberContextBreakdown {
                     handle: member.handle,
@@ -5474,6 +5372,7 @@ impl SwitchEngine {
                     used_tokens,
                     context_window,
                     is_exact: reported.is_some(),
+                    prompt_cache_resume,
                     system_and_persona_tokens,
                     meta_harness_tokens,
                     memory_and_telemetry_tokens,
@@ -5924,7 +5823,7 @@ mod reclamation_tests {
     use mh_core::PermissionPolicy;
     use mh_store::{CreateSessionParams, UpsertMemberParams};
 
-    fn fixture() -> (tempfile::TempDir, Arc<SwitchEngine>, Session) {
+    pub(super) fn fixture() -> (tempfile::TempDir, Arc<SwitchEngine>, Session) {
         let temp = tempfile::tempdir().unwrap();
         let engine = SwitchEngine::new_with_paths(
             AppConfig::default(),
@@ -6800,6 +6699,104 @@ mod prompt_and_tool_scope_tests {
         assert!(updates.contains("[truncated 3000/3500 chars — call chat_read_messages(before_seq=19) or trajectory_read(turn_id=\"turn-18\") for full text]</msg>"));
     }
 
+    #[tokio::test]
+    async fn prompt_catalog_and_handoff_guidance_follow_conversation_and_adapter() {
+        let (_temp, engine, session) = super::reclamation_tests::fixture();
+        let mut member = engine
+            .store
+            .upsert_member(mh_store::UpsertMemberParams {
+                session_id: session.id.clone(),
+                handle: "reviewer".into(),
+                adapter_id: "codex".into(),
+                display_name: "Reviewer".into(),
+                role: MemberRole::Executor,
+                persona_prompt: String::new(),
+                worktree_branch: None,
+                worktree_path: None,
+                access: Default::default(),
+            })
+            .unwrap();
+        let skills = [SkillSummary {
+            id: "review".into(),
+            name: "Review".into(),
+            description: "Review a change".into(),
+            source: mh_core::SkillSource::Local,
+            origin: None,
+            enabled: true,
+            builtin_modified: false,
+            skill_dir: "unused".into(),
+            skill_md_path: "unused/SKILL.md".into(),
+            files: Vec::new(),
+            updated_at: 0,
+        }];
+        for adapter in ["antigravity", "codex", "claude"] {
+            member.adapter_id = adapter.into();
+            for include in [true, false] {
+                let (prompt, _, _, _) = engine
+                    .compose_prompt(
+                        &session,
+                        &member,
+                        &[],
+                        "Review the guide",
+                        &TurnPurpose::Normal,
+                        PromptScope {
+                            skills: &skills,
+                            time_zone: None,
+                            first_message: false,
+                            include_skill_catalog: include,
+                            managed_executor: false,
+                            access: &mh_core::EffectiveAccessScope::default(),
+                        },
+                    )
+                    .await;
+                assert_eq!(prompt.contains("<available_skills>"), include);
+                assert_eq!(prompt.contains("call_mcp_tool"), adapter == "antigravity");
+                assert_eq!(
+                    prompt.contains("@handles in final replies are displayed only"),
+                    adapter == "antigravity"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn resumed_prompt_messages_exclude_own_text_before_applying_the_batch_limit() {
+        let (_temp, engine, session) = super::reclamation_tests::fixture();
+        for (sender, content) in [
+            ("codex", "own progress"),
+            ("codex", "own final"),
+            ("claude", "peer handoff"),
+        ] {
+            engine
+                .store
+                .append_message(NewMessageParams {
+                    id: None,
+                    session_id: session.id.clone(),
+                    chain_id: "chain".into(),
+                    parent_msg_id: None,
+                    sender_kind: SenderKind::Member,
+                    sender_id: sender.into(),
+                    recipients: Vec::new(),
+                    kind: MessageKind::Text,
+                    content: content.into(),
+                    turn_id: None,
+                    metadata: json!({}),
+                })
+                .unwrap();
+        }
+        let (delta, cursor) = engine
+            .store
+            .list_member_prompt_messages(&session.id, Some(0), 1, Some("codex"))
+            .unwrap();
+        assert_eq!(delta[0].content, "peer handoff");
+        assert_eq!(cursor, delta[0].seq);
+        let (fresh, _) = engine
+            .store
+            .list_member_prompt_messages(&session.id, None, 10, None)
+            .unwrap();
+        assert!(fresh.iter().any(|message| message.content == "own final"));
+    }
+
     #[test]
     fn catalog_follows_project_isolation_and_current_turn_role() {
         let runtime = SessionRuntime::default();
@@ -7205,6 +7202,8 @@ mod prompt_and_tool_scope_tests {
                 &TurnPurpose::Normal,
                 PromptScope {
                     skills: &[],
+                    include_skill_catalog: true,
+                    managed_executor: false,
                     time_zone: resolved_undetected.as_deref(),
                     first_message: true,
                     access: &mh_core::EffectiveAccessScope::default(),
@@ -7229,6 +7228,8 @@ mod prompt_and_tool_scope_tests {
                 &TurnPurpose::Normal,
                 PromptScope {
                     skills: &[],
+                    include_skill_catalog: true,
+                    managed_executor: false,
                     time_zone: resolved_explicit.as_deref(),
                     first_message: true,
                     access: &mh_core::EffectiveAccessScope::default(),
@@ -7688,6 +7689,13 @@ impl SwitchStreamListener {
                         ),
                         AcpError::Timeout(_) => {
                             ("timeout", "The harness did not respond in time. Try again.")
+                        }
+                        AcpError::WorkerBranch { can_restore, .. } => {
+                            params.metadata["restore_managed_branch"] = json!(can_restore);
+                            (
+                                "worker_branch",
+                                "The private checkout moved to another branch. Review its retained Git work.",
+                            )
                         }
                         _ => ("error", "The harness could not complete the turn."),
                     };

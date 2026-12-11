@@ -16,7 +16,12 @@ use crate::AcpError;
 
 use super::{VerifiedCheckout, git_command_with_stdin, turn_commit_message};
 
+mod off_branch;
 mod retained;
+pub use off_branch::{
+    RecoveredWorkerBranch, interrupted_worker_branch, restore_interrupted_worker_branch,
+    restored_worker_commit,
+};
 pub use retained::{
     InterruptedGitStage, has_interrupted_stage, interrupted_branch_name, interrupted_stages,
     recover_interrupted_branch, save_interrupted_branch,
@@ -263,7 +268,7 @@ impl WorkerGitStage {
         seed_refs(&stage.identity, &directory).await?;
         install_exclude(&directory, stage.original_exclude.clone()).await?;
         if let Some(resume) = resume {
-            materialize_snapshot(&stage.identity, &resume, &directory).await?;
+            materialize_snapshot(&stage.identity, &resume, &directory, false).await?;
         } else {
             let source = stage.identity.git_dir.clone();
             let destination = directory.clone();
@@ -327,12 +332,22 @@ impl WorkerGitStage {
     }
 
     pub async fn seal(&self) -> Result<SealedWorkerGit, AcpError> {
+        self.seal_snapshot(false).await
+    }
+
+    async fn seal_snapshot(&self, inspect_other_branch: bool) -> Result<SealedWorkerGit, AcpError> {
         let git_dir = self
             .root
             .join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
         init_repository(&self.identity, &git_dir).await?;
         seed_refs(&self.identity, &git_dir).await?;
-        materialize_snapshot(&self.identity, &self.root.join("private"), &git_dir).await?;
+        materialize_snapshot(
+            &self.identity,
+            &self.root.join("private"),
+            &git_dir,
+            inspect_other_branch,
+        )
+        .await?;
         // Keep the repository's original ignore policy when checkpointing the
         // sealed view. The live private area's metadata may have been edited.
         let common_exclude = self.identity.common.join("info/exclude");
@@ -389,6 +404,12 @@ impl SealedWorkerGit {
     pub async fn checkpoint_if_dirty(&self, handle: &str, brief: &str) -> Result<(), AcpError> {
         let identity = &self.stage.identity;
         text(view_command(identity, &self.git_dir, &["add", "-A"])).await?;
+        self.commit_staged(&turn_commit_message(handle, brief))
+            .await
+    }
+
+    async fn commit_staged(&self, summary: &str) -> Result<(), AcpError> {
+        let identity = &self.stage.identity;
         let diff = view_command(identity, &self.git_dir, &["diff", "--cached", "--quiet"])
             .output()
             .await?;
@@ -398,11 +419,10 @@ impl SealedWorkerGit {
         if diff.status.code() != Some(1) {
             checked_output(diff)?;
         }
-        let summary = turn_commit_message(handle, brief);
         let mut commit = view_command(
             identity,
             &self.git_dir,
-            &["-c", "commit.gpgSign=false", "commit", "-m", &summary],
+            &["-c", "commit.gpgSign=false", "commit", "-m", summary],
         );
         for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
             commit.env(key, "Meta-Harness");
@@ -431,6 +451,7 @@ impl SealedWorkerGit {
     ) -> Result<PreparedWorkerGitPublication, AcpError> {
         check_public_base(&self.stage.identity, verified)?;
         let identity = &self.stage.identity;
+        worker_head(identity, &self.git_dir)?;
         let candidate = text(view_command(
             identity,
             &self.git_dir,
@@ -1410,51 +1431,28 @@ fn seed_index_and_merge(
 }
 
 fn worker_head(identity: &Identity, source: &Path) -> Result<String, AcpError> {
-    let head = required_metadata(&source.join("HEAD"))?;
-    let expected = format!("ref: {}\n", identity.managed_ref);
-    if head != expected.as_bytes() {
-        return Err(git_error(
-            "The private worker checkout is detached or on a different branch.",
-        ));
-    }
-    let direct = optional_metadata(&source.join(&identity.managed_ref))?;
-    let id = if let Some(direct) = direct {
-        String::from_utf8(direct)
-            .map_err(io::Error::other)?
-            .trim()
-            .to_owned()
-    } else {
-        let bytes = required_metadata(&source.join("packed-refs"))?;
-        let packed = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-        packed
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .find(|(_, name)| *name == identity.managed_ref)
-            .map(|(oid, _)| oid.to_owned())
-            .ok_or_else(|| git_error("Missing private managed branch."))?
-    };
-    if !identity.is_oid(&id) {
-        return Err(git_error(
-            "The worker branch does not point directly to a Git object.",
-        ));
-    }
-    Ok(id)
+    off_branch::read_head(identity, source)?.require_managed(identity)
 }
 
 async fn materialize_snapshot(
     identity: &Identity,
     source: &Path,
     destination: &Path,
+    inspect_other_branch: bool,
 ) -> Result<(), AcpError> {
     let src = source.to_owned();
     let dest = destination.to_owned();
     let requirements = identity.clone();
     let (head, packs, index_modified) = blocking(move || {
-        let head = worker_head(&requirements, &src)?;
+        let head = off_branch::read_head(&requirements, &src)?;
+        if !inspect_other_branch {
+            head.require_managed(&requirements)?;
+        }
         let index = index_snapshot(&src.join("index"))?;
         seed_index_and_merge(&src, &dest, index.as_ref())?;
         let packs = snapshot_objects(&requirements, &src, &dest)?;
-        if worker_head(&requirements, &src)? != head || index_snapshot(&src.join("index"))? != index
+        if off_branch::read_head(&requirements, &src)? != head
+            || index_snapshot(&src.join("index"))? != index
         {
             return Err(git_error(
                 "The private Git branch or index changed during sealing.",
@@ -1474,12 +1472,7 @@ async fn materialize_snapshot(
         )
         .await?;
     }
-    text(view_command(
-        identity,
-        destination,
-        &["update-ref", &identity.managed_ref, &head],
-    ))
-    .await?;
+    off_branch::set_snapshot_head(identity, destination, &head).await?;
     if let Some(modified) = index_modified {
         text(view_command(
             identity,

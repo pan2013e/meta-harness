@@ -436,6 +436,7 @@ export interface MemberContextBreakdown {
   used_tokens: number;
   context_window: number;
   is_exact: boolean;
+  prompt_cache_resume?: { last_prompt_at: number; ttl_secs: number };
   system_and_persona_tokens: number;
   meta_harness_tokens?: number;
   memory_and_telemetry_tokens: number;

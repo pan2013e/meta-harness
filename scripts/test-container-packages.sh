@@ -4,6 +4,19 @@ set -euo pipefail
 image=${1:?image required}
 docker run --rm --network none --read-only --cap-drop=ALL \
   --security-opt=no-new-privileges --entrypoint meta-harness "$image" container-preflight
+docker run --rm --init --network none --read-only --tmpfs /tmp:mode=1777 --cap-drop=ALL \
+  --security-opt=no-new-privileges --user node --entrypoint /bin/bash "$image" -euo pipefail -c '
+    test "$(id -un)" = node
+    chromium-headless-shell --version
+    fonts=$(fc-list --format "%{family}\n")
+    for family in "Liberation Sans" "Liberation Serif" "Liberation Mono" "DejaVu Sans"; do
+      grep -Fx "$family" <<<"$fonts"
+    done
+    printf "%s\n" "<!doctype html><p>Loading</p><script>document.querySelector("p").textContent = "Browser fixture ready";</script>" >/tmp/browser-fixture.html
+    timeout 30 chromium-headless-shell --no-sandbox --disable-dev-shm-usage \
+      --user-data-dir="$(mktemp -d /tmp/chromium-profile.XXXXXXXX)" --dump-dom file:///tmp/browser-fixture.html |
+      grep -F "<p>Browser fixture ready</p>"
+  '
 volume=$(docker volume create)
 container=""
 deployment=$(mktemp -d)

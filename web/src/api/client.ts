@@ -346,8 +346,8 @@ export const api = {
     ),
   interruptedGit: (session: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").InterruptedGitStage[]>(`/api/sessions/${session}/interrupted-git`, { signal }),
-  recoverInterruptedGit: (session: string, turn: string, action: "apply" | "save_branch" | "discard") =>
-    apiFetch<{ branch?: string }>(`/api/sessions/${session}/interrupted-git/${encodeURIComponent(turn)}`,
+  recoverInterruptedGit: (session: string, turn: string, action: "apply" | "save_branch" | "discard" | "apply_recovered" | "leave_recovered") =>
+    apiFetch<{ branch?: string; message?: ChatMessage }>(`/api/sessions/${session}/interrupted-git/${encodeURIComponent(turn)}`,
       { method: "POST", body: JSON.stringify(action) }),
   sessionBaseStatus: (session: string, signal?: AbortSignal) =>
     apiFetch<import("../types/api").SessionBaseStatus>(`/api/sessions/${encodeURIComponent(session)}/base-status`, { signal }),

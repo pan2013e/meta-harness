@@ -1,4 +1,5 @@
 import { Button } from "../common/Button";
+import { PromptCacheBanner } from "./PromptCacheBanner";
 import { InlineImage } from "../common/InlineImage";
 import { parseScheduleCommand } from "../../scheduleCommand";
 import { useChatStore, useChatStoreApi } from "../../store/chatStore";
@@ -793,8 +794,9 @@ export const Composer = memo(function Composer({
     : "Quota unavailable";
 
 
-  const handleSend = async () => {
-    if (!canSend) return;
+  const handleSend = async (compactBeforeSend = false) => {
+    if (!canSend || (compactBeforeSend && anyActive)) return;
+    const outgoing = compactBeforeSend ? `/compact ${raw}` : raw;
 
     const overrides = Object.fromEntries((needsIntent ? mentionedMembers : recipients).flatMap((member) => {
       const selection = modelOverrides[recipientKey(member)];
@@ -914,14 +916,14 @@ export const Composer = memo(function Composer({
     const retry = chatStore.getState().composerDrafts[draftKey]?.retry;
     const overridesKey = JSON.stringify(overrides);
     const imageUrls = images.map(({ url }) => url);
-    const id = retry?.content === raw && retry.overrides === overridesKey &&
+    const id = retry?.content === outgoing && retry.overrides === overridesKey &&
       retry.imageUrls.length === imageUrls.length &&
       retry.imageUrls.every((url, index) => url === imageUrls[index])
       ? retry.id : crypto.randomUUID();
     updateComposerDraft(draftKey, () => ({
       text: "", sending: true,
       pending: { id, content: raw, imageCount: images.length, preparing: !activeSession },
-      retry: { id, content: raw, overrides: overridesKey, imageUrls },
+      retry: { id, content: outgoing, overrides: overridesKey, imageUrls },
     }));
     try {
       const files = images.length ? await Promise.all(images.map(async ({ file }) => ({
@@ -930,7 +932,7 @@ export const Composer = memo(function Composer({
       const imageAttachments = files.filter(({ mime_type }) => IMAGE_TYPES.includes(mime_type));
       const otherAttachments = files.filter(({ mime_type }) => !IMAGE_TYPES.includes(mime_type));
       checkSendTarget();
-      await sendMessage(raw, files.length ? {
+      await sendMessage(outgoing, files.length ? {
         ...opts,
         ...(imageAttachments.length ? { images: imageAttachments.map(({ mime_type, data }) => ({ mime_type, data })) } : {}),
         ...(otherAttachments.length ? { attachments: otherAttachments } : {}),
@@ -975,6 +977,16 @@ export const Composer = memo(function Composer({
     <div className="chat-composer relative shrink-0 px-3 pb-3 pt-2 sm:px-6 sm:pb-4">
       {options.contextMenu}
       <div className="relative mx-auto max-w-[52rem] @container">
+        {activeSession && !sideChat && !anyActive && canSend && !sessionAction && !projectAction && raw && (
+          <PromptCacheBanner
+            key={activeSession.id}
+            sessionId={activeSession.id}
+            members={sessionContext?.session_id === activeSession.id ? sessionContext.members : []}
+            recipients={recipients.map((member) => member.handle)}
+            onCompact={() => void handleSend(true)}
+            onSend={() => void handleSend()}
+          />
+        )}
         {/* Autocomplete Dropdown (@mentions or /slash commands) */}
         {candidates.length > 0 && (
           <div ref={autocompleteList} className="absolute bottom-full left-0 z-30 mb-2 max-h-64 w-80 max-w-full overflow-y-auto rounded-menu border border-line-strong bg-panel p-1 shadow-xl">

@@ -3594,6 +3594,8 @@ fn mock_app_config() -> AppConfig {
                 quota_provider: "manual".into(),
                 exact_quota_probe_opt_in: false,
                 profile_dir: None,
+                prompt_cache_ttl_secs: None,
+                profile_prompt_cache_ttl_secs: None,
                 outbound_proxy: None,
                 timezone: None,
                 locale: None,
@@ -5976,6 +5978,7 @@ async fn serve_test_store(
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn private_worker_git_cancel_and_restart_resume_only_the_retained_turn() {
+    use interrupted_git::private_git;
     use mh_acp::worktree::{verify_managed_checkout, worker_git::WorkerGitStage};
     use mh_core::{
         AccessScopeSpec, IsolationMode, MemberRole, PermissionPolicy, SenderKind, WsEvent,
@@ -5998,32 +6001,6 @@ async fn private_worker_git_cancel_and_restart_resume_only_the_retained_turn() {
             paths,
             Some(workspace.to_path_buf()),
         )
-    }
-
-    async fn private_git(view: &Path, cwd: &Path, common: &Path, args: &[&str]) -> String {
-        let mut command = tokio::process::Command::new("git");
-        mh_acp::prepare_isolated_command(&mut command);
-        let child = command
-            .current_dir(cwd)
-            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@local"])
-            .args(args)
-            .env("GIT_DIR", view)
-            .env("GIT_WORK_TREE", cwd)
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", common.join("objects"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let _guard = mh_acp::ProcessTreeGuard::attach(&child);
-        let output = child.wait_with_output().await.unwrap();
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
 
     for interrupted_at in ["stop", "running", "dirty-restart", "ref-published"] {

@@ -36,6 +36,8 @@ import { MarkdownBlock } from "../common/MarkdownBlock";
 import { contextMenuLocation, useContextMenu, type MenuLocation } from "../common/ContextMenu";
 import { TurnActivityTimeline, WaitingForTurn } from "./TurnActivityTimeline";
 import { UserQuestionCard } from "./UserQuestionCard";
+import { RecoveredBranchNotice } from "./RecoveredBranchNotice";
+import { useAppStore } from "../../store/useAppStore";
 import { PostMergeCheckCard } from "./PostMergeCheckCard";
 import { AccessScopeBadges } from "../common/AccessScopeFields";
 import type { AgentActionProposal } from "./AgentActionCard";
@@ -53,14 +55,15 @@ interface Props {
   onForkPoint?: (seq: number) => void;
 }
 
-function TurnOutcome({ title, cancelled = false, message, detail, onResume, resuming }: {
+function TurnOutcome({ title, cancelled = false, message, detail, onResume, resuming, restoreBranch, onReview }: {
   title: string; cancelled?: boolean; message?: string; detail?: string; onResume?: () => void; resuming?: boolean;
+  restoreBranch?: boolean; onReview?: () => void;
 }) {
   const action = onResume && (
     <Button variant="plain" type="button" onClick={onResume} disabled={resuming}
       className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1 text-xs font-medium text-ink-soft hover:bg-hover hover:text-ink disabled:opacity-50">
       <Play aria-hidden="true" className="h-3 w-3" />
-      {resuming ? "Resuming…" : "Resume"}
+      {resuming ? "Resuming…" : restoreBranch ? "Restore session branch and resume" : "Resume"}
     </Button>
   );
   if (cancelled) {
@@ -76,7 +79,7 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
   }
   return (
     <div className="turn-outcome rounded-lg border border-neg/25 bg-neg-soft px-3 py-2 text-xs">
-      <div className="flex items-start gap-2">
+      <div className="flex flex-wrap items-start gap-2">
         <CircleAlert aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0 text-neg" />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="font-semibold text-neg">{title}</p>
@@ -85,6 +88,7 @@ function TurnOutcome({ title, cancelled = false, message, detail, onResume, resu
             <summary className="w-fit hover:text-ink">Details</summary>
             <p className="mt-1 select-text whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{detail}</p>
           </details>}
+          {onReview && <Button type="button" size="sm" variant="plain" onClick={onReview}>Review interrupted Git work</Button>}
         </div>
         {action}
       </div>
@@ -106,6 +110,7 @@ function readTurnOutcome(message: ChatMessage) {
   if (metadata.error !== true) return null;
   const titles: Record<string, string> = {
     merge_unresolved: "Merge conflict unresolved",
+    worker_branch: "Checkout branch changed",
     model_unavailable: "Model unavailable",
     model_catalog_unavailable: "Antigravity model list unavailable",
     network: "Connection interrupted",
@@ -175,8 +180,12 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   const sourceTurnId = message.metadata.via === "mcp_chat_send_message" ? message.turn_id : null;
   const outcome = readTurnOutcome(message);
   const resumeSeq = typeof message.metadata.resume_anchor_seq === "number" ? message.metadata.resume_anchor_seq : message.seq;
+  const oldBranchFailure = typeof message.metadata.error_detail === "string" &&
+    message.metadata.error_detail.includes("The private worker checkout is detached or on a different branch.");
+  const branchError = oldBranchFailure || message.metadata.error_reason === "worker_branch";
+  const restoreBranch = oldBranchFailure || message.metadata.restore_managed_branch === true;
   const canResume = useChatStore((state) => !!outcome && !!message.turn_id && message.kind !== "merge_notice" &&
-    message.metadata.forked_history !== true &&
+    message.metadata.forked_history !== true && (!branchError || restoreBranch) &&
     state.activeSession?.id === message.session_id && state.activeSession.archived_at == null &&
     !state.messages.some((item) => item.session_id === message.session_id && (
       (item.sender_kind === "user" && item.seq > resumeSeq) || item.metadata.resumed_turn_id === message.turn_id
@@ -192,8 +201,14 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
       setResuming(false);
     }
   };
+  const reviewGit = () => {
+    const app = useAppStore.getState();
+    app.setSettingsSection("storage");
+    app.setSettingsOpen(true);
+  };
   const outcomeCard = outcome && (
-    <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined} resuming={resuming} />
+    <TurnOutcome {...outcome} onResume={canResume ? () => void resume() : undefined}
+      resuming={resuming} restoreBranch={restoreBranch} onReview={branchError ? reviewGit : undefined} />
   );
   const turnRunning = !outcome && streaming;
   const finalResponse = message.kind === "text" && message.metadata.turn_complete === true
@@ -239,6 +254,9 @@ export const MessageRow = memo(function MessageRow({ message, consultReplies, on
   }
 
   if (message.kind === "merge_notice" || message.kind === "system_notice") {
+    if (typeof message.metadata.recovery_turn_id === "string" && message.metadata.off_branch_recovery) {
+      return <RecoveredBranchNotice message={message} turn={message.metadata.recovery_turn_id} />;
+    }
     if (message.metadata.kind === "post_merge_check_failed") {
       return <div className="px-4 sm:px-6"><PostMergeCheckCard message={message} currentCommit={failedCheckCommit} /></div>;
     }

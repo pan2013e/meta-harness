@@ -1,6 +1,6 @@
 # Token economics
 
-This guide explains where a Meta-Harness member's input tokens come from and how prompt caching affects their cost. It also shows how to measure both from a harness transcript. A worked example uses a real Claude Code member session. Follow-up work is tracked in [issue #74](https://github.com/pan2013e/meta-harness/issues/74).
+This guide explains where a Meta-Harness member's input tokens come from and how prompt caching affects their cost. It also shows how to measure both from a harness transcript. A worked example uses a real Claude Code member session. Changes shipped in 2.4.0 are tracked in [issue #74](https://github.com/pan2013e/meta-harness/issues/74).
 
 ## What a turn sends
 
@@ -11,8 +11,8 @@ Each member turn is a harness request loop: the harness calls its model once per
 | System prompt and built-in tool definitions | Harness | ~11–13k tokens | Rarely; cached across sessions |
 | Harness reminders (environment, skill list, agent list, `CLAUDE.md`, connector notices) | Harness | ~26k tokens across the session, including the compaction summary | At session start, after compaction, and when connectors change |
 | Meta-Harness tool names in the deferred-tool list | Meta-Harness | ~0.4k tokens | When the tool catalog changes |
-| Meta-Harness turn preamble (`<meta_harness_context>`, Sketchboard hint, time zone, question-tool hint, `<available_skills>`, whiteboard summary) | Meta-Harness | ~1.0k tokens per turn | Every turn; `<available_skills>` is ~770 of it |
-| `<group_chat_updates>` digest of unseen chat messages | Meta-Harness | 0.6k–5.4k tokens per turn | Every turn, bounded at 6,000 characters of message bodies per batch |
+| Meta-Harness turn preamble (`<meta_harness_context>`, Sketchboard hint, time zone, question-tool hint, `<available_skills>`, whiteboard summary) | Meta-Harness | ~1.0k tokens per turn | The study included the catalog on every turn. Since 2.4.0, the catalog is sent on first, reset, or changed prompts. |
+| `<group_chat_updates>` digest of unseen chat messages | Meta-Harness | 0.6k–5.4k tokens per turn | Up to 6,000 characters of message bodies per batch. Since 2.4.0, resumed prompts omit the recipient’s own text messages. |
 | Meta-Harness tool calls and results (Sketchboard, trajectories, chat) | Member's choice | ~115k tokens per session | When the member uses them |
 | Task work (shell output, file reads and writes, screenshots, replies) | Member's choice | Most of the context | Every step |
 
@@ -122,6 +122,6 @@ The most expensive Meta-Harness tool results were `whiteboard_read` ($0.72), `tr
 ### Findings
 
 - Caching worked: under 0.01% of input was processed uncached, and the session cost about 87% less than without caching.
-- Idle gaps were the largest avoidable cost. Compacting before resuming a large expired context would have saved roughly $1–1.5 for each cold start in this session, at the cost of verbatim context. [Issue #74](https://github.com/pan2013e/meta-harness/issues/74) proposes a banner that offers this choice.
-- The text Meta-Harness adds costs about 2% of the session. 49% of digest text repeated the member's own earlier messages, and `<available_skills>` accounts for three-quarters of the fixed preamble. Issue #74 proposes removing both repeats.
+- Idle gaps were the largest avoidable cost. Compacting before resuming a large expired context would have saved roughly $1–1.5 for each cold start in this session, at the cost of verbatim context. The composer offers this choice when the last reported context is large and the estimated cache lifetime has elapsed. See [Context and compaction](USAGE.md).
+- The text Meta-Harness adds costs about 2% of the session. 49% of digest text repeated the member's own earlier messages, and `<available_skills>` accounts for three-quarters of the fixed preamble. These values describe the study session before both repeats were removed.
 - Connector notices are also repeated. Claude Code announced and withdrew a claude.ai connector's instructions 10 times over the 7 turns, which added 13k characters of reminders.

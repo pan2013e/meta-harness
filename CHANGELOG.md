@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 2.4.0
+
+- Bundle Chromium Headless Shell and basic English fonts in the AMD64 and ARM64 Docker images.
+- Offer optional compaction before resuming an idle agent at 50% of its reported context window, or 300,000 tokens when the window size is unknown. Keep the regular send action available.
+- Skip recipients’ own messages in resumed chat updates and refresh the enabled skill catalog only when needed.
+- Remind Antigravity to use the switch tools for peer handoffs and to retry the MCP wrapper after a previous tool error.
+- Save off-branch executor work under a recovery branch, restore eligible managed checkouts, and let the user decide whether to integrate the saved work.
+
 - Document where turn tokens come from and how to measure prompt-cache use, with a worked Claude Code example.
 - Keep chat text selectable on touch screens, move open tabs into the mobile workspace menu, and open Settings as a full-height sheet.
 - Simplify zoomed-out Sketchboard cards, reveal connection labels on demand, and enlarge controls for touch and keyboard access.

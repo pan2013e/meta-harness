@@ -1349,16 +1349,24 @@ impl AcpClient {
                     .get("size")
                     .or_else(|| update.get("contextWindow"))
                     .and_then(Value::as_u64);
-                if let (Some(u), Some(s)) = (used, size)
-                    && s > 0
-                {
+                if let Some(used) = used {
                     let model = find_option_by_category_or_id(
                         &self.config_options.read().await,
                         &["model"],
                         &["model"],
                     )
                     .and_then(|option| option.current_value.clone());
-                    *self.latest_usage.write().await = Some((u, s, model));
+                    let mut latest = self.latest_usage.write().await;
+                    let window = size
+                        .filter(|size| *size > 0)
+                        .or_else(|| {
+                            latest
+                                .as_ref()
+                                .filter(|(_, _, previous_model)| previous_model == &model)
+                                .map(|(_, window, _)| *window)
+                        })
+                        .unwrap_or_default();
+                    *latest = Some((used, window, model));
                 }
             }
             _ => {}

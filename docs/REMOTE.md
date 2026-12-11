@@ -451,6 +451,18 @@ The runner gives each invocation an executable fixture directory under ignored `
 
 ## Install development tools
 
+The AMD64 and ARM64 images include Debian Chromium Headless Shell, Fontconfig, and the Liberation and DejaVu English font families. Use `/usr/bin/chromium-headless-shell` as the executable path in Playwright or Puppeteer.
+
+The default container runs with dropped capabilities and `no-new-privileges`. For trusted local development pages, launch Chromium with a temporary profile:
+
+```bash
+chromium-headless-shell --no-sandbox --disable-dev-shm-usage \
+  --user-data-dir="$(mktemp -d /tmp/chromium-profile.XXXXXXXX)" \
+  --dump-dom http://127.0.0.1:3000
+```
+
+For untrusted pages, use a browser environment where Chromium’s own sandbox is available.
+
 The image includes Node.js 24, npm, Codex and Claude Code with their ACP drivers, Antigravity CLI (`agy acp`), GitHub CLI (`gh`), Bubblewrap (`bwrap`), `fusermount3`, stable Rust (`rustc`, `cargo`, `rustfmt`, `clippy`), Python 3, **uv and uvx**, Git, OpenSSH client, Bash, GCC/G++, Make, CMake, pkg-config, curl, jq, pipx, ripgrep, and standard Linux network, process, and file utilities (`ss`, `ip`, `ping`, `dig`, `nc`, `lsof`, `ps`, `pkill`, `fuser`, `file`, `rsync`, `zip`, `xz`). In **Settings → Packages**, select **Install** beside an approved command. Pixi installs the package and its native dependencies from conda-forge as the container user. The catalog also includes Git LFS, delta, fzf, tree, tmux, rclone, Pandoc, Graphviz, yq and other development tools. Tools in `~/.pixi/bin` are available to both agents and interactive shells. Their environments and executable wrappers survive container replacement in the runtime volume.
 
 The image supplies the default package allowlist. To use your own list, edit the `deploy/packages.json` file from the release bundle and include this Compose override alongside your existing Compose files. Each entry specifies a conda-forge package name and the executable it provides, such as `{"name":"zoxide","executable":"zoxide"}`. Choose packages published for your deployment architecture.

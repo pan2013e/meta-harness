@@ -34,7 +34,10 @@ pub(super) fn snapshot_path(stage: &Path) -> Result<PathBuf, AcpError> {
     Ok(stage.join(name))
 }
 
-fn identity_at(stage: &Path, verified: Option<&VerifiedCheckout>) -> Result<Identity, AcpError> {
+pub(super) fn identity_at(
+    stage: &Path,
+    verified: Option<&VerifiedCheckout>,
+) -> Result<Identity, AcpError> {
     let identity: Identity =
         serde_json::from_slice(&required_metadata(&stage.join("identity.json"))?)?;
     if !identity.is_oid(&identity.base)
@@ -49,7 +52,7 @@ fn identity_at(stage: &Path, verified: Option<&VerifiedCheckout>) -> Result<Iden
     Ok(identity)
 }
 
-fn operation_pending(snapshot: &Path) -> io::Result<bool> {
+pub(super) fn operation_pending(snapshot: &Path) -> io::Result<bool> {
     for name in OPERATIONS {
         match snapshot.join(name).symlink_metadata() {
             Ok(_) => return Ok(true),
@@ -108,7 +111,7 @@ pub(in crate::worktree) fn pending_stages(
     Ok(stages)
 }
 
-fn stage_id(stage: &Path) -> Result<&str, AcpError> {
+pub(super) fn stage_id(stage: &Path) -> Result<&str, AcpError> {
     valid_id(
         stage
             .file_name()
@@ -117,7 +120,7 @@ fn stage_id(stage: &Path) -> Result<&str, AcpError> {
     )
 }
 
-async fn snapshot_stage(
+pub(super) async fn snapshot_stage(
     stage: &Path,
     verified: &VerifiedCheckout,
 ) -> Result<(Identity, tempfile::TempDir), AcpError> {
@@ -130,7 +133,7 @@ async fn snapshot_stage(
         .tempdir_in(temp)?;
     init_repository(&identity, &scratch.path().join("git")).await?;
     seed_refs(&identity, &scratch.path().join("git")).await?;
-    materialize_snapshot(&identity, &source, &scratch.path().join("git")).await?;
+    materialize_snapshot(&identity, &source, &scratch.path().join("git"), true).await?;
     Ok((identity, scratch))
 }
 
@@ -185,7 +188,9 @@ async fn describe_stage(
 ) -> Result<InterruptedGitStage, AcpError> {
     let (identity, snapshot) = snapshot_stage(stage, verified).await?;
     let git = snapshot.path().join("git");
-    let head = worker_head(&identity, &git)?;
+    let observed = off_branch::read_head(&identity, &git)?;
+    let managed = observed.is_managed(&identity);
+    let head = observed.oid;
     let index_changed =
         optional_metadata(&git.join("index"))? != optional_metadata(&stage.join("original-index"))?;
     let commits = text(view_command(
@@ -217,7 +222,8 @@ async fn describe_stage(
     .await?;
     Ok(InterruptedGitStage {
         turn_id: stage_id(stage)?.to_owned(),
-        can_apply: verified.is_managed_head()
+        can_apply: managed
+            && verified.is_managed_head()
             && verified.head() == identity.base
             && !operation_pending(&snapshot_path(stage)?)?
             && optional_metadata(&identity.git_dir.join("index"))?
@@ -286,7 +292,7 @@ async fn export_stage(
     session: &str,
 ) -> Result<(), AcpError> {
     let (identity, snapshot) = snapshot_stage(stage, verified).await?;
-    let head = worker_head(&identity, &snapshot.path().join("git"))?;
+    let head = off_branch::read_head(&identity, &snapshot.path().join("git"))?.oid;
     let staged = checked_output(
         view_command(
             &identity,
@@ -356,7 +362,7 @@ pub async fn save_interrupted_branch(
         return Err(git_error("No interrupted Git stage matches this turn."));
     }
     let (identity, snapshot) = snapshot_stage(&stage, verified).await?;
-    let head = worker_head(&identity, &snapshot.path().join("git"))?;
+    let head = off_branch::read_head(&identity, &snapshot.path().join("git"))?.oid;
     let branch = interrupted_branch_name(session, turn);
     let reference = format!("refs/heads/{branch}");
     let existing = common_command(&identity, &["rev-parse", "--verify", "--quiet", &reference])
@@ -417,7 +423,7 @@ pub async fn recover_interrupted_branch(
             let destination = stage.join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
             init_repository(&identity, &destination).await?;
             seed_refs(&identity, &destination).await?;
-            materialize_snapshot(&identity, &source, &destination).await?;
+            materialize_snapshot(&identity, &source, &destination, false).await?;
             destination
         };
         let index = optional_metadata(&stage.join("original-index"))?;
@@ -493,6 +499,145 @@ mod tests {
         CleanupIntent, cleanup_session_checkouts, create_session_integration_worktree, git_value,
         init_git_repo, isolate_worker_git_branch, verify_managed_checkout,
     };
+
+    #[tokio::test]
+    async fn preserves_an_off_branch_worker_and_restores_the_managed_checkout() {
+        for resume in [false, true] {
+            let fixture = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(fixture.path()).unwrap();
+            let project = root.join("project");
+            let data = root.join("data");
+            std::fs::create_dir(&project).unwrap();
+            std::fs::write(project.join("tracked"), "base").unwrap();
+            init_git_repo(&project).await.unwrap();
+            let checkout = create_session_integration_worktree(&project, "off-branch")
+                .await
+                .unwrap();
+            let verified = verify_managed_checkout(&project, &checkout.path)
+                .await
+                .unwrap();
+            let stage = WorkerGitStage::prepare(&verified, &data, "turn_off_branch", None)
+                .await
+                .unwrap();
+            let git = stage.root.join("private");
+            text(view_command(
+                &stage.identity,
+                &git,
+                &["checkout", "-b", "review/docs"],
+            ))
+            .await
+            .unwrap();
+
+            std::fs::write(checkout.path.join("tracked"), "committed").unwrap();
+            text(view_command(
+                &stage.identity,
+                &git,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@local",
+                    "commit",
+                    "-am",
+                    "Prepare the guide",
+                ],
+            ))
+            .await
+            .unwrap();
+            std::fs::write(checkout.path.join("tracked"), "index edit").unwrap();
+            text(view_command(&stage.identity, &git, &["add", "tracked"]))
+                .await
+                .unwrap();
+            std::fs::write(checkout.path.join("tracked"), "working edit").unwrap();
+            std::fs::write(checkout.path.join("untracked"), "new file").unwrap();
+
+            let error = stage.seal().await.err().unwrap();
+            assert!(matches!(error, AcpError::WorkerBranch { .. }));
+            assert!(error.to_string().contains("review/docs"));
+            assert!(
+                error
+                    .to_string()
+                    .contains(verified.managed_ref().trim_start_matches("refs/heads/"))
+            );
+            let entries = interrupted_stages(&verified, &data, |_| true)
+                .await
+                .unwrap();
+            assert!(entries[0].readable && !entries[0].can_apply);
+            let export = root.join("export");
+            std::fs::create_dir(&export).unwrap();
+            export_stage(&stage.root, &verified, &export, "off-branch")
+                .await
+                .unwrap();
+            assert!(export.join("objects.pack").exists());
+
+            let recovered = if resume {
+                restore_interrupted_worker_branch(
+                    &verified,
+                    &data,
+                    "off-branch",
+                    "turn_off_branch",
+                    true,
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            } else {
+                stage
+                    .recover_off_branch(&verified, &data, "off-branch", true)
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(recovered.original, "review/docs");
+            assert_eq!(
+                git_value(&checkout.path, &["rev-parse", "HEAD"])
+                    .await
+                    .unwrap(),
+                verified.head()
+            );
+            assert_eq!(
+                std::fs::read_to_string(checkout.path.join("tracked")).unwrap(),
+                "base"
+            );
+            assert!(!checkout.path.join("untracked").exists());
+            assert_eq!(
+                git_value(
+                    &project,
+                    &["show", &format!("{}:tracked", recovered.recovery)]
+                )
+                .await
+                .unwrap(),
+                "working edit"
+            );
+            assert_eq!(
+                git_value(
+                    &project,
+                    &["show", &format!("{}^:tracked", recovered.recovery)]
+                )
+                .await
+                .unwrap(),
+                "index edit"
+            );
+            assert_eq!(
+                git_value(
+                    &project,
+                    &["show", &format!("{}:untracked", recovered.recovery)]
+                )
+                .await
+                .unwrap(),
+                "new file"
+            );
+            assert!(
+                restored_worker_commit(&verified, &data, "off-branch", "turn_off_branch")
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            let fresh = WorkerGitStage::prepare(&verified, &data, "turn_next", None)
+                .await
+                .unwrap();
+            assert!(fresh.seal().await.is_ok());
+        }
+    }
 
     #[tokio::test]
     async fn checkpoints_same_length_edits_with_matching_index_timestamps() {
@@ -731,8 +876,24 @@ mod tests {
         let stage = WorkerGitStage::prepare(&verified, &data, "turn_raw", None)
             .await
             .unwrap();
-        let head = verified.head().as_bytes();
-        scoped_file::replace(&stage.root.join("private/HEAD"), head).unwrap();
+        let private_head = stage.root.join("private/HEAD");
+        scoped_file::replace(&private_head, verified.head().as_bytes()).unwrap();
+        let detached = interrupted_stages(&verified, &data, |_| true)
+            .await
+            .unwrap();
+        assert!(detached[0].readable && !detached[0].can_apply);
+        let restore =
+            restore_interrupted_worker_branch(&verified, &data, "raw", "turn_raw", true).await;
+        assert!(matches!(
+            restore,
+            Err(AcpError::WorkerBranch {
+                can_restore: false,
+                ..
+            })
+        ));
+
+        let head = b"unreadable private HEAD\n";
+        scoped_file::replace(&private_head, head).unwrap();
         assert!(
             !interrupted_stages(&verified, &data, |_| true)
                 .await

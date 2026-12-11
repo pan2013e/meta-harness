@@ -111,12 +111,13 @@ async fn save(
         .validate_scheduled_job(project, &mut settings)
         .await
         .map_err(action_error)?;
-    state
+    let job = state
         .switch
         .store
         .save_scheduled_job(project, id, settings, chrono::Utc::now())
-        .map(Json)
-        .map_err(store_error)
+        .map_err(store_error)?;
+    state.switch.scheduled_run_wake.notify_one();
+    Ok(Json(job))
 }
 
 #[derive(serde::Deserialize)]
@@ -168,12 +169,12 @@ pub async fn cancel_run(
     Path((project, job, run)): Path<(String, String, String)>,
 ) -> ApiResult<ScheduledJobRun> {
     let _gate = state.switch.scheduled_run_gate.lock().await;
-    let cancelled = state
+    let (cancelled, follow_up) = state
         .switch
         .store
         .cancel_scheduled_run(&project, &job, &run)
         .map_err(store_error)?;
-    if let Some(session) = &cancelled.session_id {
+    if !follow_up && let Some(session) = &cancelled.session_id {
         state.switch.cancel_all_in_session(session).await;
     }
     state.switch.scheduled_run_wake.notify_one();

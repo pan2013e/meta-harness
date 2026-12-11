@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { Button } from "../common/Button";
 import { ModalDialog } from "./ModalDialog";
 import { HelpBubble } from "../common/HelpBubble";
@@ -382,12 +383,12 @@ export function FolderPickerModal({
               <p className="text-ink-muted">Harnesses run on the Meta-Harness host, which needs FUSE on Linux, WinFsp on Windows, or FUSE-T on macOS.</p>
               <label className="grid gap-1.5">
                 <span className="font-medium">SSH target</span>
-                <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" spellCheck={false} autoCapitalize="off"
+                <input value={sshTarget} disabled={submitting} placeholder="user@host or SSH alias" {...technicalInput}
                   className="rounded-md border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshTarget(event.target.value); resetSshCheck(); setSshFolders(null); }} />
               </label>
               <label className="grid gap-1.5">
                 <span className="font-medium">Remote repository path</span>
-                <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" spellCheck={false} autoCapitalize="off"
+                <input value={sshPath} disabled={submitting} placeholder="/home/user/repository" {...technicalInput}
                   className="rounded-md border border-line bg-inset p-2 font-mono" onChange={(event) => { setSshPath(event.target.value); resetSshCheck(); setSshFolders(null); }} />
               </label>
               <div className="flex flex-wrap gap-2">
@@ -549,14 +550,14 @@ export function FolderPickerModal({
                 <GitHubRepositoryPicker selected={githubRepository} onSelect={setGithubRepository} />
               </fieldset> : <label className="block space-y-1">
                 <span className="font-medium text-ink">Repository URL</span>
-                <input autoFocus type="text" value={manualRepository} disabled={submitting} autoCapitalize="off" spellCheck={false}
+                <input autoFocus type="text" value={manualRepository} disabled={submitting} {...technicalInput}
                   placeholder="https://github.com/owner/repo.git" onChange={(event) => { setManualRepository(event.target.value); setCloneError(""); }}
                   className="w-full rounded-md border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
               </label>}
               <div className="flex flex-wrap items-end gap-2">
                 <label className="w-full space-y-1 sm:min-w-36 sm:flex-1">
                   <span className="block font-medium text-ink">Destination folder</span>
-                  <input type="text" value={destinationDraft ?? suggestedDestination} disabled={submitting} spellCheck={false}
+                  <input type="text" value={destinationDraft ?? suggestedDestination} disabled={submitting} {...technicalInput}
                     placeholder="New or empty folder" onChange={(event) => selectCloneDestination(event.target.value)}
                     className="w-full rounded-md border border-line bg-inset px-2.5 py-1.5 font-mono text-ink" />
                 </label>

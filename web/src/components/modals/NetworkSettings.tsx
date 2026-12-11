@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { Button } from "../common/Button";
 import { LoadingRows } from "../common/LoadingRows";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
@@ -189,7 +190,7 @@ export function NetworkSettings() {
       {status?.proxy_unreachable && status.fail_closed && <p className="text-xs text-ink-muted">Direct connections are disabled while the proxy is unreachable.</p>}
       {desktop?.saveProxy && <label className="block space-y-1 text-xs text-ink-soft">
         <span>Proxy URL</span>
-        <input type="text" autoComplete="off" autoCapitalize="none" spellCheck={false} value={value} maxLength={2048} disabled={saving}
+        <input type="text" autoComplete="off" {...technicalInput} value={value} maxLength={2048} disabled={saving}
           onChange={(event) => { setValue(event.target.value); setUnreachable(false); }} placeholder="http://proxy.example:8080"
           className="w-full rounded-md border border-line bg-inset px-3 py-2 text-sm text-ink" />
       </label>}

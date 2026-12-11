@@ -150,6 +150,24 @@ function createWindow(url) {
   if (windows && !process.windowsStore) {
     window.setAppDetails({ appId: windowsAppId, appIconPath: windowIconPath, appIconIndex: 0 });
   }
+  const contents = window.webContents;
+  contents.session.setSpellCheckerEnabled(false);
+  contents.on("context-menu", (_event, params) => {
+    const documentUrl = URL.parse(params.frameURL);
+    if (!params.isEditable || !contents.session.isSpellCheckerEnabled() ||
+        documentUrl?.origin !== origin || documentUrl.pathname !== "/") return;
+    const suggestions = params.dictionarySuggestions.map((suggestion) => ({
+      label: suggestion,
+      click: () => contents.replaceMisspelling(suggestion),
+    }));
+    if (params.misspelledWord) suggestions.push({
+      label: "Add to dictionary",
+      click: () => contents.session.addWordToSpellCheckerDictionary(params.misspelledWord),
+    });
+    if (suggestions.length) suggestions.push({ type: "separator" });
+    Menu.buildFromTemplate([...suggestions, { role: "cut" }, { role: "copy" }, { role: "paste" }])
+      .popup({ window: BrowserWindow.fromWebContents(contents) });
+  });
   window.webContents.setWindowOpenHandler(({ url }) => {
     openExternalHttp(url, origin);
     return { action: "deny" };
@@ -436,6 +454,9 @@ if (process.getuid?.() === 0 || process.geteuid?.() === 0) {
   ipcMain.handle("meta-harness:read-clipboard", (event, withImages) => {
     if (!fromMainWindow(event) || typeof withImages !== "boolean") throw new Error("Clipboard access is unavailable.");
     return readClipboard(withImages);
+  });
+  ipcMain.handle("meta-harness:spell-check", (event, enabled) => {
+    if (fromMainWindow(event) && typeof enabled === "boolean") event.sender.session.setSpellCheckerEnabled(enabled);
   });
   ipcMain.handle("meta-harness:copy-text", async (event, text) => {
     if (!fromMainWindow(event) || typeof text !== "string") throw new Error("Clipboard access is unavailable.");

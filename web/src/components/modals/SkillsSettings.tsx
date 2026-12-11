@@ -1,21 +1,26 @@
 import { Tooltip } from "../common/Tooltip";
 import { Button } from "../common/Button";
-import { AdvancedSettings } from "../common/AdvancedSettings";
+import { IconButton } from "../common/IconButton";
+import { Switch } from "../common/FormControls";
+import { contextMenuLocation, useContextMenu } from "../common/ContextMenu";
+import { copyPlainText } from "../../desktop";
+import { technicalInput } from "../common/textInput";
+import { ModalDialog } from "./ModalDialog";
 import { LoadingRows } from "../common/LoadingRows";
 import { useShallow } from "zustand/react/shallow";
 import { notifyInApp, reportInAppError } from "../../inAppNotifications";
 import { useId, useRef, useState } from "react";
 import {
   ChevronDown,
+  Copy,
+  X,
   ChevronRight,
   FolderOpen,
   GitBranch,
-  Loader2,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
-  Sparkles,
   Trash2,
 } from "lucide-react";
 import { api, type GitSkillUpdate } from "../../api/client";
@@ -24,10 +29,8 @@ import type { SkillDetail, SkillSource, SkillSummary } from "../../types/api";
 import { HelpBubble } from "../common/HelpBubble";
 import { FolderPickerModal } from "./FolderPickerModal";
 
-const fieldClass =
-  "w-full min-w-0 rounded-lg border border-line bg-inset px-2.5 py-1.5 text-ink focus:outline-none focus:border-brand";
 const actionClass = "settings-button";
-const installActionClass = `${actionClass} min-h-9 min-w-0 justify-start text-left lg:justify-center`;
+
 
 function sourceLabel(source: SkillSource): { text: string; cls: string } {
   switch (source) {
@@ -59,17 +62,22 @@ export function SkillsSettings() {
   const headingId = useId();
 
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
-  const [installOpen, setInstallOpen] = useState(false);
+  const { openMenu, contextMenu } = useContextMenu("Add skill");
+  const addSkill = useRef<HTMLButtonElement>(null);
+  const firstField = useRef<HTMLInputElement>(null);
   const [installMode, setInstallMode] = useState<"none" | "git" | "custom">("none");
   const [gitUrl, setGitUrl] = useState("");
   const [gitSubpath, setGitSubpath] = useState("");
 
   const [customName, setCustomName] = useState("");
-  const [customId, setCustomId] = useState("");
+  const [customId, setCustomId] = useState<string | null>(null);
   const [customDesc, setCustomDesc] = useState("");
-  const [customBody, setCustomBody] = useState(
-    "# Instructions\n\nDescribe when harnesses should apply this skill and key conventions to follow.\n"
-  );
+  const [customBody, setCustomBody] = useState("");
+  const command = customId ?? customName.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[^a-z0-9]+|-+$/g, "").slice(0, 64);
+  const closeInstall = () => {
+    setInstallMode("none");
+    requestAnimationFrame(() => addSkill.current?.focus());
+  };
 
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SkillDetail | null>(null);
@@ -156,7 +164,7 @@ export function SkillsSettings() {
       await refreshSkills();
       setGitUrl("");
       setGitSubpath("");
-      setInstallMode("none");
+      closeInstall();
       notifyInApp(
         `Installed ${res.installed.length} skill${res.installed.length === 1 ? "" : "s"} (${res.installed
           .map((s) => `/${s.id}`)
@@ -169,16 +177,17 @@ export function SkillsSettings() {
     if (!customName.trim() || !customDesc.trim()) return;
     await runAction(async () => {
       const res = await api.createCustomSkill({
-        id: customId.trim() || undefined,
+        id: command.trim() || undefined,
         name: customName.trim(),
         description: customDesc.trim(),
         content: customBody,
       });
       await refreshSkills();
       setCustomName("");
-      setCustomId("");
+      setCustomId(null);
+      setCustomBody("");
       setCustomDesc("");
-      setInstallMode("none");
+      closeInstall();
       notifyInApp(`Created custom skill /${res.skill.id}.`, "success");
     });
   };
@@ -252,17 +261,18 @@ export function SkillsSettings() {
             Installed skills are available to every harness. Use <code className="font-mono text-skill">/skill</code> in the composer to apply one to your message.
           </HelpBubble>
         </div>
-        <button
-          type="button"
-          disabled={busy || skillsLoading}
-          onClick={() => void runAction(() => refreshSkills())}
-          className={`${actionClass} shrink-0`}
-        >
-          <RefreshCw size={13} aria-hidden="true" className={skillsLoading ? "animate-spin" : ""} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button variant="ghost" size="sm" icon={RefreshCw} className="pointer-coarse:min-h-11" loading={skillsLoading} disabled={busy}
+            onClick={() => void runAction(() => refreshSkills())}>Refresh</Button>
+          <Button ref={addSkill} size="sm" className="pointer-coarse:min-h-11" disabled={busy} aria-haspopup="menu"
+            onClick={(event) => openMenu(contextMenuLocation(event, event.currentTarget), [
+              { label: "From folder…", icon: FolderOpen, action: () => void openInstallFolder() },
+              { label: "From Git…", icon: GitBranch, action: () => setInstallMode("git") },
+              { label: "Create skill…", icon: Plus, action: () => setInstallMode("custom") },
+            ])}>Add skill <ChevronDown size={14} aria-hidden="true" /></Button>
+          {contextMenu}
+        </div>
       </header>
-      <button type="button" className={actionClass} onClick={() => setInstallOpen(true)}>Install or create a skill</button>
       {/* Skill List */}
       <div className="space-y-2.5">
         {skills.map((skill) => {
@@ -304,88 +314,74 @@ export function SkillsSettings() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={skill.enabled}
-                    aria-label={`Enable skill ${skill.name}`}
-                    disabled={busy}
-                    onClick={() => void runAction(() => toggleSkill(skill.id, !skill.enabled))}
-                    className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-md border transition-colors ${
-                      skill.enabled
-                        ? "bg-brand border-brand"
-                        : "bg-inset border-line-strong"
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                        skill.enabled ? "translate-x-4" : "translate-x-0.5"
-                      }`}
-                    />
-                  </button>
-                </div>
+                <label className="flex shrink-0 items-center gap-2 text-xs text-ink-soft">
+                  Enabled
+                  <Switch checked={skill.enabled} ariaLabel={`Enabled · ${skill.name}`} disabled={busy}
+                    className="min-h-6 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                    onChange={(enabled) => void runAction(() => toggleSkill(skill.id, enabled))} />
+                </label>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line/70">
-                <button
+                <Button size="sm"
                   type="button"
                   disabled={busy}
+                  aria-expanded={isExpanded}
                   onClick={() => toggleExpand(skill)}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-brand-ink hover:underline"
+                  variant="ghost"
                 >
                   {isExpanded ? (
                     <ChevronDown className="h-3.5 w-3.5" />
                   ) : (
                     <ChevronRight className="h-3.5 w-3.5" />
                   )}
-                  <span>{isExpanded ? "Hide Files" : "Inspect / Edit Files"}</span>
-                </button>
+                  <span>{isExpanded ? "Hide files" : "Inspect files"}</span>
+                </Button>
 
                 <div className="flex items-center gap-2">
-                  {skill.source === "git" && skill.origin && <button type="button" className={actionClass} disabled={busy}
-                    onClick={() => void checkGitUpdate(skill.id)}>Check for updates</button>}
+                  {skill.source === "git" && skill.origin && <Button size="sm" type="button" className={actionClass} disabled={busy}
+                    onClick={() => void checkGitUpdate(skill.id)}>Check for updates</Button>}
                   {skill.source === "builtin" && skill.builtin_modified && (
-                    <button
+                    <Button size="sm"
                       type="button"
                       disabled={busy}
                       onClick={() => void handleResetBuiltin(skill.id)}
                       className="inline-flex items-center gap-1 rounded-md border border-line bg-inset px-2 py-1 text-xs text-ink-soft hover:bg-hover hover:text-ink"
                     >
                       <RotateCcw className="h-3 w-3" />
-                      <span>Reset to Built-in</span>
-                    </button>
+                      <span>Reset to built-in</span>
+                    </Button>
                   )}
 
                   {canDelete &&
                     (confirmUninstallId === skill.id ? (
                       <div className="inline-flex items-center gap-1.5">
-                        <button
+                        <Button size="sm"
                           type="button"
                           onClick={() => setConfirmUninstallId(null)}
-                          className="rounded-md px-2 py-0.5 text-xs text-ink-muted hover:bg-hover"
+                          variant="ghost"
                         >
                           Cancel
-                        </button>
-                        <button
+                        </Button>
+                        <Button size="sm"
                           type="button"
                           disabled={busy}
                           onClick={() => void handleUninstall(skill.id)}
-                          className="rounded-md bg-neg px-2 py-0.5 text-xs font-medium text-white"
+                          variant="danger"
                         >
-                          Confirm Uninstall
-                        </button>
+                          Confirm uninstall
+                        </Button>
                       </div>
                     ) : (
-                      <button
+                      <Button size="sm"
                         type="button"
                         aria-label={`Uninstall skill ${skill.name}`}
                         disabled={busy}
                         onClick={() => setConfirmUninstallId(skill.id)}
-                        className="inline-flex items-center gap-1 rounded-md p-1 text-ink-muted hover:bg-neg-soft hover:text-neg"
+                        variant="ghost"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      </Button>
                     ))}
                 </div>
               </div>
@@ -394,8 +390,8 @@ export function SkillsSettings() {
                   <p role="status" className="flex-1 text-ink-soft">{gitUpdate.update.local_changes
                     ? "The Git source differs. Updating will replace the installed files and any local edits."
                     : "A newer package is available from Git."}</p>
-                  <button type="button" className={actionClass} disabled={busy} onClick={() => setGitUpdate(null)}>Cancel</button>
-                  <button type="button" className={actionClass} disabled={busy || (isExpanded && !!detail && draftContent !== detail.content)} onClick={() => void applyGitUpdate(skill, gitUpdate.update)}>Update skill</button>
+                  <Button size="sm" type="button" className={actionClass} disabled={busy} onClick={() => setGitUpdate(null)}>Cancel</Button>
+                  <Button size="sm" type="button" className={actionClass} disabled={busy || (isExpanded && !!detail && draftContent !== detail.content)} onClick={() => void applyGitUpdate(skill, gitUpdate.update)}>Update skill</Button>
                 </div>
               )}
 
@@ -403,7 +399,7 @@ export function SkillsSettings() {
                 <div className="settings-card space-y-3">
                   <div className="flex flex-wrap items-center gap-1.5 border-b border-line pb-2">
                     {skill.files.map((f) => (
-                      <button
+                      <Button size="sm"
                         key={f}
                         type="button"
                         disabled={busy}
@@ -415,7 +411,7 @@ export function SkillsSettings() {
                         }`}
                       >
                         {f}
-                      </button>
+                      </Button>
                     ))}
                   </div>
 
@@ -426,9 +422,10 @@ export function SkillsSettings() {
                   ) : detail && detail.skill.id === skill.id ? (
                     <>
                       <textarea
+                        aria-label={detail.file_path}
                         rows={11}
                         readOnly={isProject || busy}
-                        value={draftContent}
+                        {...technicalInput} value={draftContent}
                         onChange={(e) => setDraftContent(e.target.value)}
                         className="w-full rounded-md border border-line bg-app p-2.5 font-mono text-xs text-ink leading-relaxed focus:outline-none focus:border-brand"
                       />
@@ -437,11 +434,10 @@ export function SkillsSettings() {
                           <span className="truncate select-text font-mono text-2xs text-ink-muted">
                             {detail.skill.skill_dir}/{detail.file_path}
                           </span>
-                          <Button variant="plain"
+                          <Button variant="primary" size="sm"
                             type="button"
                             disabled={busy || draftContent === detail.content}
                             onClick={() => void handleSaveContent()}
-                            className="inline-flex items-center gap-1 rounded-md bg-brand hover:bg-brand-hover px-3 py-1 font-medium text-on-brand disabled:opacity-40"
                           >
                             <Save className="h-3 w-3" />
                             <span>Save</span>
@@ -463,187 +459,68 @@ export function SkillsSettings() {
         )}
       </div>
 
-      <AdvancedSettings open={installOpen} onOpenChange={setInstallOpen}>
       {skillsDir && (
-        <p className="min-w-0 text-ink-muted">
-          Global directory: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code>
-        </p>
+        <div className="flex items-center gap-2 text-xs text-ink-muted">
+          <p className="min-w-0">Skills folder: <code className="select-text [overflow-wrap:anywhere]">{skillsDir}</code></p>
+          <IconButton icon={Copy} size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" label="Copy skills folder path"
+            onClick={() => void copyPlainText(skillsDir).catch(reportInAppError)} />
+        </div>
       )}
 
-      <div role="group" aria-label="Install or create a skill" className="grid grid-cols-1 gap-2 lg:grid-cols-3">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void openInstallFolder()}
-          className={installActionClass}
-        >
-          <FolderOpen aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-brand-ink" />
-          <span>Install Folder…</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          aria-pressed={installMode === "git"}
-          onClick={() => setInstallMode((m) => (m === "git" ? "none" : "git"))}
-          className={installActionClass}
-        >
-          <GitBranch aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-pos" />
-          <span>Install from Git URL</span>
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          aria-pressed={installMode === "custom"}
-          onClick={() => setInstallMode((m) => (m === "custom" ? "none" : "custom"))}
-          className={installActionClass}
-        >
-          <Plus aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-skill" />
-          <span>New Custom Skill</span>
-        </button>
-      </div>
-
-
-      {/* Install from Git URL Form */}
-      {installMode === "git" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleInstallGit();
-          }}
-          className="settings-card space-y-2.5"
-        >
-          <div className="font-medium text-ink">Install from Git / GitHub Repository</div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <label className="sm:col-span-2 space-y-1">
-              <span className="text-xs text-ink-soft">Repository URL or owner/repo</span>
-              <input
-                type="text"
-                required
-                disabled={busy}
-                value={gitUrl}
-                onChange={(e) => setGitUrl(e.target.value)}
-                placeholder="owner/repo or https://github.com/owner/repo/tree/main/skills/name"
-                className={fieldClass}
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs text-ink-soft">Subpath (optional)</span>
-              <input
-                type="text"
-                disabled={busy}
-                value={gitSubpath}
-                onChange={(e) => setGitSubpath(e.target.value)}
-                placeholder="skills/my-skill"
-                className={fieldClass}
-              />
-            </label>
-          </div>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setInstallMode("none")}
-              className={actionClass}
-            >
-              Cancel
-            </button>
-            <Button variant="plain"
-              type="submit"
-              disabled={busy || !gitUrl.trim()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-on-brand disabled:opacity-50"
-            >
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Clone &amp; Install</span>
-            </Button>
-          </div>
-        </form>
+      {installMode !== "none" && (
+        <ModalDialog label={installMode === "git" ? "Install from Git" : "Create skill"}
+          initialFocus={firstField} onClose={closeInstall} presentation="mobile-sheet"
+          className="w-full max-w-lg overflow-y-auto border border-line bg-panel">
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            void (installMode === "git" ? handleInstallGit() : handleCreateCustom());
+          }}>
+            <header className="flex items-center justify-between gap-2 border-b border-line p-4">
+              <h2 className="text-lg font-semibold">{installMode === "git" ? "Install from Git" : "Create skill"}</h2>
+              <IconButton icon={X} label="Close" onClick={closeInstall} />
+            </header>
+            <fieldset disabled={busy} className="space-y-4 p-4 text-sm">
+              {installMode === "git" ? <>
+                <label className="grid gap-2">Repository
+                  <input {...technicalInput} ref={firstField} required value={gitUrl}
+                    onChange={(event) => setGitUrl(event.target.value)} placeholder="owner/repo or URL" className="mh-input font-mono" />
+                </label>
+                <label className="grid gap-2">Subpath (optional)
+                  <input {...technicalInput} value={gitSubpath} onChange={(event) => setGitSubpath(event.target.value)}
+                    placeholder="skills/my-skill" className="mh-input font-mono" />
+                </label>
+              </> : <>
+                <label className="grid gap-2">Name
+                  <input ref={firstField} required value={customName}
+                    onChange={(event) => setCustomName(event.target.value)} className="mh-input" />
+                </label>
+                <label className="grid gap-2">Command
+                  <input {...technicalInput} value={command ? `/${command}` : ""}
+                    onChange={(event) => setCustomId(event.target.value.replace(/^\/+/, ""))} className="mh-input font-mono" />
+                </label>
+                <label className="grid gap-2">When agents should use it
+                  <input required value={customDesc} onChange={(event) => setCustomDesc(event.target.value)} className="mh-input" />
+                </label>
+                <label className="grid gap-2">Instructions
+                  <textarea {...technicalInput} rows={10} value={customBody}
+                    onChange={(event) => setCustomBody(event.target.value)} className="mh-textarea font-mono text-xs" />
+                </label>
+              </>}
+            </fieldset>
+            <footer className="flex justify-end gap-2 border-t border-line p-4">
+              <Button size="lg" onClick={closeInstall}>Cancel</Button>
+              <Button size="lg" type="submit" variant="primary" loading={busy}
+                disabled={installMode === "git" ? !gitUrl.trim() : !customName.trim() || !customDesc.trim()}>
+                {installMode === "git" ? "Install" : "Create skill"}
+              </Button>
+            </footer>
+          </form>
+        </ModalDialog>
       )}
-
-      {/* New Custom Skill Form */}
-      {installMode === "custom" && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleCreateCustom();
-          }}
-          className="settings-card space-y-2.5"
-        >
-          <div className="font-medium text-ink">Create Custom Skill</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <label className="space-y-1">
-              <span className="text-xs text-ink-soft">Display Name</span>
-              <input
-                type="text"
-                required
-                disabled={busy}
-                value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
-                placeholder="Rust Security Reviewer"
-                className={fieldClass}
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-xs text-ink-soft">Slash Command Slug (optional)</span>
-              <input
-                type="text"
-                disabled={busy}
-                value={customId}
-                onChange={(e) => setCustomId(e.target.value)}
-                placeholder="rust-security"
-                className={`${fieldClass} font-mono`}
-              />
-            </label>
-          </div>
-          <label className="block space-y-1">
-            <span className="text-xs text-ink-soft">
-              Description (guides agents on when to activate)
-            </span>
-            <input
-              type="text"
-              required
-              disabled={busy}
-              value={customDesc}
-              onChange={(e) => setCustomDesc(e.target.value)}
-              placeholder="Audit async Rust code for path traversal, lock ordering, and panics."
-              className={fieldClass}
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs text-ink-soft">SKILL.md Instructions</span>
-            <textarea
-              rows={6}
-              disabled={busy}
-              value={customBody}
-              onChange={(e) => setCustomBody(e.target.value)}
-              className={`${fieldClass} font-mono text-xs`}
-            />
-          </label>
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => setInstallMode("none")}
-              className={actionClass}
-            >
-              Cancel
-            </button>
-            <Button variant="plain"
-              type="submit"
-              disabled={busy || !customName.trim() || !customDesc.trim()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-brand hover:bg-brand-hover px-3 py-1.5 font-medium text-on-brand disabled:opacity-50"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Create Skill</span>
-            </Button>
-          </div>
-        </form>
-      )}
-
-      </AdvancedSettings>
       {folderPickerOpen && (
         <FolderPickerModal
           purpose="skill"
-          onClose={() => setFolderPickerOpen(false)}
+          onClose={() => { setFolderPickerOpen(false); requestAnimationFrame(() => addSkill.current?.focus()); }}
           onSelect={handleInstallFolder}
         />
       )}

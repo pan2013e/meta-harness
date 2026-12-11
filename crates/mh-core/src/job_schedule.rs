@@ -38,12 +38,14 @@ pub enum JobScheduleError {
     CatchUp,
     #[error("The schedule has no supported occurrence.")]
     NoOccurrence,
+    #[error("Choose a future date and time for a one-off job.")]
+    FutureRun,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DueOccurrence {
     pub scheduled_at: DateTime<Utc>,
-    pub next_at: DateTime<Utc>,
+    pub next_at: Option<DateTime<Utc>>,
     pub too_late: bool,
 }
 
@@ -51,12 +53,41 @@ pub struct DueOccurrence {
 pub struct SchedulePreview {
     pub cron: String,
     pub description: String,
-    pub next_runs: [DateTime<Utc>; 3],
+    pub next_runs: Vec<DateTime<Utc>>,
     pub descriptor: Option<ScheduleDescriptor>,
 }
 
 impl JobSchedule {
     pub fn normalize(&mut self) -> Result<(), JobScheduleError> {
+        if let Some(descriptor) = self.descriptor.as_mut()
+            && descriptor.frequency == Frequency::Once
+        {
+            if !self.cron.trim().is_empty() {
+                return Err(JobScheduleError::Descriptor);
+            }
+            let run_at = descriptor.run_at.ok_or(JobScheduleError::FutureRun)?;
+            // The scheduler stores occurrences at second resolution. Round up
+            // so an explicit timestamp is never fired ahead of its deadline.
+            descriptor.run_at = Some(
+                DateTime::from_timestamp(
+                    run_at.timestamp() + i64::from(run_at.timestamp_subsec_nanos() != 0),
+                    0,
+                )
+                .ok_or(JobScheduleError::FutureRun)?,
+            );
+            if self.catch_up_minutes > 24 * 60 {
+                return Err(JobScheduleError::CatchUp);
+            }
+            descriptor
+                .time_zone
+                .parse::<Tz>()
+                .map_err(|_| JobScheduleError::TimeZone)?;
+            self.time_zone.clone_from(&descriptor.time_zone);
+            descriptor.time.clear();
+            descriptor.days.clear();
+            descriptor.day_of_month = None;
+            return Ok(());
+        }
         if self.cron.trim().is_empty() {
             let descriptor = self
                 .descriptor
@@ -72,6 +103,14 @@ impl JobSchedule {
     }
 
     pub fn preview(&self, now: DateTime<Utc>) -> Result<SchedulePreview, JobScheduleError> {
+        if let Some(run_at) = self.run_at() {
+            return Ok(SchedulePreview {
+                cron: String::new(),
+                description: "Runs once".into(),
+                next_runs: (run_at > now).then_some(run_at).into_iter().collect(),
+                descriptor: self.descriptor.clone(),
+            });
+        }
         let (pattern, zone) = self.parsed()?;
         let first = pattern
             .find_next_occurrence(&now.with_timezone(&zone), false)
@@ -89,7 +128,7 @@ impl JobSchedule {
         Ok(SchedulePreview {
             cron: self.cron.clone(),
             description,
-            next_runs: [first.to_utc(), second.to_utc(), third.to_utc()],
+            next_runs: vec![first.to_utc(), second.to_utc(), third.to_utc()],
             descriptor,
         })
     }
@@ -121,11 +160,23 @@ impl JobSchedule {
     }
 
     pub fn next_after(&self, after: DateTime<Utc>) -> Result<DateTime<Utc>, JobScheduleError> {
+        if let Some(run_at) = self.run_at() {
+            return (run_at > after)
+                .then_some(run_at)
+                .ok_or(JobScheduleError::FutureRun);
+        }
         let (pattern, zone) = self.parsed()?;
         pattern
             .find_next_occurrence(&after.with_timezone(&zone), false)
             .map(|time| time.to_utc())
             .map_err(|_| JobScheduleError::NoOccurrence)
+    }
+
+    pub fn run_at(&self) -> Option<DateTime<Utc>> {
+        self.descriptor
+            .as_ref()
+            .filter(|descriptor| descriptor.frequency == Frequency::Once)
+            .and_then(|descriptor| descriptor.run_at)
     }
 
     /// Returns only the latest due occurrence. Persist its following occurrence
@@ -137,6 +188,13 @@ impl JobSchedule {
     ) -> Result<Option<DueOccurrence>, JobScheduleError> {
         if next_at > now {
             return Ok(None);
+        }
+        if let Some(run_at) = self.run_at() {
+            return Ok(Some(DueOccurrence {
+                scheduled_at: run_at,
+                next_at: None,
+                too_late: self.catch_up_expired(run_at, now),
+            }));
         }
         let (pattern, zone) = self.parsed()?;
         let now_zoned = now.with_timezone(&zone);
@@ -150,7 +208,7 @@ impl JobSchedule {
             .map_err(|_| JobScheduleError::NoOccurrence)?;
         Ok(Some(DueOccurrence {
             scheduled_at: latest,
-            next_at,
+            next_at: Some(next_at),
             too_late: self.catch_up_expired(latest, now),
         }))
     }
@@ -192,9 +250,22 @@ fn default_max_run_minutes() -> u32 {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduledJobTarget {
     Orchestrator,
-    Persona { handle: String },
-    Adapter { adapter_id: String },
+    Persona {
+        handle: String,
+    },
+    Adapter {
+        adapter_id: String,
+    },
     MemoryTidy,
+    FollowUp {
+        session_id: String,
+        handle: String,
+        adapter_id: String,
+        #[serde(default)]
+        access: Vec<crate::AccessScopeSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remaining_hops: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,7 +361,7 @@ mod tests {
             Utc.with_ymd_and_hms(2026, 12, 8, 3, 0, 0).unwrap()
         );
         assert!(!due.too_late);
-        assert!(schedule.due(due.next_at, now).unwrap().is_none());
+        assert!(schedule.due(due.next_at.unwrap(), now).unwrap().is_none());
         assert!(
             schedule
                 .due(old, now + TimeDelta::hours(3))

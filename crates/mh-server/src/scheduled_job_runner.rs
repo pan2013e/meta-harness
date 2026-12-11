@@ -141,7 +141,9 @@ async fn quota_available(state: &AppState, job: &ScheduledJob) -> bool {
 
 fn roster(state: &AppState, job: &ScheduledJob) -> Result<Option<CreateMemberInput>, String> {
     let member = match &job.settings.target {
-        ScheduledJobTarget::Orchestrator | ScheduledJobTarget::MemoryTidy => return Ok(None),
+        ScheduledJobTarget::Orchestrator
+        | ScheduledJobTarget::MemoryTidy
+        | ScheduledJobTarget::FollowUp { .. } => return Ok(None),
         ScheduledJobTarget::Adapter { adapter_id } => CreateMemberInput {
             handle: adapter_id.clone(),
             adapter_id: adapter_id.clone(),
@@ -199,6 +201,9 @@ async fn run_job(
         .map_err(display)?
     {
         return Ok(());
+    }
+    if let ScheduledJobTarget::FollowUp { session_id, .. } = &job.settings.target {
+        return run_follow_up(state, job, id, session_id, shutdown, deadline).await;
     }
     if matches!(job.settings.target, ScheduledJobTarget::MemoryTidy) {
         let _gate = state.switch.scheduled_run_gate.lock().await;
@@ -386,6 +391,65 @@ async fn run_job(
         Some(session.id),
         None,
     );
+    Ok(())
+}
+
+async fn run_follow_up(
+    state: &AppState,
+    job: &ScheduledJob,
+    id: &str,
+    session_id: &str,
+    shutdown: &CancellationToken,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
+    let engine = &state.switch;
+    let session = engine.store.get_session(session_id).map_err(display)?;
+    if session.project_id.as_deref() != Some(job.project_id.as_str()) {
+        return Err("The original chat is no longer available.".into());
+    }
+    let stop = async {
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = tokio::time::sleep_until(deadline) => break,
+                _ = interval.tick() => {
+                    if !engine.store.scheduled_run_is_running(id).unwrap_or(false) {
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    let (status, detail) = match engine
+        .execute_scheduled_follow_up(&session, id, &job.settings, stop)
+        .await
+    {
+        Ok(()) => (JobRunStatus::Completed, None),
+        Err(mh_switch::SwitchError::Cancelled) if tokio::time::Instant::now() >= deadline => (
+            JobRunStatus::TimedOut,
+            Some("The follow-up exceeded its maximum duration."),
+        ),
+        Err(mh_switch::SwitchError::Cancelled) => {
+            (JobRunStatus::Cancelled, Some("The follow-up was stopped."))
+        }
+        Err(error) => return Err(display(error)),
+    };
+    if engine
+        .store
+        .update_scheduled_run(id, status, None, detail)
+        .map_err(display)?
+        && status == JobRunStatus::TimedOut
+    {
+        notify(
+            state,
+            JobEventKind::Failed,
+            job.project_id.clone(),
+            job.id.clone(),
+            Some(session.id),
+            None,
+        );
+    }
     Ok(())
 }
 

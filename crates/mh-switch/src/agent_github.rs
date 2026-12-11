@@ -327,17 +327,47 @@ impl SwitchEngine {
         // A detached worker can still have a package manager using the cache.
         // Hold the same gate the runtime takes while assigning new cache roots.
         let gate = Arc::clone(&self.agent_github.mutation).lock_owned().await;
-        for session in self.store.list_all_sessions(true)? {
-            if self
-                .get_member_statuses(&session.id)
-                .await
-                .values()
-                .any(|(_, turn)| turn.is_some())
-                || self.supervisor.session_has_acp_clients(&session.id)
-                || self.has_open_workspace_shell(&session.id)
-            {
-                return Err(SwitchError::Validation("Stop agent turns, background services and workspace shells before cleaning shared caches.".into()));
+        let sessions = self.store.list_all_sessions(true)?;
+        for session in &sessions {
+            self.ensure_cache_cleanup_idle(session).await?;
+        }
+        for session in &sessions {
+            let runtime = self.get_runtime(&session.id).await;
+            for member in self.store.list_members(&session.id)? {
+                if !self
+                    .supervisor
+                    .has_member_client(&session.id, &member.handle)
+                    .await
+                {
+                    continue;
+                }
+                let label = || {
+                    SwitchError::Validation(format!(
+                        "Wait for @{} in “{}” to finish before cleaning shared caches.",
+                        member.handle, session.title
+                    ))
+                };
+                // An idle client can be reused by a turn that is still starting.
+                // Hold its turn reservation until hibernation finishes.
+                let lock = if let Some(runtime) = &runtime {
+                    let mut members = runtime.member_locks.lock().await;
+                    Arc::clone(members.entry(member.handle.clone()).or_default())
+                } else {
+                    return Err(label());
+                };
+                let _idle = lock.try_lock().map_err(|_| label())?;
+                self.supervisor
+                    .hibernate_member(&session.id, &member.handle)
+                    .await;
+                if self
+                    .supervisor
+                    .has_member_client(&session.id, &member.handle)
+                    .await
+                {
+                    return Err(label());
+                }
             }
+            self.ensure_cache_cleanup_idle(session).await?;
         }
         let data = mh_core::normalize_for_create(&self.app_paths.data_dir)?;
         run_cache_prune(gate, move || {
@@ -359,6 +389,30 @@ impl SwitchEngine {
             Ok(())
         })
         .await
+    }
+
+    async fn ensure_cache_cleanup_idle(
+        &self,
+        session: &mh_core::Session,
+    ) -> Result<(), SwitchError> {
+        if self
+            .get_member_statuses(&session.id)
+            .await
+            .values()
+            .any(|(_, turn)| turn.is_some())
+        {
+            return Err(SwitchError::Validation(format!(
+                "Wait for active turns in “{}” to finish before cleaning shared caches.",
+                session.title
+            )));
+        }
+        if self.has_open_workspace_shell(&session.id) {
+            return Err(SwitchError::Validation(format!(
+                "Close the workspace shell in “{}” before cleaning shared caches.",
+                session.title
+            )));
+        }
+        Ok(())
     }
 
     pub async fn evict_old_shared_dependency_caches(&self) -> Result<(), SwitchError> {

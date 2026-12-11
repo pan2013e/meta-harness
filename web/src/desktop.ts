@@ -8,6 +8,7 @@ declare global {
       reconnect: () => Promise<void>;
       installUpdate: (version: string) => Promise<void>;
       readClipboard: (withImages: boolean) => Promise<ClipboardData>;
+      setSpellCheck?: (enabled: boolean) => Promise<void>;
       copyText: (text: string) => Promise<void>;
       windowsTitleBar: boolean;
       windowsStore: boolean;

@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { useEffect, useId, useMemo, useState } from "react";
 import { Select } from "../common/FormControls";
 import { ModalDialog } from "../modals/ModalDialog";
@@ -115,7 +116,7 @@ export function MermaidEditor({ title, source, onTitle, onSource, onSave, onClos
         <div className="grid min-h-52 gap-3 md:grid-cols-2">
           <label className="flex min-w-0 flex-col gap-1 text-xs">
             <span className="text-xs font-medium text-ink-soft">Mermaid source</span>
-            <textarea
+            <textarea {...technicalInput}
               value={source}
               onChange={(event) => onSource(event.target.value)}
               className="mh-textarea min-h-40 flex-1 resize-y p-2 font-mono text-xs"

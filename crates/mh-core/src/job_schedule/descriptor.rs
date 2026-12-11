@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::JobScheduleError;
@@ -5,6 +6,7 @@ use super::JobScheduleError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Frequency {
+    Once,
     Hourly,
     Daily,
     Weekdays,
@@ -78,6 +80,9 @@ pub enum LastDay {
 #[serde(deny_unknown_fields)]
 pub struct ScheduleDescriptor {
     pub frequency: Frequency,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     pub time: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub days: Vec<Weekday>,
@@ -110,7 +115,9 @@ impl ScheduleDescriptor {
             Frequency::Monthly if month_day != "*" => {
                 Ok(format!("{minute} {hour} {month_day} * *"))
             }
-            Frequency::Weekly | Frequency::Monthly => Err(JobScheduleError::Descriptor),
+            Frequency::Once | Frequency::Weekly | Frequency::Monthly => {
+                Err(JobScheduleError::Descriptor)
+            }
         }
     }
 
@@ -153,6 +160,7 @@ impl ScheduleDescriptor {
         days.dedup();
         Some(Self {
             frequency,
+            run_at: None,
             time: format!("{hour:02}:{minute:02}"),
             days,
             day_of_month,
@@ -161,6 +169,9 @@ impl ScheduleDescriptor {
     }
 
     pub fn description(&self) -> String {
+        if self.frequency == Frequency::Once {
+            return "Runs once".into();
+        }
         let Some((hour, minute)) = parse_time(&self.time) else {
             return "Custom schedule".into();
         };
@@ -170,6 +181,7 @@ impl ScheduleDescriptor {
             if hour < 12 { "AM" } else { "PM" }
         );
         match self.frequency {
+            Frequency::Once => unreachable!("handled before parsing recurring time"),
             Frequency::Hourly => format!("Every hour at minute {minute:02}"),
             Frequency::Daily => format!("Every day at {clock}"),
             Frequency::Weekdays => format!("Every weekday at {clock}"),

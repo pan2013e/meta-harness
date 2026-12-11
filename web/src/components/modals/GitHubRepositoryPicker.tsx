@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { LoadingRows } from "../common/LoadingRows";
 import { useEffect, useState } from "react";
 import { Check, Lock, Search } from "lucide-react";
@@ -91,7 +92,7 @@ export function GitHubRepositoryPicker({ selected, onSelect }: {
       <span className="font-medium text-ink">Search GitHub repositories</span>
       <span className="relative block">
         <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-        <input type="search" autoCapitalize="off" spellCheck={false} value={query} placeholder="Search by owner or repository"
+        <input type="search" {...technicalInput} value={query} placeholder="Search by owner or repository"
           className="w-full rounded-md border border-line bg-inset py-1.5 pl-8 pr-2 text-ink"
           onChange={(event) => { setQuery(event.target.value); setVisibleCount(PAGE_SIZE); }}
           onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} />

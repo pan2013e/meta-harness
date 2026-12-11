@@ -1,16 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
-import { openWorkspace, test } from "./fixtures";
+import { fixtureGit, openWorkspace, test } from "./fixtures";
 
 test("previews new base commits before updating the session", async ({ page, server, workspace, hasTouch }) => {
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@local", "-c", "core.autocrlf=false", ...args], {
-    cwd: server.projectPath, windowsHide: true,
-  });
   writeFileSync(join(server.projectPath, "new-base.txt"), "New contents for the base branch\n");
-  git("add", "new-base.txt");
-  git("commit", "-m", "Add the base update fixture");
+  fixtureGit(server.projectPath, "add", "new-base.txt");
+  fixtureGit(server.projectPath, "commit", "-m", "Add the base update fixture");
   await openWorkspace(page, workspace, hasTouch);
   const banner = page.getByRole("region", { name: "Base branch update" });
   await expect(banner.getByText(/has 1 new commit/)).toBeVisible();
@@ -24,4 +20,6 @@ test("previews new base commits before updating the session", async ({ page, ser
   expect((await update).ok()).toBe(true);
   await expect(page.getByText(/Session updated from/)).toBeVisible();
   await expect(banner).toHaveCount(0);
+  await page.getByRole("button", { name: "Dismiss update confirmation" }).click();
+  await expect(page.getByText(/Session updated from/)).toHaveCount(0);
 });

@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { clickWorkspaceAction, openWorkspace, test } from "./fixtures";
 
 test("opens file actions on hold and keeps the Sketchboard header on one row", async ({ page, workspace, hasTouch }) => {
@@ -24,3 +24,97 @@ test("opens file actions on hold and keeps the Sketchboard header on one row", a
   await expect(header.getByRole("button", { name: "Focus", exact: true })).toHaveCount(1);
   expect((await header.boundingBox())?.height).toBeLessThanOrEqual(56);
 });
+
+test("lists open tabs in the compact workspace actions", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await clickWorkspaceAction(page, "Sketchboard", hasTouch);
+  const header = page.getByRole("banner");
+  const trigger = header.getByRole("button", { name: "Workspace actions" });
+  await expect(header.getByRole("button", { name: "Show all tabs" })).toHaveCount(0);
+  await trigger.click();
+  const shell = header.getByRole("button", { name: "Open shell" });
+  await expect(shell).toBeVisible();
+  expect(await shell.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
+  const list = header.getByRole("region", { name: "Open tabs" });
+  await expect(list.getByRole("button", { name: "Project Sketchboard" })).toHaveAttribute("aria-current", "page");
+  if (hasTouch) await expectTouchTarget(trigger);
+  const chat = list.getByRole("button", { name: workspace.title });
+  if (hasTouch) await expectTouchTarget(chat);
+  await chat.click();
+  await expect(list).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Message group chat" })).toBeVisible();
+});
+
+test("keeps text selectable and hides response actions on agent progress", async ({ page, request, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  const progress = "Checking the release notes now.";
+  const reply = "The release notes are ready for review.";
+  const content = `@codex [MOCK:PROGRESS text="${progress}"] [MOCK:SLEEP ms="1500"] [MOCK:REPLY text="${reply}"]`;
+  await expect(await request.post(`/api/sessions/${workspace.sessionId}/messages`, { data: { content } })).toBeOK();
+  const text = page.getByText(progress, { exact: true });
+  await expect(text).toBeVisible();
+  const progressRow = page.getByRole("article", { name: "Message from @codex" }).filter({ has: text });
+  await expect(progressRow.getByRole("group", { name: "Response actions" })).toHaveCount(0);
+  if (hasTouch) {
+    await page.clock.install();
+    await text.dispatchEvent("pointerdown", { pointerType: "touch", isPrimary: true, pointerId: 1, bubbles: true });
+    await page.clock.fastForward(600);
+    await text.dispatchEvent("pointerup", { pointerType: "touch", isPrimary: true, pointerId: 1, bubbles: true });
+    await expect(page.getByRole("menu", { name: "Message actions" })).toBeHidden();
+  }
+  const finalText = page.getByText(reply, { exact: true });
+  await expect(finalText).toBeVisible();
+  await expect(page.locator(".chat-prose").filter({ has: finalText })).toHaveCSS("user-select", "text");
+  if (hasTouch) {
+    const selection = await finalText.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      document.getSelection()?.removeAllRanges();
+      document.getSelection()?.addRange(range);
+      const allowed = element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      return { allowed, text: document.getSelection()?.toString() };
+    });
+    expect(selection).toEqual({ allowed: true, text: reply });
+    await expect(page.getByRole("menu", { name: "Message actions" })).toBeHidden();
+    const options = page.getByRole("article", { name: "Message from @codex" }).filter({ has: finalText })
+      .getByRole("button", { name: "Message options" });
+    await expectTouchTarget(options);
+    await options.tap();
+    await expect(page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Quote in composer" })).toBeVisible();
+  }
+});
+
+test("keeps keyboard reference scroll and project memory filters reachable", async ({ page, workspace, hasTouch }) => {
+  await openWorkspace(page, workspace, hasTouch);
+  await page.keyboard.press("?");
+  const shortcuts = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  const reference = shortcuts.getByRole("region", { name: "Shortcut reference" });
+  await reference.focus();
+  await expect(reference).toBeFocused();
+  await shortcuts.getByRole("button", { name: "Close keyboard shortcuts" }).click();
+  await clickWorkspaceAction(page, "Memory", hasTouch);
+  const memory = page.getByRole("dialog", { name: "Project memory" });
+  const jobs = memory.getByRole("button", { name: "Jobs", exact: true });
+  if (hasTouch) await expectTouchTarget(jobs);
+  await jobs.click();
+  if (hasTouch) {
+    await expectTouchTarget(memory.getByRole("combobox", { name: "Filter jobs by date" }));
+  }
+  await memory.getByRole("button", { name: "Facts", exact: true }).click();
+  await expect(memory.getByRole("button", { name: "Facts", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const category = memory.getByRole("button", { name: "Owner", exact: true });
+  if (hasTouch) await expectTouchTarget(category);
+  await category.click();
+  await expect(category).toHaveAttribute("aria-pressed", "true");
+});
+
+async function expectTouchTarget(locator: Locator) {
+  await expect(locator).toBeVisible();
+  const size = (await locator.boundingBox())!;
+  expect(size.width).toBeGreaterThanOrEqual(44);
+  expect(size.height).toBeGreaterThanOrEqual(44);
+}

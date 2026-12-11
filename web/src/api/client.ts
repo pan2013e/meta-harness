@@ -558,9 +558,9 @@ export const api = {
     apiFetch<{ path: string }>("/api/fs/mkdir", {
       method: "POST", body: JSON.stringify({ parent, name }), signal,
     }),
-  projectUpstream: (id: string, signal?: AbortSignal) =>
+  projectUpstream: (id: string, signal?: AbortSignal, refresh = false) =>
     apiFetch<{ upstream: { ahead: number; behind: number } | null }>(
-      `/api/projects/${encodeURIComponent(id)}/git-upstream`, { signal },
+      `/api/projects/${encodeURIComponent(id)}/git-upstream`, { signal, method: refresh ? "POST" : "GET" },
     ),
   listAdapters: (refresh = false, summary = false) =>
     apiFetch<AdapterListing>(summary ? "/api/adapters?summary=true" : refresh ? "/api/adapters?refresh=true" : "/api/adapters"),

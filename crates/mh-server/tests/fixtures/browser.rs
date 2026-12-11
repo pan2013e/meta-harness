@@ -12,7 +12,45 @@ use tokio::{io::AsyncReadExt, net::TcpListener};
 
 use super::FixtureResult;
 
+// Playwright strips these too. A direct fixture launch must also discover the
+// temporary repository before its first Git command.
+const REPOSITORY_ENV: &[&str] = &[
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_PREFIX",
+    "GIT_IMPLICIT_WORK_TREE",
+];
+
 pub(super) async fn serve() -> FixtureResult {
+    if REPOSITORY_ENV
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command.arg("browser-server").kill_on_drop(true);
+        for name in REPOSITORY_ENV {
+            command.env_remove(name);
+        }
+        mh_acp::prepare_isolated_command(&mut command);
+        let mut child = command.spawn()?;
+        let _tree = mh_acp::ProcessTreeGuard::attach(&child);
+        let status = child.wait().await?;
+        return if status.success() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!("Browser fixture exited with {status}")).into())
+        };
+    }
+
     let scratch = tempfile::tempdir()?;
     let root = dunce::canonicalize(scratch.path())?;
     let project = root.join("project");

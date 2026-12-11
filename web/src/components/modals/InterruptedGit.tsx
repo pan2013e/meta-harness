@@ -14,22 +14,47 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const busyMember = useAppStore(state => state.activeSession?.id === session
+    ? Object.entries(state.memberStatuses).find(([, { turnId }]) => turnId)?.[0]
+    : undefined);
+  const turnRunning = useAppStore(state => (state.sessionActivity[session]?.active_turn_count ?? 0) > 0);
+  const waiting = !archived && (busyMember != null || turnRunning);
   useEffect(() => {
     const signal = new AbortController();
     void api.interruptedGit(session, signal.signal).then(result => {
-      if (!signal.signal.aborted) setEntries(result);
+      if (!signal.signal.aborted) {
+        setEntries(result);
+        setError("");
+      }
     }).catch((cause: unknown) => {
       if (!signal.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => signal.abort();
-  }, [session, revision]);
+  }, [session, revision, waiting]);
   const recover = async (entry: InterruptedGitStage, action: "apply" | "save_branch" | "discard") => {
-    if (action !== "save_branch" && !await confirm({
-      title: action === "discard" ? "Discard interrupted Git work?" : "Apply interrupted Git work?",
-      body: action === "discard" ? "This removes the retained private commits and index for this turn. Files in the checkout remain available. Any background agents in this chat are stopped first."
-        : "This advances the integration branch and restores the index if the checkout still matches the interrupted turn. Any background agents in this chat are stopped first.",
-      confirmLabel: action === "discard" ? "Discard work" : "Apply work",
-      tone: action === "discard" ? "danger" : "default",
+    const confirmation = {
+      discard: {
+        title: "Discard interrupted Git work?",
+        body: "This removes the retained private commits and index for this turn. Files in the checkout remain available.",
+        confirmLabel: "Discard work",
+        tone: "danger",
+      },
+      apply: {
+        title: "Apply interrupted Git work?",
+        body: "This advances the integration branch and restores the index if the checkout still matches the interrupted turn.",
+        confirmLabel: "Apply work",
+        tone: "default",
+      },
+      save_branch: {
+        title: "Save interrupted Git work as a branch?",
+        body: `This saves the retained commit on ${entry.recovery_branch} for review.`,
+        confirmLabel: "Save as branch",
+        tone: "default",
+      },
+    } as const;
+    if (!await confirm({
+      ...confirmation[action],
+      body: confirmation[action].body + " Idle agents and their background processes in this chat will stop first.",
     })) return;
     setError("");
     setBusy(true);
@@ -57,25 +82,28 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
     {!error && !entries && <LoadingRows label="Loading interrupted Git work" rows={2} />}
     {entries?.length === 0 && <p className="text-ink-muted">No interrupted Git work in this chat.</p>}
     {archived && !!entries?.length && <p className="text-ink-muted">Restore the chat before recovering a turn.</p>}
+    {waiting && !!entries?.length && <p role="status" className="text-ink-muted">
+      {busyMember ? `Waiting for @${busyMember} to finish.` : "Waiting for active turns to finish."}
+    </p>}
     {entries?.map(entry => {
       const pointer = entry.message;
       return <article key={entry.turn_id} className="space-y-2 border-t border-line pt-3">
       <div className="flex flex-wrap items-center gap-2"><History size={16} aria-hidden="true" />
         <strong>{entry.member ? "@" + entry.member : "Interrupted turn"}</strong>
         {entry.started_at && <time className="text-xs text-ink-muted">{new Date(entry.started_at).toLocaleString()}</time>}
-        <span className="font-mono text-xs text-ink-muted">{entry.head.slice(0, 10)}</span>
+        {entry.head && <span className="font-mono text-xs text-ink-muted">{entry.head.slice(0, 10)}</span>}
         {!archived && pointer && <Button variant="ghost" size="sm" onClick={() => void showTurn(pointer)}>View turn in chat</Button>}
       </div>
       {entry.readable === false ? <p className="text-ink-muted">Git could not read this stage. Deleting the chat saves its raw files for recovery.</p> : <>
-      <Disclosure label="View commits">
-        <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.commits || "No new commits."}</pre>
-        {entry.changes && <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.changes}</pre>}
+      <Disclosure label="View commits" contentClassName="mt-2 space-y-2">
+        <pre role="region" tabIndex={0} aria-label="Retained commits" className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.commits || "No new commits."}</pre>
+        {entry.changes && <pre role="region" tabIndex={0} aria-label="Changed files" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.changes}</pre>}
         {entry.index_changed && <p className="text-xs text-ink-muted">This turn also changed the Git index.</p>}
       </Disclosure>
-      {!archived && <div className="flex flex-wrap gap-2">
-        {entry.can_apply && <Button variant="primary" disabled={busy} onClick={() => void recover(entry, "apply")}>Apply to session</Button>}
-        <Button disabled={busy} onClick={() => void recover(entry, "save_branch")}>Save as branch</Button>
-        <Button variant="danger" disabled={busy} onClick={() => void recover(entry, "discard")}>Discard</Button>
+      {!archived && <div className="flex flex-wrap items-center gap-2">
+        {entry.can_apply && <Button variant="primary" disabled={busy || waiting} onClick={() => void recover(entry, "apply")}>Apply to session</Button>}
+        <Button variant={entry.can_apply ? "secondary" : "primary"} disabled={busy || waiting} onClick={() => void recover(entry, "save_branch")}>Save as branch</Button>
+        <Button variant="secondary" disabled={busy || waiting} onClick={() => void recover(entry, "discard")}>Discard</Button>
       </div>}
       </>}
       </article>;

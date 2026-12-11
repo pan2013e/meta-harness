@@ -37,6 +37,68 @@ pub async fn upstream_counts(root: &Path) -> Result<Option<(u32, u32)>, AcpError
     )))
 }
 
+/// Refresh the single remote-tracking ref used by this checkout's current branch.
+pub async fn fetch_project_upstream(root: &Path, remote_container: bool) -> Result<(), AcpError> {
+    let branch = git_value(root, &["branch", "--show-current"]).await?;
+    if branch.is_empty() {
+        return Ok(());
+    }
+    let upstream = git_value(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .await?;
+    let Some((remote, refs)) = upstream.split_once('\0') else {
+        return Ok(());
+    };
+    let Some((source, destination)) = refs.split_once('\0') else {
+        return Ok(());
+    };
+    if remote.is_empty()
+        || remote == "."
+        || !source.starts_with("refs/heads/")
+        || !destination.starts_with("refs/remotes/")
+    {
+        return Ok(());
+    }
+    let refspec = format!("+{source}:{destination}");
+    let mut fetch = workspace_git(
+        root,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-prune",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "--no-auto-maintenance",
+            "--no-recurse-submodules",
+            "--",
+            remote,
+            &refspec,
+        ],
+    );
+    let protocols = if !remote_container {
+        "https:http:ssh:file"
+    } else if std::env::var_os("MH_ALLOW_REMOTE_SSH").as_deref() == Some("1".as_ref()) {
+        "https:http:ssh"
+    } else {
+        "https:http"
+    };
+    fetch
+        .env("GIT_ALLOW_PROTOCOL", protocols)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", SSH_BATCH);
+    tokio::time::timeout(Duration::from_secs(10), review::git_prefix(fetch, 8192))
+        .await
+        .map_err(|_| AcpError::Timeout("Refreshing the project upstream.".into()))??;
+    Ok(())
+}
+
 /// Publish one commit to the configured upstream of the primary checkout.
 pub async fn push_project_checkout(
     root: &Path,

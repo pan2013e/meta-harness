@@ -1,3 +1,4 @@
+import { technicalInput } from "../common/textInput";
 import { useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -128,7 +129,7 @@ export function SessionGitSettings({ session, project }: { session: Session; pro
           {draft.mode === "custom" && (
             <label className={labelClass}>
               <span>Session check command</span>
-              <input
+              <input {...technicalInput}
                 className="mh-input font-mono"
                 required
                 placeholder="npm test"
@@ -240,7 +241,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
                 Sessions that inherit this command run it in their integration worktree after a successful integration. Clear it to remove the project default.
               </HelpBubble>
             </div>
-            <input
+            <input {...technicalInput}
               id={`${heading}-cmd`} data-advanced-field
               className="mh-input font-mono"
               value={draft.command}
@@ -284,7 +285,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
                     if (!suggestions.length) setFeedback({ text: "No supported project manifests were detected." });
                   }).catch(error => setFeedback({ text: String(error), failed: true }));
                 }}>Suggest seed directories</button>
-                <textarea
+                <textarea {...technicalInput}
                   id={`${heading}-seed`}
                   className="mh-textarea font-mono"
                   rows={2}

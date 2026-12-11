@@ -5,6 +5,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Output, Stdio},
+    time::SystemTime,
 };
 
 use mh_core::scoped_file;
@@ -17,7 +18,8 @@ use super::{VerifiedCheckout, git_command_with_stdin, turn_commit_message};
 
 mod retained;
 pub use retained::{
-    InterruptedGitStage, interrupted_stages, recover_interrupted_branch, save_interrupted_branch,
+    InterruptedGitStage, has_interrupted_stage, interrupted_branch_name, interrupted_stages,
+    recover_interrupted_branch, save_interrupted_branch,
 };
 pub(super) use retained::{pending_stages, preserve_stage, remove_exported_stage};
 
@@ -31,6 +33,12 @@ const MERGE_FILES: &[&str] = &[
     "ORIG_HEAD",
     "AUTO_MERGE",
 ];
+
+#[derive(PartialEq, Eq)]
+struct IndexSnapshot {
+    contents: Vec<u8>,
+    modified: SystemTime,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkerGitPolicy {
@@ -219,14 +227,14 @@ impl WorkerGitStage {
                 None
             };
             scoped_file::create_dir(&stage_root)?;
-            let original = optional_metadata(&stage_identity.git_dir.join("index"))?;
+            let original = index_snapshot(&stage_identity.git_dir.join("index"))?;
             let exclude = optional_metadata(&stage_identity.common.join("info/exclude"))?;
             scoped_file::replace(
                 &stage_root.join("identity.json"),
                 &serde_json::to_vec(&stage_identity)?,
             )?;
             if let Some(index) = &original {
-                scoped_file::replace(&stage_root.join("original-index"), index)?;
+                scoped_file::replace(&stage_root.join("original-index"), &index.contents)?;
             }
             let names = previous_stages
                 .iter()
@@ -246,7 +254,7 @@ impl WorkerGitStage {
         let stage = Self {
             root,
             identity,
-            original_index,
+            original_index: original_index.as_ref().map(|index| index.contents.clone()),
             original_exclude,
             previous_stages,
         };
@@ -259,8 +267,7 @@ impl WorkerGitStage {
         } else {
             let source = stage.identity.git_dir.clone();
             let destination = directory.clone();
-            let initial = stage.original_index.clone();
-            blocking(move || seed_index_and_merge(&source, &destination, initial.as_deref()))
+            blocking(move || seed_index_and_merge(&source, &destination, original_index.as_ref()))
                 .await?;
         }
         // Keep the live worker's repository-specific identity without inheriting
@@ -1064,12 +1071,15 @@ async fn blocking<T: Send + 'static>(
         .map_err(io::Error::other)?
 }
 
-fn optional_metadata(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let file = match scoped_file::open_read(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
+fn optional_metadata_file(path: &Path) -> io::Result<Option<File>> {
+    match scoped_file::open_read(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_metadata(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(MAX_METADATA + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_METADATA {
@@ -1078,7 +1088,21 @@ fn optional_metadata(path: &Path) -> io::Result<Option<Vec<u8>>> {
             "Git staging metadata exceeds the size limit.",
         ));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+fn optional_metadata(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    optional_metadata_file(path)?.map(read_metadata).transpose()
+}
+
+fn index_snapshot(path: &Path) -> io::Result<Option<IndexSnapshot>> {
+    optional_metadata_file(path)?
+        .map(|file| {
+            let modified = file.metadata()?.modified()?;
+            let contents = read_metadata(file)?;
+            Ok(IndexSnapshot { contents, modified })
+        })
+        .transpose()
 }
 
 fn required_metadata(path: &Path) -> io::Result<Vec<u8>> {
@@ -1355,10 +1379,14 @@ async fn seed_refs(identity: &Identity, directory: &Path) -> Result<(), AcpError
 fn seed_index_and_merge(
     source: &Path,
     destination: &Path,
-    index: Option<&[u8]>,
+    index: Option<&IndexSnapshot>,
 ) -> Result<(), AcpError> {
     if let Some(index) = index {
-        scoped_file::replace(&destination.join("index"), index)?;
+        let path = destination.join("index");
+        scoped_file::replace(&path, &index.contents)?;
+        // Git rechecks matching stat entries whose mtime is at or after the
+        // index mtime. Copying the index must preserve that cutoff.
+        scoped_file::open_write(&path)?.set_modified(index.modified)?;
     }
     for file in MERGE_FILES {
         if let Some(bytes) = optional_metadata(&source.join(file))? {
@@ -1421,19 +1449,18 @@ async fn materialize_snapshot(
     let src = source.to_owned();
     let dest = destination.to_owned();
     let requirements = identity.clone();
-    let (head, packs, has_index) = blocking(move || {
+    let (head, packs, index_modified) = blocking(move || {
         let head = worker_head(&requirements, &src)?;
-        let index = optional_metadata(&src.join("index"))?;
-        seed_index_and_merge(&src, &dest, index.as_deref())?;
+        let index = index_snapshot(&src.join("index"))?;
+        seed_index_and_merge(&src, &dest, index.as_ref())?;
         let packs = snapshot_objects(&requirements, &src, &dest)?;
-        if worker_head(&requirements, &src)? != head
-            || optional_metadata(&src.join("index"))? != index
+        if worker_head(&requirements, &src)? != head || index_snapshot(&src.join("index"))? != index
         {
             return Err(git_error(
                 "The private Git branch or index changed during sealing.",
             ));
         }
-        Ok((head, packs, index.is_some()))
+        Ok((head, packs, index.map(|index| index.modified)))
     })
     .await?;
     for pack in packs {
@@ -1453,13 +1480,16 @@ async fn materialize_snapshot(
         &["update-ref", &identity.managed_ref, &head],
     ))
     .await?;
-    if has_index {
+    if let Some(modified) = index_modified {
         text(view_command(
             identity,
             destination,
             &["update-index", "--no-split-index"],
         ))
         .await?;
+        // Expanding a split index can rewrite it during materialization.
+        let index = destination.join("index");
+        blocking(move || Ok(scoped_file::open_write(&index)?.set_modified(modified)?)).await?;
     }
     Ok(())
 }

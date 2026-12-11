@@ -97,7 +97,7 @@ describe("FormControls", () => {
     render(<KeyboardShortcutsModal onClose={onClose} />);
     expect(screen.getByRole("heading", { name: "Keyboard shortcuts" })).toBeTruthy();
     expect(screen.getByText("Navigation")).toBeTruthy();
-    expect(screen.getByText("Chat & Composer")).toBeTruthy();
+    expect(screen.getByText("Chat & composer")).toBeTruthy();
     expect(screen.getByText("Command palette")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close keyboard shortcuts" }));
     expect(onClose).toHaveBeenCalledOnce();

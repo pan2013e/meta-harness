@@ -4,21 +4,19 @@ use axum::{
     http::StatusCode,
 };
 use mh_acp::worktree::{
-    integration_worktree_path, member_worktree_path, verify_managed_checkout,
+    VerifiedCheckout, integration_worktree_path, member_worktree_path, verify_managed_checkout,
     worker_git::{
-        InterruptedGitStage, interrupted_stages, recover_interrupted_branch,
-        save_interrupted_branch,
+        InterruptedGitStage, has_interrupted_stage, interrupted_branch_name, interrupted_stages,
+        recover_interrupted_branch, save_interrupted_branch,
     },
 };
-use mh_core::{IsolationMode, Session, WsEvent};
+use mh_core::{IsolationMode, Session, TurnStatus, WsEvent};
 use mh_switch::SwitchError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path as FsPath, PathBuf};
 
-use super::{
-    ApiResult, close_session_processes, err_resp, map_switch_err, reserve_worktree_cleanup,
-};
+use super::{ApiResult, err_resp, map_switch_err};
 use crate::AppState;
 
 type RouteError = (StatusCode, Json<Value>);
@@ -27,6 +25,7 @@ type RouteError = (StatusCode, Json<Value>);
 pub struct Entry {
     #[serde(flatten)]
     stage: InterruptedGitStage,
+    recovery_branch: String,
     member: Option<String>,
     started_at: Option<i64>,
     message: Option<MessagePointer>,
@@ -72,9 +71,6 @@ pub async fn list(State(state): State<AppState>, Path(id): Path<String>) -> ApiR
         .get_session(&id)
         .map_err(SwitchError::from)
         .map_err(map_switch_err)?;
-    let runtime = state.switch.runtime(&id).await.map_err(map_switch_err)?;
-    let _lifecycle = runtime.lifecycle_lock.lock().await;
-    let _reservation = reserve_worktree_cleanup(&state, &id, &runtime).await?;
     let (repo, paths) = managed_paths(&state, &session)?;
     let mut entries = Vec::new();
     for path in paths.into_iter().filter(|path| path.is_dir()) {
@@ -82,10 +78,18 @@ pub async fn list(State(state): State<AppState>, Path(id): Path<String>) -> ApiR
             .await
             .map_err(SwitchError::from)
             .map_err(map_switch_err)?;
-        for mut stage in interrupted_stages(&checkout, &state.switch.app_paths.data_dir)
-            .await
-            .map_err(SwitchError::from)
-            .map_err(map_switch_err)?
+        for mut stage in interrupted_stages(
+            &checkout,
+            &state.switch.app_paths.data_dir,
+            |turn_id| match state.switch.store.get_trajectory(turn_id) {
+                Ok(turn) => turn.session_id == id && turn.status != TurnStatus::Running,
+                Err(mh_store::StoreError::NotFound(_)) => true,
+                Err(_) => false,
+            },
+        )
+        .await
+        .map_err(SwitchError::from)
+        .map_err(map_switch_err)?
         {
             // Applying to the integration branch preserves the normal publication boundary.
             stage.can_apply &=
@@ -97,6 +101,7 @@ pub async fn list(State(state): State<AppState>, Path(id): Path<String>) -> ApiR
                 .ok()
                 .filter(|turn| turn.session_id == id);
             entries.push(Entry {
+                recovery_branch: interrupted_branch_name(&id, &stage.turn_id),
                 message: state
                     .switch
                     .store
@@ -149,78 +154,103 @@ pub async fn recover(
                 "Restore the chat and close its shell before recovering Git work.",
             ));
         }
-        let _closed = close_session_processes(&state, &id).await?;
-        let reservations = reserve_worktree_cleanup(&state, &id, &runtime).await;
-        state.switch.supervisor.reopen_session(&id).await;
-        let _reservations = reservations?;
-        let _merge = runtime.git_merge_lock.lock().await;
         let (repo, paths) = managed_paths(&state, &session)?;
-        for path in paths.into_iter().filter(|path| path.is_dir()) {
-            let checkout = verify_managed_checkout(&repo, &path)
+        let data = &state.switch.app_paths.data_dir;
+        let checkout = find_stage(&repo, paths, data, &turn).await?;
+        let path = checkout.checkout().to_owned();
+        let members = state
+            .switch
+            .store
+            .list_members(&id)
+            .map_err(SwitchError::from)
+            .map_err(map_switch_err)?;
+        let _checkouts = runtime
+            .try_reserve_idle_checkouts(members.iter().map(|member| member.handle.as_str()))
+            .map_err(|reason| err_resp(StatusCode::CONFLICT, reason))?;
+        let _merge = runtime.git_merge_lock.lock().await;
+        // The turn may have finished and published the stage before we reserved the checkouts.
+        let checkout = find_stage(&repo, [path.clone()], data, &turn).await?;
+        if matches!(action, Action::Apply) && path != integration_worktree_path(&repo, &id) {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "Save this agent's interrupted work as a branch for review.",
+            ));
+        }
+
+        // Close idle ACP clients and detached workers before touching their private Git files.
+        // The checkout reservation keeps queued turns from starting until recovery finishes.
+        state.switch.supervisor.shutdown_session(&id).await;
+        state.switch.supervisor.reopen_session(&id).await;
+        if state.switch.supervisor.session_has_worker_scope(&id) {
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "A background worker is still shutting down. Retry when it stops.",
+            ));
+        }
+
+        match action {
+            Action::SaveBranch => save_interrupted_branch(&checkout, data, &turn, &id)
+                .await
+                .map(|branch| Json(json!({"branch": branch})))
+                .map_err(SwitchError::from)
+                .map_err(map_switch_err),
+            Action::Apply | Action::Discard => {
+                let apply = matches!(action, Action::Apply);
+                recover_interrupted_branch(
+                    &checkout,
+                    &state.switch.app_paths.data_dir,
+                    &turn,
+                    apply,
+                )
                 .await
                 .map_err(SwitchError::from)
                 .map_err(map_switch_err)?;
-            if !interrupted_stages(&checkout, &state.switch.app_paths.data_dir)
-                .await
-                .map_err(SwitchError::from)
-                .map_err(map_switch_err)?
-                .iter()
-                .any(|stage| stage.turn_id == turn)
-            {
-                continue;
-            }
-            return match action {
-                Action::SaveBranch => {
-                    save_interrupted_branch(&checkout, &state.switch.app_paths.data_dir, &turn, &id)
-                        .await
-                        .map(|branch| Json(json!({"branch": branch})))
-                        .map_err(SwitchError::from)
-                        .map_err(map_switch_err)
-                }
-                Action::Apply | Action::Discard => {
-                    let apply = matches!(action, Action::Apply);
-                    if apply && path != integration_worktree_path(&repo, &id) {
-                        return Err(err_resp(
-                            StatusCode::CONFLICT,
-                            "Save this agent's interrupted work as a branch for review.",
-                        ));
-                    }
-                    recover_interrupted_branch(
-                        &checkout,
-                        &state.switch.app_paths.data_dir,
-                        &turn,
-                        apply,
+                if apply
+                    && let Some(branch) = session.integration_branch.as_deref()
+                    && let Ok(diff) = mh_acp::get_session_diff_summary(
+                        &repo,
+                        &path,
+                        session.base_branch.as_deref(),
+                        session.base_commit_sha.as_deref(),
+                        branch,
                     )
                     .await
-                    .map_err(SwitchError::from)
-                    .map_err(map_switch_err)?;
-                    if apply
-                        && let Some(branch) = session.integration_branch.as_deref()
-                        && let Ok(diff) = mh_acp::get_session_diff_summary(
-                            &repo,
-                            &path,
-                            session.base_branch.as_deref(),
-                            session.base_commit_sha.as_deref(),
-                            branch,
-                        )
-                        .await
-                    {
-                        let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
-                            session_id: id.clone(),
-                            integration_branch: branch.into(),
-                            ahead_commits: diff.ahead_commits,
-                            diff_stat: diff.diff_stat,
-                        });
-                    }
-                    Ok(Json(json!({"recovered": true})))
+                {
+                    let _ = state.switch.events_tx.send(WsEvent::GitBranchUpdated {
+                        session_id: id.clone(),
+                        integration_branch: branch.into(),
+                        ahead_commits: diff.ahead_commits,
+                        diff_stat: diff.diff_stat,
+                    });
                 }
-            };
+                Ok(Json(json!({"recovered": true})))
+            }
         }
-        Err(err_resp(
-            StatusCode::NOT_FOUND,
-            "Interrupted Git work was not found for this chat.",
-        ))
     })
     .await
     .map_err(|error| err_resp(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+}
+
+async fn find_stage(
+    repo: &FsPath,
+    paths: impl IntoIterator<Item = PathBuf>,
+    data: &FsPath,
+    turn: &str,
+) -> Result<VerifiedCheckout, RouteError> {
+    for path in paths.into_iter().filter(|path| path.is_dir()) {
+        let checkout = verify_managed_checkout(repo, &path)
+            .await
+            .map_err(SwitchError::from)
+            .map_err(map_switch_err)?;
+        if has_interrupted_stage(&checkout, data, turn)
+            .map_err(SwitchError::from)
+            .map_err(map_switch_err)?
+        {
+            return Ok(checkout);
+        }
+    }
+    Err(err_resp(
+        StatusCode::NOT_FOUND,
+        "Interrupted Git work was not found for this chat.",
+    ))
 }

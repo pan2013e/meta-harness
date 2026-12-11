@@ -2,7 +2,20 @@
 
 ## Unreleased
 
-- Document token sources, prompt-cache lifetimes across harnesses, and how to measure a member's cache use, with a worked Claude Code example.
+- Document where turn tokens come from and how to measure prompt-cache use, with a worked Claude Code example.
+- Keep chat text selectable on touch screens, move open tabs into the mobile workspace menu, and open Settings as a full-height sheet.
+- Simplify zoomed-out Sketchboard cards, reveal connection labels on demand, and enlarge controls for touch and keyboard access.
+- Open skill installation and creation from Add skill, clarify quota and agent controls, and add an optional spelling check for the chat composer.
+
+- Schedule one-off jobs and let same-chat follow-ups wake the original agent after hibernation.
+- Show one-off jobs and their run history in the browser’s time zone, and reject past dates before asking for schedule approval.
+- Refresh project Git tracking counts while Files is open and make session base update confirmations dismissible.
+- Keep Claude quota probes separate from sign-in failures and allow dependency cache cleanup with idle agents.
+
+- Keep Interrupted Git work available while agents run. Recovery waits for an idle chat and asks before saving a recovery branch.
+- Preserve same-length edits when sealing a worker's private Git index for publication or recovery.
+- Use the task and completed work in automatic commit subjects and fallback project memory entries.
+- Isolate browser test and screenshot repositories from the executor's Git environment.
 
 ## 2.2.1
 

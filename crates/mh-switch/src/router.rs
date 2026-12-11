@@ -29,7 +29,8 @@ use mh_acp::{
         worker_git::{
             WorkerGitStage, WorktreeFingerprint, interrupted_worker_branch,
             matching_worktree_recovery, prepare_worktree_checkpoint,
-            reconcile_retained_publication, restore_interrupted_worker_branch,
+            reconcile_retained_publication, remove_consumed_worktree_stage,
+            restore_interrupted_worker_branch,
         },
     },
 };
@@ -3527,6 +3528,11 @@ impl SwitchEngine {
                             prepared.accept()
                         };
                         accepted.publish(&current).await?;
+                        if let Err(error) =
+                            remove_consumed_worktree_stage(&current, data, &previous)
+                        {
+                            warn!(%error, "Could not remove the consumed worktree fingerprint stage");
+                        }
                         verified = Some(verify_turn_checkout(&project_root, &work_cwd).await?);
                         Some(previous)
                     } else {

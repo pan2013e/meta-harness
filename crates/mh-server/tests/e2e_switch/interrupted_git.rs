@@ -184,8 +184,13 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn off_branch_mock_executor_integrates_managed_work_after_unrelated_shallow_fetch() {
+async fn private_worker_fixture() -> (
+    tempfile::TempDir,
+    Arc<SwitchEngine>,
+    mh_core::Session,
+    PathBuf,
+    PathBuf,
+) {
     use mh_core::{IsolationMode, MemberRole, PermissionPolicy};
     use mh_store::{CreateSessionParams, UpsertMemberParams};
 
@@ -249,6 +254,13 @@ async fn off_branch_mock_executor_integrates_managed_work_after_unrelated_shallo
         })
         .unwrap();
     engine.session_workspace(&session).await.unwrap();
+    (fixture, engine, session, project_root, data_dir)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn off_branch_mock_executor_integrates_managed_work_after_unrelated_shallow_fetch() {
+    let (fixture, engine, session, project_root, data_dir) = private_worker_fixture().await;
     let unrelated = fixture.path().join("unrelated");
     std::fs::create_dir(&unrelated).unwrap();
     init_git_repo(&unrelated).await.unwrap();
@@ -420,6 +432,91 @@ async fn off_branch_mock_executor_integrates_managed_work_after_unrelated_shallo
             .iter()
             .any(|message| message.content == "Ignored objects fetched from unrelated history.")
     );
+    engine.supervisor.shutdown_all().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn fresh_turn_consumes_the_failed_turn_worktree_fingerprint() {
+    use mh_acp::worktree::worker_git::has_pending_stage;
+    let (fixture, engine, session, repo, data) = private_worker_fixture().await;
+    let gate = fixture.path().join("finish-failed-turn");
+    let brief = format!(
+        r#"[MOCK:PROGRESS text="Waiting for the failed handoff"] [MOCK:SLEEP ms="60000" until="{}"]"#,
+        gate.display(),
+    );
+    let mut events = engine.events_tx.subscribe();
+    let running = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let session = session.id.clone();
+        async move {
+            engine
+                .execute_member_turn(
+                    &session,
+                    "failed-handoff",
+                    task_for("codex", &brief),
+                    TurnPurpose::Normal,
+                )
+                .await
+        }
+    });
+    let turn = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.content == "Waiting for the failed handoff"
+            {
+                break message.turn_id.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let executor = mh_acp::member_worktree_path(&repo, &session.id, "codex");
+    let verified = verify_managed_checkout(&repo, &executor).await.unwrap();
+    let exclude = verified.common_dir().join("info/exclude");
+    let original = std::fs::read(&exclude).unwrap();
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n# Force Git handoff verification failure\n");
+    std::fs::write(&exclude, changed).unwrap();
+    std::fs::write(
+        executor.join("recovered.txt"),
+        "Recover the failed turn's draft",
+    )
+    .unwrap();
+    std::fs::write(&gate, "").unwrap();
+    assert!(
+        tokio::time::timeout(FIXTURE_TIMEOUT, running)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        engine.store.get_trajectory(&turn).unwrap().status,
+        TurnStatus::Failed
+    );
+    std::fs::write(&exclude, original).unwrap();
+
+    engine
+        .execute_member_turn(
+            &session.id,
+            "retry-fresh",
+            task_for("codex", r#"[MOCK:REPLY text="Ready"]"#),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let current = verify_managed_checkout(&repo, &executor).await.unwrap();
+    assert_eq!(
+        recovery_fixture_git(&executor, &["log", "-1", "--format=%s"]).await,
+        format!("Recovered work from turn {turn}")
+    );
+    assert_eq!(
+        recovery_fixture_git(&executor, &["show", "HEAD:recovered.txt"]).await,
+        "Recover the failed turn's draft"
+    );
+    assert!(!has_pending_stage(&current, &data).unwrap());
+    assert!(WorkerGitStage::retained_location(&data, &turn).is_err());
     engine.supervisor.shutdown_all().await;
 }
 

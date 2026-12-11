@@ -30,9 +30,12 @@ pub(super) async fn materialize_snapshot(
     // Give Git a broker-owned object view. Worker-controlled config,
     // alternates, replacements, and shallow boundaries must not affect
     // the traversal or validation of the reachable object graph.
+    let stage_root = destination
+        .parent()
+        .ok_or_else(|| git_error("Missing snapshot stage directory."))?;
     let scratch = tempfile::Builder::new()
         .prefix("snapshot-objects-")
-        .tempdir_in(destination)?;
+        .tempdir_in(stage_root)?;
     let scratch_git = scratch.path().join("git");
     init_repository(identity, &scratch_git).await?;
     let src = source.to_owned();
@@ -160,6 +163,9 @@ fn copy_object_storage(identity: &Identity, source: &Path, dest: &Path) -> Resul
 
 pub(super) fn operation_roots(identity: &Identity, source: &Path) -> Result<String, AcpError> {
     let mut roots = String::new();
+    if !retained::operation_pending(source)? {
+        return Ok(roots);
+    }
     for marker in [
         "MERGE_HEAD",
         "ORIG_HEAD",
@@ -349,6 +355,58 @@ pub(super) mod tests {
         .unwrap();
         assert!(stage.root.join("private/shallow").is_file());
         foreign
+    }
+
+    #[tokio::test]
+    async fn ignores_stale_orig_head_from_an_unrelated_shallow_reset() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo(&repo).await.unwrap();
+        let checkout = create_session_integration_worktree(&repo, "stale-marker")
+            .await
+            .unwrap();
+        let verified = verify_managed_checkout(&repo, &checkout.path)
+            .await
+            .unwrap();
+        let stage = WorkerGitStage::prepare(&verified, &root.join("data"), "turn_reset", None)
+            .await
+            .unwrap();
+        let unrelated = shallow_fetch_unrelated(&stage, &root).await;
+        let private = stage.root.join("private");
+        for target in ["FETCH_HEAD", "@{1}"] {
+            text(view_command(
+                &stage.identity,
+                &private,
+                &["reset", "--hard", target],
+            ))
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            text(view_command(
+                &stage.identity,
+                &private,
+                &["rev-parse", "ORIG_HEAD"]
+            ))
+            .await
+            .unwrap(),
+            unrelated
+        );
+        assert_eq!(
+            worker_head(&stage.identity, &private).unwrap(),
+            verified.head()
+        );
+        let sealed = stage.seal().await.unwrap();
+        assert!(sealed.ignored_fetched_history());
+        sealed
+            .prepare_publication(&verified)
+            .await
+            .unwrap()
+            .publish(&verified)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

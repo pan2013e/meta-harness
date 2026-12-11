@@ -82,38 +82,32 @@ pub(super) fn stage_is_empty(
 ) -> Result<bool, AcpError> {
     let identity = identity_at(stage, verified)?;
     let snapshot = snapshot_path(stage)?;
-    Ok(!checkpoint::has_worktree_fingerprint(stage)?
-        && optional_metadata(&stage.join("publication.json"))?.is_none()
-        && prior_stage_paths(stage, &identity)?.is_empty()
-        && !operation_pending(&snapshot)?
-        && worker_head(&identity, &snapshot)? == identity.base
-        && optional_metadata(&snapshot.join("index"))?
-            == optional_metadata(&stage.join("original-index"))?)
+    Ok(
+        optional_metadata(&stage.join("publication.json"))?.is_none()
+            && prior_stage_paths(stage, &identity)?.is_empty()
+            && !operation_pending(&snapshot)?
+            && worker_head(&identity, &snapshot)? == identity.base
+            && optional_metadata(&snapshot.join("index"))?
+                == optional_metadata(&stage.join("original-index"))?,
+    )
 }
 
 pub(in crate::worktree) fn pending_stages(
     verified: &VerifiedCheckout,
     data: &Path,
 ) -> Result<Vec<PathBuf>, AcpError> {
-    let root = checkout_stage_root(verified, data)?;
-    let names = match scoped_file::read_dir_names(&root) {
-        Ok(names) => names,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
     let mut stages = Vec::new();
-    for name in names {
-        let name = valid_id(
-            name.to_str()
-                .ok_or_else(|| git_error("Invalid Git stage name."))?,
-        )?;
-        let stage = root.join(name);
-        if name.starts_with("check-") || published_without_recovery(&stage)? {
+    for stage in stage_paths(&checkout_stage_root(verified, data)?)? {
+        if stage_id(&stage)?.starts_with("check-") || published_without_recovery(&stage)? {
             continue;
         }
-        // An unsealed stage can still be in use by a persistent worker scope.
-        if optional_metadata(&stage.join("retained"))?.is_some()
+        // A fingerprint only identifies live files. It does not add commits
+        // or index data to Interrupted Git work.
+        if (optional_metadata(&stage.join("retained"))?.is_some()
+            || checkpoint::has_worktree_fingerprint(&stage)?)
             && stage_is_empty(&stage, Some(verified)).unwrap_or(false)
+            && handoff::available_recorded_handoff(&identity_at(&stage, Some(verified))?, &stage)?
+                .is_none()
         {
             continue;
         }
@@ -121,6 +115,24 @@ pub(in crate::worktree) fn pending_stages(
     }
     stages.sort_unstable();
     Ok(stages)
+}
+
+pub(super) fn stage_paths(root: &Path) -> Result<Vec<PathBuf>, AcpError> {
+    let names = match scoped_file::read_dir_names(root) {
+        Ok(names) => names,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    names
+        .into_iter()
+        .map(|name| {
+            let name = valid_id(
+                name.to_str()
+                    .ok_or_else(|| git_error("Invalid Git stage name."))?,
+            )?;
+            Ok(root.join(name))
+        })
+        .collect()
 }
 
 pub(super) fn published_without_recovery(stage: &Path) -> Result<bool, AcpError> {
@@ -199,6 +211,13 @@ pub fn has_interrupted_stage(
     Ok(pending_stages(verified, data)?.contains(&stage))
 }
 
+fn worktree_only_recovery(stage: &Path, identity: &Identity) -> Result<Option<String>, AcpError> {
+    if stage_is_empty(stage, None).unwrap_or(false) {
+        return handoff::available_recorded_handoff(identity, stage);
+    }
+    Ok(None)
+}
+
 async fn describe_stage(
     stage: &Path,
     verified: &VerifiedCheckout,
@@ -207,7 +226,7 @@ async fn describe_stage(
     let git = snapshot.path().join("git");
     let observed = off_branch::read_head(&identity, &git)?;
     let managed = observed.is_managed(&identity);
-    let head = observed.oid;
+    let head = worktree_only_recovery(stage, &identity)?.unwrap_or(observed.oid);
     let index_changed =
         optional_metadata(&git.join("index"))? != optional_metadata(&stage.join("original-index"))?;
     let commits = text(view_command(
@@ -217,7 +236,7 @@ async fn describe_stage(
             "log",
             "-24",
             "--format=%h %s",
-            "HEAD",
+            &head,
             "--not",
             &identity.base,
         ],
@@ -267,11 +286,30 @@ pub(in crate::worktree) async fn preserve_stage(
         let raw = bundle.path().join("raw-stage");
         scoped_file::create_dir_all(&raw)?;
         let links = copy_recovery_stage(stage, &raw)?;
+        let recovery = if let Ok(identity) = identity_at(stage, Some(verified)) {
+            let recovery = handoff::handoff_ref(&identity, stage)?;
+            if let Some((_, oid)) = &recovery {
+                let scratch_git = bundle.path().join("handoff-scratch");
+                init_repository(&identity, &scratch_git).await?;
+                pack_objects(
+                    &identity,
+                    &scratch_git,
+                    &bundle.path().join("handoff.pack"),
+                    &format!("{oid}\n"),
+                    false,
+                )
+                .await?;
+                remove_stage_dir(&scratch_git)?;
+            }
+            recovery
+        } else {
+            None
+        };
         scoped_file::replace(
             &bundle.path().join("recovery.json"),
             &serde_json::to_vec_pretty(&serde_json::json!({
                 "kind": "raw_interrupted_git", "turn_id": stage_id(stage)?, "session_id": session,
-                "checkout": verified.checkout(), "links": links,
+                "checkout": verified.checkout(), "links": links, "handoff_recovery": recovery,
             }))?,
         )?;
     }
@@ -317,6 +355,11 @@ async fn export_stage(
         roots.push_str(&managed);
         roots.push('\n');
     }
+    let recovery = handoff::handoff_ref(&identity, stage)?;
+    if let Some((_, oid)) = &recovery {
+        roots.push_str(oid);
+        roots.push('\n');
+    }
     let pack = bundle.join("objects.pack");
     // Export a self-contained object pack, including public history and staged objects.
     pack_objects(&identity, &git, &pack, &roots, false).await?;
@@ -331,7 +374,7 @@ async fn export_stage(
         &bundle.join("recovery.json"),
         &serde_json::to_vec_pretty(&serde_json::json!({
             "kind": "interrupted_git", "turn_id": stage_id(stage)?, "session_id": session,
-            "head": head, "identity": identity,
+            "head": head, "identity": identity, "handoff_recovery": recovery,
         }))?,
     )?;
     Ok(())
@@ -356,7 +399,10 @@ pub async fn save_interrupted_branch(
         return Err(git_error("No interrupted Git stage matches this turn."));
     }
     let (identity, snapshot) = snapshot_stage(&stage, verified).await?;
-    let head = off_branch::read_head(&identity, &snapshot.path().join("git"))?.oid;
+    let head = match worktree_only_recovery(&stage, &identity)? {
+        Some(recovered) => recovered,
+        None => off_branch::read_head(&identity, &snapshot.path().join("git"))?.oid,
+    };
     let branch = interrupted_branch_name(session, turn);
     let reference = format!("refs/heads/{branch}");
     save_recovery_ref(
@@ -421,14 +467,24 @@ pub async fn recover_interrupted_branch(
             ));
         }
         let previous = optional_metadata(&stage.join("retained"))?;
-        let git_dir = if previous.is_some() {
+        let recovered = worktree_only_recovery(&stage, &identity)?;
+        let git_dir = if previous.is_some() && recovered.is_none() {
             snapshot_path(&stage)?
         } else {
-            let source = stage.join("private");
+            let source = snapshot_path(&stage)?;
             let destination = stage.join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
             init_repository(&identity, &destination).await?;
             seed_refs(&identity, &destination).await?;
             materialize_snapshot(&identity, &source, &destination, false).await?;
+            if let Some(head) = recovered {
+                text(view_command(
+                    &identity,
+                    &destination,
+                    &["update-ref", &identity.managed_ref, &head],
+                ))
+                .await?;
+                text(view_command(&identity, &destination, &["read-tree", &head])).await?;
+            }
             destination
         };
         let index = optional_metadata(&stage.join("original-index"))?;
@@ -478,6 +534,7 @@ pub async fn recover_interrupted_branch(
 fn finish_preserved_stage(stage: &Path) -> Result<(), AcpError> {
     let identity = identity_at(stage, None)?;
     IndexLock::release_interrupted(&identity.git_dir, stage)?;
+    handoff::retire_handoff_ref(stage, &identity)?;
     release_journal_keep(stage)?;
     remove_stage_dir(stage)?;
     Ok(())
@@ -490,10 +547,11 @@ pub(in crate::worktree) fn remove_exported_stage(
     IndexLock::release_interrupted(checkout.git_dir(), stage)?;
     // An unreadable identity or journal has been saved as a raw recovery bundle.
     // Leave any unverified .keep file in place.
-    if identity_at(stage, Some(checkout)).is_ok()
-        && let Err(error) = release_journal_keep(stage)
-    {
-        tracing::warn!(%error, "Could not release a retained Git pack pin");
+    if let Ok(identity) = identity_at(stage, Some(checkout)) {
+        handoff::retire_handoff_ref(stage, &identity)?;
+        if let Err(error) = release_journal_keep(stage) {
+            tracing::warn!(%error, "Could not release a retained Git pack pin");
+        }
     }
     remove_stage_dir(stage)?;
     Ok(())

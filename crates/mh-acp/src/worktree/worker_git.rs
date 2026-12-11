@@ -21,10 +21,12 @@ mod handoff;
 mod off_branch;
 pub use checkpoint::{
     WorktreeFingerprint, matching_worktree_recovery, prepare_worktree_checkpoint,
+    remove_consumed_worktree_stage,
 };
 mod retained;
 mod snapshot;
 pub use handoff::GitHandoffReport;
+pub(super) use handoff::remove_session_handoff_refs;
 pub use off_branch::{
     RecoveredWorkerBranch, interrupted_worker_branch, restore_interrupted_worker_branch,
     restored_worker_commit,
@@ -165,6 +167,7 @@ pub struct PreparedWorkerGitPublication {
     pack: Option<PathBuf>,
     validation: Option<PathBuf>,
     unaccepted_pin: UnacceptedPackPin,
+    checkpoint_cleanup: Option<checkpoint::CheckpointCleanup>,
 }
 
 pub struct AcceptedWorkerGitPublication(PreparedWorkerGitPublication);
@@ -495,6 +498,7 @@ impl SealedWorkerGit {
                 pack: None,
                 validation: None,
                 unaccepted_pin: UnacceptedPackPin(None),
+                checkpoint_cleanup: None,
             });
         }
         if !self.contains_commit(&identity.base).await? {
@@ -584,6 +588,7 @@ impl SealedWorkerGit {
             pack: Some(pack),
             validation: Some(validated),
             unaccepted_pin,
+            checkpoint_cleanup: None,
         })
     }
 
@@ -635,6 +640,7 @@ impl PreparedWorkerGitPublication {
             ));
         }
 
+        let mut checkpoint_cleanup = self.checkpoint_cleanup.take();
         if self.candidate != identity.base {
             let update = RefTransaction::prepare(
                 identity,
@@ -646,6 +652,9 @@ impl PreparedWorkerGitPublication {
             // A failed acknowledgement can leave the commit outcome unknown.
             // The journal owns the pin from here through recovery.
             self.unaccepted_pin.0 = None;
+            if let Some(cleanup) = &mut checkpoint_cleanup {
+                cleanup.armed = false;
+            }
             update.commit()?;
         }
         // The update transaction releases its ref lock at commit. Verify the
@@ -653,6 +662,9 @@ impl PreparedWorkerGitPublication {
         // and markers. An intervening ref update leaves the journal for recovery.
         let reference = RefTransaction::verify(identity, &self.candidate)?;
         self.unaccepted_pin.0 = None;
+        if let Some(cleanup) = &mut checkpoint_cleanup {
+            cleanup.armed = false;
+        }
         scoped_file::replace(&stage.join("index-publication"), self.candidate.as_bytes())?;
         if let Some(index) = self.index {
             scoped_file::replace(&index_path, &index)?;
@@ -661,6 +673,10 @@ impl PreparedWorkerGitPublication {
         drop(reference);
         drop(index_lock);
         release_lineage_pins(&finished);
+        handoff::retire_checkout_recovery(stage, identity);
+        if let Some(cleanup) = &mut checkpoint_cleanup {
+            cleanup.armed = true;
+        }
         let cleanup = || -> Result<(), AcpError> {
             if let Some(pack) = self.pack {
                 remove_file_if_present(&pack)?;
@@ -946,6 +962,7 @@ fn reconcile_partial_publication(
         drop(reference);
         drop(index_lock);
         release_lineage_pins(&finished);
+        handoff::retire_checkout_recovery(root, current);
         return Ok(true);
     }
     let name = valid_id(&journal.sealed)?;
@@ -970,6 +987,7 @@ fn reconcile_partial_publication(
     drop(reference);
     drop(index_lock);
     release_lineage_pins(&finished);
+    handoff::retire_checkout_recovery(root, current);
     Ok(true)
 }
 
@@ -1058,7 +1076,12 @@ pub(crate) fn cleanup_inactive_stage(stage: &Path) -> Result<(), AcpError> {
         .and_then(OsStr::to_str)
         .is_some_and(|name| name.starts_with("check-"))
         || retained::published_without_recovery(stage)?;
-    if stage.exists() && (completed || retained::stage_is_empty(stage, None).unwrap_or(false)) {
+    if stage.exists()
+        && (completed
+            || (!checkpoint::has_worktree_fingerprint(stage)?
+                && handoff::recorded_recovery_ref(stage)?.is_none()
+                && retained::stage_is_empty(stage, None).unwrap_or(false)))
+    {
         release_journal_keep(stage)?;
         remove_stage_dir(stage)?;
     }

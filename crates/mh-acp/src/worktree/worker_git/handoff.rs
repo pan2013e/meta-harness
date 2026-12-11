@@ -151,6 +151,146 @@ async fn report_changes(identity: &Identity, git: &Path) -> Result<GitHandoffCha
     Ok(changes)
 }
 
+const RECOVERY_FILE: &str = "handoff-recovery";
+
+pub(super) fn recorded_recovery_ref(stage: &Path) -> Result<Option<String>, AcpError> {
+    optional_metadata(&stage.join(RECOVERY_FILE))?
+        .map(|bytes| String::from_utf8(bytes).map_err(io::Error::other))
+        .transpose()
+        .map_err(Into::into)
+}
+
+fn recovery_ref(session: &str, stage: &Path) -> Result<String, AcpError> {
+    Ok(format!(
+        "refs/mh-recovery/{}/{}",
+        super::super::sanitize_ref_component(session),
+        retained::stage_id(stage)?,
+    ))
+}
+
+fn checkout_session(identity: &Identity) -> Option<&str> {
+    identity
+        .managed_ref
+        .strip_prefix("refs/heads/mh/")?
+        .split_once('/')
+        .map(|(session, _)| session)
+}
+
+pub(super) fn handoff_ref(
+    identity: &Identity,
+    stage: &Path,
+) -> Result<Option<(String, String)>, AcpError> {
+    let Some(session) = checkout_session(identity) else {
+        return Ok(None);
+    };
+    let reference = recovery_ref(session, stage)?;
+    let output = common_command(identity, &["rev-parse", "--verify", "--quiet", &reference])
+        .into_std()
+        .output()?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let oid = String::from_utf8(checked_output(output)?).map_err(io::Error::other)?;
+    let oid = oid.trim();
+    if !identity.is_oid(oid) {
+        return Err(git_error("Invalid handoff recovery commit."));
+    }
+    Ok(Some((reference, oid.to_owned())))
+}
+
+pub(super) fn available_recorded_handoff(
+    identity: &Identity,
+    stage: &Path,
+) -> Result<Option<String>, AcpError> {
+    let Some(expected) = recorded_recovery_ref(stage)? else {
+        return Ok(None);
+    };
+    let Some((_, actual)) = handoff_ref(identity, stage)? else {
+        return Ok(None);
+    };
+    if actual != expected {
+        return Err(git_error("The Git handoff recovery ref changed."));
+    }
+    Ok(Some(actual))
+}
+
+pub(super) fn retire_handoff_ref(stage: &Path, identity: &Identity) -> Result<(), AcpError> {
+    if let Some((reference, oid)) = handoff_ref(identity, stage)? {
+        if let Some(recorded) = recorded_recovery_ref(stage)?
+            && recorded != oid
+        {
+            return Err(git_error("The Git handoff recovery ref changed."));
+        }
+        checked_output(
+            common_command(
+                identity,
+                &["update-ref", "--no-deref", "-d", &reference, &oid],
+            )
+            .into_std()
+            .output()?,
+        )?;
+    }
+    remove_file_if_present(&stage.join(RECOVERY_FILE))?;
+    Ok(())
+}
+
+pub(in crate::worktree) async fn remove_session_handoff_refs(
+    repo: &Path,
+    session: &str,
+) -> Result<(), AcpError> {
+    let prefix = format!(
+        "refs/mh-recovery/{}/",
+        super::super::sanitize_ref_component(session)
+    );
+    let mut list = trusted_git();
+    list.current_dir(repo)
+        .args(["for-each-ref", "--format=%(refname) %(objectname)", &prefix]);
+    for entry in text(list).await?.lines() {
+        let (reference, oid) = entry
+            .split_once(' ')
+            .ok_or_else(|| git_error("Invalid handoff recovery ref."))?;
+        if reference
+            .strip_prefix(&prefix)
+            .is_some_and(|turn| valid_id(turn).is_ok())
+        {
+            let mut delete = trusted_git();
+            delete
+                .current_dir(repo)
+                .args(["update-ref", "--no-deref", "-d", reference, oid]);
+            text(delete).await?;
+        }
+    }
+    Ok(())
+}
+
+fn retire_recorded_handoff_ref(stage: &Path, identity: &Identity) -> Result<(), AcpError> {
+    if recorded_recovery_ref(stage)?.is_some() {
+        retire_handoff_ref(stage, identity)?;
+    }
+    Ok(())
+}
+
+pub(super) fn retire_checkout_recovery(stage: &Path, identity: &Identity) {
+    let cleanup = || -> Result<(), AcpError> {
+        let parent = stage
+            .parent()
+            .ok_or_else(|| git_error("Missing Git stage directory."))?;
+        for previous in retained::stage_paths(parent)? {
+            if retained::identity_at(&previous, None)
+                .is_ok_and(|recorded| same_checkout(&recorded, identity))
+                && let Err(error) = retire_recorded_handoff_ref(&previous, identity)
+                    .and_then(|()| checkpoint::retire_fingerprint(&previous, identity))
+            {
+                tracing::warn!(%error, "Could not retire earlier Git recovery state");
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = cleanup() {
+        tracing::warn!(%error, "Could not enumerate earlier Git recovery state");
+    }
+}
+
 async fn save_handoff_ref(
     sealed: &SealedWorkerGit,
     scratch: &Path,
@@ -158,11 +298,11 @@ async fn save_handoff_ref(
     preserve_files: bool,
 ) -> Result<String, AcpError> {
     let stage = &sealed.stage;
-    let reference = format!(
-        "refs/mh-recovery/{}/{}",
-        super::super::sanitize_ref_component(session),
-        retained::stage_id(&stage.root)?,
-    );
+    let reference = recovery_ref(session, &stage.root)?;
+    if let Some((_, oid)) = handoff_ref(&stage.identity, &stage.root)? {
+        scoped_file::replace(&stage.root.join(RECOVERY_FILE), oid.as_bytes())?;
+        return Ok(reference);
+    }
     if preserve_files && !retained::operation_pending(&sealed.git_dir)? {
         sealed
             .commit_staged("checkpoint: preserve failed handoff index")
@@ -172,6 +312,7 @@ async fn save_handoff_ref(
             .await?;
     }
     let head = off_branch::read_head(&stage.identity, &sealed.git_dir)?.oid;
+    scoped_file::replace(&stage.root.join(RECOVERY_FILE), head.as_bytes())?;
     retained::save_recovery_ref(
         &stage.identity,
         &sealed.git_dir,
@@ -246,5 +387,117 @@ mod tests {
             .unwrap(),
             verified.head()
         );
+    }
+    #[tokio::test]
+    async fn retires_handoff_refs_after_publication_recovery_or_export() {
+        for action in ["publish", "apply", "discard", "delete"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = dunce::canonicalize(temp.path()).unwrap();
+            let repo = root.join("repo");
+            let data = root.join("data");
+            std::fs::create_dir(&repo).unwrap();
+            init_git_repo(&repo).await.unwrap();
+            let checkout = create_session_integration_worktree(&repo, "handoff")
+                .await
+                .unwrap();
+            let verified = verify_managed_checkout(&repo, &checkout.path)
+                .await
+                .unwrap();
+            let stage = WorkerGitStage::prepare(&verified, &data, "turn_failed", None)
+                .await
+                .unwrap();
+            std::fs::write(checkout.path.join("survived"), "recovery contents").unwrap();
+            let reference = stage
+                .failed_handoff_report(Some(&verified), "handoff", true, true)
+                .await
+                .recovery_ref
+                .unwrap();
+            let (_, recovered) = handoff_ref(&stage.identity, &stage.root).unwrap().unwrap();
+            match action {
+                "publish" => {
+                    let later = WorkerGitStage::prepare(&verified, &data, "turn_later", None)
+                        .await
+                        .unwrap();
+                    let sealed = later.seal().await.unwrap();
+                    sealed
+                        .checkpoint_if_dirty("codex", "Finish the work")
+                        .await
+                        .unwrap();
+                    sealed
+                        .prepare_publication(&verified)
+                        .await
+                        .unwrap()
+                        .publish(&verified)
+                        .await
+                        .unwrap();
+                }
+                "delete" => {
+                    crate::worktree::cleanup_session_checkouts(
+                        &repo,
+                        "handoff",
+                        &data,
+                        crate::worktree::CleanupIntent::Delete,
+                    )
+                    .await
+                    .unwrap();
+                    let bundle = std::fs::read_dir(data.join("workspace-recovery"))
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .find(|path| path.join("objects.pack").exists())
+                        .unwrap();
+                    let unpacked = root.join("unpacked");
+                    std::fs::create_dir(&unpacked).unwrap();
+                    init_git_repo(&unpacked).await.unwrap();
+                    index_pack(
+                        crate::worktree::workspace_git(
+                            &unpacked,
+                            &["index-pack", "--stdin", "--strict"],
+                        ),
+                        &bundle.join("objects.pack"),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(
+                        text(crate::worktree::workspace_git(
+                            &unpacked,
+                            &["show", &format!("{recovered}:survived")]
+                        ))
+                        .await
+                        .unwrap(),
+                        "recovery contents"
+                    );
+                }
+                _ => retained::recover_interrupted_branch(
+                    &verified,
+                    &data,
+                    "turn_failed",
+                    action == "apply",
+                )
+                .await
+                .unwrap(),
+            }
+            if action == "apply" {
+                assert_eq!(
+                    text(crate::worktree::workspace_git(
+                        &checkout.path,
+                        &["show", "HEAD:survived"]
+                    ))
+                    .await
+                    .unwrap(),
+                    "recovery contents",
+                );
+            }
+            assert!(
+                !crate::worktree::workspace_git(
+                    &repo,
+                    &["show-ref", "--verify", "--quiet", &reference]
+                )
+                .status()
+                .await
+                .unwrap()
+                .success(),
+                "{action} left {reference}"
+            );
+        }
     }
 }

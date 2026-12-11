@@ -67,25 +67,85 @@ pub async fn matching_worktree_recovery(
     recency: impl Fn(&str) -> Option<i64>,
 ) -> Result<Option<(String, WorktreeFingerprint)>, AcpError> {
     let mut previous = Vec::new();
-    for stage in retained::pending_stages(checkout, data)? {
+    let mut current = None;
+    for stage in retained::stage_paths(&checkout_stage_root(checkout, data)?)? {
         let turn = retained::stage_id(&stage)?;
         if let Some(started_at) = recency(turn)
+            && !retained::published_without_recovery(&stage)?
             && let Some(bytes) = optional_metadata(&stage.join(FINGERPRINT_FILE))?
         {
             let recorded: WorktreeFingerprint = serde_json::from_slice(&bytes)?;
-            if recorded.head == checkout.head() {
+            let matches = if recorded.head == checkout.head() {
+                let observed = match &current {
+                    Some(observed) => observed,
+                    None => current.insert(WorktreeFingerprint::capture(checkout).await?),
+                };
+                observed.as_ref() == Some(&recorded)
+            } else {
+                false
+            };
+            if matches {
                 previous.push((started_at, turn.to_owned(), recorded));
+            } else if let Ok(identity) = retained::identity_at(&stage, Some(checkout)) {
+                retire_fingerprint(&stage, &identity)?;
             }
         }
     }
-    if previous.is_empty() {
-        return Ok(None);
+    Ok(previous
+        .into_iter()
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, turn, recorded)| (turn, recorded)))
+}
+
+/// The stage is disposable until publication may have changed a public ref or index.
+pub(super) struct CheckpointCleanup {
+    path: PathBuf,
+    pub(super) armed: bool,
+}
+
+impl Drop for CheckpointCleanup {
+    fn drop(&mut self) {
+        if self.armed
+            && self.path.exists()
+            && let Err(error) =
+                release_journal_keep(&self.path).and_then(|()| Ok(remove_stage_dir(&self.path)?))
+        {
+            tracing::warn!(%error, "Could not remove an abandoned workspace checkpoint");
+        }
     }
-    previous.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    let current = WorktreeFingerprint::capture(checkout).await?;
-    Ok(previous.into_iter().find_map(|(_, turn, recorded)| {
-        (current.as_ref() == Some(&recorded)).then_some((turn, recorded))
-    }))
+}
+
+/// Called after the failed turn's worker scope has stopped and its checkpoint
+/// has published. Stages with their own commits or index remain available.
+pub fn remove_consumed_worktree_stage(
+    checkout: &VerifiedCheckout,
+    data: &Path,
+    turn: &str,
+) -> Result<(), AcpError> {
+    let stage = checkout_stage_root(checkout, data)?.join(valid_id(turn)?);
+    if retained::published_without_recovery(&stage)?
+        && retained::identity_at(&stage, Some(checkout)).is_ok()
+        && retained::stage_is_empty(&stage, Some(checkout)).unwrap_or(false)
+    {
+        remove_stage_dir(&stage)?;
+    }
+    Ok(())
+}
+
+pub(super) fn retire_fingerprint(stage: &Path, identity: &Identity) -> Result<(), AcpError> {
+    if has_worktree_fingerprint(stage)? {
+        if handoff::available_recorded_handoff(identity, stage)?.is_none()
+            && retained::stage_is_empty(stage, None).unwrap_or(false)
+            && retained::identity_at(stage, None)
+                .is_ok_and(|previous| same_checkout(&previous, identity))
+        {
+            // Keep private files available to a persistent worker until its
+            // supervisor cleans them up. The stage is no longer recoverable.
+            scoped_file::replace(&stage.join("published"), identity.base.as_bytes())?;
+        }
+        remove_file_if_present(&stage.join(FINGERPRINT_FILE))?;
+    }
+    Ok(())
 }
 
 pub async fn prepare_worktree_checkpoint(
@@ -98,6 +158,13 @@ pub async fn prepare_worktree_checkpoint(
     if checkout.head() != expected.head || retained::operation_pending(checkout.git_dir())? {
         return Ok(None);
     }
+    let path = checkout_stage_root(checkout, data)?.join(valid_id(stage_id)?);
+    if path.try_exists()? {
+        return Err(git_error(
+            "The workspace checkpoint already has a Git stage.",
+        ));
+    }
+    let cleanup = CheckpointCleanup { path, armed: true };
     let stage = WorkerGitStage::prepare(checkout, data, stage_id, None).await?;
     let sealed = stage.seal().await?;
     if fingerprint(&stage.identity, &sealed.git_dir)
@@ -105,7 +172,6 @@ pub async fn prepare_worktree_checkpoint(
         .as_ref()
         != Some(expected)
     {
-        remove_stage_dir(&stage.root)?;
         return Ok(None);
     }
     if expected.index != expected.worktree {
@@ -129,12 +195,13 @@ pub async fn prepare_worktree_checkpoint(
         ))
         .await?;
         if worktree != expected.worktree {
-            remove_stage_dir(&stage.root)?;
             return Ok(None);
         }
     }
     sealed.commit_staged(message).await?;
-    sealed.prepare_publication(checkout).await.map(Some)
+    let mut prepared = sealed.prepare_publication(checkout).await?;
+    prepared.checkpoint_cleanup = Some(cleanup);
+    Ok(Some(prepared))
 }
 
 #[cfg(test)]
@@ -164,6 +231,7 @@ mod tests {
         let doc = checkout.path.join("draft.txt");
         std::fs::write(&doc, "recover this").unwrap();
         failed.remember_worktree(&verified).await.unwrap();
+        assert!(!has_pending_stage(&verified, &data).unwrap());
         let (turn, fingerprint) = matching_worktree_recovery(&verified, &data, |_| Some(0))
             .await
             .unwrap()
@@ -195,7 +263,27 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(!has_worktree_fingerprint(&failed.root).unwrap());
+        assert!(!has_pending_stage(&verified, &data).unwrap());
         std::fs::write(&doc, "recover this").unwrap();
+        failed.remember_worktree(&verified).await.unwrap();
+        let abandoned = prepare_worktree_checkpoint(
+            &verified,
+            &data,
+            "turn_checkpoint_abandoned",
+            &fingerprint,
+            "Abandoned workspace checkpoint",
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(abandoned);
+        assert!(
+            !checkout_stage_root(&verified, &data)
+                .unwrap()
+                .join("turn_checkpoint_abandoned")
+                .exists()
+        );
         let prepared = prepare_worktree_checkpoint(
             &verified,
             &data,
@@ -208,6 +296,13 @@ mod tests {
         .unwrap();
         let hash = prepared.candidate().to_owned();
         prepared.publish(&verified).await.unwrap();
+        assert!(!has_worktree_fingerprint(&failed.root).unwrap());
+        remove_consumed_worktree_stage(&verified, &data, "turn_failed").unwrap();
+        assert!(!failed.root.exists());
+        let current = verify_managed_checkout(&project, &checkout.path)
+            .await
+            .unwrap();
+        assert!(!has_pending_stage(&current, &data).unwrap());
         assert_eq!(
             text(common_command(
                 &failed.identity,

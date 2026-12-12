@@ -1,4 +1,6 @@
 mod chat_updates;
+mod peer_message;
+mod recovery;
 use chat_updates::{format_group_chat_updates, message_context_text};
 mod prompt;
 mod publish_pr;
@@ -2171,89 +2173,6 @@ impl SwitchEngine {
         }
     }
 
-    pub(crate) async fn send_peer_message(
-        self: &Arc<Self>,
-        session_id: &str,
-        caller: &str,
-        to: Vec<String>,
-        content: String,
-        turn: &ActiveMemberTurn,
-    ) -> Result<ChatMessage, SwitchError> {
-        let session = self.store.get_session(session_id)?;
-        let members = self.store.list_members(session_id)?;
-        let valid_handles: HashSet<String> = members.iter().map(|m| m.handle.clone()).collect();
-        let chain_id = &turn.chain_id;
-
-        let mentioned = parse_mentions(&content, &valid_handles);
-        let mut target_handles = Vec::new();
-        for handle in to
-            .into_iter()
-            .chain(mentioned.targets.into_iter().map(|target| target.handle))
-        {
-            if valid_handles.contains(&handle)
-                && handle != caller
-                && !target_handles.contains(&handle)
-            {
-                target_handles.push(handle);
-            }
-        }
-        if !target_handles.is_empty() {
-            let available = self.available_members(&members).await;
-            validate_available_targets(target_handles.iter().map(String::as_str), &available)?;
-        }
-
-        let sender_kind = if self.tool_scope(&session, caller).await.is_orchestrator {
-            SenderKind::Orchestrator
-        } else {
-            SenderKind::Member
-        };
-
-        let mut message = None;
-        self.with_active_mcp_turn(session_id, caller, turn, || {
-            message = Some(self.store.append_message(NewMessageParams {
-                id: None,
-                session_id: session_id.to_string(),
-                chain_id: chain_id.clone(),
-                parent_msg_id: None,
-                sender_kind,
-                sender_id: caller.to_string(),
-                recipients: target_handles.clone(),
-                kind: MessageKind::Text,
-                content,
-                turn_id: Some(turn.turn_id.clone()),
-                metadata: json!({ "via": "mcp_chat_send_message" }),
-            })?);
-            Ok(())
-        })
-        .await?;
-        let msg = message.ok_or(SwitchError::Cancelled)?;
-        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
-            message: msg.clone(),
-        });
-
-        if !target_handles.is_empty() {
-            let peer_message = Arc::new(msg.clone());
-            let dispatches = target_handles
-                .into_iter()
-                .map(|target| QueuedDispatch {
-                    spec: DispatchTaskSpec {
-                        access: Default::default(),
-                        target,
-                        model: None,
-                        effort: None,
-                        task_brief: String::new(),
-                        mode: "parallel".into(),
-                    },
-                    peer_message: Some(Arc::clone(&peer_message)),
-                })
-                .collect();
-            self.enqueue_dispatch_batch(session_id, chain_id, dispatches, &[])
-                .await?;
-        }
-
-        Ok(msg)
-    }
-
     pub(crate) async fn run_peer_consult(
         self: &Arc<Self>,
         session_id: &str,
@@ -3523,58 +3442,22 @@ impl SwitchEngine {
                 && resume_git.is_none()
                 && !access.has_restrictions()
             {
-                let data = &self.app_paths.data_dir;
-                if let Some((previous, fingerprint)) =
-                    matching_worktree_recovery(checkout, data, |id| {
-                        let trajectory = self.store.get_trajectory(id).ok()?;
-                        (trajectory.session_id == session_id
-                            && trajectory.member_handle == member.handle
-                            && matches!(
-                                trajectory.status,
-                                TurnStatus::Failed | TurnStatus::Cancelled
-                            ))
-                        .then_some(trajectory.started_at)
-                    })
-                    .await?
-                {
-                    self.supervisor
-                        .stop_member_for_git_recovery(session_id, &member.handle)
-                        .await?;
-                    let prepared = prepare_worktree_checkpoint(
-                        checkout,
-                        data,
-                        &format!("turn_checkpoint_{}", uuid::Uuid::new_v4().simple()),
-                        &fingerprint,
-                        &format!("Recovered work from turn {previous}"),
-                        Some((&member.handle, use_user_git_identity)),
-                    )
-                    .await?;
-                    if let Some(prepared) = prepared {
-                        let current = verify_turn_checkout(&project_root, &work_cwd).await?;
-                        let accepted = {
-                            let epoch = rt.cancel_epoch.read().await;
-                            let _guidance = rt.active_turn_cancellations.lock().await;
-                            if *epoch != epoch_at_start
-                                || cancellation.has_changed().unwrap_or(true)
-                            {
-                                return Err(SwitchError::Cancelled);
-                            }
-                            prepared.accept()
-                        };
-                        accepted.publish(&current).await?;
-                        if let Err(error) =
-                            remove_consumed_worktree_stage(&current, data, &previous)
-                        {
-                            warn!(%error, "Could not remove the consumed worktree fingerprint stage");
-                        }
-                        verified = Some(verify_turn_checkout(&project_root, &work_cwd).await?);
-                        Some(previous)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
+                self.recover_failed_worktree(
+                    checkout,
+                    session_id,
+                    &member,
+                    use_user_git_identity,
+                    &project_root,
+                    &work_cwd,
+                    &rt,
+                    epoch_at_start,
+                    &cancellation,
+                )
+                .await?
+                .map(|(previous, refreshed)| {
+                    verified = Some(refreshed);
+                    previous
+                })
             } else {
                 None
             };

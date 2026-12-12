@@ -651,6 +651,24 @@ mod tests {
     }
 
     #[test]
+    fn codex_history_survives_alternate_and_unknown_records() {
+        for row in [
+            serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"recover me"}}),
+            serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"recover me"}]}}),
+        ] {
+            let mut parser = Parser::new("fixture");
+            parser.codex(
+                &serde_json::json!({"type":"unknown","payload":{"future":true}}),
+                1,
+            );
+            parser.codex(&row, 2);
+            let transcript = parser.finish().unwrap();
+            assert_eq!(transcript.session.message_count, 1);
+            assert_eq!(transcript.session.title, "recover me");
+        }
+    }
+
+    #[test]
     fn claude_separates_human_messages_from_tool_results() {
         let mut parser = Parser::new("fixture");
         for (at, row) in [

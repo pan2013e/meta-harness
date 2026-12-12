@@ -10,18 +10,23 @@ export function Tooltip({ text, children, className = "", asChild = false }: {
   const id = useId();
   const tooltip = useRef<HTMLSpanElement>(null);
   const delay = useRef<number | undefined>(undefined);
+  const dismiss = useRef<number | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ left: 0, top: 0, above: false });
 
-  const hide = () => {
+  const clearTimers = () => {
     window.clearTimeout(delay.current);
+    window.clearTimeout(dismiss.current);
+  };
+  const hide = () => {
+    clearTimers();
     setOpen(false);
   };
 
-  const show = (event: SyntheticEvent<HTMLElement>, timeout = 400) => {
+  const show = (event: SyntheticEvent<HTMLElement>, touch = false) => {
     if (!text) return;
     const source = event.currentTarget;
-    window.clearTimeout(delay.current);
+    clearTimers();
     delay.current = window.setTimeout(() => {
       const rect = source.getBoundingClientRect();
       const above = rect.bottom + 72 > window.innerHeight;
@@ -31,10 +36,14 @@ export function Tooltip({ text, children, className = "", asChild = false }: {
         above,
       });
       setOpen(true);
-    }, timeout);
+      if (touch) dismiss.current = window.setTimeout(hide, 2500);
+    }, touch ? 500 : 400);
   };
 
-  useEffect(() => () => window.clearTimeout(delay.current), []);
+  useEffect(() => {
+    setOpen(false);
+    return clearTimers;
+  }, [text, children.type, children.key, asChild]);
   useEffect(() => {
     const node = tooltip.current;
     if (!open || !node || typeof node.showPopover !== "function") return;
@@ -45,7 +54,7 @@ export function Tooltip({ text, children, className = "", asChild = false }: {
   const events: HTMLAttributes<HTMLElement> = {
     onPointerEnter: (event) => { if (event.pointerType !== "touch") show(event); },
     onPointerLeave: hide,
-    onPointerDown: (event) => { if (event.pointerType === "touch") show(event, 500); },
+    onPointerDown: (event) => { if (event.pointerType === "touch") show(event, true); },
     onPointerUp: (event) => { if (event.pointerType === "touch") hide(); },
     onPointerCancel: hide,
     onFocus: (event) => { if (event.currentTarget.matches(":focus-visible")) show(event); },

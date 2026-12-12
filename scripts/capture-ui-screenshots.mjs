@@ -734,6 +734,100 @@ async function captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, 
   }
 }
 
+async function captureReleaseWorkflows(browser, baseUrl, workspace, theme, take, includeMobile, devices) {
+  const { session } = await apiJson(baseUrl, `/api/projects/${workspace.project.id}/sessions`, {
+    method: "POST", body: JSON.stringify({ title: `Review the release notes (${theme})`, orchestrator_member: "codex" }),
+  });
+  for (const mobile of includeMobile ? [false, true] : [false]) {
+    const viewport = mobile ? "Pixel 7" : "1440×900";
+    const context = await browser.newContext({
+      ...(mobile ? devices["Pixel 7"] : { viewport: { width: 1440, height: 900 } }), deviceScaleFactor: 2, locale: "en-US",
+    });
+    try {
+      await context.addInitScript(value => localStorage.setItem("mh_theme", value), theme);
+      await hideFixtureStoragePaths(context);
+      await context.route(/\/api\/auth\/status(?:\?|$)/, async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, json: { ...await response.json(), preview_port_ranges: [{ start: 8010, end: 8010 }] } });
+      });
+      await context.route(`**/api/sessions/${session.id}?view=chat`, async route => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        const common = { session_id: session.id, chain_id: "review", parent_msg_id: null, turn_id: null, created_at: Date.now() };
+        snapshot.messages = [
+          { ...common, id: "demo-request", seq: 1, sender_kind: "user", sender_id: "user", recipients: [], kind: "text",
+            content: "Review the new publishing guide and send your verdict to Codex.", metadata: {} },
+          { ...common, id: "demo-pr", seq: 2, sender_kind: "system", sender_id: "git-broker", recipients: ["codex"], kind: "merge_notice",
+            content: "@codex published a pull request from docs/publishing into main.",
+            metadata: { git_published_pr: { url: "https://github.com/example/docs/pull/42" } } },
+          { ...common, id: "demo-approved", seq: 3, sender_kind: "member", sender_id: "claude", recipients: ["codex"], kind: "text",
+            content: "Approved. I checked the install steps and tested the links. [Open the guide](http://localhost:8010/)", metadata: { via: "mcp_chat_send_message" } },
+        ];
+        snapshot.hop_paused = { chain_id: "review", hops_used: 6, max_hops: 6, pending_targets: ["codex"], handoff: ["demo-approved", 3] };
+        await route.fulfill({ response, json: snapshot });
+      });
+      const paused = "Claude usage API rate-limited. Checks paused until 12:20 UTC.";
+      await context.route("**/api/quotas**", async route => {
+        const response = await route.fetch();
+        const body = await response.json();
+        body.quotas = body.quotas.map(quota => quota.adapter_id !== "claude" ? quota : {
+          ...quota, windows: [], window_5h_remaining_pct: null, weekly_remaining_pct: null,
+          rate_limited_until: null, source: "unavailable", status_note: paused,
+        });
+        await route.fulfill({ response, json: body });
+      });
+      await context.route("**/api/adapters/*/version", route => route.fulfill({ json: { version: {
+        installed: "0.120.0", published: "0.121.0", can_sign_in: true, can_upgrade: false,
+        wrapper: { installed: "0.12.0", published: "0.13.0", can_upgrade: true, bundled_cli: true },
+      } } }));
+      const src = "/port-preview/8010/fixture/";
+      await context.route(`**/api/sessions/${session.id}/ports/8010/open?**`, route => route.fulfill({ json: {
+        status: "ready", src, expires_at: Date.now() + 60_000,
+        provenance: { owner: "outside", member: "claude", checkout: "/workspace/docs", commit: "123456789abcdef123456789abcdef123456789a" },
+      } }));
+      await context.route(`**${src}`, route => route.fulfill({ contentType: "text/html",
+        body: '<meta name="viewport" content="width=device-width"><style>body{font:16px/1.6 system-ui;margin:7%;max-width:40rem;color:#25354c}small{color:#126851;letter-spacing:.16em;font-weight:bold}h1{line-height:1.12}</style><small>PROJECT GUIDE</small><h1>Publishing a release</h1><p>Start with the release checklist. Verify the packages on each supported platform before creating the version tag.</p><hr><h2>Review the candidate</h2><ol><li>Check the release notes.</li><li>Test the upgrade path.</li><li>Review the installer and image digests.</li></ol>',
+      }));
+      const page = await context.newPage();
+      await page.goto(baseUrl);
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      const sidebar = page.getByRole("complementary", { name: "Workspace navigation" });
+      await selectSidebarProject(sidebar, workspace.project.name);
+      await sidebar.getByRole("button", { name: session.title, exact: true }).click();
+      await page.getByRole("button", { name: "View posted handoff" }).waitFor();
+      await page.getByRole("link", { name: "Open the guide" }).waitFor();
+      await take(page, mobile ? "68-mobile-queued-review.png" : "67-queued-review.png", "Queued review and published PR", "Chat", viewport,
+        "The owner can continue the existing handoff or stop the chain.");
+      await page.getByRole("link", { name: "Open the guide" }).click();
+      await page.getByText(/Outside managed checkout/).waitFor();
+      await page.frameLocator('iframe[title="Port 8010 preview"]').getByRole("heading", { name: "Publishing a release" }).waitFor();
+      await take(page, mobile ? "70-mobile-demo.png" : "69-demo.png", "Demo checkout details", "Previews", viewport,
+        "Check the serving checkout and commit before reviewing a Docker preview.");
+      if (mobile) await page.getByRole("button", { name: "Toggle sidebar" }).tap();
+      await page.getByRole("button", { name: "Usage and settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Settings", exact: true });
+      await dialog.getByRole("button", { name: "Harnesses & models", exact: true }).click();
+      const throttle = dialog.getByText(paused, { exact: true });
+      await throttle.waitFor();
+      await throttle.evaluate(note => note.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.evaluate(() => document.fonts.ready);
+      await take(page, mobile ? "74-mobile-claude-usage.png" : "73-claude-usage.png", "Claude usage check paused", "Settings", viewport,
+        "The usage meter shows when checks can resume while Claude stays available for turns.");
+      const card = dialog.locator("section").filter({ has: page.getByRole("heading", { name: "Codex", exact: true }) });
+      await card.getByRole("button", { name: "Check CLI version" }).click();
+      const update = card.getByRole("button", { name: "Update ACP wrapper" });
+      await update.waitFor();
+      await update.evaluate(button => button.scrollIntoView({ block: "center", behavior: "instant" }));
+      await page.evaluate(() => document.fonts.ready);
+      await take(page, mobile ? "72-mobile-wrapper.png" : "71-wrapper.png", "CLI and ACP wrapper versions", "Settings", viewport,
+        "Synthetic versions show the separate wrapper action and bundled CLI notice.");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiTheme, includeMobile, devices) {
   const prefix = multiTheme ? `${theme}/` : "";
   const themeDir = multiTheme ? join(outDir, theme) : outDir;
@@ -750,6 +844,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await page.screenshot({ path: target, animations: "disabled" });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
   };
+  if (process.env.MH_SCREENSHOT_RELEASE_WORKFLOWS) {
+    await captureReleaseWorkflows(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
   if (process.env.MH_SCREENSHOT_GIT_RECOVERY) {
     await captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, take, includeMobile, devices);
     return shots;
@@ -1292,6 +1390,7 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
   }
 
   await captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+  await captureReleaseWorkflows(browser, baseUrl, workspace, theme, take, includeMobile, devices);
   return shots;
 }
 

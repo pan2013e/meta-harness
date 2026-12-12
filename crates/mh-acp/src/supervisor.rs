@@ -891,8 +891,15 @@ impl AcpSupervisor {
             read_only,
             mut fs_isolation,
         } = prompt;
+        let deadline = tokio::time::Instant::now() + timeout;
         if !initialize_only {
-            crate::quota::prepare_claude_turn(adapter).await;
+            tokio::time::timeout_at(deadline, crate::quota::prepare_claude_turn(adapter))
+                .await
+                .map_err(|_| {
+                    AcpError::Timeout(
+                        "ephemeral prompt timed out during profile preparation".into(),
+                    )
+                })?;
         }
         let (command, mut args) = resolve_adapter_command(adapter)?;
         crate::approval::apply_launch_mode(
@@ -959,7 +966,7 @@ impl AcpSupervisor {
         )
         .await?;
         let listener = Arc::new(NoopStreamListener);
-        let res = tokio::time::timeout(timeout, async {
+        let res = tokio::time::timeout_at(deadline, async {
             let init = client.initialize().await?;
             let fork = &init.agent_capabilities.session_capabilities["fork"];
             let fork = init.agent_capabilities.load_session
@@ -1687,7 +1694,7 @@ impl TurnStreamListener for NoopStreamListener {
     async fn on_config_options_updated(&self, _options: Vec<DiscoveredConfigOption>) {}
 }
 
-mod launcher;
+pub(crate) mod launcher;
 #[cfg(test)]
 use launcher::cached_npm_adapter;
 pub use launcher::resolve_adapter_command;

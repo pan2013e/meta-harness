@@ -56,16 +56,25 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
       try {
         const { operation: next } = await api.harnessOperation(adapterId);
         if (!active) return;
-        setOperation(next);
+        if (next?.status !== "completed") setOperation(next);
+        const component = next?.kind === "upgrade_wrapper" ? "ACP wrapper" : "CLI";
         if (next?.status === "failed") {
           notifyInApp(next.kind === "sign_in"
             ? `@${adapterId} could not sign in. Check the profile status in Settings.`
-            : `@${adapterId} could not update its CLI.`, "error");
+            : `@${adapterId} could not update its ${component}.`, "error");
         }
         if (next?.status === "completed") {
-          notifyInApp(next.kind === "sign_in" ? `@${adapterId} profile signed in.` : `@${adapterId} CLI updated.`, "success");
+          notifyInApp(next.kind === "sign_in" ? `@${adapterId} profile signed in.` : `@${adapterId} ${component} updated.`, "success");
           setCode("");
           setVersion(null);
+          try {
+            if (next.kind !== "sign_in") {
+              const checked = await api.checkHarnessVersion(adapterId);
+              if (active) setVersion(checked.version);
+            }
+          } finally {
+            if (active) setOperation(next);
+          }
           void useAppStore.getState().refreshQuotasLive();
         }
       } catch (cause) {
@@ -141,14 +150,22 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
           </Button>
         )}
         {version && (
-          <span className="text-ink-muted">
-            Installed {version.installed ?? "unknown"}{version.published && ` · Published ${version.published}`}{imageManaged && " · Updated with the Docker image"}
-          </span>
+          <div className="w-full space-y-1 text-ink-muted">
+            <div>CLI · Installed {version.installed ?? "unavailable"} · Published {version.published ?? "unavailable"}</div>
+            {version.wrapper && <div>ACP wrapper · Installed {version.wrapper.installed ?? "unavailable"} · Published {version.wrapper.published ?? "unavailable"}</div>}
+            {imageManaged ? <p>Replace the Docker image to update bundled versions.</p> :
+              version.wrapper?.bundled_cli && <p>Updating this wrapper also updates its bundled Codex CLI.</p>}
+          </div>
         )}
         <Button size="sm" variant="ghost" disabled={working || running}
           onClick={() => void run(async () => { setVersion((await api.checkHarnessVersion(adapterId)).version); })}>
           Check CLI version
         </Button>
+        {!imageManaged && version?.wrapper?.can_upgrade && (
+          <button type="button" className={actionClass} disabled={working || running} onClick={() => void start("upgrade_wrapper")}>
+            Update ACP wrapper
+          </button>
+        )}
         {!imageManaged && version?.can_upgrade && (
           <button type="button" className={actionClass} disabled={working || running} onClick={() => void start("upgrade")}>
             Upgrade CLI
@@ -159,7 +176,7 @@ export function HarnessMaintenance({ adapterId, profile, hasSavedProfile, offers
         <div className="space-y-2 rounded-lg border border-line bg-inset px-2.5 py-2">
           <div className="flex items-center justify-between gap-2">
             <span role="status" className={operation.status === "failed" ? "text-neg" : "text-ink"}>
-              {operation.kind === "sign_in" ? "Profile sign-in" : "CLI upgrade"} · {operation.status}
+              {operation.kind === "sign_in" ? "Profile sign-in" : operation.kind === "upgrade_wrapper" ? "ACP wrapper update" : "CLI upgrade"} · {operation.status}
             </span>
             {running && <button type="button" className={actionClass} disabled={working}
               onClick={() => void run(async () => { await api.cancelHarnessOperation(adapterId); })}>Cancel</button>}

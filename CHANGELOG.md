@@ -2,9 +2,20 @@
 
 ## Unreleased
 
-- Share Claude usage checks per profile and respect provider retry delays across turns and manual refreshes. Usage throttling leaves Claude turns available.
+## 2.6.1
 
-- Ask Claude Code to renew expired OAuth access before turns and during live usage checks. Resume the conversation with a fresh worker when the profile token changes.
+### Fixed
+
+- Ask Claude Code to renew expiring OAuth access before turns and during live usage checks. When the selected profile rotates its token, resume the conversation with a fresh worker.
+- Share Claude usage checks across adapters using the same profile. Honor provider retry delays across turns and manual refreshes while keeping Claude available for chat.
+
+## 2.6.0
+
+### Added
+
+- Show separate CLI and ACP wrapper versions for Codex and Claude Code. Supported native installations can update the wrapper directly.
+- Link paused review handoffs to their posted messages. Continue starts the queued work without a resend.
+- Compare native Windows, macOS, Linux and Docker capabilities in the [platform guide](https://github.com/pan2013e/meta-harness/blob/v2.6.0/docs/FEATURE-AVAILABILITY.md).
 
 - Keep managed Git metadata scoped to the agent checkout when agents work in other repositories.
 - Give private worker commits per-agent authors and add a project setting for the configured Git author.
@@ -22,6 +33,10 @@
 - Bundle CJK and color emoji fonts in the AMD64 and ARM64 Docker images, map common browser font names to sans-serif, and check bold title spacing in the release smoke test.
 
 ### Fixed
+
+- Validate ACP initialization and staged harness capabilities, keep unrecognized quota windows unavailable and check WebSocket payloads across Rust and TypeScript.
+- Keep composer actions stable during a touch, dismiss touch help automatically and remove redundant tooltips.
+- Keep executor test fixtures and Cargo output in the reviewer’s checkout, including deep Linux paths.
 
 - Show Markdown text above the tasks on Sketchboard checklist cards, including cards with no tasks.
 

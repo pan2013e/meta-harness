@@ -293,6 +293,7 @@ export interface AdapterConfig {
 }
 
 export interface HarnessCliVersion {
+  wrapper?: { installed: string | null; published: string | null; can_upgrade: boolean; bundled_cli: boolean } | null;
   installed: string | null;
   published: string | null;
   can_upgrade: boolean;
@@ -300,7 +301,7 @@ export interface HarnessCliVersion {
 }
 
 export interface HarnessOperation {
-  kind: "sign_in" | "upgrade";
+  kind: "sign_in" | "upgrade" | "upgrade_wrapper";
   status: "running" | "completed" | "failed";
   output: string;
   accepts_input: boolean;
@@ -652,6 +653,7 @@ export type WsEvent =
       chain_id: string;
       hops_used: number;
       max_hops: number;
+      handoff?: [string, number] | null;
       pending_targets: string[];
     }
   | {

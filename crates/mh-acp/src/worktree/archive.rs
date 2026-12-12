@@ -708,10 +708,10 @@ mod tests {
     #[tokio::test]
     async fn deleting_a_native_checkout_reclaims_build_outputs_and_keeps_other_ignored_files() {
         let fixture = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap().join("target");
         let project = root.join("project");
         let data = root.join("data");
-        fs::create_dir(&project).unwrap();
+        fs::create_dir_all(&project).unwrap();
         fs::write(project.join(".gitignore"), "target/\n.env\n").unwrap();
         fs::write(project.join("Cargo.lock"), "# Fixture lockfile\n").unwrap();
         init_git_repo(&project).await.unwrap();
@@ -733,8 +733,15 @@ mod tests {
             .unwrap()
             .path();
         let manifest = fs::read_to_string(backup.join("recovery.json")).unwrap();
-        assert!(manifest.contains(".env"));
-        assert!(!manifest.contains("target"));
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        let paths: Vec<_> = manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| Path::new(file["path"].as_str().unwrap()))
+            .collect();
+        assert!(paths.contains(&Path::new(".env")));
+        assert!(!paths.iter().any(|path| path.starts_with("target")));
         assert_eq!(
             fs::read_to_string(backup.join("0")).unwrap(),
             "private data"

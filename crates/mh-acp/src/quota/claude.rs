@@ -1,5 +1,6 @@
 use super::*;
 
+use std::io::ErrorKind;
 use std::sync::{Arc, LazyLock, Weak};
 use tokio::sync::{Mutex, OnceCell};
 
@@ -7,10 +8,12 @@ use tokio::sync::{Mutex, OnceCell};
 // Start the restricted CLI with an empty input stream so it completes startup
 // without a prompt, a model request, project settings, or a saved conversation.
 // Only the subsequent credential read determines whether rotation succeeded.
-async fn run_native_refresh(cli: &Path, profile: Option<&Path>, env: &[(String, String)]) {
-    let Ok(scratch) = tempfile::tempdir() else {
-        return;
-    };
+async fn run_native_refresh(
+    cli: &Path,
+    profile: Option<&Path>,
+    env: &[(String, String)],
+) -> std::io::Result<()> {
+    let scratch = tempfile::tempdir()?;
     let mut cmd = cli_process(cli);
     crate::worker_process::strip_ambient_credentials(cmd.as_std_mut());
     prepare_isolated_command(&mut cmd);
@@ -42,26 +45,31 @@ async fn run_native_refresh(cli: &Path, profile: Option<&Path>, env: &[(String, 
     // Keep the ordinary profile implicit for the default macOS Keychain entry.
     let configured = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|path| !path.is_empty());
     if let Some(path) = profile.or_else(|| configured.as_deref().map(Path::new)) {
-        let Ok(path) = dunce::canonicalize(path) else {
-            return;
-        };
-        cmd.env("CLAUDE_CONFIG_DIR", path);
+        let path = tokio::fs::canonicalize(path).await?;
+        cmd.env("CLAUDE_CONFIG_DIR", dunce::simplified(&path));
     }
-    let Ok(mut child) = cmd.spawn() else {
-        tracing::debug!("Could not start Claude Code for credential refresh");
-        return;
-    };
+    let mut child = cmd.spawn()?;
     let _guard = ProcessTreeGuard::attach(&child);
     match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
         Ok(Ok(status)) if status.success() => {}
         Ok(_) => tracing::debug!("Claude Code credential refresh failed"),
         Err(_) => tracing::debug!("Claude Code credential refresh timed out"),
     }
+    // Even a nonzero exit can have rotated the profile before termination.
+    Ok(())
+}
+
+async fn profile_key(dir: PathBuf) -> PathBuf {
+    match tokio::fs::canonicalize(&dir).await {
+        Ok(path) => dunce::simplified(&path).to_owned(),
+        Err(_) => dir,
+    }
 }
 
 // A quota request and several members can all notice the same expiry. Share
 // just the in-flight operation, never the credentials or a failed result.
-type Refreshes = Mutex<HashMap<PathBuf, Weak<OnceCell<()>>>>;
+type RefreshAttempt = OnceCell<Result<(), ErrorKind>>;
+type Refreshes = Mutex<HashMap<PathBuf, Weak<RefreshAttempt>>>;
 static REFRESHES: LazyLock<Refreshes> = LazyLock::new(Mutex::default);
 
 async fn renew(
@@ -70,9 +78,9 @@ async fn renew(
     profile: Option<&Path>,
     env: &[(String, String)],
     resolve_cli: impl FnOnce() -> Option<PathBuf>,
-) -> Option<ClaudeOAuth> {
-    let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude")?;
-    let key = dunce::canonicalize(&dir).unwrap_or(dir);
+) -> Result<Option<ClaudeOAuth>, ErrorKind> {
+    let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude").ok_or(ErrorKind::NotFound)?;
+    let key = profile_key(dir).await;
     let refresh = {
         let mut active = REFRESHES.lock().await;
         active.retain(|_, entry| entry.strong_count() > 0);
@@ -83,19 +91,22 @@ async fn renew(
             cell
         })
     };
-    refresh
+    (*refresh
         .get_or_init(|| async {
             // A native session may already have rotated the token or signed out.
             if let Some(current) = read_claude_oauth_credentials(profile).await
                 && current.token == previous.token
                 && current.can_refresh(now)
-                && let Some(cli) = resolve_cli()
             {
-                run_native_refresh(&cli, profile, env).await;
+                let cli = resolve_cli().ok_or(ErrorKind::NotFound)?;
+                run_native_refresh(&cli, profile, env)
+                    .await
+                    .map_err(|error| error.kind())?;
             }
+            Ok(())
         })
-        .await;
-    read_claude_oauth_credentials(profile).await
+        .await)?;
+    Ok(read_claude_oauth_credentials(profile).await)
 }
 
 // Keep only a fingerprint in the ACP reuse key. A sibling or the quota probe
@@ -128,7 +139,12 @@ async fn prepare_turn_with(
             .is_some_and(|expiry| expiry <= now + 5 * 60 * 1000)
     {
         let env = crate::profile::adapter_network_and_identity_env(adapter);
-        current = renew(&current, now, profile, &env, resolve_cli).await?;
+        match renew(&current, now, profile, &env, resolve_cli).await {
+            Ok(updated) => current = updated?,
+            Err(reason) => {
+                tracing::warn!(%reason, "Could not start Claude Code refresh. Continuing with the current profile")
+            }
+        }
     }
     current.fingerprint()
 }
@@ -199,7 +215,7 @@ struct UsageState {
 impl UsageCache {
     async fn profile(&self, profile: Option<&Path>) -> Arc<Mutex<UsageState>> {
         let dir = profile_home(profile, "CLAUDE_CONFIG_DIR", ".claude").unwrap_or_default();
-        let key = dunce::canonicalize(&dir).unwrap_or(dir);
+        let key = profile_key(dir).await;
         self.profiles.lock().await.entry(key).or_default().clone()
     }
 }
@@ -284,6 +300,7 @@ pub(super) async fn probe_claude_live(
     env: &[(String, String)],
     resolve_cli: impl FnOnce() -> Option<PathBuf>,
 ) -> (LiveProbeOutcome, i64) {
+    let started = tokio::time::Instant::now();
     let profile_cache = cache.profile(profile).await;
     let mut usage = profile_cache.lock().await;
     let mut resolve_cli = Some(resolve_cli);
@@ -309,7 +326,16 @@ pub(super) async fn probe_claude_live(
             {
                 match response.status() {
                     reqwest::StatusCode::TOO_MANY_REQUESTS => {
-                        return usage.throttle(now, &credentials, response.headers());
+                        // Both caches expire at the same instant. The adapter cache
+                        // uses the original probe time, Retry-After uses receipt time.
+                        let elapsed =
+                            i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                        let (outcome, ttl) = usage.throttle(
+                            now.saturating_add(elapsed),
+                            &credentials,
+                            response.headers(),
+                        );
+                        return (outcome, ttl.saturating_add(elapsed));
                     }
                     reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN => true,
                     status if status.is_success() => {
@@ -332,13 +358,20 @@ pub(super) async fn probe_claude_live(
             if !rejected {
                 break;
             }
-            if let Some(resolve_cli) = resolve_cli.take()
-                && let Some(updated) = renew(&credentials, now, profile, env, resolve_cli).await
-                && updated.token != credentials.token
-            {
-                credentials = updated;
-            } else {
+            let Some(resolve_cli) = resolve_cli.take() else {
                 return credentials.unavailable(now);
+            };
+            match renew(&credentials, now, profile, env, resolve_cli).await {
+                Ok(Some(updated)) if updated.token != credentials.token => credentials = updated,
+                Ok(_) => return credentials.unavailable(now),
+                Err(reason) => {
+                    let (mut outcome, ttl) = credentials.unavailable(now);
+                    outcome.status_note = Some(match reason {
+                        ErrorKind::NotFound => "Could not start Claude Code refresh. Check the CLI path and selected profile.".into(),
+                        _ => format!("Could not start Claude Code refresh ({reason}). Check the selected CLI and profile."),
+                    });
+                    return (outcome, ttl);
+                }
             }
         }
     }
@@ -437,6 +470,10 @@ fn parse_claude_usage_json(json: &Value, sub_type: Option<&str>) -> LiveProbeOut
         }
     }
 
+    if out.windows.is_empty() {
+        out.source = Some(QuotaSource::Unavailable);
+        out.status_note = Some("Claude usage windows unavailable".into());
+    }
     out
 }
 
@@ -445,7 +482,7 @@ async fn read_claude_oauth_credentials(profile: Option<&Path>) -> Option<ClaudeO
 
     if let Some(dir) = claude_dir {
         let cred_path = dir.join(".credentials.json");
-        if let Ok(raw) = std::fs::read_to_string(&cred_path)
+        if let Ok(raw) = tokio::fs::read_to_string(&cred_path).await
             && let Some(parsed) = extract_claude_oauth_from_json(&raw)
         {
             return Some(parsed);
@@ -515,6 +552,46 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn missing_refresh_cli_reports_a_safe_error_and_preserves_the_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Some(dir.path());
+        std::fs::write(
+            dir.path().join(".credentials.json"),
+            r#"{"accessToken":"private-fixture","refreshToken":"refresh-fixture","expiresAt":1}"#,
+        )
+        .unwrap();
+        let cli = || Some(dir.path().join("removed-claude"));
+        let (outcome, _) = probe_claude_live(
+            &UsageCache::default(),
+            &reqwest::Client::new(),
+            "http://127.0.0.1:1",
+            10_000,
+            profile,
+            &[],
+            cli,
+        )
+        .await;
+        let note = outcome.status_note.unwrap();
+        assert!(
+            note.contains("Could not start Claude Code refresh"),
+            "{note}"
+        );
+        assert!(!note.contains("fixture"));
+        let adapter = AdapterConfig {
+            quota_provider: "claude_local".into(),
+            profile_dir: Some(dir.path().to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(
+            prepare_turn_with(&adapter, cli).await,
+            read_claude_oauth_credentials(profile)
+                .await
+                .unwrap()
+                .fingerprint()
+        );
+    }
+
     #[test]
     fn usage_retry_after_accepts_http_dates_and_ignores_invalid_delays() {
         assert_eq!(
@@ -546,7 +623,7 @@ mod tests {
                 while !request.ends_with(b"\r\n\r\n") {
                     request.push(stream.read_u8().await.unwrap());
                 }
-                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes()).await.unwrap();
+                stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{{\"five_hour\":{{\"utilization\":20}}}}").as_bytes()).await.unwrap();
             }
         });
         let http = reqwest::Client::builder()
@@ -565,17 +642,20 @@ mod tests {
             assert_eq!(outcome.source, Some(QuotaSource::LiveProbe));
         }
         let (limited, ttl) = probe(300_000).await;
-        assert_eq!(ttl, 900_000);
+        assert!(ttl >= 900_000);
+        let first_retry = 300_000 + ttl;
         assert_eq!(limited.rate_limited_until, None);
         assert!(limited.status_note.unwrap().contains("00:20 UTC"));
         std::fs::write(&file, r#"{"accessToken":"rotated"}"#).unwrap();
-        assert_eq!(probe(1_199_999).await.1, 1);
-        assert_eq!(probe(1_200_000).await.1, 1_200_000);
+        assert_eq!(probe(first_retry - 1).await.1, 1);
+        let second_delay = probe(first_retry).await.1;
+        assert!(second_delay >= 1_200_000);
+        let second_retry = first_retry + second_delay;
         assert_eq!(
-            probe(2_400_000).await.0.source,
+            probe(second_retry).await.0.source,
             Some(QuotaSource::LiveProbe)
         );
-        assert_eq!(probe(2_700_000).await.1, RATE_LIMIT_CACHE_TTL_MS);
+        assert!(probe(second_retry + LIVE_QUOTA_CACHE_TTL_MS).await.1 >= RATE_LIMIT_CACHE_TTL_MS);
         fixture.await.unwrap();
     }
 
@@ -609,9 +689,14 @@ mod tests {
                     },
                 )
                 .await;
+            let calibrated = (id == "another-adapter").then_some(67.0);
+            tracker
+                .configure_adapter(id, None, true, None, calibrated)
+                .await;
             for lookup in [QuotaLookup::Refresh, QuotaLookup::Live] {
                 tracker.invalidate_if_stale(id, 0).await;
                 let snap = tracker.snapshot_inner(id, "claude_local", lookup).await;
+                assert_eq!(snap.weekly_remaining_pct, calibrated);
                 assert!(snap.status_note.unwrap().contains("Checks paused"));
                 assert_eq!(snap.rate_limited_until, None);
             }
@@ -700,7 +785,7 @@ move /Y replacement .credentials.json
                     .contains("authorization: Bearer renewed")
             );
             stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\n\r\n{\"five_hour\":{\"utilization\":20}}")
                 .await
                 .unwrap();
         });
@@ -742,11 +827,11 @@ move /Y replacement .credentials.json
         for (refresh, expected) in [
             (
                 Some(30_000),
-                "Claude Code could not refresh usage. Retry after the next turn.",
+                "Could not start Claude Code refresh. Check the CLI path and selected profile.",
             ),
             (
                 None,
-                "Claude Code could not refresh usage. Retry after the next turn.",
+                "Could not start Claude Code refresh. Check the CLI path and selected profile.",
             ),
             (Some(10_000), "Sign-in required — run `claude auth login`"),
         ] {
@@ -799,7 +884,7 @@ move /Y replacement .credentials.json
                 ),
                 (
                     "new-fixture",
-                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"five_hour\":{\"utilization\":20}}",
                 ),
             ] {
                 let (mut stream, _) = listener.accept().await.unwrap();
@@ -839,6 +924,17 @@ move /Y replacement .credentials.json
         .await;
         assert!(matches!(outcome.source, Some(QuotaSource::LiveProbe)));
         fixture.await.unwrap();
+    }
+
+    #[test]
+    fn unknown_claude_usage_does_not_imply_sign_out_or_exhaustion() {
+        for payload in [json!({}), json!({"five_hour":{"percentage":0}})] {
+            let outcome = parse_claude_usage_json(&payload, None);
+            assert_eq!(outcome.source, Some(QuotaSource::Unavailable));
+            assert!(outcome.window_5h_remaining_pct.is_none());
+            assert!(outcome.weekly_remaining_pct.is_none());
+            assert!(outcome.rate_limited_until.is_none());
+        }
     }
 
     #[test]

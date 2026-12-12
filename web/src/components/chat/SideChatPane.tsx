@@ -195,7 +195,6 @@ function SideChatsMenuForParent({
           type="button"
           aria-label="Side chats"
           aria-expanded={open}
-          tooltip="Side chats"
           className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors ${open ? "bg-hover text-ink" : "text-ink-soft hover:bg-hover hover:text-ink"} ${triggerClassName}`}
           onClick={() => setOpen((value) => !value)}
         >

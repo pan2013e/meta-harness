@@ -132,6 +132,7 @@ impl PendingRequests {
 }
 
 pub struct AcpClient {
+    adapter: String,
     is_agy: bool,
     is_codex: bool,
     process: Mutex<WorkerProcess>,
@@ -405,6 +406,9 @@ impl AcpClient {
             });
 
             Self {
+                adapter: crate::approval::acp_provider("", command, args)
+                    .unwrap_or(command)
+                    .to_owned(),
                 is_agy: crate::profile::is_agy(command),
                 is_codex: crate::approval::acp_provider("", command, args) == Some("codex_local"),
                 process: Mutex::new(process),
@@ -451,7 +455,7 @@ impl AcpClient {
         let raw = self
             .request("initialize", serde_json::to_value(params)?)
             .await?;
-        let init: InitializeResult = serde_json::from_value(raw).unwrap_or_default();
+        let init = decode_initialize(&self.adapter, raw)?;
         *self.agent_capabilities.write().await = init.clone();
         Ok(init)
     }
@@ -1427,4 +1431,50 @@ fn match_choice<'a>(
                 || c.label.to_ascii_lowercase().contains(&w_lc)
         })
         .map(|c| c.value.as_str())
+}
+
+fn decode_initialize(adapter: &str, raw: Value) -> Result<InitializeResult, AcpError> {
+    let incompatible = |reason| AcpError::IncompatibleAdapter {
+        adapter: adapter.to_owned(),
+        reason,
+    };
+    let version = raw
+        .get("protocolVersion")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| incompatible("missing or invalid protocolVersion".into()))?;
+    if version != 1 {
+        return Err(incompatible(format!("protocolVersion {version}")));
+    }
+    for name in ["sessionCapabilities", "promptCapabilities"] {
+        if raw["agentCapabilities"]
+            .get(name)
+            .is_some_and(|value| !value.is_object())
+        {
+            return Err(incompatible(format!("invalid {name}")));
+        }
+    }
+    serde_json::from_value(raw).map_err(|error| incompatible(error.to_string()))
+}
+
+#[test]
+fn handshake_accepts_additions_and_rejects_incompatible_replies() {
+    for reply in [
+        Value::Null,
+        json!({}),
+        json!({"protocolVersion":"1"}),
+        json!({"protocolVersion":2}),
+        json!({"protocolVersion":1,"agentCapabilities":{"loadSession":"yes"}}),
+        json!({"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":[]}}),
+    ] {
+        let error = decode_initialize("test-adapter", reply)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("test-adapter") && error.contains("ACP v1"));
+    }
+    let old = decode_initialize("old", json!({"protocolVersion":1})).unwrap();
+    assert!(!old.agent_capabilities.load_session);
+    let new = decode_initialize("new", json!({"protocolVersion":1,"extra":true,"agentCapabilities":{
+        "loadSession":true,"sessionCapabilities":{"fork":{},"future":{}},"promptCapabilities":{"image":true}}})).unwrap();
+    assert!(new.agent_capabilities.load_session);
+    assert!(new.agent_capabilities.session_capabilities["fork"].is_object());
 }

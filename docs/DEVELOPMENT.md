@@ -68,10 +68,24 @@ The gallery includes desktop captures at 1440 × 900 CSS pixels with 2× device 
 
 For each release, capture all themes with `npm --prefix web run screenshots -- --theme all --out docs/media/screenshots/vMAJOR.MINOR.PATCH/workbench --browser chromium`. Capture desktop and mobile views for the changed workflows too, then link the galleries from the version folder. Commit the archive before tagging the release. [Release screenshot archive](media/screenshots/README.md)
 
-Set `MH_SCREENSHOT_GIT_RECOVERY=1` for the Git recovery and checkpoint captures. Set `MH_SCREENSHOT_STORAGE_CACHES=1` for the Storage & Data gallery. It uses offline example cache sizes to show the cleanup action and per-tool totals on desktop and mobile.
+Set `MH_SCREENSHOT_RELEASE_WORKFLOWS=1` for queued reviews, published PR links, Docker demo ownership, wrapper maintenance and the Claude usage pause. Set `MH_SCREENSHOT_GIT_RECOVERY=1` for the Git recovery and checkpoint captures. Set `MH_SCREENSHOT_STORAGE_CACHES=1` for the Storage & Data gallery. It uses offline example cache sizes to show the cleanup action and per-tool totals on desktop and mobile.
 
 ## Build and release
 
 Run `node scripts/build.mjs --cli-only` for a standalone binary in `dist/cli`. Run `node scripts/build.mjs` to also build the Electron app in `dist/desktop`. Use `--unpacked` for an Electron packaging smoke test.
 
 Follow the repository's versioning rules for release changes and record noteworthy changes under **Unreleased**. For macOS and Windows packaging, signing, and publication, see the [build and release reference](SPECIFICATION.md#74-build-and-versioning) and the [manual release checklist](RELEASE-CHECKLIST.md).
+
+## WebSocket contract checks
+
+The [shared fixture](../web/src/types/wsContract.fixture.ts) contains a JSON literal checked against the TypeScript event union with `satisfies`. Rust checks every explicit event name and round-trips the sample payloads through the production Serde types. Vitest feeds the same objects to the application store and checks their effects on status, permissions, the Git summary and paused handoffs.
+
+When changing an event, update the Rust variant, the web union and the fixture in one change. Keep the literal valid JSON, add a representative payload for each changed shape, and assert the resulting state in [the frontend test](../web/src/store/wsContract.test.ts). Include nullable values and omitted optional fields. Run `npm --prefix web run typecheck`, `npm --prefix web test -- wsContract`, and `cargo test --locked -p mh-core --test ws_contract`. Normal CI runs these checks through the web and Rust suites. Use the same approach when a REST response acquires a second independently maintained shape.
+
+## Harness compatibility checks
+
+Run `node --test scripts/test-harness-handshake.test.mjs` and `cargo test --locked -p mh-acp` offline. The mock drives real ACP prompt, update, permission and cancellation paths without live provider access. Sanitized records exercise current and older history and capability shapes. A missing usage percentage must stay unavailable. An incompatible initialize result identifies the adapter and requires ACP v1. A missing required permission mode fails the turn.
+
+Before promoting a new pair, run **Release build** with **publish** off. Each architecture stages the resolved CLI and wrapper versions, starts the bundled launchers with disposable profiles and networking disabled, and checks initialization, supported capabilities, configuration choices and session creation. Inspect the per-architecture `acp-*.json` files and the job log. A missing approval mode requires checking the supported mode IDs in `approval.rs`. Preserve the configured permission boundary. The publication workflow reruns the checks and requires matching version evidence from both architectures.
+
+Keep the current transport for this release. A future Rust SDK trial should first decode these fixtures with its protocol types, then separately compare callback routing, cancellation and process cleanup against the mock integration suite. Executable discovery, package management, profile sign-in, quota probes and native transcript parsing remain vendor-specific work.

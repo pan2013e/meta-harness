@@ -69,9 +69,12 @@ tool_key() {
 }
 
 check_harnesses() {
+  local versions
+  versions=$(jq -c 'with_entries(select(.key | endswith("_VERSION")))' <<< "$AGENT_PINS")
+  echo "Staging $ARCH harness compatibility checks for $versions" >&2
   docker run --rm --network none --read-only --tmpfs /tmp:mode=1777 -i \
     --cap-drop=ALL --security-opt=no-new-privileges --entrypoint node "$1" \
-    --input-type=module - < scripts/test-harness-handshake.mjs | tee "$RUNNER_TEMP/acp-$ARCH.json"
+    --input-type=module - < scripts/test-harness-handshake.mjs | jq --argjson versions "$versions" '. + {versions: $versions}' | tee "$RUNNER_TEMP/acp-$ARCH.json"
 }
 
 declare -A keys sources

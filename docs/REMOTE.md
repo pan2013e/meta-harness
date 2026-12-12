@@ -444,10 +444,12 @@ From a Docker **agent executor**, use the checkout's fixture runner at the repos
 ```sh
 bash scripts/test-in-executor.sh --probe
 bash scripts/test-in-executor.sh --check
-bash scripts/test-in-executor.sh -- cargo test --locked -p mh-switch --lib prompt_and_tool_scope_tests
+bash scripts/test-in-executor.sh -- cargo test --locked -p mh-acp --lib deleting_a_native_checkout_reclaims_build_outputs_and_keeps_other_ignored_files
 ```
 
 The runner gives each invocation an executable fixture directory under ignored `target/`. It clears repository-specific Git variables in the fixture subprocess only and verifies that the executor's HEAD and status match their starting values. Keep ordinary Git operations and publication in the executor's original environment so they use its private index and refs.
+
+For a review, run `bash scripts/test-in-executor.sh --check` from your own writable checkout. The helper uses that checkout’s `target` for Cargo outputs and executable temporary fixtures. The direct compiler cache stays under `.sccache/direct`. A long Linux checkout path selects an abstract socket keyed by user and checkout. If the cache server is unavailable, use `bash scripts/test-in-executor.sh -- env RUSTC_WRAPPER= cargo test --locked -p mh-core` for an individual diagnostic run. Leave checkout permissions, temporary mount flags, and the CI cache gate unchanged.
 
 `--check` runs the version check, frontend checks and build, Rust formatting and Clippy, and the core and store tests. Use `--` for targeted tests that fit the executor's permissions. A full `cargo test --locked --workspace` run needs the Linux CI environment or an equivalent separate test host. PTY and Web Shell fixtures need access to a pseudoterminal, virtual worktree tests need a usable FUSE device, loopback SSH tests need an OpenSSH server, and worker-scope tests need their own writable fixture home and supported Landlock scope. The production image and executor can have fewer capabilities than this test environment.
 

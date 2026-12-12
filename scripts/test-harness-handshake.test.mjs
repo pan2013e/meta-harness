@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkHandshake } from "./test-harness-handshake.mjs";
+import { checkHandshake, verifyCapabilities } from "./test-harness-handshake.mjs";
 
 function agent(outcome, startSession = "") {
   return ["-e", `
@@ -34,3 +34,13 @@ if (process.platform !== "win32") {
     assert.equal(await checkHandshake(process.execPath, launcher), "session opened");
   });
 }
+
+test("accepts additive capabilities and checks the available approval modes", () => {
+  const caps = { agentCapabilities: { loadSession: true, sessionCapabilities: { fork: {} }, future: {} } };
+  const session = { configOptions: [{ id: "mode", type: "select", options: [{ value: "agent" }, { value: "read-only" }] }] };
+  verifyCapabilities("codex-acp", caps, session);
+  assert.throws(() => verifyCapabilities("codex-acp", { agentCapabilities: { loadSession: 1 } }, session), /loadSession/);
+  assert.throws(() => verifyCapabilities("codex-acp", caps, { configOptions: [{}] }), /option id/);
+  session.configOptions[0].options.pop();
+  assert.throws(() => verifyCapabilities("codex-acp", caps, session), /approval mode/);
+});

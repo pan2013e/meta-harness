@@ -489,7 +489,12 @@ impl QuotaTracker {
             && outcome.rate_limited_until.is_none_or(|until| until <= now)
             && (pref.manual_5h_pct.is_some() || pref.manual_weekly_pct.is_some())
         {
-            return self.manual_snapshot(adapter_id, &pref, mh_5h_tokens, mh_7d_tokens, now);
+            let mut calibrated =
+                self.manual_snapshot(adapter_id, &pref, mh_5h_tokens, mh_7d_tokens, now);
+            if quota_provider == "claude_local" && pref.exact_probe_opt_in {
+                calibrated.status_note = outcome.status_note;
+            }
+            return calibrated;
         }
 
         let effective_rl = outcome.rate_limited_until.filter(|&u| u > now);
@@ -797,7 +802,10 @@ fn parse_codex_app_server_result(result: &Value, _now: i64) -> Option<LiveProbeO
         let Some(w) = rl.get(slot).filter(|v| v.is_object()) else {
             continue;
         };
-        let used = w.get("usedPercent").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let Some(used) = w.get("usedPercent").and_then(Value::as_f64) else {
+            continue;
+        };
+        let used = used as f32;
         let rem = if ordinary_allowed == Some(false) && used >= 99.5 {
             0.0
         } else {
@@ -841,8 +849,9 @@ fn parse_codex_app_server_result(result: &Value, _now: i64) -> Option<LiveProbeO
         }
     }
 
-    if out.windows.is_empty() && rl.get("rateLimitReachedType").is_some() {
-        out.status_note = Some("Usage limit reached · Codex app-server".into());
+    if out.windows.is_empty() {
+        out.source = Some(QuotaSource::Unavailable);
+        out.status_note = Some("Codex usage windows unavailable".into());
     }
 
     Some(out)
@@ -867,7 +876,10 @@ fn parse_codex_wham_usage(json: &Value) -> Option<LiveProbeOutcome> {
         let Some(w) = rl.get(key).filter(|v| v.is_object()) else {
             continue;
         };
-        let used = w.get("used_percent").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let Some(used) = w.get("used_percent").and_then(Value::as_f64) else {
+            continue;
+        };
+        let used = used as f32;
         let rem = (100.0 - used).clamp(0.0, 100.0);
         let resets_at = w
             .get("reset_at")
@@ -896,6 +908,10 @@ fn parse_codex_wham_usage(json: &Value) -> Option<LiveProbeOutcome> {
         });
     }
 
+    if out.windows.is_empty() {
+        out.source = Some(QuotaSource::Unavailable);
+        out.status_note = Some("ChatGPT usage windows unavailable".into());
+    }
     Some(out)
 }
 
@@ -1200,6 +1216,18 @@ mod tests {
         assert!(matches!(error, AcpError::PermissionDenied(_)));
     }
     use serde_json::json;
+
+    #[test]
+    fn unknown_usage_is_neither_full_nor_exhausted() {
+        for outcome in [
+            parse_codex_app_server_result(&json!({"rateLimitsByLimitId":{"codex":{"primary":{"future":1},"rateLimitReachedType":null}}}), 0).unwrap(),
+            parse_codex_wham_usage(&json!({"rate_limit":{"primary_window":{"used_percent":"?"}}})).unwrap(),
+        ] {
+            assert!(matches!(outcome.source, Some(QuotaSource::Unavailable)));
+            assert!(outcome.window_5h_remaining_pct.is_none() && outcome.weekly_remaining_pct.is_none());
+            assert!(outcome.rate_limited_until.is_none());
+        }
+    }
 
     #[test]
     fn parses_codex_app_server_prolite_single_weekly_window_honestly() {

@@ -228,6 +228,7 @@ interface HopPausedBanner {
   chain_id: string;
   hops_used: number;
   max_hops: number;
+  handoff?: [string, number] | null;
   pending_targets: string[];
 }
 
@@ -2445,6 +2446,7 @@ export const createAppStore = () => create<AppState>((set, get) => {
               hops_used: ev.hops_used,
               max_hops: ev.max_hops,
               pending_targets: ev.pending_targets,
+              handoff: ev.handoff,
             },
           });
           break;

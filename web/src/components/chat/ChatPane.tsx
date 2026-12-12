@@ -585,10 +585,17 @@ export function ChatPane() {
 
           {hopPaused && (
             <div className="mx-auto mb-2 w-full max-w-[52rem] px-4 sm:px-6">
-              <div className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 flex items-center justify-between text-xs text-warn">
-                <span>
+              <div className="rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-warn">
+                <span className="min-w-48 flex-1">
                   Switch paused at hop {hopPaused.hops_used}/{hopPaused.max_hops} (pending:{" "}
                   {hopPaused.pending_targets.map((t) => `@${t}`).join(", ")})
+                  {hopPaused.handoff && activeSession && <>{" "}
+                    <button type="button" className="underline" onClick={() => {
+                      if (hopPaused.handoff) chatStore.setState({ messageJump: {
+                        sessionId: activeSession.id, messageId: hopPaused.handoff[0], seq: hopPaused.handoff[1],
+                      } });
+                    }}>View posted handoff</button>. Continue starts the queued work. No need to relay the message.
+                  </>}
                 </span>
                 <div className="flex gap-2">
                   <Button variant="primary" size="sm" onClick={() => void continueHopChain(hopPaused.chain_id)}>

@@ -28,6 +28,7 @@ test("pins a Project memory fact and finds it after reopening", async ({ page, w
   await expect(memory.getByText(summary, { exact: true })).toBeVisible();
   await memory.getByRole("button", { name: "Close memory" }).click();
   await page.reload();
+  await expect(page.getByRole("textbox", { name: "Message group chat" })).toBeVisible();
   await clickWorkspaceAction(page, "Memory", hasTouch);
   const search = memory.getByPlaceholder("Search jobs and project facts");
   await search.fill("zznomatchingtermzz");

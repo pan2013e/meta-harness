@@ -33,6 +33,18 @@ trap finish EXIT
   unset GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_PREFIX GIT_IMPLICIT_WORK_TREE
   export GIT_CEILING_DIRECTORIES="$checkout"
   export TMPDIR="$fixtures" TMP="$fixtures" TEMP="$fixtures"
+  export CARGO_TARGET_DIR="$checkout/target" SCCACHE_DIR="$checkout/.sccache/direct"
+  # Keep the compiler server local to this checkout, including deep Linux paths.
+  export SCCACHE_SERVER_UDS="$checkout/.sccache.sock"
+  if (( $(printf %s "$SCCACHE_SERVER_UDS" | wc -c) >= 104 )); then
+    if [[ $(uname -s) == Linux ]]; then
+      key=$(printf %s "$checkout" | sha256sum | cut -c1-20)
+      export SCCACHE_SERVER_UDS="\\x00mh-executor-$UID-$key"
+    else
+      echo "Checkout exceeds the socket limit. Shorten it or use -- env RUSTC_WRAPPER= cargo test ... for a focused run." >&2
+      [[ ${RUSTC_WRAPPER-unset} == "" || ${2:-} == env ]] || exit 1
+    fi
+  fi
 
   printf '#!/bin/sh\nexit 0\n' > "$fixtures/probe.sh"
   chmod u+x "$fixtures/probe.sh"

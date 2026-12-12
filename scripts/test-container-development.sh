@@ -52,5 +52,6 @@ git archive --format=tar "$revision" | docker run --rm -i --init --read-only \
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets -- -D warnings
     cargo test --locked --workspace
+    echo "PASS packaged development tools, executor Git isolation and nested worker probe ($1)"
     df -h /workspace
   ' -- "$arch"

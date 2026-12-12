@@ -438,15 +438,29 @@ cargo test --locked --workspace
 
 The server embeds the built web assets. Build the web app first whenever they change. On a small machine, lower Cargo parallelism with `CARGO_BUILD_JOBS=2`. Use separate data, configuration, workspace directories, and a different port for a development instance. Keep the running workspace available while testing. For the full Linux mount and SSH integration checks, use a host with FUSE and a loopback OpenSSH server as in CI.
 
-From a Docker **agent executor**, use the checkout's fixture runner at the repository root.
+### Executor verification
+
+From a Docker **agent executor**, use the checkout's fixture runner at the repository root. Run ordinary Git operations outside the runner.
 
 ```sh
 bash scripts/test-in-executor.sh --probe
 bash scripts/test-in-executor.sh --check
+bash scripts/test-in-executor.sh -- cargo build --locked --bin meta-harness --bin mh-test-fixture
+bash scripts/test-in-executor.sh --probe
 bash scripts/test-in-executor.sh -- cargo test --locked -p mh-acp --lib deleting_a_native_checkout_reclaims_build_outputs_and_keeps_other_ignored_files
 ```
 
-The runner gives each invocation an executable fixture directory under ignored `target/`. It clears repository-specific Git variables in the fixture subprocess only and verifies that the executor's HEAD and status match their starting values. Keep ordinary Git operations and publication in the executor's original environment so they use its private index and refs.
+The runner creates executable fixtures under ignored `target/`, clears repository-specific Git variables in the subprocess and compares HEAD, staged entries and status on exit. A probe commit goes to a disposable repository. `PASS` means the indicated operation succeeded, `UNAVAILABLE` identifies missing prerequisites, and `FAIL` returns a nonzero status for a broken check. A clean checkout initially lacks the compiled worker and browser binaries. Repeat the probe after building. Startup checks do not certify the full suites.
+
+| Domain | Fast check after setup | Required verification |
+| --- | --- | --- |
+| Store and core | `bash scripts/test-in-executor.sh -- cargo test --locked -p mh-store` | CI runs all workspace tests. |
+| Dispatch | `bash scripts/test-in-executor.sh -- cargo test --locked -p mh-server --test e2e_switch dispatch_settings` | CI runs cancellation and recovery with mock ACP. |
+| UI | `bash scripts/test-in-executor.sh -- npm --prefix web test -- App.test.tsx` | CI installs browser libraries, probes launch, loopback and online state, then runs all five profiles, including the Session settings accessibility scan. |
+| Linux workers | `--probe` starts and shuts down a nested scope using the local debug binary. | Linux CI runs `cargo test --locked -p mh-server --test linux_worker_scope`. Release builds additionally verify the runner and nested startup under a real outer worker policy in a fresh container. |
+| Host facilities | `--probe` tests PTY allocation, access to FUSE and loopback TCP plus SSH executables separately. | Linux CI exercises the restricted PTY, actual FUSE mounts and SSH login. |
+
+Push a PR to run the matrix or use `gh workflow run ci.yml --ref BRANCH` and inspect the CI run in Actions. For a clean deployment rehearsal use `gh workflow run release-build.yml --ref BRANCH -f publish=false`. These jobs run on separate hosts. Keep the production container restrictions and browser sandbox settings unchanged. A failure during a Firefox accessibility scan after startup is a browser-test failure. Inspect its Playwright trace separately from missing libraries or a failed online-state probe.
 
 For a review, run `bash scripts/test-in-executor.sh --check` from your own writable checkout. The helper uses that checkout’s `target` for Cargo outputs and executable temporary fixtures. The direct compiler cache stays under `.sccache/direct`. A long Linux checkout path selects an abstract socket keyed by user and checkout. If the cache server is unavailable, use `bash scripts/test-in-executor.sh -- env RUSTC_WRAPPER= cargo test --locked -p mh-core` for an individual diagnostic run. Leave checkout permissions, temporary mount flags, and the CI cache gate unchanged.
 

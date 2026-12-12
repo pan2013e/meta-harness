@@ -1,5 +1,7 @@
 # AGENTS.md — General Specifications & Engineering Contract
 
+**Inside a writable Docker executor**, start with `bash scripts/test-in-executor.sh --probe` and `bash scripts/test-in-executor.sh --check`. Prefix every fixture or test command below with `bash scripts/test-in-executor.sh --` to isolate the managed Git index and executable temporary files. Keep ordinary repository operations in the original environment. Run the remaining [host checks](docs/REMOTE.md#executor-verification) in CI.
+
 This document defines the mandatory architecture invariants, engineering standards, platform constraints, and verification gates for **any coding agent or developer** implementing **Meta-Harness**.
 
 Read this file first. Consult [the technical specification](docs/SPECIFICATION.md) for worktree flows, protocols, storage, and UI contracts. Use [the developer guide](docs/DEVELOPMENT.md) for setup and the [helper script guide](docs/SCRIPTS.md) to find build, test, screenshot, and release commands. For user workflows, see [the usage guide](docs/USAGE.md).

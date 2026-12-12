@@ -34,6 +34,8 @@ Windows follows Fluent geometry. macOS and iOS use app-defined values informed b
 
 ## Verification
 
+**Working inside a Docker executor?** Use `bash scripts/test-in-executor.sh --probe`, then `bash scripts/test-in-executor.sh --check`. Run individual tests through `bash scripts/test-in-executor.sh -- COMMAND`. Direct test processes can commit temporary fixture changes to your managed branch. Use the [executor verification matrix](REMOTE.md#executor-verification) for commands that require a separate host.
+
 Run the checks from the repository root in this order. The web build must finish before Cargo embeds its assets.
 
 ```sh

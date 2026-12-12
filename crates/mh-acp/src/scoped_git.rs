@@ -143,6 +143,13 @@ fn destination<'a>(subcommand: &str, args: &'a [OsString]) -> Option<Option<&'a 
         if options && value == "--" {
             options = false;
         } else if options && value.starts_with('-') {
+            if value.len() > 2
+                && ["-b", "-o", "-c", "-j", "-u"]
+                    .iter()
+                    .any(|short| value.starts_with(short))
+            {
+                continue;
+            }
             let (flag, attached) = value
                 .split_once('=')
                 .map_or((value, false), |(flag, _)| (flag, true));

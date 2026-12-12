@@ -3,9 +3,11 @@ use super::*;
 impl SwitchEngine {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn recover_failed_worktree(
-        &self,
+        self: &Arc<Self>,
         checkout: &VerifiedCheckout,
-        session_id: &str,
+        session: &Session,
+        chain_id: &str,
+        integration_write: bool,
         member: &SessionMember,
         use_user_git_identity: bool,
         project_root: &Path,
@@ -14,6 +16,7 @@ impl SwitchEngine {
         epoch_at_start: u64,
         cancellation: &watch::Receiver<u64>,
     ) -> Result<Option<(String, VerifiedCheckout)>, SwitchError> {
+        let session_id = session.id.as_str();
         Ok({
             let data = &self.app_paths.data_dir;
             if let Some((previous, fingerprint)) =
@@ -43,6 +46,7 @@ impl SwitchEngine {
                 .await?;
                 if let Some(prepared) = prepared {
                     let current = verify_turn_checkout(project_root, work_cwd).await?;
+                    let commit = prepared.candidate().to_owned();
                     let accepted = {
                         let epoch = rt.cancel_epoch.read().await;
                         let _guidance = rt.active_turn_cancellations.lock().await;
@@ -52,6 +56,34 @@ impl SwitchEngine {
                         prepared.accept()
                     };
                     accepted.publish(&current).await?;
+                    if integration_write && let Some(branch) = session.integration_branch.as_deref()
+                    {
+                        if let Ok(report) = get_session_diff_summary(
+                            project_root,
+                            work_cwd,
+                            session.base_branch.as_deref(),
+                            session.base_commit_sha.as_deref(),
+                            branch,
+                        )
+                        .await
+                        {
+                            let _ = self.events_tx.send(WsEvent::GitBranchUpdated {
+                                session_id: session.id.clone(),
+                                integration_branch: branch.to_owned(),
+                                ahead_commits: report.ahead_commits,
+                                diff_stat: report.diff_stat,
+                            });
+                        }
+                        self.after_integration_commit(
+                            session,
+                            chain_id,
+                            work_cwd,
+                            branch,
+                            commit,
+                            &member.handle,
+                        )
+                        .await;
+                    }
                     if let Err(error) = remove_consumed_worktree_stage(&current, data, &previous) {
                         warn!(%error, "Could not remove the consumed worktree fingerprint stage");
                     }

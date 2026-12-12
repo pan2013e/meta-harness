@@ -24,6 +24,7 @@ impl SwitchEngine {
         };
         let request: PublishPrRequest = serde_json::from_value(args)
             .map_err(|error| SwitchError::Validation(format!("Invalid PR request: {error}")))?;
+        let branch = request.branch.clone();
         let mut cancelled = turn.cancellation.clone();
         let publish = async {
             let _lease = context.serial.lock().await;
@@ -56,7 +57,7 @@ impl SwitchEngine {
             result = tokio::time::timeout(Duration::from_secs(120), publish) => {
                 result.map_err(|_| SwitchError::Validation("GitHub publishing timed out. Check the remote branch before retrying.".into()))??
             }
-            _ = cancelled.changed() => return Err(SwitchError::Cancelled),
+            _ = cancelled.changed() => return Err(SwitchError::Validation(format!("Publication stopped. Check branch {branch} and its PR before retrying. The push may have completed."))),
         };
         // Persist an observed remote outcome even if Stop arrives just after GitHub acknowledged it.
         let result = serde_json::to_value(&published).map_err(std::io::Error::other)?;
@@ -66,33 +67,43 @@ impl SwitchEngine {
             "status": "completed",
             "pull_request": result,
         });
-        for event in self
-            .store
-            .append_trajectory_events(&turn.turn_id, &[(TrajectoryEventKind::ToolCall, payload)])?
-        {
-            let _ = self.events_tx.send(WsEvent::TrajectoryEvent {
+        let record = || -> Result<(), SwitchError> {
+            for event in self.store.append_trajectory_events(
+                &turn.turn_id,
+                &[(TrajectoryEventKind::ToolCall, payload)],
+            )? {
+                let _ = self.events_tx.send(WsEvent::TrajectoryEvent {
+                    session_id: session.id.clone(),
+                    turn_id: turn.turn_id.clone(),
+                    event,
+                });
+            }
+            let message = self.store.append_message(NewMessageParams {
+                id: None,
                 session_id: session.id.clone(),
-                turn_id: turn.turn_id.clone(),
-                event,
-            });
+                chain_id: turn.chain_id.clone(),
+                parent_msg_id: None,
+                sender_kind: SenderKind::System,
+                sender_id: "git-broker".into(),
+                recipients: vec![caller.into()],
+                kind: MessageKind::MergeNotice,
+                content: format!(
+                    "@{caller} published a pull request from {} into {}.",
+                    published.branch, published.base
+                ),
+                turn_id: Some(turn.turn_id.clone()),
+                metadata: json!({"git_published_pr": result}),
+            })?;
+            let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+            Ok(())
+        };
+        if let Err(error) = record() {
+            warn!(%error, "Could not record the published PR");
+            let mut result = result;
+            result["warning"] =
+                json!("PR published. Could not record the result in local chat history.");
+            return Ok(result);
         }
-        let message = self.store.append_message(NewMessageParams {
-            id: None,
-            session_id: session.id.clone(),
-            chain_id: turn.chain_id.clone(),
-            parent_msg_id: None,
-            sender_kind: SenderKind::System,
-            sender_id: "git-broker".into(),
-            recipients: vec![caller.into()],
-            kind: MessageKind::MergeNotice,
-            content: format!(
-                "@{caller} published a pull request from {} into {}.",
-                published.branch, published.base
-            ),
-            turn_id: Some(turn.turn_id.clone()),
-            metadata: json!({"git_published_pr": result}),
-        })?;
-        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
         Ok(result)
     }
 }

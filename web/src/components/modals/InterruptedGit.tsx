@@ -94,7 +94,7 @@ export function InterruptedGit({ session, archived = false, focusTurn, onNavigat
         {entry.head && <span className="font-mono text-xs text-ink-muted">{entry.head.slice(0, 10)}</span>}
         {!archived && pointer && <Button variant="ghost" size="sm" onClick={() => void showTurn(pointer)}>View turn in chat</Button>}
       </div>
-      {entry.readable === false ? <p className="text-ink-muted">Git could not read this stage. Deleting the chat saves its raw files for recovery.</p> : <>
+      {entry.readable === false ? <p className="text-ink-muted">{entry.error || "Git could not read this stage."} Review the recovery files before deleting this chat.</p> : <>
       <Disclosure label="View commits" contentClassName="mt-2 space-y-2">
         <pre role="region" tabIndex={0} aria-label="Retained commits" className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.commits || "No new commits."}</pre>
         {entry.changes && <pre role="region" tabIndex={0} aria-label="Changed files" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.changes}</pre>}

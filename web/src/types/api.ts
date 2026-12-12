@@ -955,6 +955,7 @@ export interface InterruptedGitStage {
   commits: string;
   changes?: string;
   readable?: boolean;
+  error?: string | null;
   member: string | null;
   started_at: number | null;
   message?: { id: string; seq: number } | null;

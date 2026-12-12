@@ -358,6 +358,57 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn shallow_project_can_seal_a_private_commit() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(fixture.path()).unwrap();
+        let source = root.join("source");
+        std::fs::create_dir(&source).unwrap();
+        init_git_repo(&source).await.unwrap();
+        let mut commit = trusted_git();
+        commit.current_dir(&source).args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@local",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "shallow tip",
+        ]);
+        text(commit).await.unwrap();
+        let project = root.join("shallow");
+        let mut clone = trusted_git();
+        clone
+            .args(["clone", "--no-local", "--depth=1"])
+            .arg(&source)
+            .arg(&project);
+        text(clone).await.unwrap();
+        let checkout = create_session_integration_worktree(&project, "shallow")
+            .await
+            .unwrap();
+        let verified = verify_managed_checkout(&project, &checkout.path)
+            .await
+            .unwrap();
+        assert!(verified.common_dir().join("shallow").is_file());
+        let stage = WorkerGitStage::prepare(&verified, &root.join("data"), "turn_shallow", None)
+            .await
+            .unwrap();
+        std::fs::write(checkout.path.join("note"), "edited").unwrap();
+        let sealed = stage.seal().await.unwrap();
+        sealed
+            .checkpoint_if_dirty("codex", "Update note")
+            .await
+            .unwrap();
+        sealed
+            .prepare_publication(&verified)
+            .await
+            .unwrap()
+            .publish(&verified)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn ignores_stale_orig_head_from_an_unrelated_shallow_reset() {
         let fixture = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(fixture.path()).unwrap();

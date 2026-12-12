@@ -109,6 +109,7 @@ jobs:
           # Refresh the OS packages and Rust with the first application release of a week.
           runtime_key=$(
             { sed '/^FROM node AS codex-install$/,$d' Dockerfile
+              cat deploy/fontconfig-sans.conf
               date -u +%G-W%V
             } | sha256sum | cut -c1-32
           )

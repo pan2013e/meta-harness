@@ -403,6 +403,12 @@ async fn restore_managed_commits(
     text(view_command(
         identity,
         &managed.git_dir,
+        &["update-index", "--refresh"],
+    ))
+    .await?;
+    text(view_command(
+        identity,
+        &managed.git_dir,
         &["read-tree", "-m", "-u", &identity.base, &candidate],
     ))
     .await?;

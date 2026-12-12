@@ -3444,7 +3444,9 @@ impl SwitchEngine {
             {
                 self.recover_failed_worktree(
                     checkout,
-                    session_id,
+                    &session,
+                    chain_id,
+                    integration_write,
                     &member,
                     use_user_git_identity,
                     &project_root,

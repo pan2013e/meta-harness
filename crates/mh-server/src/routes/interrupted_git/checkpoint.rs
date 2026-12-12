@@ -50,6 +50,10 @@ pub async fn checkpoint(
         } else {
             member_worktree_path(&repo, &id, member)
         };
+        let before = verify_managed_checkout(&repo, &path).await.map_err(SwitchError::from).map_err(map_switch_err)?;
+        if WorktreeFingerprint::capture(&before).await.map_err(SwitchError::from).map_err(map_switch_err)?.as_ref() != Some(&expected) {
+            return Err(err_resp(StatusCode::CONFLICT, "The checkout changed since this offer. Review its current changes before checkpointing."));
+        }
         engine.supervisor.stop_member_for_git_recovery(&id, member).await
             .map_err(SwitchError::from).map_err(map_switch_err)?;
         let verified = verify_managed_checkout(&repo, &path).await.map_err(SwitchError::from).map_err(map_switch_err)?;
@@ -81,6 +85,12 @@ pub async fn checkpoint(
                 ahead_commits: diff.ahead_commits,
                 diff_stat: diff.diff_stat,
             });
+        }
+        // Peer synchronization takes the member registry lock held by the reservation.
+        drop(_merge);
+        drop(_leases);
+        if integration && let Some(branch) = session.integration_branch.as_deref() {
+            engine.after_integration_commit(&session, &message.chain_id, &path, branch, commit.clone(), member).await;
         }
         let saved = engine.store.append_message(NewMessageParams {
             id: None,

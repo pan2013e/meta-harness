@@ -152,11 +152,11 @@ impl WorkerGitStage {
         )
         .await?;
 
-        let url = open_pull_request(repository, &request, grant, scratch.path())
+        let url = open_pull_request(repository, &request, grant, scratch.path(), &candidate)
             .await
             .map_err(|error| {
                 git_error(format!(
-                    "Pushed {candidate} to {}, but GitHub could not open the PR: {error}",
+                    "Pushed {candidate} to {}, but could not confirm the PR: {error}",
                     request.branch
                 ))
             })?;
@@ -237,8 +237,9 @@ async fn select_change(
 ) -> Result<Change, AcpError> {
     let identity = &stage.identity;
     if let Some(paths) = &request.paths {
-        // Start with the worker HEAD, then refresh only the requested paths.
-        text(view_command(identity, git, &["read-tree", "HEAD"])).await?;
+        // Start from the base so a path already deleted in private HEAD can
+        // still be selected. Only requested paths are refreshed from disk.
+        text(view_command(identity, git, &["read-tree", &identity.base])).await?;
         let mut add = view_command(identity, git, &["add", "-A", "--"]);
         add.env("GIT_LITERAL_PATHSPECS", "1").args(paths);
         text(add).await?;
@@ -448,6 +449,7 @@ async fn open_pull_request(
     request: &PublishPrRequest,
     grant: &crate::AgentGitHubGrant,
     scratch: &Path,
+    candidate: &str,
 ) -> Result<String, AcpError> {
     let executable = which::which_in("gh", Some("/usr/bin:/bin"), "/")
         .map_err(|error| git_error(format!("GitHub CLI is unavailable: {error}")))?;
@@ -487,36 +489,56 @@ async fn open_pull_request(
                     && number.bytes().all(|byte| byte.is_ascii_digit())
             })
     };
-    if output.status.success() {
-        return String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .find(|line| checked(line))
-            .map(str::to_owned)
-            .ok_or_else(|| git_error("GitHub did not return the PR URL."));
-    }
-    // A previous request may have opened the PR before its reply was delivered.
+    let created = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find(|line| checked(line))
+        .map(str::to_owned);
+    // Filter by both refs, even for numeric branch names. Verify the observed
+    // head and draft state for a new PR and for an idempotent retry.
     let mut view = gh();
     view.args([
         "pr",
-        "view",
+        "list",
         "--repo",
         repository,
-        "--json",
-        "url,baseRefName,headRefName,state",
-        "--",
+        "--state",
+        "open",
+        "--head",
         &request.branch,
+        "--base",
+        &request.base,
+        "--json",
+        "url,baseRefName,headRefName,headRefOid,isDraft,isCrossRepository",
     ]);
-    if let Ok(output) = network_output(view).await
-        && let Ok(bytes) = checked_output(output)
-        && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
-        && value["baseRefName"] == request.base
-        && value["headRefName"] == request.branch
-        && value["state"] == "OPEN"
-        && let Some(url) = value["url"].as_str().filter(|url| checked(url))
+    if let Ok(reply) = network_output(view).await
+        && let Ok(bytes) = checked_output(reply)
+        && let Ok(values) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
     {
-        return Ok(url.to_owned());
+        for value in values {
+            if value["baseRefName"] == request.base
+                && value["headRefName"] == request.branch
+                && value["isCrossRepository"] == false
+                && let Some(url) = value["url"].as_str().filter(|url| checked(url))
+                && created.as_deref().is_none_or(|expected| url == expected)
+            {
+                if value["headRefOid"] != candidate || value["isDraft"] != request.draft {
+                    return Err(git_error(format!(
+                        "PR {url} has a different commit or draft state. Review it before retrying."
+                    )));
+                }
+                return Ok(url.to_owned());
+            }
+        }
     }
-    Err(git_error(String::from_utf8_lossy(&output.stderr).trim()))
+    if let Some(url) = created {
+        return Err(git_error(format!(
+            "Could not verify the head of {url}. Check the PR before retrying."
+        )));
+    }
+    Err(git_error(format!(
+        "Check the remote branch before retrying. {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
 }
 
 async fn network_output(mut command: Command) -> Result<Output, AcpError> {

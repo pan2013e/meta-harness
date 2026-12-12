@@ -30,6 +30,22 @@ async fn fingerprint(
         &["rev-parse", &format!("{}^{{tree}}", identity.base)],
     ))
     .await?;
+    // Refuse a partial checkpoint. Both the offer and acceptance inspect the
+    // original flags before git add can silently ignore a working tree edit.
+    let flags = checked_output(
+        view_command(identity, git, &["ls-files", "-v", "-z"])
+            .output()
+            .await?,
+    )?;
+    if flags.split(|b| *b == 0).any(|entry| {
+        entry
+            .first()
+            .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
+    }) {
+        return Err(git_error(
+            "Cannot checkpoint files marked skip-worktree or assume-unchanged. Review their index flags first.",
+        ));
+    }
     let index = text(view_command(identity, git, &["write-tree"])).await?;
     text(view_command(identity, git, &["add", "-A"])).await?;
     let worktree = text(view_command(identity, git, &["write-tree"])).await?;
@@ -229,6 +245,37 @@ mod tests {
         let verified = verify_managed_checkout(&project, &checkout.path)
             .await
             .unwrap();
+        let (identity, scratch) = snapshot::public_snapshot(&verified).await.unwrap();
+        let git = scratch.path().join("git");
+        std::fs::write(checkout.path.join("hidden"), "before").unwrap();
+        text(view_command(&identity, &git, &["add", "hidden"]))
+            .await
+            .unwrap();
+        std::fs::write(checkout.path.join("hidden"), "after").unwrap();
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            text(view_command(
+                &identity,
+                &git,
+                &["update-index", flag, "hidden"],
+            ))
+            .await
+            .unwrap();
+            assert!(
+                fingerprint(&identity, &git)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("index flags")
+            );
+            text(view_command(
+                &identity,
+                &git,
+                &["update-index", &flag.replace("--", "--no-"), "hidden"],
+            ))
+            .await
+            .unwrap();
+        }
+        std::fs::remove_file(checkout.path.join("hidden")).unwrap();
         let failed = WorkerGitStage::prepare(&verified, &data, "turn_failed", None)
             .await
             .unwrap();

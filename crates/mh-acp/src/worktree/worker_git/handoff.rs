@@ -302,8 +302,19 @@ fn retire_integrated_handoff(
         if ancestor.status.code() != Some(1) {
             checked_output(ancestor)?;
         }
-        // Include all of the recovery checkpoints, including staged and
-        // unstaged states separated into consecutive commits.
+        // Matching the final tree cannot prove that an intermediate staged
+        // snapshot is safe to discard.
+        let count = checked_output(
+            common_command(
+                identity,
+                &["rev-list", "--count", &recovered, "--not", &identity.base],
+            )
+            .into_std()
+            .output()?,
+        )?;
+        if count != b"1\n" {
+            return Ok(());
+        }
         let changed = changed_paths(identity, &identity.base, &recovered)?;
         let different = changed_paths(identity, &recovered, candidate)?;
         let different: std::collections::HashSet<_> = different
@@ -417,6 +428,22 @@ mod tests {
         assert_eq!(changes.unstaged.paths, ["tracked"]);
         assert_eq!(changes.untracked.paths, ["other"]);
         let reference = report.recovery_ref.unwrap();
+        let saved = retained::save_interrupted_branch(
+            &verified,
+            &root.join("data"),
+            "turn_failed",
+            "handoff",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            text(common_command(&stage.identity, &["rev-parse", &saved]))
+                .await
+                .unwrap(),
+            text(common_command(&stage.identity, &["rev-parse", &reference]))
+                .await
+                .unwrap()
+        );
         for (revision, contents) in [
             (format!("{reference}^:tracked"), "staged"),
             (format!("{reference}:tracked"), "unstaged"),
@@ -441,7 +468,14 @@ mod tests {
     }
     #[tokio::test]
     async fn retires_handoff_refs_after_publication_recovery_or_export() {
-        for action in ["publish", "unrelated", "apply", "discard", "delete"] {
+        for action in [
+            "changed",
+            "publish",
+            "unrelated",
+            "apply",
+            "discard",
+            "delete",
+        ] {
             let temp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(temp.path()).unwrap();
             let repo = root.join("repo");
@@ -465,6 +499,41 @@ mod tests {
                 .unwrap();
             let (_, recovered) = handoff_ref(&stage.identity, &stage.root).unwrap().unwrap();
             match action {
+                "changed" => {
+                    text(common_command(
+                        &stage.identity,
+                        &["update-ref", &reference, verified.head()],
+                    ))
+                    .await
+                    .unwrap();
+                    let _healthy = WorkerGitStage::prepare(&verified, &data, "turn_healthy", None)
+                        .await
+                        .unwrap();
+                    let list = retained::interrupted_stages(&verified, &data, |_| true)
+                        .await
+                        .unwrap();
+                    assert!(
+                        list.iter()
+                            .any(|entry| entry.turn_id == "turn_healthy" && entry.readable)
+                    );
+                    assert!(list.iter().any(|entry| {
+                        entry
+                            .error
+                            .as_deref()
+                            .is_some_and(|error| error.contains("ref changed"))
+                    }));
+                    assert!(
+                        retained::save_interrupted_branch(
+                            &verified,
+                            &data,
+                            "turn_failed",
+                            "handoff"
+                        )
+                        .await
+                        .is_err()
+                    );
+                    continue;
+                }
                 "publish" | "unrelated" => {
                     let later = WorkerGitStage::prepare(&verified, &data, "turn_later", None)
                         .await

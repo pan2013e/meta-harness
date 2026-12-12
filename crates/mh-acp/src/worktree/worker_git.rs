@@ -1220,6 +1220,9 @@ fn trusted_git() -> Command {
             command.env_remove(name);
         }
     }
+    if cfg!(windows) {
+        command.args(["-c", "core.longpaths=true"]);
+    }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -1290,6 +1293,11 @@ async fn init_repository(identity: &Identity, directory: &Path) -> Result<(), Ac
     ])
     .arg(directory);
     text(init).await?;
+    // Only the public repository supplies trusted boundaries. Never import a
+    // worker fetch's shallow file into the broker's object walk.
+    if let Some(boundary) = optional_metadata(&identity.common.join("shallow"))? {
+        scoped_file::replace(&directory.join("shallow"), &boundary)?;
+    }
     text(view_command(
         identity,
         directory,

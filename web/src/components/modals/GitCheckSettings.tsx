@@ -168,7 +168,7 @@ export function SessionGitSettings({ session, project }: { session: Session; pro
 }
 
 const defaultCaches = { scope: "project", allow_unverified: false, compiled_outputs: false } as const;
-type ProjectDraft = { cache: import("../../types/api").ProjectCacheSettings; command: string; directories: string; backend: WorkspaceBackend; keepUpdated: boolean };
+type ProjectDraft = { cache: import("../../types/api").ProjectCacheSettings; command: string; directories: string; backend: WorkspaceBackend; keepUpdated: boolean; useUserGitIdentity: boolean };
 
 export function ProjectGitSettings({ project }: { project: Project }) {
   const heading = useId();
@@ -178,12 +178,13 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const savedDirectories = project.cow_seed_dirs?.join("\n") ?? "";
   const savedBackend = project.workspace_backend ?? "native";
   const savedKeepUpdated = project.keep_idle_sessions_up_to_date ?? false;
-  const [saved, setSaved] = useState<ProjectDraft>({ cache: project.cache_settings ?? defaultCaches, command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated });
+  const savedUseUserGitIdentity = project.use_user_git_identity ?? false;
+  const [saved, setSaved] = useState<ProjectDraft>({ cache: project.cache_settings ?? defaultCaches, command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated, useUserGitIdentity: savedUseUserGitIdentity });
   const [edits, setEdits] = useState<Partial<ProjectDraft>>({});
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
-  useEffect(() => setSaved({ cache: project.cache_settings ?? defaultCaches, command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated }),
-    [savedCommand, savedDirectories, savedBackend, savedKeepUpdated, project.cache_settings]);
+  useEffect(() => setSaved({ cache: project.cache_settings ?? defaultCaches, command: savedCommand, directories: savedDirectories, backend: savedBackend, keepUpdated: savedKeepUpdated, useUserGitIdentity: savedUseUserGitIdentity }),
+    [savedCommand, savedDirectories, savedBackend, savedKeepUpdated, savedUseUserGitIdentity, project.cache_settings]);
 
   const draft = { ...saved, ...edits };
   const command = draft.command.trim();
@@ -192,7 +193,8 @@ export function ProjectGitSettings({ project }: { project: Project }) {
   const directoriesChanged = !ssh && directories.join("\n") !== saved.directories;
   const backendChanged = !ssh && draft.backend !== saved.backend;
   const cacheChanged = JSON.stringify(draft.cache) !== JSON.stringify(saved.cache);
-  const changed = cacheChanged || commandChanged || directoriesChanged || backendChanged || draft.keepUpdated !== saved.keepUpdated;
+  const identityChanged = draft.useUserGitIdentity !== saved.useUserGitIdentity;
+  const changed = cacheChanged || commandChanged || directoriesChanged || backendChanged || identityChanged || draft.keepUpdated !== saved.keepUpdated;
   const edit = (next: Partial<ProjectDraft>) => {
     setEdits((current) => ({ ...current, ...next }));
     setFeedback(null);
@@ -204,6 +206,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
     try {
       const { project: updated } = await api.patchProject(project.id, {
         ...(cacheChanged && { cache_settings: draft.cache }),
+        ...(identityChanged && { use_user_git_identity: draft.useUserGitIdentity }),
         ...(commandChanged && { check_command: command || null }),
         ...(directoriesChanged && { cow_seed_dirs: directories }),
         ...(backendChanged && { workspace_backend: draft.backend }),
@@ -215,6 +218,7 @@ export function ProjectGitSettings({ project }: { project: Project }) {
         directories: updated.cow_seed_dirs?.join("\n") ?? "",
         backend: updated.workspace_backend ?? "native",
         keepUpdated: updated.keep_idle_sessions_up_to_date ?? false,
+        useUserGitIdentity: updated.use_user_git_identity ?? false,
       });
       setEdits({});
       useAppStore.setState((state) => ({ projects: state.projects.map((item) => item.id === project.id ? updated : item) }));
@@ -232,8 +236,8 @@ export function ProjectGitSettings({ project }: { project: Project }) {
       <form aria-labelledby={heading} onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <fieldset className={fieldsClass} disabled={saving}>
           <AdvancedSettings section="project-defaults" reveal={feedback?.failed} focusField="project-check-command"
-            changed={Number(JSON.stringify(saved.cache) !== JSON.stringify(defaultCaches)) + Number(!!saved.command) + Number(!!saved.directories) + Number(!ssh && saved.backend !== "native") + Number(saved.keepUpdated)}
-            reset={() => edit({ cache: defaultCaches, command: "", directories: "", backend: "native", keepUpdated: false })}>
+            changed={Number(JSON.stringify(saved.cache) !== JSON.stringify(defaultCaches)) + Number(!!saved.command) + Number(!!saved.directories) + Number(!ssh && saved.backend !== "native") + Number(saved.keepUpdated) + Number(saved.useUserGitIdentity)}
+            reset={() => edit({ cache: defaultCaches, command: "", directories: "", backend: "native", keepUpdated: false, useUserGitIdentity: false })}>
           <div className="space-y-1">
             <div className="flex items-center gap-1">
               <label htmlFor={`${heading}-cmd`} className="text-xs font-medium text-ink-soft">Project check command</label>
@@ -265,6 +269,14 @@ export function ProjectGitSettings({ project }: { project: Project }) {
                 <div className="flex items-center justify-between gap-2"><span>Share compiled-output caches</span>
                   <Switch ariaLabel="Share compiled-output caches" disabled={draft.cache.scope === "isolated"} checked={draft.cache.compiled_outputs}
                     onChange={compiled_outputs => edit({ cache: { ...draft.cache, compiled_outputs } })} /></div>
+              </div>
+              <div className="flex items-start justify-between gap-2 rounded-lg border border-line bg-panel p-3">
+                <div>
+                  <label htmlFor={`${heading}-git-identity`} className="text-sm font-medium">Use my Git author identity</label>
+                  <p id={`${heading}-git-identity-help`} className={helpClass}>Uses the project’s configured Git author for managed agent commits in the Linux container.</p>
+                </div>
+                <Switch id={`${heading}-git-identity`} ariaDescribedBy={`${heading}-git-identity-help`} checked={draft.useUserGitIdentity}
+                  onChange={(useUserGitIdentity) => edit({ useUserGitIdentity })} />
               </div>
               <WorkspaceBackendPicker
                 label="Project workspace backend"

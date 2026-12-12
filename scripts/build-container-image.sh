@@ -166,6 +166,8 @@ if [[ "$PUBLISH" == true ]]; then
       "$RUNNER_TEMP/runtime-$ARCH.json" "$RUNNER_TEMP/base-$ARCH.json"
   fi
   docker buildx imagetools inspect "$repo@$candidate" --raw > "$RUNNER_TEMP/candidate-$ARCH.json"
+  jq -r --arg arch "$ARCH" '"Container image linux/\($arch): \([.layers[].size] | add) compressed layer bytes"' \
+    "$RUNNER_TEMP/candidate-$ARCH.json"
   previous=""
   if [[ "$TOOLS_ONLY" == true ]]; then
     previous="$RUNNER_TEMP/previous-$ARCH.json"

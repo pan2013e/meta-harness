@@ -173,6 +173,9 @@ async fn cleanup_local(
             git_change(repo, &["worktree", "remove", "--force", &path_arg]).await?;
             virtual_worktrees::discard_new_backing(path).await?;
         }
+        if only.is_none() && matches!(intent, CleanupIntent::Delete) {
+            worker_git::remove_session_handoff_refs(repo, session).await?;
+        }
         if only.is_none()
             && !retained_checkouts
             && let Some(warning) = tidy_session_directory(repo, session).await?

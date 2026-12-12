@@ -17,6 +17,7 @@ pub struct SwitchToolScope {
     pub isolation_mode: IsolationMode,
     pub has_project_memory: bool,
     pub is_side_chat: bool,
+    pub can_publish_pr: bool,
 }
 
 const NO_PROJECT_MEMORY: &str = "Project memory is available only in project sessions.";
@@ -49,6 +50,15 @@ impl SwitchToolScope {
             return Some("Scheduled jobs require a project session.");
         }
         match tool {
+            "git_publish_pr"
+                if !self.can_publish_pr
+                    || self.isolation_mode != IsolationMode::WorktreePerMember =>
+            {
+                Some(
+                    "PR publishing requires an unrestricted managed turn with agent GitHub access.",
+                )
+            }
+
             "session_update_from_base"
                 if !self.is_orchestrator
                     || !self.has_project_memory
@@ -91,6 +101,7 @@ const SWITCH_TOOL_NAMES: &[&str] = &[
     "user_ask_question",
     "session_read",
     "session_update_from_base",
+    "git_publish_pr",
     "peer_consult",
     "trajectory_list",
     "trajectory_read",
@@ -390,6 +401,24 @@ pub fn list_switch_tools() -> Vec<Value> {
             }
         }),
     ];
+    tools.push(json!({
+        "name": "git_publish_pr",
+        "description": "Publish one managed commit (default HEAD) or selected workspace paths on a remote GitHub base. Leaves the managed checkout and integration unchanged.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "commit": { "type": "string", "description": "HEAD or the full ID of a single commit" },
+                "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                "base": { "type": "string" },
+                "branch": { "type": "string" },
+                "title": { "type": "string" },
+                "body": { "type": "string" },
+                "draft": { "type": "boolean" }
+            },
+            "required": ["base", "branch", "title", "body"],
+            "additionalProperties": false
+        }
+    }));
     tools.extend(crate::job_actions::tools());
     tools.push(json!({"name":"session_update_from_base",
         "description":"Propose an update from the project base branch. The owner must approve after the current turn finishes.",
@@ -431,6 +460,7 @@ pub async fn execute_mcp_tool(
             | "job_run_now"
             | "job_cancel_run"
             | "session_update_from_base"
+            | "git_publish_pr"
     ) {
         Some(
             engine
@@ -457,6 +487,16 @@ pub async fn execute_mcp_tool(
     }
 
     match tool_name {
+        "git_publish_pr" => {
+            engine
+                .publish_managed_pr(
+                    &session,
+                    caller,
+                    active_turn.as_ref().ok_or(SwitchError::Cancelled)?,
+                    args,
+                )
+                .await
+        }
         "session_update_from_base" => {
             engine
                 .propose_base_update(

@@ -156,6 +156,41 @@ describe("WhiteboardPane and integrations", () => {
     vi.useRealTimers();
   });
 
+  it("renders Markdown and opens the editor on a checklist with no tasks", () => {
+    const board = makeBoard();
+    const checklist = board.document.nodes[1];
+    checklist.body = "Review the **rollout guide**.";
+    checklist.checklist = [];
+    useAppStore.setState({ activeWhiteboard: board });
+
+    render(<WhiteboardPane />);
+    const body = screen.getByText("rollout guide", { selector: "strong" });
+    fireEvent.doubleClick(body);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Card content" }).value)
+      .toBe(checklist.body);
+  });
+
+  it("renders checklist Markdown above the first task", () => {
+    const board = makeBoard();
+    board.document.nodes[1].body = "Verify the migration first.";
+    useAppStore.setState({ activeWhiteboard: board });
+
+    render(<WhiteboardPane />);
+    const body = screen.getByText("Verify the migration first.");
+    const task = screen.getByText("Add verifier");
+    expect(body.compareDocumentPosition(task) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("omits the Markdown element for whitespace-only checklist text", () => {
+    const board = makeBoard();
+    board.document.nodes[1].body = "  \n";
+    useAppStore.setState({ activeWhiteboard: board });
+
+    render(<WhiteboardPane />);
+    const card = screen.getByText("Rollout Steps").closest("article");
+    expect(card?.querySelector(".chat-prose")).toBeNull();
+  });
+
   it("dismisses toolbar dropdowns and restores focus on Escape", async () => {
     vi.spyOn(api, "listWhiteboardRevisions").mockResolvedValue({ revisions: [] });
     render(<WhiteboardPane />);

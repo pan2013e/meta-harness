@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Keep managed Git metadata scoped to the agent checkout when agents work in other repositories.
+- Give private worker commits per-agent authors and add a project setting for the configured Git author.
+- Publish a pull request from a managed commit or selected paths through the agent’s GitHub access.
+
+- Seal reachable worker Git objects so unrelated shallow fetches no longer fail publication or recovery.
+- Checkpoint matching worktree changes from a failed turn and offer a confirmed checkpoint for other dirty starts.
+- Show what survived a failed Git handoff, including a recovery ref when Git can preserve the work.
+- Complete lossless off-branch restores with a warning. Integrate managed commits normally and keep the recovered branch available for review.
+
+- Show which checkout and commit serve a Docker demo preview, with a warning for differences from the integration checkout.
+- Preserve readable excerpts in chat context and summarize earlier messages that exceed the prompt budget.
+- Ask consulted agents for a direct answer while retaining Claude’s read-only plan mode.
+
+- Bundle CJK and color emoji fonts in the AMD64 and ARM64 Docker images, map common browser font names to sans-serif, and check bold title spacing in the release smoke test.
+
+### Fixed
+
+- Show Markdown text above the tasks on Sketchboard checklist cards, including cards with no tasks.
+
 ## 2.4.1
 
 - Bundle Chromium Headless Shell and basic English fonts in the AMD64 and ARM64 Docker images.

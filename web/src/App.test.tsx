@@ -2362,7 +2362,11 @@ describe("UI primitives", () => {
 
   it("renders consult questions and opens enabled demo links in sandboxed workspace tabs", async () => {
     const src = "/port-preview/9999/test-grant/demo?a=1#result";
-    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({ status: "ready", src, expires_at: Date.now() + 60_000 })));
+    const commit = "123456789abcdef123456789abcdef123456789a";
+    const request = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      status: "ready", src, expires_at: Date.now() + 60_000,
+      provenance: { owner: "managed", member: "codex", checkout: "/worktrees/codex", commit, dirty: true, differs_from_integration: true },
+    })));
     vi.stubGlobal("fetch", request);
     useAppStore.setState({ workspaceTabs: [], activeTabId: null, previewPortRanges: [{ start: 9998, end: 10000 }] });
     const { container } = render(<WorkspaceTabs><MessageRow consultReplies={[]} message={{
@@ -2382,6 +2386,10 @@ describe("UI primitives", () => {
       expect(frame?.getAttribute("src")).toBe(src);
       expect(frame?.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
     });
+    expect(screen.getByText(/Running · @codex · \/worktrees\/codex/)).toBeTruthy();
+    expect(screen.getByText("123456789abc").getAttribute("title")).toBe(commit);
+    expect(screen.getByText(/Uncommitted changes/)).toBeTruthy();
+    expect(screen.getByText("Differs from the integration checkout.")).toBeTruthy();
     expect(request).toHaveBeenCalledWith(
       "/api/sessions/cached-chat/ports/9999/open?path=%2Fdemo%3Fa%3D1%23result&embedded=true",
       expect.objectContaining({ credentials: "same-origin" }),

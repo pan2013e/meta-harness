@@ -16,8 +16,24 @@ use crate::AcpError;
 
 use super::{VerifiedCheckout, git_command_with_stdin, turn_commit_message};
 
+mod author;
+mod checkpoint;
+mod handoff;
 mod off_branch;
+#[cfg(target_os = "linux")]
+mod preview;
+#[cfg(target_os = "linux")]
+pub use preview::{preview_checkout_state, preview_unmanaged_head};
+mod publish_pr;
+pub use checkpoint::{
+    WorktreeFingerprint, matching_worktree_recovery, prepare_worktree_checkpoint,
+    remove_consumed_worktree_stage,
+};
+pub use publish_pr::{PublishPrRequest, PublishedPr};
 mod retained;
+mod snapshot;
+pub use handoff::GitHandoffReport;
+pub(super) use handoff::remove_session_handoff_refs;
 pub use off_branch::{
     RecoveredWorkerBranch, interrupted_worker_branch, restore_interrupted_worker_branch,
     restored_worker_commit,
@@ -27,6 +43,11 @@ pub use retained::{
     recover_interrupted_branch, save_interrupted_branch,
 };
 pub(super) use retained::{pending_stages, preserve_stage, remove_exported_stage};
+
+use snapshot::{
+    index_pack, indexed_roots, materialize_snapshot, operation_roots, pack_accepted_objects,
+    pack_objects,
+};
 
 type GitEnvironment = Vec<(OsString, OsString)>;
 
@@ -56,6 +77,10 @@ pub struct WorkerGitPolicy {
 
 #[cfg(target_os = "linux")]
 impl WorkerGitPolicy {
+    pub(crate) fn worktree(&self) -> &Path {
+        &self.worktree
+    }
+
     pub(crate) fn git_dir(&self) -> &Path {
         &self.git_dir
     }
@@ -130,18 +155,21 @@ impl Identity {
     }
 }
 
+#[derive(Clone)]
 pub struct WorkerGitStage {
     root: PathBuf,
     identity: Identity,
     original_index: Option<Vec<u8>>,
     original_exclude: Option<Vec<u8>>,
     previous_stages: Vec<PathBuf>,
+    ignored_fetched_history: bool,
 }
 
 pub struct SealedWorkerGit {
     stage: WorkerGitStage,
     git_dir: PathBuf,
     environment: GitEnvironment,
+    ignored_fetched_history: bool,
 }
 
 pub struct PreparedWorkerGitPublication {
@@ -151,6 +179,7 @@ pub struct PreparedWorkerGitPublication {
     pack: Option<PathBuf>,
     validation: Option<PathBuf>,
     unaccepted_pin: UnacceptedPackPin,
+    checkpoint_cleanup: Option<checkpoint::CheckpointCleanup>,
 }
 
 pub struct AcceptedWorkerGitPublication(PreparedWorkerGitPublication);
@@ -256,19 +285,21 @@ impl WorkerGitStage {
             Ok((original, exclude, previous, previous_stages))
         })
         .await?;
-        let stage = Self {
+        let mut stage = Self {
             root,
             identity,
             original_index: original_index.as_ref().map(|index| index.contents.clone()),
             original_exclude,
             previous_stages,
+            ignored_fetched_history: false,
         };
         let directory = stage.root.join("private");
         init_repository(&stage.identity, &directory).await?;
         seed_refs(&stage.identity, &directory).await?;
         install_exclude(&directory, stage.original_exclude.clone()).await?;
         if let Some(resume) = resume {
-            materialize_snapshot(&stage.identity, &resume, &directory, false).await?;
+            stage.ignored_fetched_history =
+                materialize_snapshot(&stage.identity, &resume, &directory, false).await?;
         } else {
             let source = stage.identity.git_dir.clone();
             let destination = directory.clone();
@@ -336,18 +367,23 @@ impl WorkerGitStage {
     }
 
     async fn seal_snapshot(&self, inspect_other_branch: bool) -> Result<SealedWorkerGit, AcpError> {
-        let git_dir = self
-            .root
-            .join(format!("sealed-{}", uuid::Uuid::new_v4().simple()));
+        self.seal_from(&self.root.join("private"), inspect_other_branch)
+            .await
+    }
+
+    async fn seal_from(
+        &self,
+        source: &Path,
+        inspect_other_branch: bool,
+    ) -> Result<SealedWorkerGit, AcpError> {
+        let git_dir = self.root.join(format!(
+            "sealed-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..16]
+        ));
         init_repository(&self.identity, &git_dir).await?;
         seed_refs(&self.identity, &git_dir).await?;
-        materialize_snapshot(
-            &self.identity,
-            &self.root.join("private"),
-            &git_dir,
-            inspect_other_branch,
-        )
-        .await?;
+        let ignored_fetched_history =
+            materialize_snapshot(&self.identity, source, &git_dir, inspect_other_branch).await?;
         // Keep the repository's original ignore policy when checkpointing the
         // sealed view. The live private area's metadata may have been edited.
         let common_exclude = self.identity.common.join("info/exclude");
@@ -366,14 +402,20 @@ impl WorkerGitStage {
                 original_index: self.original_index.clone(),
                 original_exclude: self.original_exclude.clone(),
                 previous_stages: self.previous_stages.clone(),
+                ignored_fetched_history: self.ignored_fetched_history,
             },
             git_dir,
             environment,
+            ignored_fetched_history: self.ignored_fetched_history || ignored_fetched_history,
         })
     }
 }
 
 impl SealedWorkerGit {
+    pub fn ignored_fetched_history(&self) -> bool {
+        self.ignored_fetched_history
+    }
+
     pub fn git_environment(&self) -> &[(OsString, OsString)] {
         &self.environment
     }
@@ -424,11 +466,13 @@ impl SealedWorkerGit {
             &self.git_dir,
             &["-c", "commit.gpgSign=false", "commit", "-m", summary],
         );
-        for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-            commit.env(key, "Meta-Harness");
-        }
-        for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-            commit.env(key, "meta-harness@localhost");
+        commit
+            .env("GIT_COMMITTER_NAME", "Meta-Harness")
+            .env("GIT_COMMITTER_EMAIL", "meta-harness@localhost")
+            .env("GIT_AUTHOR_NAME", "Meta-Harness")
+            .env("GIT_AUTHOR_EMAIL", "meta-harness@localhost");
+        if let Some(author) = author::GitAuthor::recorded(&self.stage.root)? {
+            author.apply(&mut commit);
         }
         text(commit).await?;
         Ok(())
@@ -469,6 +513,7 @@ impl SealedWorkerGit {
                 pack: None,
                 validation: None,
                 unaccepted_pin: UnacceptedPackPin(None),
+                checkpoint_cleanup: None,
             });
         }
         if !self.contains_commit(&identity.base).await? {
@@ -476,12 +521,7 @@ impl SealedWorkerGit {
                 "The worker commit does not descend from the public checkout tip.",
             ));
         }
-        let staged = checked_output(
-            view_command(identity, &self.git_dir, &["ls-files", "--stage", "-z"])
-                .output()
-                .await?,
-        )?;
-        let roots = publication_roots(identity, &candidate, &staged)?;
+        let roots = indexed_roots(identity, &self.git_dir, &candidate).await?;
         let pack = self
             .stage
             .root
@@ -497,10 +537,10 @@ impl SealedWorkerGit {
             Ok(scoped_file::open_read(&pack_path)?.metadata()?.len() > empty_length)
         })
         .await?;
-        let validated = self
-            .stage
-            .root
-            .join(format!("validate-{}", uuid::Uuid::new_v4().simple()));
+        let validated = self.stage.root.join(format!(
+            "validate-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..16]
+        ));
         init_repository(identity, &validated).await?;
         let pack_id = if has_objects {
             let output = index_pack(
@@ -563,6 +603,7 @@ impl SealedWorkerGit {
             pack: Some(pack),
             validation: Some(validated),
             unaccepted_pin,
+            checkpoint_cleanup: None,
         })
     }
 
@@ -614,6 +655,7 @@ impl PreparedWorkerGitPublication {
             ));
         }
 
+        let mut checkpoint_cleanup = self.checkpoint_cleanup.take();
         if self.candidate != identity.base {
             let update = RefTransaction::prepare(
                 identity,
@@ -625,6 +667,9 @@ impl PreparedWorkerGitPublication {
             // A failed acknowledgement can leave the commit outcome unknown.
             // The journal owns the pin from here through recovery.
             self.unaccepted_pin.0 = None;
+            if let Some(cleanup) = &mut checkpoint_cleanup {
+                cleanup.armed = false;
+            }
             update.commit()?;
         }
         // The update transaction releases its ref lock at commit. Verify the
@@ -632,6 +677,9 @@ impl PreparedWorkerGitPublication {
         // and markers. An intervening ref update leaves the journal for recovery.
         let reference = RefTransaction::verify(identity, &self.candidate)?;
         self.unaccepted_pin.0 = None;
+        if let Some(cleanup) = &mut checkpoint_cleanup {
+            cleanup.armed = false;
+        }
         scoped_file::replace(&stage.join("index-publication"), self.candidate.as_bytes())?;
         if let Some(index) = self.index {
             scoped_file::replace(&index_path, &index)?;
@@ -640,6 +688,10 @@ impl PreparedWorkerGitPublication {
         drop(reference);
         drop(index_lock);
         release_lineage_pins(&finished);
+        handoff::retire_checkout_recovery(stage, identity, &self.candidate);
+        if let Some(cleanup) = &mut checkpoint_cleanup {
+            cleanup.armed = true;
+        }
         let cleanup = || -> Result<(), AcpError> {
             if let Some(pack) = self.pack {
                 remove_file_if_present(&pack)?;
@@ -925,6 +977,7 @@ fn reconcile_partial_publication(
         drop(reference);
         drop(index_lock);
         release_lineage_pins(&finished);
+        handoff::retire_checkout_recovery(root, current, &journal.candidate);
         return Ok(true);
     }
     let name = valid_id(&journal.sealed)?;
@@ -949,6 +1002,7 @@ fn reconcile_partial_publication(
     drop(reference);
     drop(index_lock);
     release_lineage_pins(&finished);
+    handoff::retire_checkout_recovery(root, current, &journal.candidate);
     Ok(true)
 }
 
@@ -1036,8 +1090,13 @@ pub(crate) fn cleanup_inactive_stage(stage: &Path) -> Result<(), AcpError> {
         .file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|name| name.starts_with("check-"))
-        || optional_metadata(&stage.join("published"))?.is_some();
-    if stage.exists() && (completed || retained::stage_is_empty(stage, None).unwrap_or(false)) {
+        || retained::published_without_recovery(stage)?;
+    if stage.exists()
+        && (completed
+            || (!checkpoint::has_worktree_fingerprint(stage)?
+                && handoff::recorded_recovery_ref(stage)?.is_none()
+                && retained::stage_is_empty(stage, None).unwrap_or(false)))
+    {
         release_journal_keep(stage)?;
         remove_stage_dir(stage)?;
     }
@@ -1162,6 +1221,9 @@ fn trusted_git() -> Command {
             command.env_remove(name);
         }
     }
+    if cfg!(windows) {
+        command.args(["-c", "core.longpaths=true"]);
+    }
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
@@ -1232,6 +1294,42 @@ async fn init_repository(identity: &Identity, directory: &Path) -> Result<(), Ac
     ])
     .arg(directory);
     text(init).await?;
+    // Only carry simple conversion settings into the broker repository.
+    // Never copy includes, hooks, filters or other executable configuration.
+    let settings = common_command(
+        identity,
+        &[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^core\.(filemode|autocrlf|eol|symlinks)$",
+        ],
+    )
+    .output()
+    .await?;
+    if settings.status.code() != Some(1) {
+        let bytes = checked_output(settings)?;
+        let raw = String::from_utf8(bytes).map_err(io::Error::other)?;
+        let mut config = required_metadata(&directory.join("config"))?;
+        config.extend_from_slice(b"\n[core]\n");
+        for pair in raw.split_terminator('\0') {
+            let (key, value) = pair.split_once('\n').unwrap_or((pair, "true"));
+            let Some(name) = key.strip_prefix("core.") else {
+                continue;
+            };
+            if matches!(name, "filemode" | "autocrlf" | "eol" | "symlinks")
+                && value.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                config.extend_from_slice(format!("\t{name} = {value}\n").as_bytes());
+            }
+        }
+        scoped_file::replace(&directory.join("config"), &config)?;
+    }
+    // Only the public repository supplies trusted boundaries. Never import a
+    // worker fetch's shallow file into the broker's object walk.
+    if let Some(boundary) = optional_metadata(&identity.common.join("shallow"))? {
+        scoped_file::replace(&directory.join("shallow"), &boundary)?;
+    }
     text(view_command(
         identity,
         directory,
@@ -1432,183 +1530,6 @@ fn seed_index_and_merge(
 
 fn worker_head(identity: &Identity, source: &Path) -> Result<String, AcpError> {
     off_branch::read_head(identity, source)?.require_managed(identity)
-}
-
-async fn materialize_snapshot(
-    identity: &Identity,
-    source: &Path,
-    destination: &Path,
-    inspect_other_branch: bool,
-) -> Result<(), AcpError> {
-    let src = source.to_owned();
-    let dest = destination.to_owned();
-    let requirements = identity.clone();
-    let (head, packs, index_modified) = blocking(move || {
-        let head = off_branch::read_head(&requirements, &src)?;
-        if !inspect_other_branch {
-            head.require_managed(&requirements)?;
-        }
-        let index = index_snapshot(&src.join("index"))?;
-        seed_index_and_merge(&src, &dest, index.as_ref())?;
-        let packs = snapshot_objects(&requirements, &src, &dest)?;
-        if off_branch::read_head(&requirements, &src)? != head
-            || index_snapshot(&src.join("index"))? != index
-        {
-            return Err(git_error(
-                "The private Git branch or index changed during sealing.",
-            ));
-        }
-        Ok((head, packs, index.map(|index| index.modified)))
-    })
-    .await?;
-    for pack in packs {
-        index_pack(
-            view_command(
-                identity,
-                destination,
-                &["index-pack", "--stdin", "--strict", "--fix-thin"],
-            ),
-            &pack,
-        )
-        .await?;
-    }
-    off_branch::set_snapshot_head(identity, destination, &head).await?;
-    if let Some(modified) = index_modified {
-        text(view_command(
-            identity,
-            destination,
-            &["update-index", "--no-split-index"],
-        ))
-        .await?;
-        // Expanding a split index can rewrite it during materialization.
-        let index = destination.join("index");
-        blocking(move || Ok(scoped_file::open_write(&index)?.set_modified(modified)?)).await?;
-    }
-    Ok(())
-}
-
-fn snapshot_objects(
-    identity: &Identity,
-    source: &Path,
-    destination: &Path,
-) -> Result<Vec<PathBuf>, AcpError> {
-    let source = source.join("objects");
-    let objects = destination.join("objects");
-    let mut packs = Vec::new();
-    for name in scoped_file::read_dir_names(&source)? {
-        let Some(dir) = name.to_str() else { continue };
-        if dir == "pack" {
-            for pack in scoped_file::read_dir_names(&source.join(dir))? {
-                if let Some(hash) = pack
-                    .to_str()
-                    .and_then(|name| name.strip_prefix("pack-"))
-                    .and_then(|name| name.strip_suffix(".pack"))
-                    && identity.is_oid(hash)
-                {
-                    let saved = destination.join("incoming").join(&pack);
-                    copy_file(&source.join(dir).join(&pack), &saved)?;
-                    packs.push(saved);
-                }
-            }
-        } else if dir.len() == 2 && dir.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            for name in scoped_file::read_dir_names(&source.join(dir))? {
-                if let Some(name) = name.to_str()
-                    && identity.is_oid(&format!("{dir}{name}"))
-                {
-                    copy_file(&source.join(dir).join(name), &objects.join(dir).join(name))?;
-                }
-            }
-        }
-    }
-    Ok(packs)
-}
-
-fn copy_file(source: &Path, dest: &Path) -> io::Result<()> {
-    let mut source = scoped_file::open_read(source)?;
-    let mut dest = scoped_file::create_new(dest)?;
-    io::copy(&mut source, &mut dest)?;
-    dest.sync_all()
-}
-
-fn publication_roots(
-    identity: &Identity,
-    candidate: &str,
-    staged: &[u8],
-) -> Result<String, AcpError> {
-    if !identity.is_oid(candidate) {
-        return Err(git_error("Invalid worker commit."));
-    }
-    let mut roots = std::collections::BTreeSet::from([candidate]);
-    for entry in staged
-        .split(|byte| *byte == 0)
-        .filter(|entry| !entry.is_empty())
-    {
-        let start = entry
-            .split(|byte| *byte == b'\t')
-            .next()
-            .ok_or_else(|| git_error("Invalid staged Git object."))?;
-        let header = std::str::from_utf8(start).map_err(io::Error::other)?;
-        let mut parts = header.split(' ');
-        let mode = parts
-            .next()
-            .ok_or_else(|| git_error("Invalid staged Git file mode."))?;
-        let oid = parts
-            .next()
-            .filter(|oid| identity.is_oid(oid))
-            .ok_or_else(|| git_error("Invalid staged Git object."))?;
-        if mode != "160000" {
-            roots.insert(oid);
-        }
-    }
-    Ok(roots.into_iter().map(|oid| format!("{oid}\n")).collect())
-}
-
-async fn pack_accepted_objects(
-    identity: &Identity,
-    git_dir: &Path,
-    pack: &Path,
-    roots: &str,
-) -> Result<(), AcpError> {
-    pack_objects(identity, git_dir, pack, roots, true).await
-}
-
-async fn pack_objects(
-    identity: &Identity,
-    git_dir: &Path,
-    pack: &Path,
-    roots: &str,
-    local: bool,
-) -> Result<(), AcpError> {
-    use tokio::io::AsyncWriteExt;
-    let path = pack.to_path_buf();
-    let file = blocking(move || Ok(scoped_file::create_new(&path)?)).await?;
-    let mut command = view_command(identity, git_dir, &["pack-objects", "--stdout", "--revs"]);
-    if local {
-        command.arg("--local");
-    }
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::from(file))
-        .stderr(Stdio::piped());
-    let mut child = command.spawn()?;
-    let _tree = crate::platform::ProcessTreeGuard::attach(&child);
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| git_error("Git did not open its pack input."))?;
-    let (output, ()) = tokio::try_join!(child.wait_with_output(), async move {
-        stdin.write_all(roots.as_bytes()).await?;
-        stdin.shutdown().await
-    })?;
-    checked_output(output)?;
-    Ok(())
-}
-
-async fn index_pack(mut command: Command, pack: &Path) -> Result<String, AcpError> {
-    let path = pack.to_path_buf();
-    let file = blocking(move || Ok(scoped_file::open_read(&path)?)).await?;
-    command.stdin(Stdio::from(file));
-    text(command).await
 }
 
 #[cfg(all(test, target_os = "linux"))]

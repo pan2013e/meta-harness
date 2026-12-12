@@ -349,6 +349,13 @@ pub(crate) fn filesystem_ruleset(
                 ));
             }
             grant_if_present(&ruleset, &root, READ | WRITE, &[])?;
+            // The scoped Git shim re-enters this binary, including in uninstalled builds.
+            let runner = fs::File::open("/proc/self/exe")?;
+            add_path_rule(
+                &ruleset,
+                &runner,
+                LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_EXECUTE,
+            )?;
         }
     }
     if let Some(common) = &common {

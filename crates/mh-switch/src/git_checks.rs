@@ -74,6 +74,23 @@ impl SwitchEngine {
         commit: String,
         member: &str,
     ) {
+        self.schedule_check(session, chain_id, checkout, branch, commit, member, false)
+            .await;
+    }
+
+    // A recovered turn already owns the integration checkout. Finish checking
+    // its published files before the next prompt can modify the same checkout.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn schedule_check(
+        self: &Arc<Self>,
+        session: &Session,
+        chain_id: &str,
+        checkout: &Path,
+        branch: &str,
+        commit: String,
+        member: &str,
+        holds_checkout: bool,
+    ) {
         let decision = self.effective_check_command(&session.id);
         let Ok(command) = decision else {
             if let Err(error) = decision {
@@ -85,6 +102,9 @@ impl SwitchEngine {
             return;
         };
         let mut controller = runtime.git_check.lock().await;
+        if get_head_sha(checkout).await.as_deref() != Some(commit.as_str()) {
+            return;
+        }
         controller.cancel();
         let Some(command) = command else {
             drop(controller);
@@ -109,14 +129,19 @@ impl SwitchEngine {
         let engine = Arc::clone(self);
         let generation = controller.generation;
         controller.pending_chain_id = Some(chain_id.to_owned());
-        controller.pending = Some(
-            tokio::spawn(async move {
-                if let Err(error) = engine.run_git_check(check, generation).await {
-                    tracing::warn!(%error, "Could not complete the post-merge check");
-                }
-            })
-            .abort_handle(),
-        );
+        let task = tokio::spawn(async move {
+            if let Err(error) = engine
+                .run_git_check(check, generation, holds_checkout)
+                .await
+            {
+                tracing::warn!(%error, "Could not complete the post-merge check");
+            }
+        });
+        controller.pending = Some(task.abort_handle());
+        drop(controller);
+        if holds_checkout {
+            let _ = task.await;
+        }
     }
 
     fn effective_check_command(&self, session_id: &str) -> Result<Option<String>, SwitchError> {
@@ -141,8 +166,11 @@ impl SwitchEngine {
         &self,
         mut check: PendingCheck,
         generation: u64,
+        holds_checkout: bool,
     ) -> Result<(), SwitchError> {
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        if !holds_checkout {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         let Some(runtime) = self.get_runtime(&check.session_id).await else {
             return Ok(());
         };
@@ -186,7 +214,11 @@ impl SwitchEngine {
                 error.to_string(),
             ),
         };
-        let _checkout = runtime.integration_checkout.read().await;
+        let _checkout = if holds_checkout {
+            None
+        } else {
+            Some(runtime.integration_checkout.read().await)
+        };
         let _git = runtime.git_merge_lock.lock().await;
         let mut controller = runtime.git_check.lock().await;
         if controller.generation != generation

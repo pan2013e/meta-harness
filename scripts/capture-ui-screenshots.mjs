@@ -673,7 +673,29 @@ async function captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, 
           sender_kind: "system", sender_id: "git-broker", recipients: ["codex"], kind: "merge_notice",
           turn_id: "turn_guide", created_at: now,
           content: `@codex switched its checkout to docs/publishing. Saved the work on ${branch} and restored the managed branch.`,
-          metadata: { off_branch_recovery: { original: "docs/publishing", recovery: branch }, recovery_turn_id: "turn_guide" },
+          metadata: { off_branch_recovery: { original: "docs/publishing", recovery: branch }, recovery_turn_id: "turn_guide", warning: true },
+        }, {
+          id: "demo-handoff-report", seq: 10_002, session_id: session.id, chain_id: "ch_handoff",
+          sender_kind: "system", sender_id: "git-broker", recipients: ["codex"], kind: "merge_notice",
+          turn_id: "turn_handoff", created_at: now, content: "What survived",
+          metadata: {
+            git_handoff_report: {
+              reported_commit: "8d25788a62757a53eb48a955fa7c08bfdfc3a28ad",
+              commit_exists: true,
+              changes: {
+                staged: { count: 1, paths: ["src/publish.ts"] },
+                unstaged: { count: 1, paths: ["docs/publishing.md"] },
+                untracked: { count: 0, paths: [] },
+              },
+              recovery_ref: `refs/mh-recovery/${session.id}/turn_handoff`,
+            },
+          },
+        }, {
+          id: "demo-checkpoint-offer", seq: 10_003, session_id: session.id, chain_id: "ch_checkpoint",
+          sender_kind: "system", sender_id: "git-broker", recipients: ["codex"], kind: "merge_notice",
+          turn_id: "turn_checkpoint", created_at: now,
+          content: "Skipped automatic Git checkpoint for @codex because the checkout had uncommitted changes before this turn.",
+          metadata: { existing_workspace_changes: true, checkpoint_fingerprint: {} },
         }, ...(snapshot.messages ?? [])];
         snapshot.context = {
           session_id: session.id,
@@ -696,6 +718,11 @@ async function captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, 
       await take(page, mobile ? "62-mobile-recovered-branch.png" : "61-recovered-branch.png",
         "Recovered executor branch", "Git recovery", mobile ? "Pixel 7" : "1440×900",
         "Decide whether to integrate changes from a saved off-branch executor turn.");
+      await page.getByRole("region", { name: "What survived" }).getByText("Staged (1)", { exact: true }).click();
+      await page.getByRole("region", { name: "Workspace checkpoint" }).waitFor();
+      await take(page, mobile ? "66-mobile-git-handoff.png" : "65-git-handoff.png",
+        "Git handoff and checkpoint", "Git recovery", mobile ? "Pixel 7" : "1440×900",
+        "Inspect a failed handoff and decide whether to checkpoint existing workspace changes.");
       await editor.fill("@codex Review the publishing guide");
       await page.getByRole("region", { name: "Compact before resuming" }).waitFor();
       await take(page, mobile ? "64-mobile-compact-resume.png" : "63-compact-resume.png",
@@ -723,6 +750,10 @@ async function captureTheme(browser, baseUrl, workspace, theme, outDir, multiThe
     await page.screenshot({ path: target, animations: "disabled" });
     shots.push({ file: `${prefix}${filename}`, title, category, theme, viewport, description });
   };
+  if (process.env.MH_SCREENSHOT_GIT_RECOVERY) {
+    await captureRecoveryAndCompaction(browser, baseUrl, workspace, theme, take, includeMobile, devices);
+    return shots;
+  }
   if (process.env.MH_SCREENSHOT_BASE_UPDATE) {
     await captureBaseUpdateTheme(browser, baseUrl, workspace, theme, take, includeMobile);
     return shots;

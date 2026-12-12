@@ -1,4 +1,9 @@
+mod chat_updates;
+mod peer_message;
+mod recovery;
+use chat_updates::{format_group_chat_updates, message_context_text};
 mod prompt;
+mod publish_pr;
 use prompt::{INTERACTIVE_QUESTIONS, PromptScope};
 mod consult;
 mod ephemeral;
@@ -27,7 +32,9 @@ use mh_acp::{
         merge_published_member, revert_out_of_scope, revert_out_of_scope_in_view,
         verify_managed_checkout,
         worker_git::{
-            WorkerGitStage, interrupted_worker_branch, reconcile_retained_publication,
+            WorkerGitStage, WorktreeFingerprint, interrupted_worker_branch,
+            matching_worktree_recovery, prepare_worktree_checkpoint,
+            reconcile_retained_publication, remove_consumed_worktree_stage,
             restore_interrupted_worker_branch,
         },
     },
@@ -641,6 +648,7 @@ impl SessionRuntime {
             isolation_mode: session.isolation_mode,
             has_project_memory: session.project_id.is_some(),
             is_side_chat: session.side_chat_parent_id.is_some(),
+            can_publish_pr: false,
         }
     }
 
@@ -701,6 +709,7 @@ pub(crate) struct ActiveMemberTurn {
     pub(crate) follow_up_access: Vec<mh_core::AccessScopeSpec>,
     cancel_epoch: u64,
     github_generation: Option<u64>,
+    pr_publication: Option<Arc<publish_pr::ActivePrPublication>>,
     cancellation: watch::Receiver<u64>,
     _cancellation_signal: watch::Sender<u64>,
     finished: watch::Receiver<()>,
@@ -1268,15 +1277,37 @@ impl SwitchEngine {
     }
 
     pub(crate) async fn tool_scope(&self, session: &Session, caller: &str) -> SwitchToolScope {
-        self.get_runtime(&session.id).await.map_or_else(
+        let runtime = self.get_runtime(&session.id).await;
+        let mut scope = runtime.as_ref().map_or_else(
             || SwitchToolScope {
                 is_orchestrator: session.orchestrator_member.as_deref() == Some(caller),
                 isolation_mode: session.isolation_mode,
                 has_project_memory: session.project_id.is_some(),
                 is_side_chat: session.side_chat_parent_id.is_some(),
+                can_publish_pr: false,
             },
             |runtime| runtime.tool_scope(session, caller),
-        )
+        );
+        let active = runtime.as_ref().and_then(|runtime| {
+            runtime
+                .active_turn_tokens
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(caller)
+                .map(|turn| turn.pr_publication.is_some())
+        });
+        scope.can_publish_pr = self.remote_project_root.is_some()
+            && self.supervisor.agent_github_generation().is_some()
+            && active.unwrap_or_else(|| {
+                self.store
+                    .get_member(&session.id, caller)
+                    .is_ok_and(|member| {
+                        !member.access.read_only
+                            && member.access.writable_paths.is_empty()
+                            && member.access.read_only_paths.is_empty()
+                    })
+            });
+        scope
     }
 
     pub(crate) async fn require_active_mcp_turn(
@@ -2140,89 +2171,6 @@ impl SwitchEngine {
         } else {
             Ok(None)
         }
-    }
-
-    pub(crate) async fn send_peer_message(
-        self: &Arc<Self>,
-        session_id: &str,
-        caller: &str,
-        to: Vec<String>,
-        content: String,
-        turn: &ActiveMemberTurn,
-    ) -> Result<ChatMessage, SwitchError> {
-        let session = self.store.get_session(session_id)?;
-        let members = self.store.list_members(session_id)?;
-        let valid_handles: HashSet<String> = members.iter().map(|m| m.handle.clone()).collect();
-        let chain_id = &turn.chain_id;
-
-        let mentioned = parse_mentions(&content, &valid_handles);
-        let mut target_handles = Vec::new();
-        for handle in to
-            .into_iter()
-            .chain(mentioned.targets.into_iter().map(|target| target.handle))
-        {
-            if valid_handles.contains(&handle)
-                && handle != caller
-                && !target_handles.contains(&handle)
-            {
-                target_handles.push(handle);
-            }
-        }
-        if !target_handles.is_empty() {
-            let available = self.available_members(&members).await;
-            validate_available_targets(target_handles.iter().map(String::as_str), &available)?;
-        }
-
-        let sender_kind = if self.tool_scope(&session, caller).await.is_orchestrator {
-            SenderKind::Orchestrator
-        } else {
-            SenderKind::Member
-        };
-
-        let mut message = None;
-        self.with_active_mcp_turn(session_id, caller, turn, || {
-            message = Some(self.store.append_message(NewMessageParams {
-                id: None,
-                session_id: session_id.to_string(),
-                chain_id: chain_id.clone(),
-                parent_msg_id: None,
-                sender_kind,
-                sender_id: caller.to_string(),
-                recipients: target_handles.clone(),
-                kind: MessageKind::Text,
-                content,
-                turn_id: Some(turn.turn_id.clone()),
-                metadata: json!({ "via": "mcp_chat_send_message" }),
-            })?);
-            Ok(())
-        })
-        .await?;
-        let msg = message.ok_or(SwitchError::Cancelled)?;
-        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
-            message: msg.clone(),
-        });
-
-        if !target_handles.is_empty() {
-            let peer_message = Arc::new(msg.clone());
-            let dispatches = target_handles
-                .into_iter()
-                .map(|target| QueuedDispatch {
-                    spec: DispatchTaskSpec {
-                        access: Default::default(),
-                        target,
-                        model: None,
-                        effort: None,
-                        task_brief: String::new(),
-                        mode: "parallel".into(),
-                    },
-                    peer_message: Some(Arc::clone(&peer_message)),
-                })
-                .collect();
-            self.enqueue_dispatch_batch(session_id, chain_id, dispatches, &[])
-                .await?;
-        }
-
-        Ok(msg)
     }
 
     pub(crate) async fn run_peer_consult(
@@ -3454,7 +3402,7 @@ impl SwitchEngine {
                 &access,
             )
             .await?;
-            let verified = if managed_local {
+            let mut verified = if managed_local {
                 let checkout = match checked_workspace {
                     Some(checkout) => checkout,
                     None => verify_turn_checkout(&project_root, &work_cwd).await?,
@@ -3464,10 +3412,6 @@ impl SwitchEngine {
             } else {
                 None
             };
-            // An existing worktree may have been recorded with an alias in its parent path.
-            let scope_cwd = verified
-                .as_ref()
-                .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
             if integration_write {
                 let unfinished_merge = if let Some(checkout) = &verified {
                     tokio::fs::try_exists(checkout.git_dir().join("MERGE_HEAD")).await?
@@ -3478,13 +3422,52 @@ impl SwitchEngine {
                     return Err(SwitchError::Validation("Finish or abort the integration worktree's existing merge before starting another turn.".into()));
                 }
             }
-            let private_checkout = verified.as_ref().filter(|_| {
-                cfg!(target_os = "linux")
-                    && fs_isolation.is_some()
-                    && !access.read_only
-                    && visible_turn
-            });
             let resume_git = context.private_git();
+            let turn_id = match &context {
+                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
+                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
+            };
+            let use_user_git_identity = session
+                .project_id
+                .as_deref()
+                .map(|project| self.store.get_project(project))
+                .transpose()?
+                .is_some_and(|project| project.use_user_git_identity);
+            let private_git = cfg!(target_os = "linux")
+                && fs_isolation.is_some()
+                && !access.read_only
+                && visible_turn;
+            let recovered_worktree = if let Some(checkout) = verified.as_ref()
+                && private_git
+                && resume_git.is_none()
+                && !access.has_restrictions()
+            {
+                self.recover_failed_worktree(
+                    checkout,
+                    &session,
+                    chain_id,
+                    integration_write,
+                    &member,
+                    use_user_git_identity,
+                    &project_root,
+                    &work_cwd,
+                    &rt,
+                    epoch_at_start,
+                    &cancellation,
+                )
+                .await?
+                .map(|(previous, refreshed)| {
+                    verified = Some(refreshed);
+                    previous
+                })
+            } else {
+                None
+            };
+            // An existing worktree may have been recorded with an alias in its parent path.
+            let scope_cwd = verified
+                .as_ref()
+                .map_or(work_cwd.as_path(), |checkout| checkout.checkout());
+            let private_checkout = verified.as_ref().filter(|_| private_git);
             if let Some(recovery) = resume_git
                 && (private_checkout
                     .is_none_or(|checkout| checkout.checkout() != recovery.checkout)
@@ -3495,10 +3478,6 @@ impl SwitchEngine {
                     "The previous turn's private checkout is unavailable.",
                 ));
             }
-            let turn_id = match &context {
-                TurnContext::PlanTask(_, turn_id) => turn_id.clone(),
-                _ => format!("turn_{}", uuid::Uuid::new_v4().simple()),
-            };
             let scratch = self.app_paths.data_dir.join("tmp");
             let mut recovery_material = None;
             #[cfg(target_os = "linux")]
@@ -3588,55 +3567,63 @@ impl SwitchEngine {
                 recovery
             });
             let mut restored_branch = None;
-            let worker_git_stage =
-                if let (Some(checkout), Some(policy)) = (private_checkout, fs_isolation.as_mut()) {
-                    let data = &self.app_paths.data_dir;
-                    if let Some(recovery) = resume_git
-                        && interrupted_worker_branch(checkout, data, &recovery.stage_id)?
-                    {
-                        self.supervisor
-                            .stop_member_for_git_recovery(session_id, &member.handle)
-                            .await?;
-                        restored_branch = restore_interrupted_worker_branch(
-                            checkout,
-                            data,
-                            session_id,
-                            &recovery.stage_id,
-                            !recovery.initially_dirty && !recovery.scoped && !uses_integration,
-                        )
-                        .await
-                        .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
-                    }
-                    let stage = WorkerGitStage::prepare_with_github_origin(
+            let worker_git_stage = if let (Some(checkout), Some(policy)) =
+                (private_checkout, fs_isolation.as_mut())
+            {
+                let data = &self.app_paths.data_dir;
+                if let Some(recovery) = resume_git
+                    && interrupted_worker_branch(checkout, data, &recovery.stage_id)?
+                {
+                    self.supervisor
+                        .stop_member_for_git_recovery(session_id, &member.handle)
+                        .await?;
+                    restored_branch = restore_interrupted_worker_branch(
                         checkout,
-                        &self.app_paths.data_dir,
-                        &turn_id,
-                        resume_git
-                            .filter(|_| restored_branch.is_none())
-                            .map(|recovery| recovery.stage_id.as_str()),
-                        policy.github.is_some(),
+                        data,
+                        session_id,
+                        &recovery.stage_id,
+                        !recovery.initially_dirty && !recovery.scoped && !uses_integration,
                     )
+                    .await
+                    .map_err(|error| self.private_resume_error(recovery, &error.to_string()))?;
+                }
+                let stage = WorkerGitStage::prepare_with_github_origin(
+                    checkout,
+                    &self.app_paths.data_dir,
+                    &turn_id,
+                    resume_git
+                        .filter(|_| restored_branch.is_none())
+                        .map(|recovery| recovery.stage_id.as_str()),
+                    policy.github.is_some(),
+                )
+                .await
+                .map_err(|error| match resume_git {
+                    Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
+                    None => SwitchError::Acp(error),
+                })?;
+                stage
+                    .configure_author(&member.handle, use_user_git_identity)
                     .await
                     .map_err(|error| match resume_git {
                         Some(recovery) => self.private_resume_error(recovery, &error.to_string()),
                         None => SwitchError::Acp(error),
                     })?;
-                    policy.worker_git = Some(stage.launch_policy());
-                    if let (Some(recovery), Some(baseline)) =
-                        (&current_private_resume, &protected_baseline)
-                        && visible_turn
-                        && recovery.scoped
-                    {
-                        rt.retained_private_baselines
-                            .lock()
-                            .await
-                            .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
-                        rt.private_baseline_revision.fetch_add(1, Ordering::Release);
-                    }
-                    Some(stage)
-                } else {
-                    None
-                };
+                policy.worker_git = Some(stage.launch_policy());
+                if let (Some(recovery), Some(baseline)) =
+                    (&current_private_resume, &protected_baseline)
+                    && visible_turn
+                    && recovery.scoped
+                {
+                    rt.retained_private_baselines
+                        .lock()
+                        .await
+                        .insert(recovery.baseline_id.clone(), Arc::clone(baseline));
+                    rt.private_baseline_revision.fetch_add(1, Ordering::Release);
+                }
+                Some(stage)
+            } else {
+                None
+            };
 
             let rules = Arc::new(RwLock::new(self.store.list_permission_rules(session_id)?));
             let mcp_url = self.internal_mcp_url.read().await.clone();
@@ -3756,6 +3743,15 @@ impl SwitchEngine {
                     .finish_failed_turn(&turn_id, &startup_error, "recovery")
                     .await?;
                 return Err(error);
+            }
+            if let Some(previous) = recovered_worktree {
+                stream_listener.git_notice(
+                    format!(
+                        "Recovered work from turn {previous} before starting @{}.",
+                        member.handle
+                    ),
+                    json!({"recovered_worktree_turn": previous}),
+                );
             }
             if !handoffs.is_empty()
                 && let Some(chain) = rt.chains.lock().await.get_mut(chain_id)
@@ -4117,6 +4113,23 @@ impl SwitchEngine {
                     .as_ref()
                     .and_then(|policy| policy.github.as_ref())
                     .map(|grant| grant.generation),
+                pr_publication: worker_git_stage
+                    .as_ref()
+                    .zip(verified.as_ref())
+                    .zip(
+                        spawn_spec
+                            .fs_isolation
+                            .as_ref()
+                            .and_then(|policy| policy.github.as_ref()),
+                    )
+                    .map(|((stage, checkout), grant)| {
+                        Arc::new(publish_pr::ActivePrPublication {
+                            stage: stage.clone(),
+                            checkout: checkout.clone(),
+                            grant: grant.clone(),
+                            serial: Mutex::new(()),
+                        })
+                    }),
                 cancellation: cancellation.clone(),
                 _cancellation_signal: turn_cancel_signal,
                 finished,
@@ -4223,6 +4236,7 @@ impl SwitchEngine {
                     .retire_member(session_id, &member.handle)
                     .await;
             }
+            let attempting_handoff = prompt_res.is_ok() && worker_git_stage.is_some();
             let verified_after = if let Some(before) = &verified {
                 match verify_turn_checkout(&project_root, &work_cwd).await {
                     Ok(current)
@@ -4287,10 +4301,15 @@ impl SwitchEngine {
                         }
                         .await;
                         match recover {
-                            Ok(recovered) => off_branch = Some(recovered),
-                            Err(error) => prompt_res = Err(error),
+                            Ok((recovered, managed)) => {
+                                off_branch = Some(recovered);
+                                managed
+                            }
+                            Err(error) => {
+                                prompt_res = Err(error);
+                                None
+                            }
                         }
-                        None
                     }
                     Err(error) if prompt_res.is_ok() => {
                         prompt_res = Err(error);
@@ -4403,7 +4422,6 @@ impl SwitchEngine {
                 _ => None,
             };
             if prompt_res.is_ok()
-                && off_branch.is_none()
                 && let Some(sha) = expected_merge
             {
                 let contains = if let Some(sealed) = &sealed_git {
@@ -4416,6 +4434,19 @@ impl SwitchEngine {
                     Ok(false) => prompt_res = Err(AcpError::UnresolvedMerge(sha.to_owned())),
                     Err(error) => prompt_res = Err(error),
                 }
+            }
+            let ignored_fetched_history = sealed_git
+                .as_ref()
+                .is_some_and(|git| git.ignored_fetched_history())
+                || off_branch
+                    .as_ref()
+                    .or(restored_branch.as_ref())
+                    .is_some_and(|branch| branch.ignored_fetched_history);
+            if ignored_fetched_history {
+                stream_listener.git_notice(
+                    "Ignored objects fetched from unrelated history.".into(),
+                    json!({"ignored_fetched_history": true}),
+                );
             }
             let mut published_head = None;
             if let Some(sealed) = sealed_git {
@@ -4436,7 +4467,7 @@ impl SwitchEngine {
                         if sealed.has_unfinished_merge().await? {
                             return Err(AcpError::Git("The harness left a merge unfinished in the private checkout. Resume the turn to finish it.".into()));
                         }
-                        if !preserve_workspace {
+                        if !preserve_workspace && off_branch.is_none() {
                             sealed.checkpoint_if_dirty(
                                 &member.handle,
                                 memory_curation::task_description(&task.task_brief),
@@ -4483,6 +4514,42 @@ impl SwitchEngine {
                         Err(error) => prompt_res = Err(error),
                     }
                 }
+            }
+
+            if prompt_res.is_err()
+                && private_scope_verified
+                && current_private_resume
+                    .as_ref()
+                    .is_some_and(|recovery| !recovery.initially_dirty && !recovery.scoped)
+                && let (Some(stage), Some(checkout)) = (&worker_git_stage, &verified_after)
+                && let Err(error) = stage.remember_worktree(checkout).await
+            {
+                warn!(%error, "Could not fingerprint retained workspace changes");
+            }
+
+            if attempting_handoff
+                && prompt_res
+                    .as_ref()
+                    .is_err_and(|error| !matches!(error, AcpError::Cancelled))
+                && let Some(stage) = &worker_git_stage
+            {
+                let save_ref = private_scope_verified
+                    && rt
+                        .accept_turn_publication(&turn, &self.supervisor, || ())
+                        .await
+                        .is_ok();
+                let report = stage
+                    .failed_handoff_report(
+                        verified_after.as_ref(),
+                        session_id,
+                        !preserve_workspace && !access.has_restrictions(),
+                        save_ref,
+                    )
+                    .await;
+                stream_listener.git_notice(
+                    "What survived".into(),
+                    json!({"git_handoff_report": report}),
+                );
             }
 
             match prompt_res {
@@ -4569,50 +4636,44 @@ impl SwitchEngine {
                     if preserve_workspace
                         && !access.read_only
                         && session.isolation_mode == IsolationMode::WorktreePerMember
-                        && !matches!(purpose, TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. })
-                        && let Ok(message) = self.store.append_message(NewMessageParams {
-                            id: None,
-                            session_id: session_id.to_owned(),
-                            chain_id: chain_id.to_owned(),
-                            parent_msg_id: None,
-                            sender_kind: SenderKind::System,
-                            sender_id: "git-broker".into(),
-                            recipients: vec![member.handle.clone()],
-                            kind: MessageKind::MergeNotice,
-                            content: format!("Skipped automatic Git checkpoint for @{} because the checkout had uncommitted changes before this turn.", member.handle),
-                            turn_id: Some(turn_id.clone()),
-                            metadata: json!({"existing_workspace_changes": true}),
-                        })
+                        && !matches!(
+                            purpose,
+                            TurnPurpose::MemoryCuration | TurnPurpose::PeerConsult { .. }
+                        )
                     {
-                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                        let fingerprint = if managed_local {
+                            match verify_turn_checkout(&project_root, &work_cwd).await {
+                                Ok(checkout) => WorktreeFingerprint::capture(&checkout).await
+                                    .inspect_err(|error| warn!(%error, "Could not fingerprint the dirty workspace"))
+                                    .ok().flatten(),
+                                Err(_) => None,
+                            }
+                        } else {
+                            None
+                        };
+                        stream_listener.git_notice(
+                            format!("Skipped automatic Git checkpoint for @{} because the checkout had uncommitted changes before this turn.", member.handle),
+                            json!({
+                                "existing_workspace_changes": true,
+                                "checkpoint_fingerprint": fingerprint,
+                                "checkpoint_integration": uses_integration,
+                            }),
+                        );
                     }
-                    let recovered_without_publication = off_branch.is_some();
-                    let recovery_turn_id = if recovered_without_publication {
+                    let restored_during_turn = off_branch.is_some();
+                    let recovery_turn_id = if restored_during_turn {
                         turn_id.as_str()
                     } else {
                         resume_git.map_or(turn_id.as_str(), |previous| previous.stage_id.as_str())
                     };
-                    if let Some(recovered) = off_branch.or(restored_branch)
-                        && let Ok(message) = self.store.append_message(NewMessageParams {
-                            id: None,
-                            session_id: session_id.to_owned(),
-                            chain_id: chain_id.to_owned(),
-                            parent_msg_id: None,
-                            sender_kind: SenderKind::System,
-                            sender_id: "git-broker".into(),
-                            recipients: vec![member.handle.clone()],
-                            kind: MessageKind::MergeNotice,
-                            content: format!(
-                                "@{} switched its checkout to {}. Saved the work on {} and restored the managed branch.",
-                                member.handle, recovered.original, recovered.recovery,
-                            ),
-                            turn_id: Some(turn_id.clone()),
-                            metadata: json!({"off_branch_recovery": recovered, "recovery_turn_id": recovery_turn_id}),
-                        })
-                    {
-                        let _ = self.events_tx.send(WsEvent::ChatMessageCreated { message });
+                    if let Some(recovered) = off_branch.or(restored_branch) {
+                        stream_listener.git_notice(
+                            format!("@{} switched its checkout to {}. Saved the work on {} and restored the managed branch.",
+                                member.handle, recovered.original, recovered.recovery),
+                            json!({"off_branch_recovery": recovered, "recovery_turn_id": recovery_turn_id, "warning": true}),
+                        );
                     }
-                    if side_parent.is_none() && !recovered_without_publication {
+                    if side_parent.is_none() {
                         self.handle_post_turn_effects(
                             &session,
                             &project_root,
@@ -4632,7 +4693,7 @@ impl SwitchEngine {
                             access.read_only,
                             preserve_workspace,
                             already_dispatched,
-                            has_published_worker_git,
+                            has_published_worker_git || restored_during_turn,
                         )
                         .await;
                     }
@@ -5704,119 +5765,6 @@ fn messages_after_compaction(messages: &[ChatMessage]) -> &[ChatMessage] {
         .map_or(messages, |index| &messages[index + 1..])
 }
 
-const GROUP_CHAT_BODY_BUDGET: usize = 6_000;
-const GROUP_CHAT_LATEST_LIMIT: usize = 3_000;
-const GROUP_CHAT_MESSAGE_LIMIT: usize = 800;
-
-fn format_group_chat_updates(
-    title: &str,
-    handle: &str,
-    messages: &[ChatMessage],
-) -> (String, String) {
-    if messages.is_empty() {
-        return (String::new(), String::new());
-    }
-
-    let bodies: Vec<_> = messages.iter().map(message_context_text).collect();
-    let latest_handoff = messages.iter().zip(&bodies).rposition(|(message, body)| {
-        message.sender_id != handle
-            && matches!(message.kind, MessageKind::Text | MessageKind::ConsultThread)
-            && message.metadata["cancelled"] != true
-            && message.metadata["consult_status"] != "Cancelled"
-            && !body.trim().is_empty()
-    });
-    let mut shown = vec![0; messages.len()];
-    let mut remaining = GROUP_CHAT_BODY_BUDGET;
-    if let Some(index) = latest_handoff {
-        let length = bodies[index].chars().take(GROUP_CHAT_LATEST_LIMIT).count();
-        shown[index] = length;
-        remaining -= length;
-    }
-    for (index, body) in bodies.iter().enumerate().rev() {
-        if Some(index) != latest_handoff {
-            let length = body
-                .chars()
-                .take(remaining.min(GROUP_CHAT_MESSAGE_LIMIT))
-                .count();
-            shown[index] = length;
-            remaining -= length;
-        }
-    }
-
-    let mut updates =
-        format!("<group_chat_updates session=\"{title}\" your_handle=\"@{handle}\">\n");
-    let mut overhead = updates.clone();
-    for ((message, body), shown_chars) in messages.iter().zip(bodies).zip(shown) {
-        let prefix = format!(
-            "  <msg seq=\"{}\" from=\"{}\" kind=\"{}\">",
-            message.seq,
-            message.sender_id,
-            message.kind.as_str()
-        );
-        updates.push_str(&prefix);
-        overhead.push_str(&prefix);
-
-        let (body, hint) = match body.char_indices().nth(shown_chars) {
-            Some((end, _)) => {
-                let total_chars = shown_chars + body[end..].chars().count();
-                let before_seq = message.seq.saturating_add(1);
-                let trajectory = message.turn_id.as_ref().map_or_else(String::new, |id| {
-                    format!(" or trajectory_read(turn_id=\"{id}\")")
-                });
-                (
-                    &body[..end],
-                    format!(
-                        "\n[truncated {shown_chars}/{total_chars} chars — call chat_read_messages(before_seq={before_seq}){trajectory} for full text]"
-                    ),
-                )
-            }
-            None => (body.as_ref(), String::new()),
-        };
-        updates.push_str(body);
-        if message.sender_kind == SenderKind::System {
-            overhead.push_str(body);
-        }
-        for output in [&mut updates, &mut overhead] {
-            output.push_str(&hint);
-            output.push_str("</msg>\n");
-        }
-    }
-    updates.push_str("</group_chat_updates>\n");
-    overhead.push_str("</group_chat_updates>\n");
-    (updates, overhead)
-}
-
-fn message_context_text(message: &ChatMessage) -> std::borrow::Cow<'_, str> {
-    if message.kind == MessageKind::UserQuestion {
-        if let Some(answer) = message.metadata.get("answer") {
-            return format!("{}\nUser answered: {answer}", message.content).into();
-        }
-        match message.metadata["question_state"].as_str() {
-            Some("decline") => {
-                return format!("{}\nUser declined to answer.", message.content).into();
-            }
-            Some("cancel") => return format!("{}\nQuestion cancelled.", message.content).into(),
-            _ => {}
-        }
-    }
-    if let Some(attachments) = message.metadata["attachments"].as_array() {
-        use std::fmt::Write as _;
-        let mut text = message.content.clone();
-        for attachment in attachments {
-            let _ = write!(
-                text,
-                "\nAttachment {} ({} bytes, {}, attachment_read id {})",
-                attachment["filename"],
-                attachment["size_bytes"],
-                attachment["mime_type"],
-                attachment["id"],
-            );
-        }
-        return text.into();
-    }
-    message.content.as_str().into()
-}
-
 #[cfg(test)]
 mod reclamation_tests {
     use super::*;
@@ -6007,6 +5955,7 @@ mod reclamation_tests {
             follow_up_access: vec![],
             cancel_epoch: 0,
             github_generation: None,
+            pr_publication: None,
             cancellation,
             _cancellation_signal: cancel.clone(),
             finished,
@@ -6690,13 +6639,38 @@ mod prompt_and_tool_scope_tests {
             last.turn_id = Some("turn-18".to_owned());
         }
         let (updates, _) = format_group_chat_updates("Project", "codex", &batch);
-        assert_eq!(updates.chars().filter(|&ch| ch == '界').count(), 6_000);
-        assert_eq!(updates.matches("<msg ").count(), 18);
-        assert!(updates.contains(
-            "[truncated 0/3500 chars — call chat_read_messages(before_seq=2) for full text]</msg>"
-        ));
-        assert!(updates.contains("[truncated 600/3500 chars — call chat_read_messages(before_seq=15) for full text]</msg>"));
+        assert!(updates.chars().filter(|&ch| ch == '界').count() <= 6_000);
+        assert_eq!(updates.matches("<msg ").count(), 5);
+        assert!(
+            updates.contains("13 earlier messages omitted — chat_read_messages(before_seq=14)")
+        );
+        assert!(!updates.contains("[truncated 0/"));
+        assert!(updates.contains("call chat_read_messages(before_seq=15) for full text]</msg>"));
         assert!(updates.contains("[truncated 3000/3500 chars — call chat_read_messages(before_seq=19) or trajectory_read(turn_id=\"turn-18\") for full text]</msg>"));
+    }
+
+    #[test]
+    fn drops_small_budget_remainders_and_retains_the_newest_handoff() {
+        let mut batch = vec![message(1, "reviewer", "界".repeat(3_500))];
+        batch.extend((2..=10).map(|seq| message(seq, "codex", "x".repeat(800))));
+        batch.push(message(11, "codex", "y".repeat(480)));
+        batch.push(message(12, "codex", "short".into()));
+        let (updates, overhead) = format_group_chat_updates("Project", "codex", &batch);
+        assert!(updates.contains("<msg seq=\"1\""));
+        assert!(!updates.contains("<msg seq=\"7\""));
+        assert!(updates.contains("6 earlier messages omitted — chat_read_messages(before_seq=8)"));
+        assert!(overhead.contains("6 earlier messages omitted"));
+        assert!(updates.contains(">short</msg>"));
+        assert!(updates.chars().filter(|&ch| ch == 'x').count() >= 3 * 800);
+        assert!(!updates.contains("[truncated 0/"));
+    }
+
+    #[test]
+    fn keeps_image_only_messages_in_the_chat_context() {
+        let mut image = message(1, "reviewer", String::new());
+        image.metadata = json!({"images": [{"mime_type": "image/png"}]});
+        let (updates, _) = format_group_chat_updates("Project", "codex", &[image]);
+        assert!(updates.contains(">Shared 1 image.</msg>"));
     }
 
     #[tokio::test]
@@ -6988,6 +6962,7 @@ mod prompt_and_tool_scope_tests {
             follow_up_access: vec![],
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
+            pr_publication: None,
             cancellation: cancel_rx,
             _cancellation_signal: signal,
             finished: life_rx,
@@ -7034,6 +7009,7 @@ mod prompt_and_tool_scope_tests {
             follow_up_access: vec![],
             cancel_epoch: *rt.cancel_epoch.read().await,
             github_generation: None,
+            pr_publication: None,
             cancellation: cancel_rx2,
             _cancellation_signal: signal2,
             finished: life_rx2,
@@ -7534,6 +7510,29 @@ struct ChatSegment {
 }
 
 impl SwitchStreamListener {
+    fn git_notice(&self, content: String, metadata: Value) {
+        let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
+            return;
+        };
+        if let Ok(message) = engine.store.append_message(NewMessageParams {
+            id: None,
+            session_id: self.session_id.clone(),
+            chain_id: chat.chain_id.clone(),
+            parent_msg_id: None,
+            sender_kind: SenderKind::System,
+            sender_id: "git-broker".into(),
+            recipients: vec![self.member_handle.clone()],
+            kind: MessageKind::MergeNotice,
+            content,
+            turn_id: chat.turn_id.clone(),
+            metadata,
+        }) {
+            let _ = engine
+                .events_tx
+                .send(WsEvent::ChatMessageCreated { message });
+        }
+    }
+
     async fn start_recovery_segment(&self) -> Result<(), SwitchError> {
         let (Some(chat), Some(engine)) = (&self.chat, self.engine.upgrade()) else {
             return Ok(());

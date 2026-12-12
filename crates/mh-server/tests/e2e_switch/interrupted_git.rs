@@ -1,7 +1,7 @@
 use super::*;
 use mh_acp::worktree::{
     isolate_worker_git_branch, verify_managed_checkout,
-    worker_git::{WorkerGitStage, has_interrupted_stage},
+    worker_git::{WorkerGitStage, WorktreeFingerprint, has_interrupted_stage},
 };
 use mh_core::{TurnStatus, WsEvent};
 use std::path::PathBuf;
@@ -19,7 +19,7 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
         .upsert_project("Recovery fixture", root.to_str().unwrap(), true)
         .unwrap();
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
+        .timeout(FIXTURE_TIMEOUT)
         .build()
         .unwrap();
     let opened = successful_ssh_json(
@@ -137,13 +137,60 @@ async fn interrupted_git_keeps_running_turns_and_waits_to_recover() {
         recovery_fixture_git(&integration, &["rev-parse", "HEAD"]).await,
         base_head
     );
+    let checkout = verify_managed_checkout(&root, &integration).await.unwrap();
+    let fingerprint = WorktreeFingerprint::capture(&checkout)
+        .await
+        .unwrap()
+        .unwrap();
+    let offer = engine
+        .store
+        .append_message(mh_store::NewMessageParams {
+            id: None,
+            session_id: session.to_owned(),
+            chain_id: "checkpoint".into(),
+            parent_msg_id: None,
+            sender_kind: mh_core::SenderKind::System,
+            sender_id: "git-broker".into(),
+            recipients: vec!["codex".into()],
+            kind: mh_core::MessageKind::MergeNotice,
+            content: "Skipped automatic Git checkpoint.".into(),
+            turn_id: None,
+            metadata: json!({
+                "existing_workspace_changes": true,
+                "checkpoint_fingerprint": fingerprint,
+                "checkpoint_integration": true,
+            }),
+        })
+        .unwrap();
+    let checkpoint = format!("{base}/api/sessions/{session}/checkpoint/{}", offer.id);
+    std::fs::write(integration.join("tracked.txt"), "Changed since the offer").unwrap();
+    assert_eq!(
+        http.post(&checkpoint).send().await.unwrap().status(),
+        reqwest::StatusCode::CONFLICT
+    );
+    std::fs::write(integration.join("tracked.txt"), "Retained edit").unwrap();
+    let saved = successful_ssh_json(http.post(&checkpoint).send().await.unwrap()).await;
+    assert_eq!(saved["metadata"]["checkpoint_for"], offer.id);
+    assert_eq!(
+        recovery_fixture_git(&integration, &["show", "HEAD:tracked.txt"]).await,
+        "Retained edit"
+    );
+    assert_eq!(
+        recovery_fixture_git(&integration, &["status", "--porcelain"]).await,
+        ""
+    );
     engine.supervisor.shutdown_all().await;
     server.abort();
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() {
+async fn private_worker_fixture() -> (
+    tempfile::TempDir,
+    Arc<SwitchEngine>,
+    mh_core::Session,
+    PathBuf,
+    PathBuf,
+) {
     use mh_core::{IsolationMode, MemberRole, PermissionPolicy};
     use mh_store::{CreateSessionParams, UpsertMemberParams};
 
@@ -206,6 +253,39 @@ async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() 
             access: Default::default(),
         })
         .unwrap();
+    engine.session_workspace(&session).await.unwrap();
+    (fixture, engine, session, project_root, data_dir)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn off_branch_mock_executor_integrates_managed_work_after_unrelated_shallow_fetch() {
+    let (fixture, engine, session, project_root, data_dir) = private_worker_fixture().await;
+    let unrelated = fixture.path().join("unrelated");
+    std::fs::create_dir(&unrelated).unwrap();
+    init_git_repo(&unrelated).await.unwrap();
+    let foreign_base = recovery_fixture_git(&unrelated, &["rev-parse", "HEAD"]).await;
+    recovery_fixture_git(&unrelated, &["branch", "side"]).await;
+    recovery_fixture_git(
+        &unrelated,
+        &["commit", "--allow-empty", "-m", "First parent"],
+    )
+    .await;
+    recovery_fixture_git(&unrelated, &["checkout", "side"]).await;
+    recovery_fixture_git(
+        &unrelated,
+        &["commit", "--allow-empty", "-m", "Second parent"],
+    )
+    .await;
+    recovery_fixture_git(
+        &unrelated,
+        &["merge", "--no-ff", "-m", "Unrelated merge", "@{-1}"],
+    )
+    .await;
+    assert_ne!(
+        recovery_fixture_git(&unrelated, &["rev-parse", "HEAD"]).await,
+        foreign_base
+    );
     let gate = fixture.path().join("continue-private-turn");
     let brief = format!(
         r#"[MOCK:PROGRESS text="Writing the guide"] [MOCK:SLEEP ms="60000" until="{}"] [MOCK:REPLY text="Guide written"]"#,
@@ -245,13 +325,41 @@ async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() 
         .unwrap()
         .join("private");
 
-    // The test process does not launch a Landlock worker scope. Use the live
-    // worker’s private view explicitly while its mock ACP turn is waiting.
+    // Use the worker's private view while the mock ACP turn is waiting.
     private_git(
         &private,
         &executor,
         verified.common_dir(),
-        &["checkout", "-b", "review/guide"],
+        &[
+            "-c",
+            "fetch.unpackLimit=1",
+            "fetch",
+            "--depth=1",
+            unrelated.to_str().unwrap(),
+            "HEAD",
+        ],
+    )
+    .await;
+    std::fs::write(executor.join("managed"), "integrate this").unwrap();
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["add", "managed"],
+    )
+    .await;
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["commit", "-m", "Managed work"],
+    )
+    .await;
+    private_git(
+        &private,
+        &executor,
+        verified.common_dir(),
+        &["checkout", "-b", "review/guide", verified.head()],
     )
     .await;
     std::fs::write(executor.join("guide"), "committed").unwrap();
@@ -285,12 +393,130 @@ async fn off_branch_mock_executor_completes_and_keeps_work_out_of_the_session() 
         recovery_fixture_git(&project_root, &["show", &format!("{branch}:guide")]).await,
         "recovered"
     );
+    assert_eq!(
+        std::fs::read_to_string(executor.join("managed")).unwrap(),
+        "integrate this",
+    );
     let notices = engine.store.list_messages(&session.id, None, 20).unwrap();
+    let integration = mh_acp::worktree::integration_worktree_path(&project_root, &session.id);
+    assert_eq!(
+        std::fs::read_to_string(integration.join("managed"))
+            .unwrap_or_else(|error| panic!("{error}: {notices:?}")),
+        "integrate this",
+    );
+    assert_eq!(
+        std::fs::read_to_string(integration.join("guide")).unwrap(),
+        "before"
+    );
+    let verified = verify_managed_checkout(&project_root, &executor)
+        .await
+        .unwrap();
+    assert!(has_interrupted_stage(&verified, &data_dir, &turn).unwrap());
+    assert!(
+        mh_acp::worktree::worker_git::restored_worker_commit(
+            &verified,
+            &data_dir,
+            &session.id,
+            &turn
+        )
+        .await
+        .unwrap()
+        .is_some()
+    );
+    assert!(notices.iter().any(
+        |message| message.metadata["off_branch_recovery"]["recovery"] == branch
+            && message.metadata["warning"] == true
+    ));
     assert!(
         notices
             .iter()
-            .any(|message| message.metadata["off_branch_recovery"]["recovery"] == branch)
+            .any(|message| message.content == "Ignored objects fetched from unrelated history.")
     );
+    engine.supervisor.shutdown_all().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn fresh_turn_consumes_the_failed_turn_worktree_fingerprint() {
+    use mh_acp::worktree::worker_git::has_pending_stage;
+    let (fixture, engine, session, repo, data) = private_worker_fixture().await;
+    let gate = fixture.path().join("finish-failed-turn");
+    let brief = format!(
+        r#"[MOCK:PROGRESS text="Waiting for the failed handoff"] [MOCK:SLEEP ms="60000" until="{}"]"#,
+        gate.display(),
+    );
+    let mut events = engine.events_tx.subscribe();
+    let running = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        let session = session.id.clone();
+        async move {
+            engine
+                .execute_member_turn(
+                    &session,
+                    "failed-handoff",
+                    task_for("codex", &brief),
+                    TurnPurpose::Normal,
+                )
+                .await
+        }
+    });
+    let turn = tokio::time::timeout(FIXTURE_TIMEOUT, async {
+        loop {
+            if let WsEvent::ChatMessageCreated { message } = events.recv().await.unwrap()
+                && message.content == "Waiting for the failed handoff"
+            {
+                break message.turn_id.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let executor = mh_acp::member_worktree_path(&repo, &session.id, "codex");
+    let verified = verify_managed_checkout(&repo, &executor).await.unwrap();
+    let exclude = verified.common_dir().join("info/exclude");
+    let original = std::fs::read(&exclude).unwrap();
+    let mut changed = original.clone();
+    changed.extend_from_slice(b"\n# Force Git handoff verification failure\n");
+    std::fs::write(&exclude, changed).unwrap();
+    std::fs::write(
+        executor.join("recovered.txt"),
+        "Recover the failed turn's draft",
+    )
+    .unwrap();
+    std::fs::write(&gate, "").unwrap();
+    assert!(
+        tokio::time::timeout(FIXTURE_TIMEOUT, running)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(
+        engine.store.get_trajectory(&turn).unwrap().status,
+        TurnStatus::Failed
+    );
+    std::fs::write(&exclude, original).unwrap();
+
+    engine
+        .execute_member_turn(
+            &session.id,
+            "retry-fresh",
+            task_for("codex", r#"[MOCK:REPLY text="Ready"]"#),
+            TurnPurpose::Normal,
+        )
+        .await
+        .unwrap();
+    let current = verify_managed_checkout(&repo, &executor).await.unwrap();
+    assert_eq!(
+        recovery_fixture_git(&executor, &["log", "-1", "--format=%s"]).await,
+        format!("Recovered work from turn {turn}")
+    );
+    assert_eq!(
+        recovery_fixture_git(&executor, &["show", "HEAD:recovered.txt"]).await,
+        "Recover the failed turn's draft"
+    );
+    assert!(!has_pending_stage(&current, &data).unwrap());
+    assert!(WorkerGitStage::retained_location(&data, &turn).is_err());
     engine.supervisor.shutdown_all().await;
 }
 
@@ -324,4 +550,100 @@ pub(super) async fn private_git(
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn scoped_git_preserves_private_checkout_and_uses_external_repositories() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = dunce::canonicalize(fixture.path()).unwrap();
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo).await.unwrap();
+    let checkout = mh_acp::worktree::create_session_integration_worktree(&repo, "scoped")
+        .await
+        .unwrap();
+    let verified = verify_managed_checkout(&repo, &checkout.path)
+        .await
+        .unwrap();
+    let data = root.join("data");
+    let stage = WorkerGitStage::prepare(&verified, &data, "turn_wrapper", None)
+        .await
+        .unwrap();
+    let private = WorkerGitStage::retained_location(&data, "turn_wrapper")
+        .unwrap()
+        .join("private");
+    let run = |args: &[&str]| {
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_meta-harness"));
+        mh_acp::prepare_isolated_command(&mut command);
+        command
+            .current_dir(&checkout.path)
+            .arg("--mh-scoped-git")
+            .args(args)
+            .env("MH_SCOPED_GIT_WORKTREE", &checkout.path)
+            .env("MH_SCOPED_GIT_PRIVATE", &private)
+            .env("GIT_DIR", &private)
+            .env("GIT_COMMON_DIR", &private)
+            .env("GIT_WORK_TREE", &checkout.path)
+            .env("GIT_INDEX_FILE", private.join("index"))
+            .env("GIT_OBJECT_DIRECTORY", private.join("objects"))
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                verified.common_dir().join("objects"),
+            )
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "test.wrapper")
+            .env("GIT_CONFIG_VALUE_0", "retained");
+        async move {
+            let output = command.output().await.unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        }
+    };
+    let external = root.join("external");
+    let clone = root.join("clone");
+    assert_eq!(
+        run(&["rev-parse", "--absolute-git-dir"]).await,
+        private.to_str().unwrap()
+    );
+    run(&["init", external.to_str().unwrap()]).await;
+    run(&["clone", repo.to_str().unwrap(), clone.to_str().unwrap()]).await;
+    run(&[
+        "-C",
+        external.to_str().unwrap(),
+        "fetch",
+        repo.to_str().unwrap(),
+        "HEAD",
+    ])
+    .await;
+    assert_eq!(
+        run(&[
+            "-C",
+            external.to_str().unwrap(),
+            "config",
+            "--get",
+            "test.wrapper"
+        ])
+        .await,
+        "retained"
+    );
+    assert!(external.join(".git/FETCH_HEAD").is_file());
+    assert!(!private.join("FETCH_HEAD").exists());
+    assert_eq!(
+        run(&["-C", clone.to_str().unwrap(), "rev-parse", "HEAD"]).await,
+        verified.head()
+    );
+    assert!(
+        stage
+            .seal()
+            .await
+            .unwrap()
+            .contains_commit(verified.head())
+            .await
+            .unwrap()
+    );
 }

@@ -326,6 +326,8 @@ Turn this on only for remote Docker deployments. Native CLI and desktop users ca
 2. The agent reads `MH_PORT_PREVIEW_PORTS` from its environment, starts an HTTP server on an allowed loopback port, and posts its URL, such as `http://localhost:9999/`, in chat. Agent processes and their brokered commands receive the filtered value after reserved ports are removed.
 3. Click the rewritten link while signed in. The demo opens in a sandboxed workspace tab inside Meta-Harness. The signed grant binds access to the workspace hostname, session, port, and originating login. Its lifetime is up to 30 minutes, with earlier revocation on logout, session archive, or login revocation. Active HTTP streams and WebSockets recheck the grant at least every ten seconds. Common root-relative assets and WebSocket-based reload work through the prefix. Apps that require browser storage, service workers, upstream login cookies, or an origin-root router may need a preview-friendly configuration.
 
+The preview header identifies the serving checkout, commit, and any Git changes it can detect. A demo running from a separate clone can still open. Its header says **Outside managed checkout** and warns that the page may differ from the integration checkout.
+
 If the connection check fails, the workspace tab displays **No demo is responding on port …**. Start the demo on that port and choose **Retry**. If you return to a loaded preview and the background check fails, the tab keeps the existing page visible. Choose **Refresh preview** to reload it or renew an expired link. The initial connection check opens TCP without requesting a demo page. A direct preview URL or a server that stops after the check can still produce HTTP 502. A running demo's HTTP 404 is forwarded to the preview.
 
 A detached demo can keep running while its agent hibernates. Ask the same session member to stop the demo when you are done. Archiving the chat, removing the member, or stopping Meta-Harness also stops its detached processes.
@@ -451,7 +453,7 @@ The runner gives each invocation an executable fixture directory under ignored `
 
 ## Install development tools
 
-The AMD64 and ARM64 images include Debian Chromium Headless Shell, Fontconfig, and the Liberation and DejaVu English font families. Use `/usr/bin/chromium-headless-shell` as the executable path in Playwright or Puppeteer.
+The AMD64 and ARM64 images include Debian Chromium Headless Shell, Fontconfig, Liberation and DejaVu, Noto Sans CJK, and Noto Color Emoji. Common system font names resolve to sans-serif fonts for Latin and CJK text. Use `/usr/bin/chromium-headless-shell` as the executable path in Playwright or Puppeteer.
 
 The default container runs with dropped capabilities and `no-new-privileges`. For trusted local development pages, launch Chromium with a temporary profile:
 

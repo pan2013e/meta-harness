@@ -1,0 +1,86 @@
+use super::*;
+
+impl SwitchEngine {
+    pub(crate) async fn send_peer_message(
+        self: &Arc<Self>,
+        session_id: &str,
+        caller: &str,
+        to: Vec<String>,
+        content: String,
+        turn: &ActiveMemberTurn,
+    ) -> Result<ChatMessage, SwitchError> {
+        let session = self.store.get_session(session_id)?;
+        let members = self.store.list_members(session_id)?;
+        let valid_handles: HashSet<String> = members.iter().map(|m| m.handle.clone()).collect();
+        let chain_id = &turn.chain_id;
+
+        let mentioned = parse_mentions(&content, &valid_handles);
+        let mut target_handles = Vec::new();
+        for handle in to
+            .into_iter()
+            .chain(mentioned.targets.into_iter().map(|target| target.handle))
+        {
+            if valid_handles.contains(&handle)
+                && handle != caller
+                && !target_handles.contains(&handle)
+            {
+                target_handles.push(handle);
+            }
+        }
+        if !target_handles.is_empty() {
+            let available = self.available_members(&members).await;
+            validate_available_targets(target_handles.iter().map(String::as_str), &available)?;
+        }
+
+        let sender_kind = if self.tool_scope(&session, caller).await.is_orchestrator {
+            SenderKind::Orchestrator
+        } else {
+            SenderKind::Member
+        };
+
+        let mut message = None;
+        self.with_active_mcp_turn(session_id, caller, turn, || {
+            message = Some(self.store.append_message(NewMessageParams {
+                id: None,
+                session_id: session_id.to_string(),
+                chain_id: chain_id.clone(),
+                parent_msg_id: None,
+                sender_kind,
+                sender_id: caller.to_string(),
+                recipients: target_handles.clone(),
+                kind: MessageKind::Text,
+                content,
+                turn_id: Some(turn.turn_id.clone()),
+                metadata: json!({ "via": "mcp_chat_send_message" }),
+            })?);
+            Ok(())
+        })
+        .await?;
+        let msg = message.ok_or(SwitchError::Cancelled)?;
+        let _ = self.events_tx.send(WsEvent::ChatMessageCreated {
+            message: msg.clone(),
+        });
+
+        if !target_handles.is_empty() {
+            let peer_message = Arc::new(msg.clone());
+            let dispatches = target_handles
+                .into_iter()
+                .map(|target| QueuedDispatch {
+                    spec: DispatchTaskSpec {
+                        access: Default::default(),
+                        target,
+                        model: None,
+                        effort: None,
+                        task_brief: String::new(),
+                        mode: "parallel".into(),
+                    },
+                    peer_message: Some(Arc::clone(&peer_message)),
+                })
+                .collect();
+            self.enqueue_dispatch_batch(session_id, chain_id, dispatches, &[])
+                .await?;
+        }
+
+        Ok(msg)
+    }
+}

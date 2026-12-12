@@ -9,7 +9,7 @@ import { LoadingRows } from "../common/LoadingRows";
 import { notifyInApp } from "../../inAppNotifications";
 import { useAppStore } from "../../store/useAppStore";
 
-export function InterruptedGit({ session, archived = false, onNavigate }: { session: string; archived?: boolean; onNavigate?: () => void }) {
+export function InterruptedGit({ session, archived = false, focusTurn, onNavigate }: { session: string; archived?: boolean; focusTurn?: string; onNavigate?: () => void }) {
   const [entries, setEntries] = useState<InterruptedGitStage[]>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,14 +23,14 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
     const signal = new AbortController();
     void api.interruptedGit(session, signal.signal).then(result => {
       if (!signal.signal.aborted) {
-        setEntries(result);
+        setEntries(focusTurn ? result.sort((a, b) => Number(b.turn_id === focusTurn) - Number(a.turn_id === focusTurn)) : result);
         setError("");
       }
     }).catch((cause: unknown) => {
       if (!signal.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     });
     return () => signal.abort();
-  }, [session, revision, waiting]);
+  }, [session, revision, waiting, focusTurn]);
   const recover = async (entry: InterruptedGitStage, action: "apply" | "save_branch" | "discard") => {
     const confirmation = {
       discard: {
@@ -94,7 +94,7 @@ export function InterruptedGit({ session, archived = false, onNavigate }: { sess
         {entry.head && <span className="font-mono text-xs text-ink-muted">{entry.head.slice(0, 10)}</span>}
         {!archived && pointer && <Button variant="ghost" size="sm" onClick={() => void showTurn(pointer)}>View turn in chat</Button>}
       </div>
-      {entry.readable === false ? <p className="text-ink-muted">Git could not read this stage. Deleting the chat saves its raw files for recovery.</p> : <>
+      {entry.readable === false ? <p className="text-ink-muted">{entry.error || "Git could not read this stage."} Delete attempts to save a recovery bundle first. If preservation fails, the checkout stays in place.</p> : <>
       <Disclosure label="View commits" contentClassName="mt-2 space-y-2">
         <pre role="region" tabIndex={0} aria-label="Retained commits" className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.commits || "No new commits."}</pre>
         {entry.changes && <pre role="region" tabIndex={0} aria-label="Changed files" className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-code bg-inset p-2 text-xs">{entry.changes}</pre>}

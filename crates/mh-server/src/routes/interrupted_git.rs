@@ -19,6 +19,9 @@ use std::path::{Path as FsPath, PathBuf};
 use super::{ApiResult, err_resp, map_switch_err};
 use crate::AppState;
 
+mod checkpoint;
+pub use checkpoint::checkpoint;
+
 type RouteError = (StatusCode, Json<Value>);
 
 #[derive(Serialize)]

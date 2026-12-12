@@ -67,6 +67,7 @@ export interface ProjectCacheSettings {
 
 export interface Project {
   keep_idle_sessions_up_to_date?: boolean;
+  use_user_git_identity?: boolean;
   cache_settings?: ProjectCacheSettings;
   in_recents?: boolean;
   id: string;
@@ -954,6 +955,7 @@ export interface InterruptedGitStage {
   commits: string;
   changes?: string;
   readable?: boolean;
+  error?: string | null;
   member: string | null;
   started_at: number | null;
   message?: { id: string; seq: number } | null;

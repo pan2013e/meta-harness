@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.7.0
+
 ### Added
 
 - Import a harness conversation directly beside **New chat**. Switch the orchestrator from the chat header and set routing and approval preferences before the first message.
@@ -18,7 +20,6 @@
 
 - Keep the orchestrator shown in a new chat in sync with the available members when an adapter signs out, including first-send retries.
 - Verify Git isolation and nested worker startup in Docker development checkouts. Report startup errors and unavailable host tools separately.
-
 - Preserve each executor’s model and reasoning effort from the latest direct user turn when the orchestrator delegates work in the same chat.
 - Refresh mobile header touch targets on rotation, align notifications to the viewport and add dismissal controls for feedback.
 - Give Antigravity explicit tool instructions for saving project memory.

@@ -14,6 +14,12 @@ The owner authorized merging PR #32 and publishing v1.4.0 on December 7, 2026. C
 
 The owner authorized merging PR #33 and publishing v1.5.0 on December 8, 2026, subject to passing verification. Candidate checks cover the read-only command allowlist and workspace file operations. Live provider timing and clean-machine upgrades remain unverified. [Candidate checks](https://github.com/pan2013e/meta-harness/pull/33/checks)
 
+## Version 2.7.0
+
+The owner requested publication on December 12, 2026. The [offline gallery](media/screenshots/v2.7.0/README.md) covers desktop and mobile workflows in four themes. The [Docker development rehearsal](https://github.com/pan2013e/meta-harness/actions/runs/48977743320) exercised the executor changes in fresh Linux AMD64 and ARM64 containers. Windows x64 verification uses Node 24.18.0, Cargo 1.100.0, Git 2.55.0.windows.3 and sccache 0.20.1.
+
+The automated checks use synthetic provider data. Physical phone rotation and keyboards, live provider sign-in and profile migration, clean-machine installs and a deployment soak remain unverified. Docker users who previously chose a custom or default CLI profile may need to sign in again. Store certification is tracked separately.
+
 ## Version 2.6.1
 
 The owner authorized a second release on December 12, 2026 after verification. [PR #89](https://github.com/pan2013e/meta-harness/pull/89) adds offline coverage for Claude profile rotation, shared usage requests and backoff. The [screenshots](https://github.com/pan2013e/meta-harness/blob/v2.6.1/docs/media/screenshots/v2.6.1/README.md) show an example usage pause without a real account. The Windows x64 verification environment matches 2.6.0. Live overnight renewal, device installs and a deployment soak remain unverified.

@@ -49,7 +49,8 @@ if sys.platform != "linux" or not binary.is_file():
     sys.exit(0)
 
 try:
-    with socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET) as (parent, child):
+    parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with parent, child:
         # EOF asks the worker to shut down immediately after its startup handshake.
         parent.close()
         result = subprocess.run([binary, "worker-scope"], stdin=child, capture_output=True, timeout=15)
